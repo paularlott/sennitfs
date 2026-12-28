@@ -38,4 +38,13 @@ one late-answers-kept client/remember.go 'm.changedAfter(meta.HeldKey(' '(false 
 one no-wait-for-changes watch/hold.go 'n <= before && by != who' 'false && n <= before && by != who' &
 wait
 one claims-any-time watch/hub.go 'came < h.began+Over && h.add' 'h.add' &
+# A folder's attributes that wait.
+one old-time-kept client/dirattrs.go 'p.a.Mtime = nil' '_ = p.a.Mtime' &
+one attributes-not-given client/holding.go 'errors.Join(m.settleDrafts(ctx, dir), m.settleAttrs(ctx, dir))' 'm.settleDrafts(ctx, dir)' &
+one time-before-files client/dirattrs.go 'if a.Mtime != nil { // what' 'if false { // what' &
+wait
+# Files that are saved in steps, or may have been.
+one large-seen-early client/holding.go 'if err == nil && rest && (' 'if m.mu.Lock(); err == nil && rest { m.dropDraft(d) }; m.mu.Unlock()
+	if err == nil && rest && (' &
+one retry-forgets client/holding.go 'm.holds.tried[ino] = true' '_ = m.holds.tried[ino]' &
 wait

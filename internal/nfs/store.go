@@ -323,15 +323,16 @@ func (s *store) hold(ctx context.Context, f *file) error {
 }
 
 // holdSaved is hold for a change that the cluster makes to the file: it has to
-// have it. The client would save a draft first, and wait for this one's hold.
+// have it, and all that was written before. The client would save a draft first,
+// and wait for this one's hold.
 func (s *store) holdSaved(ctx context.Context, f *file) error {
 	if err := s.hold(ctx, f); err != nil {
 		return err
 	}
 	s.mu.Lock()
-	draft := f.draft
+	todo := f.draft || f.dirty()
 	s.mu.Unlock()
-	if draft || s.c.IsDraft(f.ino) {
+	if todo || s.c.IsDraft(f.ino) {
 		if err := s.saveHeld(f); err != nil {
 			<-f.busy
 			return err
@@ -845,7 +846,9 @@ func (s *store) removeDraft(ctx context.Context, ino uint64) bool {
 	if !f.draft || f.opens > 0 {
 		return false
 	}
-	s.c.DropDraft(ino)
+	if !s.c.DropDraft(ino) {
+		return false
+	}
 	lost := f.lost
 	s.drop(f)
 	f.lost, f.draft, f.attrs = lost, false, nil

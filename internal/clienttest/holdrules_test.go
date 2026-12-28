@@ -1,6 +1,7 @@
 package clienttest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -500,4 +501,97 @@ func TestHoldLongFolder(t *testing.T) {
 		t.Error("a draft with a name that isn't known to be free")
 	}
 	r.seen(r.s3, d, "new")
+}
+
+// A large new file is seen by others only once all of it is there.
+func TestHoldLargeFile(t *testing.T) {
+	r := newRules(t)
+	d := r.mkdir(r.a.Client, "d")
+	r.fill(d, "w")
+	r.must(r.a.saveAll(t.Context()))
+	r.a.Lookup(t.Context(), d, "large")
+	if !r.draft(d, "large") {
+		t.Fatal("no draft")
+	}
+	want := make([]byte, 40*4096+5)
+	for n := range want {
+		want[n] = byte(n % 251)
+	}
+	for ino, f := range r.a.files {
+		if r.a.IsDraft(ino) {
+			f.data = want
+		}
+	}
+	var slow atomic.Bool
+	r.hook(func(what string) error {
+		if what == "command:patch" && slow.CompareAndSwap(false, true) {
+			time.Sleep(300 * time.Millisecond)
+		}
+		return nil
+	})
+	done := make(chan error)
+	go func() { done <- r.a.saveAll(r.Context()) }()
+	for !slow.Load() {
+		time.Sleep(time.Millisecond)
+	}
+	for _, c := range []*client.Client{r.s3, r.rem} {
+		i, err := c.Lookup(t.Context(), d, "large")
+		r.must(err)
+		got := make([]byte, len(want)+10)
+		n, _, _ := c.ReadAt(t.Context(), i.Ino, got, 0)
+		if i.Size != uint64(len(want)) || !bytes.Equal(got[:n], want) {
+			t.Errorf("seen with %d and %d bytes of %d", i.Size, n, len(want))
+		}
+	}
+	r.must(<-done)
+}
+
+// A draft that may have been saved, as no answer came, isn't renamed or dropped
+// as if it hadn't, and what is written later isn't left out.
+func TestHoldNoAnswer(t *testing.T) {
+	r := newRules(t)
+	d := r.mkdir(r.a.Client, "d")
+	r.fill(d, "w")
+	r.must(r.a.saveAll(t.Context()))
+	for n, made := range []bool{true, false} {
+		name := fmt.Sprint("x", n)
+		d := r.mkdir(r.a.Client, name)
+		r.a.Lookup(t.Context(), d, name)
+		r.a.Lookup(t.Context(), d, name+"new")
+		if !r.draft(d, name) {
+			t.Fatal("no draft")
+		}
+		var ino uint64
+		for i := range r.a.files {
+			if r.a.IsDraft(i) {
+				ino = i
+			}
+		}
+		r.hook(func(what string) error {
+			if made && what == "after:command:make" || !made && what == "command:make" {
+				return errors.New("lost")
+			}
+			return nil
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		if err := r.a.saveAll(ctx); err == nil {
+			t.Fatal("saved without an answer")
+		}
+		cancel()
+		r.on.Store(nil)
+		if !r.a.IsDraft(ino) {
+			t.Fatal("not known to be saved, and forgotten")
+		}
+		if r.a.DropDraft(ino) || r.a.RenameDraft(ino, d, name+"new") {
+			t.Error("taken for one that was never saved")
+		}
+		r.a.files[ino].data = []byte("more than there was at first")
+		r.must(r.a.rename(t.Context(), ino, d, name, name+"new"))
+		if got, err := contentOf(t.Context(), r.s3, d, name+"new"); err != nil || got != "more than there was at first" {
+			t.Errorf("%q: %v", got, err)
+		}
+		if _, err := r.s3.Lookup(t.Context(), d, name); meta.CodeOf(err) != meta.NoEntry {
+			t.Error("the old name is there:", err)
+		}
+	}
 }

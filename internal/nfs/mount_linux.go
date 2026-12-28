@@ -711,7 +711,9 @@ func (m *Mount) Flush(cancel <-chan struct{}, in *fuse.FlushIn) fuse.Status {
 		return fuse.OK
 	}
 	m.data.mu.Lock()
-	todo := h.f.dirty() && !h.f.draft || h.f.lost
+	// A draft is saved soon, unless some of it is being saved already: the rest
+	// would come after it is one.
+	todo := h.f.dirty() && (!h.f.draft || len(h.f.busy) > 0) || h.f.lost
 	m.data.mu.Unlock()
 	st := fuse.OK
 	if todo {

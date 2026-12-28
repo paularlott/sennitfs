@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"github.com/paularlott/sennit/internal/chunkstore"
 	"github.com/paularlott/sennit/internal/meta"
@@ -50,6 +51,7 @@ type holds struct {
 	asked   map[uint64]bool   // tags not answered yet: true once called back
 	drafts  map[uint64]*meta.Inode
 	names   map[uint64]map[string]uint64 // by folder; of drafts
+	tried   map[uint64]bool              // drafts that may have been saved
 	touched map[uint64]int64             // when the last draft was made in it
 	attrs   map[uint64]*dirAttrs         // of folders, to be saved
 	saving  bool                         // somebody sees to those
@@ -63,7 +65,7 @@ type holds struct {
 
 func newHolds() holds {
 	return holds{dirs: map[uint64]*held{}, tags: map[uint64]uint64{}, asked: map[uint64]bool{}, drafts: map[uint64]*meta.Inode{},
-		names: map[uint64]map[string]uint64{}, touched: map[uint64]int64{}, attrs: map[uint64]*dirAttrs{}, wants: map[uint64]*wanted{}}
+		names: map[uint64]map[string]uint64{}, touched: map[uint64]int64{}, tried: map[uint64]bool{}, attrs: map[uint64]*dirAttrs{}, wants: map[uint64]*wanted{}}
 }
 
 // number returns the number for a new file, 0 when none is at hand. m.mu is held.
@@ -256,10 +258,12 @@ func (m *memory) draft(ino uint64) *meta.Inode {
 
 func (m *memory) noDrafts() bool { return m == nil || m.c.cfg.Settle == nil }
 
+type savingKey struct{} // in the context of SaveDraft's own requests: the draft
+
 // settle saves a draft, if it is one.
 func (c *Client) settle(ctx context.Context, ino uint64) error {
 	m := c.mem
-	if m.noDrafts() {
+	if m.noDrafts() || ctx.Value(savingKey{}) == ino {
 		return nil
 	}
 	m.mu.Lock()
@@ -361,6 +365,7 @@ func (m *memory) putDraft(i *meta.Inode) {
 func (m *memory) dropDraft(i *meta.Inode) {
 	h := &m.holds
 	delete(h.drafts, i.Ino)
+	delete(h.tried, i.Ino)
 	delete(h.names[i.Parent], i.Name)
 	if len(h.names[i.Parent]) == 0 {
 		delete(h.names, i.Parent)
@@ -379,7 +384,8 @@ func (c *Client) IsDraft(ino uint64) bool {
 }
 
 // RenameDraft gives a draft another name, that is free. It says no when that has
-// to be done the usual way. It must not be called while the draft is saved.
+// to be done the usual way, also when the cluster may have it under the old name.
+// It must not be called while the draft is saved.
 func (c *Client) RenameDraft(ino, dir uint64, name string) bool {
 	m := c.mem
 	if m.noDrafts() || !meta.ValidName(name) {
@@ -388,7 +394,7 @@ func (c *Client) RenameDraft(ino, dir uint64, name string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	i := m.holds.drafts[ino]
-	if i == nil || !m.mayDraft(dir, name) || m.inodes[dir].i.Bucket != i.Bucket || !m.touchedNow(dir) || !m.touchedNow(i.Parent) {
+	if i == nil || m.holds.tried[ino] || !m.mayDraft(dir, name) || m.inodes[dir].i.Bucket != i.Bucket || !m.touchedNow(dir) || !m.touchedNow(i.Parent) {
 		return false
 	}
 	from := i.Parent
@@ -400,16 +406,21 @@ func (c *Client) RenameDraft(ino, dir uint64, name string) bool {
 	return true
 }
 
-// DropDraft removes a draft as if it had never been.
-func (c *Client) DropDraft(ino uint64) {
+// DropDraft removes a draft as if it had never been. It says no if the cluster
+// may have it.
+func (c *Client) DropDraft(ino uint64) bool {
 	m := c.mem
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.holds.tried[ino] {
+		return false
+	}
 	if i := m.holds.drafts[ino]; i != nil {
 		m.dropDraft(i)
 		m.touchedNow(i.Parent)
 		m.holds.touched[i.Parent] = time.Now().UnixNano()
 	}
+	return true
 }
 
 // extra is what goes with a change, and comes back.
@@ -427,6 +438,10 @@ func (c *Client) SaveDraft(ctx context.Context, ino uint64, spans []Span, mtime 
 	m := c.mem
 	m.mu.Lock()
 	d := m.holds.drafts[ino]
+	again := m.holds.tried[ino]
+	if d != nil {
+		m.holds.tried[ino] = true
+	}
 	m.mu.Unlock()
 	if d == nil {
 		return c.WriteAttrs(ctx, ino, spans, mtime, attrs)
@@ -441,7 +456,10 @@ func (c *Client) SaveDraft(ctx context.Context, ino uint64, spans []Span, mtime 
 		end = max(end, s.Off+int64(len(s.Data)))
 	}
 	r := &meta.Make{Ino: ino, Parent: d.Parent, Name: d.Name, Kind: meta.File, Mode: d.Mode, UID: d.UID, GID: d.GID}
-	rest := end > 32*int64(cs)
+	// A large one is made empty and then filled. So is one that may have been
+	// made before, as that could be with less than there is now. It stays a draft
+	// until all is there, and who asks for it waits.
+	rest := end > 32*int64(cs) || again
 	if !rest {
 		for _, s := range spans {
 			for off, data := s.Off, s.Data; len(data) > 0; {
@@ -502,14 +520,25 @@ func (c *Client) SaveDraft(ctx context.Context, ino uint64, spans []Span, mtime 
 		}
 		// Only after the hold was lost without being called back, as this
 		// machine was cut off: another made one of this name meanwhile. Both stay.
-		r.Name = fmt.Sprintf("%.200s.conflict-%d", d.Name, ino)
+		short := d.Name[:min(len(d.Name), 200)]
+		for !utf8.ValidString(short) && utf8.ValidString(d.Name) {
+			short = short[:len(short)-1]
+		}
+		r.Name = fmt.Sprintf("%s.conflict-%d", short, ino)
 		c.log.Error("another machine made a file of the same name while this one was cut off: this one's is kept under another",
 			"folder", d.Parent, "name", d.Name, "kept as", r.Name)
+	}
+	if err == nil && rest && (len(spans) > 0 || attrs != nil) {
+		i, err = c.WriteAttrs(context.WithValue(ctx, savingKey{}, ino), ino, spans, mtime, attrs)
 	}
 	switch meta.CodeOf(err) {
 	case meta.OK:
 	case meta.Stale, meta.NoBucket, meta.Invalid, meta.NotDir, meta.TooBig, meta.Exists:
-		c.DropDraft(ino)
+		m.mu.Lock()
+		if x := m.holds.drafts[ino]; x != nil { // it never will be
+			m.dropDraft(x)
+		}
+		m.mu.Unlock()
 		return nil, err
 	default:
 		return nil, err
@@ -519,9 +548,6 @@ func (c *Client) SaveDraft(ctx context.Context, ino uint64, spans []Span, mtime 
 		m.dropDraft(x)
 	}
 	m.mu.Unlock()
-	if rest {
-		return c.WriteAttrs(ctx, ino, spans, mtime, attrs)
-	}
 	return i, nil
 }
 

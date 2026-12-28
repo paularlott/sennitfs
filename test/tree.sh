@@ -5,6 +5,7 @@
 #   test/tree.sh FOLDER [3|4|fuse] [SECONDS_PER_STEP]
 # The folder is only read; .git is left out. SENNIT is a binary to use instead
 # of building one, FILES copies only so many files, RSYNCS repeats the second step,
+# MADE uses so many made up files of 1 to 4 KiB, 100 in a folder, instead of FOLDER,
 # DEV has more flags for "sennit dev", KEEP=1 profiles.
 set -eu
 if [ "${1:-}" != inside ]; then
@@ -17,11 +18,11 @@ if [ "${1:-}" != inside ]; then
 	fi
 	cp test/tree.sh "$tmp/"
 	docker run --rm --privileged --cpus 10 --memory 12g --name $name -v "$tmp:/t:ro" -v "$src:/src:ro" -v /data alpine:latest \
-		sh /t/tree.sh inside "${2:-3}" "${3:-100}" "${DEV:-}" "${FILES:-0}" "${RSYNCS:-1}"
+		sh /t/tree.sh inside "${2:-3}" "${3:-100}" "${DEV:-}" "${FILES:-0}" "${RSYNCS:-1}" "${MADE:-0}" "${CHECK:-1}"
 	exit
 fi
-v=$2; limit=$3; dev=$4; files=$5; rsyncs=$6
-apk add -q nfs-utils rsync tar coreutils procps
+v=$2; limit=$3; dev=$4; files=$5; rsyncs=$6; made=$7; CHECK=$8
+apk add -q nfs-utils rsync tar coreutils procps python3 diffutils
 /t/sennit dev -dir /data/dev $dev >/data/out 2>&1 & pid=$!
 for i in $(seq 100); do grep -q "is running" /data/out && break; sleep 0.3; done
 grep -q "is running" /data/out || { cat /data/out; exit 1; }
@@ -33,7 +34,16 @@ elif [ $v = 3 ]; then o=vers=3,nolock,mountport=7795,mountproto=tcp; else o=vers
 [ $v = fuse ] || { mkdir -p /mnt/s; mount -t nfs -o $o,proto=tcp,port=7795,hard,noatime,rsize=1048576,wsize=1048576 127.0.0.1:/demo /mnt/s; }
 # The tree in memory, so that reading it isn't what is timed.
 mkdir /mem; mount -t tmpfs -o size=6g none /mem; 
-if [ $files = 0 ]; then tar -C /src --exclude=./.git -cf - . 2>/dev/null | tar -C /mem -xf -; else
+if [ $made != 0 ]; then python3 -c '
+import os, sys
+for n in range(int(sys.argv[1])):
+    d = f"/mem/{n // 10000}/{n // 100 % 100}"
+    if n % 100 == 0:
+        os.makedirs(d)
+    with open(f"{d}/{n}.php", "wb") as f:
+        f.write(os.urandom(1024 + n * 7919 % 3072))
+' $made
+elif [ $files = 0 ]; then tar -C /src --exclude=./.git -cf - . 2>/dev/null | tar -C /mem -xf -; else
 	(cd /src; find . -path ./.git -prune -o -type f -print | head -n $files | tar -cf - -T - 2>/dev/null) | tar -C /mem -xf -
 fi
 
@@ -49,13 +59,17 @@ step() { # name, folder it fills, command
 	[ $v != fuse ] || { rm -f /data/times; kill -USR1 $mnt; sleep 0.3; sed 's/^/  /' /data/times; }
 	awk 'NR==FNR {b[$1]=$2; m[$1]=$3; next} $2-b[$1] > '$n'/50 {c=$2-b[$1]; t=$3-m[$1]; printf "  %-12s %5.2f a file, %6.3f ms each, %6.3f ms a file\n", $1, c/'$n', t/c, t/'$n'}' /tmp/before /tmp/after
 }
-step "copied in, 8 at once" /mnt/s/a "mkdir /mnt/s/a; cd /mem; ls -A | xargs -P 8 -I{} cp -a {} /mnt/s/a/"
+step "copied in, 8 at once" /mnt/s/a "mkdir /mnt/s/a; cd /mem; ls -A | xargs -P 8 -I{} cp -a --no-preserve=links {} /mnt/s/a/"
 for i in $(seq $rsyncs); do
 	sync; sleep 2; echo 3 >/proc/sys/vm/drop_caches # so that it reads from the disk
 	to=b; [ $i = 1 ] || to=b$i
 	step "rsync -a a/ $to/" /mnt/s/$to "rsync -a /mnt/s/a/ /mnt/s/$to/"
 done
-[ -z "${CHECK:-1}" ] || { [ "$(find /mnt/s/b -type f | wc -l)" = $total ] && diff -r /mem /mnt/s/b >/dev/null 2>&1 && echo "the copy is right" || echo "the copy isn't complete"; }
+if [ -n "$CHECK" ]; then # content, names, and with rsync owner, mode and time
+	diff -r --no-dereference /mem /mnt/s/b >/data/diff 2>&1 || true
+	(rsync -ani --delete /mem/ /mnt/s/a/ | grep -v " \./$"; rsync -ani --delete /mnt/s/a/ /mnt/s/b/) >>/data/diff 2>&1 || true
+	if [ -s /data/diff ]; then echo "the copy isn't right, $(wc -l </data/diff) differences:"; head -5 /data/diff | cut -c1-200; else echo "the copy is right"; fi
+fi
 grep -h TRACE /data/dev/*.log 2>/dev/null | awk '{k=$2; for (i=3; i<NF-1; i++) k=k" "$i; v=$NF; sub("us","",v); n[k]+=$(NF-1); t[k]+=v*$(NF-1)} END {for (k in n) printf "  %-26s %8d %7.0f us\n", k, n[k], t[k]/n[k]}' | sort # by a binary made to
 [ $v != fuse ] || { grep -v INFO /data/mount.log | tail -5; kill -INT $mnt; wait $mnt || echo "the mount ended badly"; }
 kill -INT $pid; wait $pid || true

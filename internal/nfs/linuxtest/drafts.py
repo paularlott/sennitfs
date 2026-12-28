@@ -118,6 +118,25 @@ with open(f"{a}/m/huge", "wb") as f:
         f.write(bytes([n]) * (1 << 20))
 check("a huge one", all(x == bytes([n]) * (1 << 20) for n, x in enumerate(iter(lambda f=open(f"{b}/m/huge", "rb"): f.read(1 << 20), b""))) and os.path.getsize(f"{b}/m/huge") == 80 << 20)
 
+bad = []
+for n in range(12):  # around where saving begins before the file is closed
+    mb = 28 + n * 2
+    with open(f"{a}/m/.t", "xb") as f:
+        for k in range(mb):
+            f.write(bytes([k]) * (1 << 20))
+    os.chown(f"{a}/m/.t", 12, 34)
+    os.utime(f"{a}/m/.t", (1_000_000_000 + n, 1_000_000_000 + n))
+    os.rename(f"{a}/m/.t", f"{a}/m/l{n}")
+    if n % 3 == 0:
+        time.sleep(0.5)
+    for m in (b, a) if n % 2 else (a, b):
+        s = os.stat(f"{m}/m/l{n}")
+        if (s.st_size, s.st_mtime, s.st_uid) != (mb << 20, 1_000_000_000 + n, 12):
+            bad.append((m, mb, s.st_size >> 20, s.st_mtime, s.st_uid))
+time.sleep(1.5)
+bad += [(m, 28 + 2 * n, s.st_mtime) for m in (a, b) for n in range(12) for s in [os.stat(f"{m}/m/l{n}")] if s.st_mtime != 1_000_000_000 + n or s.st_size != (28 + 2 * n) << 20]
+check("large files have their size and time at once", not bad, bad)
+
 
 def filler(d, who, start, q):
     start.wait()
