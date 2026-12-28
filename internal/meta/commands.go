@@ -10,6 +10,7 @@ type Command struct {
 	Seq     uint64             `msgpack:"q,omitempty"`
 	Done    uint64             `msgpack:"d,omitempty"` // answers up to this one have arrived
 	Now     int64              `msgpack:"t"`           // set by the active master
+	Watcher uint64             `msgpack:"w,omitempty"` // who asks, if it is one; not in the log
 	Body    msgpack.RawMessage `msgpack:"b"`
 }
 
@@ -17,6 +18,23 @@ type Command struct {
 type Reply struct {
 	Err  *Error             `msgpack:"e,omitempty"`
 	Body msgpack.RawMessage `msgpack:"b,omitempty"`
+	// Index is the entry that made the change, 0 when that was at an earlier
+	// attempt. Changes is what it changed of what gateways keep in memory.
+	Index   uint64   `msgpack:"n,omitempty"`
+	Changes []Change `msgpack:"w,omitempty"`
+}
+
+// Change is a new value, or none for what was removed.
+type Change struct {
+	Key []byte `msgpack:"k"`
+	Val []byte `msgpack:"v,omitempty"`
+}
+
+// Touched are the keys changed by one entry. All stands for any.
+type Touched struct {
+	Index uint64   `msgpack:"i"`
+	Keys  [][]byte `msgpack:"k,omitempty"`
+	All   bool     `msgpack:"a,omitempty"`
 }
 
 // Receipt proves that a chunk server stored a copy.

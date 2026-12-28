@@ -87,6 +87,7 @@ func (t *tx) run(c *Command) *Reply {
 			return t.refuse(errf(NoSession, "session %d has ended", c.Session))
 		}
 		if a, ok := load[Reply](t, key(kAnswer, be8(c.Session), be8(c.Seq))); ok {
+			t.again = true
 			return a // asked before
 		}
 		if c.Seq <= s.Done {

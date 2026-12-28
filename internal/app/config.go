@@ -119,6 +119,9 @@ type NFSConfig struct {
 	Allow []string `toml:"allow,omitempty"`
 	// RootSquash treats a client's root as nobody.
 	RootSquash bool `toml:"root_squash,omitempty"`
+	// Remember is how many files' and names' metadata to keep in memory
+	// (500,000, of some 300 bytes each; negative for none).
+	Remember int `toml:"remember,omitempty"`
 }
 
 type UIConfig struct {

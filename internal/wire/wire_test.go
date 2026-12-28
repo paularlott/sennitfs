@@ -126,7 +126,7 @@ func TestFindsTheActiveMaster(t *testing.T) {
 				Fail(w, &meta.Error{Code: meta.NotActive, Text: hint})
 				return
 			}
-			Answer(w, meta.Encode(&meta.Info{ChunkSize: 1}))
+			Answer(w, meta.Encode(&meta.Answer{Body: meta.Encode(&meta.Info{ChunkSize: 1})}))
 		})
 		peers = append(peers, Peer{n, serve(t, k, mux)})
 	}

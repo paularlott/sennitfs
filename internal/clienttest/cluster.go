@@ -19,10 +19,13 @@ import (
 	"github.com/paularlott/sennit/internal/client"
 	"github.com/paularlott/sennit/internal/meta"
 	"github.com/paularlott/sennit/internal/mlog"
+	"github.com/paularlott/sennit/internal/watch"
 )
 
 type Cluster struct {
 	State *meta.State
+	hub   *watch.Hub
+	over  sync.RWMutex // held while no master answers
 
 	mu      sync.Mutex
 	index   uint64
@@ -47,7 +50,8 @@ func New(dir string, servers int, chunkSize uint32) (*Cluster, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Cluster{State: s, chunks: map[string]map[meta.Hash][]byte{}, secrets: map[string]string{}, Now: time.Now}
+	c := &Cluster{State: s, hub: watch.NewHub(), chunks: map[string]map[meta.Hash][]byte{}, secrets: map[string]string{}, Now: time.Now}
+	s.OnChange = c.hub.Publish
 	cmds := []*meta.Command{meta.NewCommand("init", &meta.Init{ChunkSize: chunkSize, Timing: Timing})}
 	for n := range servers {
 		id := fmt.Sprintf("s%d", n+1)
@@ -100,6 +104,9 @@ func (c *Cluster) Command(ctx context.Context, cmd *meta.Command) (*meta.Reply, 
 	if err := c.check("command:" + cmd.Op); err != nil {
 		return nil, err
 	}
+	c.over.RLock()
+	defer c.over.RUnlock()
+	who := cmd.Watcher
 	if cmd.Op == "user-new" {
 		var n meta.NewUser
 		if err := meta.Decode(cmd.Body, &n); err != nil {
@@ -122,13 +129,19 @@ func (c *Cluster) Command(ctx context.Context, cmd *meta.Command) (*meta.Reply, 
 	if err != nil {
 		return nil, err
 	}
+	if err := c.hub.Wait(ctx, c.hub.Last(), who); err != nil {
+		return nil, err
+	}
 	if err := c.check("after:command:" + cmd.Op); err != nil {
 		return nil, err
 	}
 	return r, nil
 }
 
-func (c *Cluster) Query(ctx context.Context, name string, body []byte) ([]byte, error) {
+func (c *Cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error) {
+	name, body := q.Name, q.Body
+	c.over.RLock()
+	defer c.over.RUnlock()
 	if err := c.check("query:" + name); err != nil {
 		return nil, err
 	}
@@ -138,7 +151,8 @@ func (c *Cluster) Query(ctx context.Context, name string, body []byte) ([]byte, 
 		if err := meta.Decode(body, &q); err != nil {
 			return nil, err
 		}
-		return c.allocate(&q)
+		b, err := c.allocate(&q)
+		return &meta.Answer{Body: b}, err
 	case "signing-key":
 		var q meta.QSigningKey
 		if err := meta.Decode(body, &q); err != nil {
@@ -161,7 +175,7 @@ func (c *Cluster) Query(ctx context.Context, name string, body []byte) ([]byte, 
 			k = h.Sum(nil)
 		}
 		u.Secret = nil
-		return meta.Encode(&meta.SigningKey{Key: k, User: *u}), nil
+		return &meta.Answer{Body: meta.Encode(&meta.SigningKey{Key: k, User: *u})}, nil
 	case "status":
 		st := &meta.Status{Masters: []meta.MasterStatus{{ID: "m1", Mode: "active", Epoch: 1, Reachable: true}}}
 		err := c.State.View(func(v *meta.View) error {
@@ -172,13 +186,34 @@ func (c *Cluster) Query(ctx context.Context, name string, body []byte) ([]byte, 
 			}
 			return nil
 		})
-		return meta.Encode(st), err
+		return &meta.Answer{Body: meta.Encode(st)}, err
 	}
-	b, known, err := c.State.RunQuery(name, body)
-	if !known {
+	a, err := c.State.RunQuery(name, body)
+	if err != nil {
+		return nil, err
+	}
+	if a == nil {
 		return nil, &meta.Error{Code: meta.Invalid, Text: "unknown query " + name}
 	}
-	return b, err
+	return a, c.hub.Wait(ctx, c.hub.Last(), q.Watcher)
+}
+
+func (c *Cluster) Watch(ctx context.Context, w *meta.Watch) (*meta.Watched, error) {
+	if err := c.check("watch"); err != nil {
+		return nil, err
+	}
+	c.over.RLock()
+	defer c.over.RUnlock()
+	return c.hub.Poll(ctx, w, func(context.Context) error { return nil })
+}
+
+// NewMaster is as if another master took over: it knows of no leases, and waits
+// until all that may have been given are over.
+func (c *Cluster) NewMaster() {
+	c.over.Lock()
+	defer c.over.Unlock()
+	time.Sleep(watch.Over)
+	c.hub.Forget()
 }
 
 func (c *Cluster) allocate(q *meta.QAllocate) ([]byte, error) {

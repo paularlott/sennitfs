@@ -37,6 +37,10 @@ type State struct {
 
 	mu sync.RWMutex // held for writing by Apply
 	at mlog.Position
+
+	// OnChange, if set, is told what is about to change of what gateways may
+	// have in memory.
+	OnChange func([]Touched)
 }
 
 var kApplied = key(kInfo, []byte("applied"))
@@ -199,6 +203,7 @@ func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
 			err = se.err
 		}
 	}()
+	var touched []Touched
 	for _, e := range entries {
 		var rep *Reply
 		if len(e.Data) > 0 {
@@ -211,12 +216,28 @@ func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
 			if err := t.flush(b); err != nil {
 				return nil, err
 			}
+			if !t.again {
+				rep.Index = e.Index
+			}
+			x := Touched{Index: e.Index}
+			for _, k := range t.order {
+				if watched(k) {
+					rep.Changes = append(rep.Changes, Change{[]byte(k), t.dirty[k]})
+					x.Keys = append(x.Keys, []byte(k))
+				}
+			}
+			if len(x.Keys) > 0 {
+				touched = append(touched, x)
+			}
 		}
 		res = append(res, rep)
 	}
 	last := entries[len(entries)-1]
 	if err := b.Set(kApplied, append(be8(last.Epoch), be8(last.Index)...), nil); err != nil {
 		return nil, err
+	}
+	if s.OnChange != nil {
+		s.OnChange(touched)
 	}
 	if err := s.db.Apply(b, pebble.NoSync); err != nil {
 		return nil, err

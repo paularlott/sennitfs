@@ -38,19 +38,19 @@ type cluster struct {
 	silent  atomic.Bool
 }
 
-func (c *cluster) Query(ctx context.Context, name string, body []byte) ([]byte, error) {
-	if name != "status" {
-		return c.Cluster.Query(ctx, name, body)
+func (c *cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error) {
+	if q.Name != "status" {
+		return c.Cluster.Query(ctx, q)
 	}
 	if c.silent.Load() {
 		return nil, &meta.Error{Code: meta.Unavailable, Text: "no master is active"}
 	}
-	b, err := c.Cluster.Query(ctx, name, body)
+	a, err := c.Cluster.Query(ctx, q)
 	if err != nil {
 		return nil, err
 	}
 	var st meta.Status
-	if err := meta.Decode(b, &st); err != nil {
+	if err := meta.Decode(a.Body, &st); err != nil {
 		return nil, err
 	}
 	st.Masters = []meta.MasterStatus{
@@ -77,7 +77,7 @@ func (c *cluster) Query(ctx context.Context, name string, body []byte) ([]byte, 
 		st.Repair.LostExamples = []string{strings.Repeat("9f86d081884c7d65", 4), strings.Repeat("60303ae22b998861", 4)}
 		st.Members[1].State = "suspect"
 	}
-	return meta.Encode(&st), nil
+	return &meta.Answer{Body: meta.Encode(&st)}, nil
 }
 
 func main() {

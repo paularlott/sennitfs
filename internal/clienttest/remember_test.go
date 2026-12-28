@@ -1,0 +1,319 @@
+package clienttest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/watch"
+)
+
+func (c *Cluster) remembering(name string, n int) *client.Client {
+	return client.New(client.Config{Cluster: c, Gateway: name, Kind: "test", Patience: 10 * time.Second, Remember: n})
+}
+
+// slot is one name, or one file's attributes. seq is odd while somebody changes
+// it, and value is what it is in between.
+type slot struct {
+	mu    sync.Mutex
+	seq   atomic.Uint64
+	value atomic.Uint64
+}
+
+// change runs one change with no other of the same slot.
+func (s *slot) change(fn func() uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.seq.Add(1)
+	s.value.Store(fn())
+	s.seq.Add(1)
+}
+
+// see runs a read and checks what it gives, if nobody changed the slot meanwhile.
+func (s *slot) see(t *testing.T, what string, fn func() uint64) bool {
+	a := s.seq.Load()
+	v := s.value.Load()
+	got := fn()
+	if a%2 != 0 || s.seq.Load() != a {
+		return false
+	}
+	if got != v {
+		t.Errorf("%s: %d, and it had been %d for as long as this took", what, got, v)
+	}
+	return true
+}
+
+// Clients that remember never give out what was changed before they were asked,
+// whoever changed it, while leases lapse, answers are lost, and masters change.
+func TestRemembering(t *testing.T) {
+	for _, max := range []int{100_000, 40} { // with room for all, and for little
+		t.Run(fmt.Sprint(max), func(t *testing.T) {
+			t.Parallel()
+			testRemembering(t, max)
+		})
+	}
+}
+
+func testRemembering(t *testing.T, max int) {
+	c, err := New(t.TempDir(), 3, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.State.Close()
+	var asked, quiet atomic.Int64
+	c.Fail = func(what string) error {
+		switch {
+		case what == "watch":
+			if quiet.Load() > int64(watch.Now()) || rand.IntN(50) == 0 {
+				return errors.New("no answer")
+			}
+		case what == "query:lookup" || what == "query:inode" || what == "query:pieces" || what == "query:readdir":
+			asked.Add(1)
+			fallthrough
+		default:
+			if n := rand.IntN(400); n == 0 {
+				return errors.New("lost")
+			} else if n < 20 {
+				time.Sleep(time.Duration(rand.IntN(3000)) * time.Microsecond)
+			}
+		}
+		return nil
+	}
+	ctx := t.Context()
+	var cl []*client.Client
+	for n := range 3 {
+		cl = append(cl, c.remembering(fmt.Sprint("g", n), max))
+		defer cl[n].Close()
+	}
+	b, err := cl[0].CreateBucket(ctx, &meta.CreateBucket{Name: "demo", Copies: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dirs [3]uint64
+	for n := range dirs {
+		i, err := cl[n].Make(ctx, &meta.Make{Parent: b.Root, Name: fmt.Sprint("d", n), Kind: meta.Dir, Mode: 0755})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dirs[n] = i.Ino
+	}
+	const names = 12
+	var entries [3][names]slot
+	var modes, sizes [4]slot
+	var files [4]uint64
+	for n := range files {
+		i, err := cl[0].Make(ctx, &meta.Make{Parent: b.Root, Name: fmt.Sprint("f", n), Kind: meta.File, Mode: 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[n] = i.Ino
+	}
+	fatal := func(what string, err error) { t.Errorf("%s: %v", what, err) }
+	var reads, checked atomic.Int64
+	stop := time.Now().Add(6 * time.Second)
+	var wg sync.WaitGroup
+	wg.Go(func() { // leases that lapse, and another master
+		for time.Now().Before(stop) {
+			time.Sleep(time.Duration(rand.IntN(1200)) * time.Millisecond)
+			if rand.IntN(2) == 0 {
+				quiet.Store(int64(watch.Now() + time.Duration(rand.IntN(1500))*time.Millisecond))
+			} else {
+				c.NewMaster()
+			}
+		}
+	})
+	for w := range 12 {
+		x := cl[w%3]
+		writer := w < 5
+		wg.Go(func() {
+			for time.Now().Before(stop) && !t.Failed() {
+				d, n := rand.IntN(3), rand.IntN(names)
+				name := fmt.Sprint("n", n)
+				e := &entries[d][n]
+				f := rand.IntN(4)
+				if writer {
+					time.Sleep(time.Duration(rand.IntN(4000)) * time.Microsecond)
+					switch rand.IntN(5) {
+					case 0, 1:
+						e.change(func() uint64 {
+							was := e.value.Load()
+							if was != 0 && rand.IntN(2) == 0 {
+								if err := x.Remove(ctx, dirs[d], name, false); err != nil {
+									fatal("remove", err)
+								}
+								return 0
+							} else if was != 0 { // replaced, as rsync does
+								i, err := x.Make(ctx, &meta.Make{Parent: dirs[d], Name: name + ".tmp", Kind: meta.File, Mode: 0644, Verf: fmt.Sprint(rand.Uint64())})
+								if err != nil {
+									fatal("make", err)
+									return was
+								}
+								if _, err := x.Rename(ctx, &meta.Rename{FromParent: dirs[d], FromName: name + ".tmp", ToParent: dirs[d], ToName: name}); err != nil {
+									fatal("rename", err)
+								}
+								return i.Ino
+							}
+							i, err := x.Make(ctx, &meta.Make{Parent: dirs[d], Name: name, Kind: meta.File, Mode: 0644, Verf: fmt.Sprint(rand.Uint64())})
+							if err != nil {
+								fatal("make", err)
+								return 0
+							}
+							return i.Ino
+						})
+					case 2, 3:
+						modes[f].change(func() uint64 {
+							m := rand.Uint32N(07777)
+							if _, err := x.SetAttr(ctx, &meta.SetAttr{Ino: files[f], Attrs: meta.Attrs{Mode: &m}}); err != nil {
+								fatal("setattr", err)
+							}
+							return uint64(m)
+						})
+					case 4:
+						sizes[f].change(func() uint64 {
+							v := sizes[f].value.Load() + 1
+							data := []byte(fmt.Sprintf("%016d", v))
+							if _, err := x.WriteAt(ctx, files[f], []client.Span{{Off: 0, Data: data}}, 0); err != nil {
+								fatal("write", err)
+							}
+							return v
+						})
+					}
+					continue
+				}
+				ok := false
+				switch rand.IntN(7) {
+				case 0, 1, 2:
+					ok = e.see(t, "lookup "+name, func() uint64 {
+						i, err := x.Lookup(ctx, dirs[d], name)
+						if meta.CodeOf(err) == meta.NoEntry {
+							return 0
+						} else if err != nil {
+							fatal("lookup", err)
+							return 0
+						}
+						return i.Ino
+					})
+				case 3:
+					ok = e.see(t, "list for "+name, func() uint64 {
+						p, err := x.ReadDir(ctx, dirs[d], "", 1000)
+						if err != nil {
+							fatal("readdir", err)
+							return 0
+						}
+						for _, i := range p.List {
+							if i.Name == name {
+								return i.Ino
+							}
+						}
+						return 0
+					})
+				case 4, 5:
+					ok = modes[f].see(t, "mode", func() uint64 {
+						i, err := x.Inode(ctx, files[f])
+						if err != nil {
+							fatal("inode", err)
+							return 0
+						}
+						return uint64(i.Mode)
+					})
+				case 6:
+					ok = sizes[f].see(t, "content", func() uint64 {
+						p := make([]byte, 16)
+						n, _, err := x.ReadAt(ctx, files[f], p, 0)
+						if n == 0 {
+							return 0
+						}
+						var v uint64
+						fmt.Sscanf(string(p[:n]), "%d", &v)
+						_ = err
+						return v
+					})
+				}
+				reads.Add(1)
+				if ok {
+					checked.Add(1)
+				}
+				if rand.IntN(3) == 0 {
+					time.Sleep(time.Duration(rand.IntN(300)) * time.Microsecond)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	t.Logf("%d reads, %d of them checked, %d requests for them", reads.Load(), checked.Load(), asked.Load())
+	if max > 1000 && (checked.Load() < reads.Load()/3 || asked.Load() > reads.Load()) {
+		t.Error("too little was remembered or checked for this to say much")
+	}
+	if p := c.Check(); len(p) > 0 {
+		t.Error(p)
+	}
+}
+
+// Changes wait for a client that went away only as long as its lease, and not
+// at all for one that said so or no longer uses what it remembers.
+func TestRememberingLeaves(t *testing.T) {
+	c, err := New(t.TempDir(), 1, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.State.Close()
+	var cut atomic.Bool
+	c.Fail = func(what string) error {
+		if what == "watch" && cut.Load() {
+			return errors.New("cut off")
+		}
+		return nil
+	}
+	a, b := c.remembering("a", 1000), c.Client("b")
+	defer b.Close()
+	ctx := context.Background()
+	k, err := a.CreateBucket(ctx, &meta.CreateBucket{Name: "demo", Copies: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(m uint32) time.Duration {
+		begun := time.Now()
+		if _, err := b.SetAttr(ctx, &meta.SetAttr{Ino: k.Root, Attrs: meta.Attrs{Mode: &m}}); err != nil {
+			t.Fatal(err)
+		}
+		return time.Since(begun)
+	}
+	look := func(want uint32) {
+		if i, err := a.Inode(ctx, k.Root); err != nil || i.Mode != want {
+			t.Fatal(i, err)
+		}
+	}
+	look(k.DirMode)
+	time.Sleep(50 * time.Millisecond)
+	for m := range uint32(20) {
+		if d := set(m); d > watch.Lease/2 {
+			t.Error("waited for a living client", d)
+		}
+		look(m)
+	}
+	cut.Store(true)
+	time.Sleep(300 * time.Millisecond)
+	if d := set(0700); d < 100*time.Millisecond || d > watch.Over+100*time.Millisecond {
+		t.Error("a client that is cut off was waited for", d)
+	}
+	look(0700)
+	if d := set(0701); d > 100*time.Millisecond {
+		t.Error("waited twice", d)
+	}
+	cut.Store(false)
+	look(0701)
+	time.Sleep(600 * time.Millisecond)
+	look(0701)
+	a.Close()
+	time.Sleep(50 * time.Millisecond)
+	if d := set(0702); d > 100*time.Millisecond {
+		t.Error("waited for one that left", d)
+	}
+}

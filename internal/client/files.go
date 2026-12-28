@@ -27,12 +27,41 @@ func ask[T any](c *Client, ctx context.Context, name string, q any) (*T, error) 
 	return out, nil
 }
 
+// Inode returns a file. What it and the others here return must not be changed.
 func (c *Client) Inode(ctx context.Context, ino uint64) (*meta.Inode, error) {
-	return ask[meta.Inode](c, ctx, "inode", &meta.QInode{Ino: ino})
+	if i := c.mem.inode(ino); i != nil {
+		return i, nil
+	}
+	i := &meta.Inode{}
+	t, at, err := c.query(ctx, "inode", &meta.QInode{Ino: ino}, i)
+	if err != nil {
+		return nil, err
+	}
+	c.mem.got(t, at, func() { c.mem.putInode(i, at) })
+	return i, nil
 }
 
 func (c *Client) Lookup(ctx context.Context, parent uint64, name string) (*meta.Inode, error) {
-	return ask[meta.Inode](c, ctx, "lookup", &meta.QLookup{Parent: parent, Name: name})
+	if i, gone := c.mem.lookup(parent, name); i != nil {
+		return i, nil
+	} else if gone {
+		return nil, &meta.Error{Code: meta.NoEntry, Text: name}
+	}
+	i := &meta.Inode{}
+	t, at, err := c.query(ctx, "lookup", &meta.QLookup{Parent: parent, Name: name}, i)
+	if meta.CodeOf(err) == meta.NoEntry {
+		c.mem.got(t, at, func() { c.mem.putEntry(parent, name, 0, at) })
+	}
+	if err != nil {
+		return nil, err
+	}
+	c.mem.got(t, at, func() {
+		c.mem.putInode(i, at)
+		if name != ".." {
+			c.mem.putEntry(parent, name, i.Ino, at)
+		}
+	})
+	return i, nil
 }
 
 // Path finds what an S3 key names.
@@ -42,7 +71,22 @@ func (c *Client) Path(ctx context.Context, bucket, path string) (*meta.Inode, er
 
 // ReadDir lists a folder a page at a time; after is the EntryKey of the last one had.
 func (c *Client) ReadDir(ctx context.Context, ino uint64, after string, max int) (*meta.DirPage, error) {
-	return ask[meta.DirPage](c, ctx, "readdir", &meta.QReadDir{Ino: ino, After: after, Max: max})
+	p := &meta.DirPage{}
+	t, at, err := c.query(ctx, "readdir", &meta.QReadDir{Ino: ino, After: after, Max: max}, p)
+	if err != nil {
+		return nil, err
+	}
+	if after == "" && !p.More {
+		c.mem.listed(t, at, ino, p.List)
+	} else {
+		c.mem.got(t, at, func() {
+			for _, i := range p.List {
+				c.mem.putInode(i, at)
+				c.mem.putEntry(ino, i.Name, i.Ino, at)
+			}
+		})
+	}
+	return p, nil
 }
 
 func (c *Client) List(ctx context.Context, q *meta.QList) (*meta.Listing, error) {
@@ -54,11 +98,9 @@ func (c *Client) Bucket(ctx context.Context, name string) (*meta.Bucket, error) 
 }
 
 func (c *Client) Buckets(ctx context.Context) ([]*meta.Bucket, error) {
-	l, err := ask[[]*meta.Bucket](c, ctx, "buckets", &meta.QBuckets{})
-	if err != nil {
-		return nil, err
-	}
-	return *l, nil
+	var l []*meta.Bucket
+	_, _, err := c.query(ctx, "buckets", &meta.QBuckets{}, &l)
+	return l, err
 }
 
 func (c *Client) CreateBucket(ctx context.Context, r *meta.CreateBucket) (*meta.Bucket, error) {
@@ -74,7 +116,15 @@ func (c *Client) DeleteBucket(ctx context.Context, name string) error {
 }
 
 func (c *Client) Make(ctx context.Context, r *meta.Make) (*meta.Inode, error) {
-	return do[meta.Inode](c, ctx, "make", r)
+	i := &meta.Inode{}
+	t, at, err := c.do(ctx, "make", r, i)
+	if err != nil {
+		return nil, err
+	}
+	if i.Kind == meta.Dir {
+		c.mem.madeFolder(t, i, at)
+	}
+	return i, nil
 }
 
 func (c *Client) SetAttr(ctx context.Context, r *meta.SetAttr) (*meta.Inode, error) {

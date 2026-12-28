@@ -24,6 +24,7 @@ import (
 	"github.com/paularlott/sennit/internal/logstore"
 	"github.com/paularlott/sennit/internal/meta"
 	"github.com/paularlott/sennit/internal/mlog"
+	"github.com/paularlott/sennit/internal/watch"
 	"github.com/paularlott/sennit/internal/wire"
 )
 
@@ -141,6 +142,11 @@ func New(cfg Config) (*Master, error) {
 	if m.state, err = meta.Open(filepath.Join(cfg.Dir, "state"), cfg.Cache, m.log); err != nil {
 		m.store.Close()
 		return nil, fmt.Errorf("opening the state: %w", err)
+	}
+	m.state.OnChange = func(l []meta.Touched) {
+		if t := m.term.Load(); t != nil {
+			t.hub.Publish(l)
+		}
 	}
 	var ids []string
 	for _, p := range cfg.Masters {
@@ -320,20 +326,22 @@ func (m *Master) own(ctx context.Context, op string, body, out any) error {
 func (m *Master) Register(mux *http.ServeMux) {
 	wire.ServeLog(mux, m.cfg.Masters, func() *mlog.Node { return m.node }, m.state)
 	wire.Handle(mux, "/master/command", func(ctx context.Context, c *meta.Command) (any, error) { return m.command(ctx, c) })
-	mux.HandleFunc("POST /master/query", func(w http.ResponseWriter, r *http.Request) {
-		var q wire.Query
-		b, err := wire.ReadBody(w, r, 4<<20)
-		if err == nil {
-			err = meta.Decode(b, &q)
+	wire.Handle(mux, "/master/query", func(ctx context.Context, q *meta.Query) (any, error) { return m.query(ctx, q) })
+	wire.Handle(mux, "/master/watch", func(ctx context.Context, w *meta.Watch) (any, error) {
+		t := m.term.Load()
+		if t == nil {
+			return nil, m.notActive()
 		}
-		if err == nil {
-			b, err = m.query(r.Context(), &q)
-		}
+		r, err := t.hub.Poll(ctx, w, func(ctx context.Context) error {
+			if err := m.node.ReadBarrier(ctx); err != nil {
+				return m.fails(err)
+			}
+			return nil
+		})
 		if err != nil {
-			wire.Fail(w, err)
-			return
+			return nil, err
 		}
-		wire.Answer(w, b)
+		return r, nil
 	})
 	wire.Handle(mux, "/master/ping", func(context.Context, *struct{}) (any, error) { return m.node.Status(), nil })
 	wire.Handle(mux, "/master/check", func(context.Context, *struct{}) (any, error) {
@@ -367,16 +375,22 @@ func (m *Master) Register(mux *http.ServeMux) {
 
 // willing fails at once when this master can't do anything now, rather than
 // keep a client waiting.
-func (m *Master) willing() (*term, error) {
+func (m *Master) willing(ctx context.Context) (*term, error) {
 	t := m.term.Load()
 	if t == nil || m.node.Stalled() > 3*time.Second {
+		return nil, m.notActive()
+	}
+	// Leases that the one before gave may still be good.
+	if d := time.Until(t.begun.Add(watch.Over)); d > 0 && !(sleep(ctx, d) && m.term.Load() == t) {
 		return nil, m.notActive()
 	}
 	return t, nil
 }
 
 func (m *Master) command(ctx context.Context, c *meta.Command) (*meta.Reply, error) {
-	t, err := m.willing()
+	who := c.Watcher
+	c.Watcher = 0
+	t, err := m.willing(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -401,6 +415,15 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (*meta.Reply, err
 		}
 	}
 	r, err := m.do(ctx, c)
+	if err == nil {
+		at := r.Index
+		if at == 0 {
+			at = t.hub.Last()
+		}
+		if err := t.hub.Wait(ctx, at, who); err != nil {
+			return nil, m.fails(err)
+		}
+	}
 	if err == nil && r.Err == nil && (c.Op == "server-drain" || c.Op == "bucket-update") {
 		t.scanSoon()
 	}
@@ -433,16 +456,13 @@ func (m *Master) newUser(c *meta.Command) (*meta.Command, error) {
 	return &x, nil
 }
 
-func (m *Master) query(ctx context.Context, q *wire.Query) ([]byte, error) {
-	t, err := m.willing()
+func (m *Master) query(ctx context.Context, q *meta.Query) (*meta.Answer, error) {
+	t, err := m.willing(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := m.node.ReadBarrier(ctx); err != nil {
-		return nil, m.fails(err)
-	}
-	switch q.Name {
-	case "allocate":
+	if q.Name == "allocate" {
+		// Only advice: the change that uses the copies is checked by itself.
 		var a meta.QAllocate
 		if err := meta.Decode(q.Body, &a); err != nil {
 			return nil, &meta.Error{Code: meta.Invalid, Text: err.Error()}
@@ -451,28 +471,45 @@ func (m *Master) query(ctx context.Context, q *wire.Query) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		return meta.Encode(r), nil
+		return &meta.Answer{Body: meta.Encode(r)}, nil
+	}
+	if !q.Leased || !t.hub.Has(q.Watcher) {
+		if err := m.node.ReadBarrier(ctx); err != nil {
+			return nil, m.fails(err)
+		}
+	}
+	switch q.Name {
 	case "signing-key":
 		var k meta.QSigningKey
 		if err := meta.Decode(q.Body, &k); err != nil {
 			return nil, &meta.Error{Code: meta.Invalid, Text: err.Error()}
 		}
-		return m.signingKey(&k)
+		b, err := m.signingKey(&k)
+		return &meta.Answer{Body: b}, err
 	case "status":
 		s, err := t.status()
 		if err != nil {
 			return nil, err
 		}
-		return meta.Encode(s), nil
+		return &meta.Answer{Body: meta.Encode(s)}, nil
 	}
-	b, known, err := m.state.RunQuery(q.Name, q.Body)
-	if err == nil && q.Name == "pieces" {
-		return t.reachable(b)
+	a, err := m.state.RunQuery(q.Name, q.Body)
+	if err != nil {
+		return nil, err
 	}
-	if !known {
+	if a == nil {
 		return nil, &meta.Error{Code: meta.Invalid, Text: "unknown query " + q.Name}
 	}
-	return b, err
+	if q.Name == "pieces" && a.Err == nil {
+		if a.Body, err = t.reachable(a.Body); err != nil {
+			return nil, err
+		}
+	}
+	// What this shows may not be known everywhere yet.
+	if err := t.hub.Wait(ctx, t.hub.Last(), q.Watcher); err != nil {
+		return nil, m.fails(err)
+	}
+	return a, nil
 }
 
 func (m *Master) signingKey(q *meta.QSigningKey) ([]byte, error) {

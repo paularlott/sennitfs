@@ -1,0 +1,214 @@
+// Package watch lets gateways keep metadata in memory without ever giving out
+// what is no longer true.
+//
+// A gateway that does so is a watcher at the active master. It holds a lease,
+// which it renews all the time, and it is told of every change to what it may
+// have in memory. A change is acknowledged to whoever made it only once every
+// watcher has forgotten what was changed, or its lease is over; what a read
+// shows waits for the same. So what a gateway has in memory under a lease is as
+// good as asking the master.
+//
+// A lease counts from when the gateway sent the request, which the master
+// answers only after a majority has confirmed that it is still the active one.
+// Another that takes over got its majority later than that, and answers nobody
+// until all leases given before are over.
+package watch
+
+import (
+	"context"
+	"math/rand/v2"
+	"sync"
+	"time"
+
+	"github.com/paularlott/sennit/internal/meta"
+)
+
+const (
+	// Lease is for how long what is in memory can be used after the request.
+	Lease = time.Second
+	// Over is when the master takes a lease to be over: later, as clocks don't
+	// run at quite the same speed.
+	Over = Lease + Lease/8
+	// hold is how long a request waits for something to report.
+	hold = 200 * time.Millisecond
+	// most is how many changes are kept for one watcher. Beyond it is told to
+	// forget everything.
+	most = 100_000
+)
+
+// Hub has the watchers of one master for the time it is active.
+type Hub struct {
+	mu    sync.Mutex
+	m     map[uint64]*watcher
+	last  uint64        // the newest change
+	moved chan struct{} // closed when a watcher got further, or went
+}
+
+type watcher struct {
+	expires time.Duration
+	granted time.Duration
+	pending []meta.Touched // not known to be dealt with, oldest first
+	keys    int
+	wake    chan struct{}
+}
+
+func NewHub() *Hub { return &Hub{m: map[uint64]*watcher{}, moved: make(chan struct{})} }
+
+// Publish notes changes. It is to be called before anybody can see them.
+func (h *Hub) Publish(l []meta.Touched) {
+	if len(l) == 0 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.last = l[len(l)-1].Index
+	n := 0
+	for _, x := range l {
+		n += len(x.Keys)
+	}
+	for _, w := range h.m {
+		w.pending = append(w.pending, l...)
+		if w.keys += n; w.keys > most {
+			w.pending, w.keys = []meta.Touched{{Index: h.last, All: true}}, 0
+		}
+	}
+}
+
+// Last is the newest change there is.
+func (h *Hub) Last() uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.last
+}
+
+func (h *Hub) step() {
+	close(h.moved)
+	h.moved = make(chan struct{})
+}
+
+// Wait returns once every watcher but one knows of the changes up to index.
+func (h *Hub) Wait(ctx context.Context, index, but uint64) error {
+	for {
+		h.mu.Lock()
+		now, next := Now(), time.Duration(0)
+		for id, w := range h.m {
+			if id == but || len(w.pending) == 0 || w.pending[0].Index > index {
+				continue
+			}
+			if now >= w.expires {
+				delete(h.m, id)
+				h.step()
+				continue
+			}
+			if next == 0 || w.expires < next {
+				next = w.expires
+			}
+			select {
+			case w.wake <- struct{}{}:
+			default:
+			}
+		}
+		moved := h.moved
+		h.mu.Unlock()
+		if next == 0 {
+			return nil
+		}
+		t := time.NewTimer(next - now + time.Millisecond)
+		select {
+		case <-moved:
+		case <-t.C:
+		case <-ctx.Done():
+			t.Stop()
+			return ctx.Err()
+		}
+		t.Stop()
+	}
+}
+
+// Poll answers a watcher. confirm returns once it is certain that this master
+// was the active one after it was called.
+func (h *Hub) Poll(ctx context.Context, r *meta.Watch, confirm func(context.Context) error) (*meta.Watched, error) {
+	came := Now()
+	h.mu.Lock()
+	w := h.m[r.ID]
+	if r.Leave {
+		if w != nil {
+			delete(h.m, r.ID)
+			h.step()
+		}
+		h.mu.Unlock()
+		return &meta.Watched{}, nil
+	}
+	if r.ID != 0 && w == nil {
+		h.mu.Unlock()
+		return nil, &meta.Error{Code: meta.NoWatcher}
+	}
+	if w != nil {
+		n := 0
+		for n < len(w.pending) && w.pending[n].Index <= r.Ack {
+			w.keys -= len(w.pending[n].Keys)
+			n++
+		}
+		if n > 0 {
+			w.keys = max(w.keys, 0)
+			w.pending = append([]meta.Touched(nil), w.pending[n:]...)
+			h.step()
+		}
+	}
+	h.mu.Unlock()
+
+	id, out := r.ID, &meta.Watched{}
+	if w == nil || came-w.granted > Lease/5 {
+		if err := confirm(ctx); err != nil {
+			return nil, err
+		}
+		h.mu.Lock()
+		if w == nil {
+			for id == 0 || h.m[id] != nil {
+				id = rand.Uint64()
+			}
+			w = &watcher{wake: make(chan struct{}, 1)}
+			h.m[id] = w
+		} else if h.m[id] != w { // given up meanwhile
+			h.mu.Unlock()
+			return nil, &meta.Error{Code: meta.NoWatcher}
+		}
+		w.granted, w.expires = came, came+Over
+		h.mu.Unlock()
+		out.Granted = true
+	}
+	out.ID = id
+	if r.ID != 0 { // a new one wants to know at once
+		t := time.NewTimer(hold)
+		select {
+		case <-w.wake:
+		case <-t.C:
+		case <-ctx.Done():
+			t.Stop()
+			return nil, ctx.Err()
+		}
+		t.Stop()
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.m[id] != w {
+		return nil, &meta.Error{Code: meta.NoWatcher}
+	}
+	out.Touched = w.pending[:len(w.pending):len(w.pending)]
+	return out, nil
+}
+
+// Has says whether somebody is a watcher here.
+func (h *Hub) Has(id uint64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return id != 0 && h.m[id] != nil
+}
+
+// Forget drops every watcher, for tests. Their leases have to be over.
+func (h *Hub) Forget() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	clear(h.m)
+	h.step()
+}

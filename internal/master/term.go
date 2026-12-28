@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/watch"
 	"github.com/paularlott/sennit/internal/wire"
 )
 
@@ -24,6 +25,8 @@ type term struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+
+	hub *watch.Hub // those told of changes
 
 	mu      sync.Mutex
 	live    map[string]*live
@@ -52,7 +55,7 @@ type live struct {
 }
 
 func (m *Master) startTerm(epoch uint64) {
-	t := &term{m: m, log: m.log.With("epoch", epoch), epoch: epoch, begun: time.Now(), live: map[string]*live{},
+	t := &term{m: m, log: m.log.With("epoch", epoch), epoch: epoch, begun: time.Now(), hub: watch.NewHub(), live: map[string]*live{},
 		scan: make(chan struct{}, 1), bad: make(chan wire.Bad, 1000), repairs: make(chan struct{}, m.cfg.Timing.Repairs),
 		jobs: map[meta.Hash]bool{}, pace: pace{rate: float64(m.cfg.Timing.RepairRate)}}
 	t.ctx, t.cancel = context.WithCancel(m.ctx)

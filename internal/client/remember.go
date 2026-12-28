@@ -1,0 +1,523 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/watch"
+)
+
+// memory keeps files' attributes, folders' entries and where small files'
+// content is. It is right for as long as the lease lasts: see package watch.
+//
+// What is known has the number of the log entry up to which it is known. News
+// can come in any order: by the answers to requests that were on their way at
+// once, and by the active master's reports. seen has the newest change heard of
+// each key, for long enough that no answer from before one can come after it is
+// gone.
+type memory struct {
+	c   *Client
+	max int
+
+	mu      sync.Mutex
+	on      bool          // somebody uses it: keep the lease
+	kick    chan struct{} // to begin
+	used    time.Duration // last
+	id      uint64        // as a watcher
+	ack     uint64
+	until   time.Duration // the lease
+	era     uint64        // counts up when all is forgotten
+	gen     uint64        // counts up when seen is
+	genAt   time.Duration
+	seen    map[string]uint64
+	older   map[string]uint64
+	inodes  map[uint64]*known
+	folders map[uint64]*folder
+	names   int
+	buckets []*meta.Bucket // nil: not known
+}
+
+type known struct {
+	i      *meta.Inode // never changed
+	at     uint64
+	places *meta.PiecesReply // all of its content, when its inode's Data is i's
+}
+
+type folder struct {
+	names map[string]entry
+	whole bool // a name that isn't here isn't in the folder
+}
+
+type entry struct {
+	ino uint64 // 0: there is none
+	at  uint64
+}
+
+// token is taken before a request, for its answer.
+type token struct{ era, gen uint64 }
+
+const (
+	seenFor  = 3 * time.Second
+	idleStop = 10 * time.Second
+)
+
+func newMemory(c *Client, max int) *memory {
+	m := &memory{c: c, max: max, kick: make(chan struct{}, 1)}
+	m.forget()
+	m.seen, m.older = map[string]uint64{}, map[string]uint64{}
+	go m.run()
+	return m
+}
+
+// forget drops everything. m.mu is held, but by newMemory.
+func (m *memory) forget() {
+	m.era++
+	m.inodes, m.folders, m.names, m.buckets = map[uint64]*known{}, map[uint64]*folder{}, 0, nil
+}
+
+// good says whether what is here can be used. m.mu is held.
+func (m *memory) good() bool {
+	now := watch.Now()
+	m.used = now
+	if !m.on {
+		m.on = true
+		select {
+		case m.kick <- struct{}{}:
+		default:
+		}
+	}
+	return m.id != 0 && now < m.until
+}
+
+// begin is to be called before a request whose answer is to be kept. leased
+// says that the master needn't make sure that it is still active.
+func (m *memory) begin() (t token, who uint64, leased bool) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	leased = m.good()
+	return token{m.era, m.gen}, m.id, leased
+}
+
+// still says whether the lease has lasted since begin.
+func (m *memory) still(t token) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.good() && t.era == m.era
+}
+
+// takes says whether an answer can be kept. m.mu is held.
+func (m *memory) takes(t token) bool { return m.id != 0 && t.era == m.era && t.gen+1 >= m.gen }
+
+// note records a change to a key, and says whether it is news. m.mu is held.
+func (m *memory) note(k string, at uint64) bool {
+	if max(m.seen[k], m.older[k]) >= at {
+		return false
+	}
+	m.seen[k] = at
+	return true
+}
+
+// changedAfter says whether a key is known to have changed after an entry.
+func (m *memory) changedAfter(k string, at uint64) bool { return max(m.seen[k], m.older[k]) > at }
+
+func (m *memory) putInode(i *meta.Inode, at uint64) {
+	if m.changedAfter(meta.InodeKey(i.Ino), at) {
+		return
+	}
+	k := m.inodes[i.Ino]
+	if k == nil {
+		k = &known{}
+		m.inodes[i.Ino] = k
+	} else if k.at > at {
+		return
+	}
+	if k.places != nil && (k.i == nil || k.i.Data != i.Data) {
+		k.places = nil
+	}
+	k.i, k.at = i, at
+}
+
+func (m *memory) folder(ino uint64) *folder {
+	f := m.folders[ino]
+	if f == nil {
+		f = &folder{names: map[string]entry{}}
+		m.folders[ino] = f
+	}
+	return f
+}
+
+func (m *memory) putEntry(dir uint64, name string, ino, at uint64) {
+	// The same name is under two keys: a folder's and anything else's.
+	if m.changedAfter(meta.EntryKey(dir, name, false), at) || m.changedAfter(meta.EntryKey(dir, name, true), at) {
+		return
+	}
+	f := m.folder(dir)
+	old, had := f.names[name]
+	switch {
+	case had && old.at > at:
+	case ino == 0 && f.whole:
+		if had {
+			delete(f.names, name)
+			m.names--
+		}
+	default:
+		if !had {
+			m.names++
+		}
+		f.names[name] = entry{ino, at}
+	}
+}
+
+// room makes room, by dropping things without regard. m.mu is held.
+func (m *memory) room() {
+	if len(m.inodes)+m.names <= m.max {
+		return
+	}
+	goal := m.max - m.max/10
+	for ino, k := range m.inodes {
+		if len(m.inodes)+m.names <= goal+m.names/2 {
+			break
+		}
+		// What is older mustn't come back.
+		m.seen[meta.InodeKey(ino)] = max(m.seen[meta.InodeKey(ino)], k.at)
+		delete(m.inodes, ino)
+	}
+	for ino, f := range m.folders {
+		if len(m.inodes)+m.names <= goal {
+			break
+		}
+		for n, e := range f.names {
+			k := meta.EntryKey(ino, n, false)
+			m.seen[k] = max(m.seen[k], e.at)
+		}
+		m.names -= len(f.names)
+		delete(m.folders, ino)
+	}
+}
+
+// inode returns a file, nil when it isn't known.
+func (m *memory) inode(ino uint64) *meta.Inode {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.good() {
+		if k := m.inodes[ino]; k != nil {
+			return k.i
+		}
+	}
+	return nil
+}
+
+// lookup returns what a name in a folder is. When that isn't known i is nil,
+// and gone says whether it is known that there is none.
+func (m *memory) lookup(dir uint64, name string) (i *meta.Inode, gone bool) {
+	if m == nil {
+		return nil, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.good() {
+		return nil, false
+	}
+	d := m.inodes[dir]
+	if d == nil {
+		return nil, false
+	}
+	if name == ".." {
+		if d.i.Kind != meta.Dir {
+			return nil, false
+		}
+		if d.i.Parent == 0 {
+			return d.i, false
+		}
+		if p := m.inodes[d.i.Parent]; p != nil {
+			return p.i, false
+		}
+		return nil, false
+	}
+	f := m.folders[dir]
+	if f == nil {
+		return nil, false
+	}
+	e, ok := f.names[name]
+	if !ok || e.ino == 0 {
+		return nil, ok || f.whole
+	}
+	if k := m.inodes[e.ino]; k != nil {
+		return k.i, false
+	}
+	return nil, false
+}
+
+// got keeps the answer to a request.
+func (m *memory) got(t token, at uint64, fn func()) {
+	if m == nil || at == 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.takes(t) {
+		fn()
+		m.room()
+	}
+}
+
+// listed keeps a listing of a whole folder.
+func (m *memory) listed(t token, at, dir uint64, list []*meta.Inode) {
+	m.got(t, at, func() {
+		f := m.folder(dir)
+		for _, i := range list {
+			m.putInode(i, at)
+			m.putEntry(dir, i.Name, i.Ino, at)
+		}
+		// Every change to its entries changes the folder.
+		if m.changedAfter(meta.InodeKey(dir), at) {
+			return
+		}
+		is := make(map[string]bool, len(list))
+		for _, i := range list {
+			is[i.Name] = true
+		}
+		for n := range f.names {
+			if !is[n] {
+				delete(f.names, n)
+				m.names--
+			}
+		}
+		f.whole = true
+	})
+}
+
+// changed keeps what a change of this client's own did.
+func (m *memory) changed(t token, r *meta.Reply) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if r == nil || r.Index == 0 {
+		// It may have been made at an earlier attempt: whatever is here can be
+		// from before.
+		m.forget()
+		return
+	}
+	keep := m.takes(t)
+	if len(r.Changes) > 0 && !keep {
+		// Its reports may have been given to who this was before.
+		m.forget()
+		keep = false
+	}
+	// Two passes: a name can be removed and made in one entry.
+	for _, made := range []bool{false, true} {
+		for _, x := range r.Changes {
+			if (len(x.Val) > 0) != made {
+				continue
+			}
+			kind, ino, name := meta.ParseKey(x.Key)
+			if old := m.seen[string(x.Key)]; old > r.Index {
+				continue
+			}
+			m.note(string(x.Key), r.Index)
+			switch kind {
+			case meta.KeyBucket:
+				m.buckets = nil
+			case meta.KeyInode:
+				if !made {
+					if k := m.inodes[ino]; k != nil && k.at <= r.Index {
+						delete(m.inodes, ino)
+					}
+					m.dropFolder(ino)
+					continue
+				}
+				i := &meta.Inode{}
+				if meta.Decode(x.Val, i) != nil {
+					delete(m.inodes, ino)
+					continue
+				}
+				if keep {
+					m.putInode(i, r.Index)
+				}
+			case meta.KeyEntry:
+				if !keep {
+					continue
+				}
+				if made {
+					m.putEntry(ino, name, meta.EntryIno(x.Val), r.Index)
+				} else {
+					m.putEntry(ino, name, 0, r.Index)
+				}
+			}
+		}
+	}
+	m.room()
+}
+
+func (m *memory) dropFolder(ino uint64) {
+	if f := m.folders[ino]; f != nil {
+		m.names -= len(f.names)
+		delete(m.folders, ino)
+	}
+}
+
+// madeFolder notes that a folder just made is empty.
+func (m *memory) madeFolder(t token, i *meta.Inode, at uint64) {
+	m.got(t, at, func() {
+		if i.Version == at && !m.changedAfter(meta.InodeKey(i.Ino), at) && m.folders[i.Ino] == nil {
+			m.folder(i.Ino).whole = true
+		}
+	})
+}
+
+// heard deals with a report of changes. m.mu is held.
+func (m *memory) heard(x *meta.Touched) {
+	if x.Index <= m.ack {
+		return
+	}
+	m.ack = x.Index
+	if x.All {
+		m.forget()
+		return
+	}
+	for _, key := range x.Keys {
+		if !m.note(string(key), x.Index) {
+			continue // this client's own, or one heard before
+		}
+		kind, ino, name := meta.ParseKey(key)
+		switch kind {
+		case meta.KeyBucket:
+			m.buckets = nil
+		case meta.KeyInode:
+			if k := m.inodes[ino]; k != nil && k.at < x.Index {
+				delete(m.inodes, ino)
+			}
+		case meta.KeyEntry:
+			f := m.folders[ino]
+			if f == nil {
+				continue
+			}
+			if e, ok := f.names[name]; ok && e.at >= x.Index {
+				continue
+			} else if ok {
+				delete(f.names, name)
+				m.names--
+			}
+			f.whole = false
+		}
+	}
+}
+
+// places returns where all of a file's content is, nil when that isn't known.
+func (m *memory) places(ino uint64) *meta.PiecesReply {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.good() {
+		return nil
+	}
+	k := m.inodes[ino]
+	if k == nil || k.i.Kind != meta.File {
+		return nil
+	}
+	if k.i.Size == 0 {
+		return &meta.PiecesReply{Inode: k.i} // nothing is ever beyond the end
+	}
+	if k.places == nil || k.places.Inode.Data != k.i.Data {
+		return nil
+	}
+	r := *k.places
+	r.Inode = k.i
+	return &r
+}
+
+// putPlaces keeps where a file's content is, if r has all of it.
+func (m *memory) putPlaces(r *meta.PiecesReply, at uint64) {
+	m.putInode(r.Inode, at)
+	if k := m.inodes[r.Inode.Ino]; k != nil && k.i.Data == r.Inode.Data && len(r.Places) <= 4 {
+		k.places = r
+	}
+}
+
+// run keeps the lease while it is used.
+func (m *memory) run() {
+	ctx := m.c.ctx
+	leave := func() {
+		m.mu.Lock()
+		id := m.id
+		m.id, m.ack, m.until = 0, 0, 0
+		m.forget()
+		m.mu.Unlock()
+		if id != 0 {
+			lctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			m.c.cfg.Cluster.Watch(lctx, &meta.Watch{ID: id, Leave: true})
+		}
+	}
+	for try := 0; ; {
+		m.mu.Lock()
+		if watch.Now()-m.used > idleStop {
+			m.on = false
+		}
+		on, r := m.on, &meta.Watch{ID: m.id, Ack: m.ack}
+		m.mu.Unlock()
+		if !on {
+			leave()
+			select {
+			case <-m.kick:
+				continue
+			case <-ctx.Done():
+				return
+			}
+		}
+		asked := watch.Now()
+		one, cancel := context.WithTimeout(ctx, 2*time.Second)
+		w, err := m.c.cfg.Cluster.Watch(one, r)
+		cancel()
+		if ctx.Err() != nil {
+			leave()
+			return
+		}
+		if err != nil {
+			var e *meta.Error
+			if errors.As(err, &e) && e.Code == meta.NoWatcher {
+				m.mu.Lock()
+				m.id, m.ack, m.until = 0, 0, 0
+				m.forget()
+				m.mu.Unlock()
+				continue
+			}
+			if again(err) {
+				m.c.cfg.Cluster.Elsewhere()
+			}
+			wait(ctx, try)
+			try++
+			continue
+		}
+		try = 0
+		m.mu.Lock()
+		if w.ID != m.id {
+			m.id, m.ack = w.ID, 0
+			m.forget()
+		}
+		for i := range w.Touched {
+			m.heard(&w.Touched[i])
+		}
+		if w.Granted {
+			m.until = asked + watch.Lease
+		}
+		if now := watch.Now(); now-m.genAt > seenFor {
+			m.gen, m.genAt = m.gen+1, now
+			m.older, m.seen = m.seen, map[string]uint64{}
+		}
+		m.mu.Unlock()
+	}
+}

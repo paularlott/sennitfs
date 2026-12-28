@@ -65,6 +65,7 @@ type tx struct {
 	info  Info
 	time  Timing
 	sess  uint64
+	again bool // it was answered before
 }
 
 // get reads what this entry has written, or what was there.

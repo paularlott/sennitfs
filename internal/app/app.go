@@ -161,7 +161,11 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 
 	// gateway makes the client one role works with.
 	gateway := func(kind string, lost func()) *client.Client {
-		cl := client.New(client.Config{Cluster: wire.NewRemote(caller, peers), Gateway: c.Name + "/" + kind, Kind: kind, Logger: log, OnSessionLost: lost})
+		remember := 0
+		if kind == "nfs" {
+			remember = or(c.NFS.Remember, 500_000)
+		}
+		cl := client.New(client.Config{Cluster: wire.NewRemote(caller, peers), Gateway: c.Name + "/" + kind, Kind: kind, Logger: log, OnSessionLost: lost, Remember: remember})
 		closers = append(closers, func() { cl.Close() })
 		return cl
 	}

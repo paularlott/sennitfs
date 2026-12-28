@@ -94,8 +94,27 @@ func (c *Client) read(ctx context.Context, p meta.Place, servers map[string]stri
 	return nil, &meta.Error{Code: meta.Unavailable, Text: fmt.Sprintf("chunk %s can't be read from any of %d copies: %v", p.Piece.Hash, len(p.Copies), errors.Join(errs...))}
 }
 
-func (c *Client) pieces(ctx context.Context, ino, first uint64, count int) (*meta.PiecesReply, error) {
-	return ask[meta.PiecesReply](c, ctx, "pieces", &meta.QPieces{Ino: ino, First: first, Count: count})
+// pieces returns where part of a file's content is. What is remembered can be
+// wrong about that, though not about what the content is: then ask with fresh.
+func (c *Client) pieces(ctx context.Context, ino, first uint64, count int, fresh bool) (r *meta.PiecesReply, remembered bool, err error) {
+	if !fresh {
+		if r := c.mem.places(ino); r != nil {
+			return r, true, nil
+		}
+	}
+	r = &meta.PiecesReply{}
+	t, at, err := c.query(ctx, "pieces", &meta.QPieces{Ino: ino, First: first, Count: count}, r)
+	if err != nil {
+		return nil, false, err
+	}
+	c.mem.got(t, at, func() {
+		if first == 0 && uint64(count)*uint64(r.ChunkSize) >= r.Inode.Size {
+			c.mem.putPlaces(r, at)
+		} else {
+			c.mem.putInode(r.Inode, at)
+		}
+	})
+	return r, false, nil
 }
 
 // ReadAt reads part of a file, and returns the file as it was when read. It
@@ -107,9 +126,9 @@ func (c *Client) ReadAt(ctx context.Context, ino uint64, p []byte, off int64) (i
 	}
 	first := uint64(off) / uint64(cs)
 	last := (uint64(off) + uint64(max(len(p), 1)) - 1) / uint64(cs)
-	var r *meta.PiecesReply
-	for try := 0; ; try++ {
-		if r, err = c.pieces(ctx, ino, first, int(last-first+1)); err != nil {
+	for try, fresh := 0, false; ; try++ {
+		r, remembered, err := c.pieces(ctx, ino, first, int(last-first+1), fresh)
+		if err != nil {
 			return 0, nil, err
 		}
 		n, err := c.fill(ctx, r, p, off, cs)
@@ -118,6 +137,10 @@ func (c *Client) ReadAt(ctx context.Context, ino uint64, p []byte, off int64) (i
 				return n, r.Inode, io.EOF
 			}
 			return n, r.Inode, nil
+		}
+		if remembered && ctx.Err() == nil {
+			fresh = true
+			continue
 		}
 		// The copies may have moved since, or a server just gone.
 		if try >= 5 || ctx.Err() != nil {
@@ -133,7 +156,13 @@ func (c *Client) fill(ctx context.Context, r *meta.PiecesReply, p []byte, off in
 	n := int(min(int64(len(p)), max(int64(r.Inode.Size)-off, 0)))
 	clear(p[:n])
 	errs := make(chan error, len(r.Places))
+	places := make([]meta.Place, 0, len(r.Places)) // r may have more than was asked for
 	for _, pl := range r.Places {
+		if at := int64(pl.Piece.Idx) * int64(cs); at < off+int64(n) && at+int64(pl.Piece.Size) > off {
+			places = append(places, pl)
+		}
+	}
+	for _, pl := range places {
 		go func() {
 			b, err := c.read(ctx, pl, r.Servers)
 			if err == nil {
@@ -149,7 +178,7 @@ func (c *Client) fill(ctx context.Context, r *meta.PiecesReply, p []byte, off in
 		}()
 	}
 	var err error
-	for range r.Places {
+	for range places {
 		if e := <-errs; e != nil {
 			err = e
 		}
@@ -235,6 +264,7 @@ type block struct {
 type stored struct {
 	receipts []meta.Receipt
 	ticket   int64
+	servers  map[string]string // the addresses of those they are from
 }
 
 // store puts blocks on as many machines as the bucket asks for. force holds the
@@ -254,7 +284,7 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 			jobs = append(jobs, &job{want: meta.Want{Hash: b.hash, Size: uint32(len(b.data)), Force: force[b.hash]}, data: b.data})
 		}
 	}
-	out := &stored{}
+	out := &stored{servers: map[string]string{}}
 	var mu sync.Mutex
 	for try := 0; len(jobs) > 0; try++ {
 		q := &meta.QAllocate{Bucket: bucket}
@@ -295,6 +325,7 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 						return
 					}
 					j.want.Have = append(j.want.Have, to.ID)
+					out.servers[to.ID] = to.Addr
 					out.receipts = append(out.receipts, meta.Receipt{Hash: j.want.Hash, Copy: cp})
 				}()
 			}
@@ -375,8 +406,8 @@ func (c *Client) WriteAt(ctx context.Context, ino uint64, spans []Span, mtime in
 	var last *meta.Inode
 	for part := range slices.Chunk(idxs, 64) {
 		for try := 0; ; try++ {
-			last, err = c.writePieces(ctx, ino, cs, part, byPiece, mtime)
-			if meta.CodeOf(err) == meta.Changed && try < 200 {
+			last, err = c.writePieces(ctx, ino, cs, part, byPiece, mtime, try > 0)
+			if (meta.CodeOf(err) == meta.Changed || errors.Is(err, errRemembered)) && try < 200 {
 				continue // another changed a piece first: make ours on top of it
 			}
 			if err != nil {
@@ -388,8 +419,8 @@ func (c *Client) WriteAt(ctx context.Context, ino uint64, spans []Span, mtime in
 	return last, nil
 }
 
-func (c *Client) writePieces(ctx context.Context, ino uint64, cs int, idxs []uint64, spans map[uint64][]Span, mtime int64) (*meta.Inode, error) {
-	r, err := c.pieces(ctx, ino, idxs[0], int(min(idxs[len(idxs)-1]-idxs[0]+1, meta.MaxPieces)))
+func (c *Client) writePieces(ctx context.Context, ino uint64, cs int, idxs []uint64, spans map[uint64][]Span, mtime int64, fresh bool) (*meta.Inode, error) {
+	r, remembered, err := c.pieces(ctx, ino, idxs[0], int(min(idxs[len(idxs)-1]-idxs[0]+1, meta.MaxPieces)), fresh)
 	if err != nil {
 		return nil, err
 	}
@@ -406,8 +437,8 @@ func (c *Client) writePieces(ctx context.Context, ino uint64, cs int, idxs []uin
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			old, ok := have[idx]
-			if !ok && idx-idxs[0] >= meta.MaxPieces { // far apart: not in the first answer
-				r2, err := c.pieces(ctx, ino, idx, 1)
+			if !ok && !remembered && idx-idxs[0] >= meta.MaxPieces { // far apart: not in the first answer
+				r2, _, err := c.pieces(ctx, ino, idx, 1, fresh)
 				if err != nil {
 					errs <- err
 					return
@@ -424,6 +455,9 @@ func (c *Client) writePieces(ctx context.Context, ino uint64, cs int, idxs []uin
 			if ok && !covers(spans[idx], int64(old.Piece.Size)) {
 				b, err := c.read(ctx, old, r.Servers)
 				if err != nil {
+					if remembered {
+						err = errRemembered
+					}
 					errs <- err
 					return
 				}
@@ -445,13 +479,49 @@ func (c *Client) writePieces(ctx context.Context, ino uint64, cs int, idxs []uin
 	if err != nil {
 		return nil, err
 	}
-	var i *meta.Inode
-	err = c.commit(ctx, r.Inode.Bucket, blocks, func(s *stored) (err error) {
-		i, err = do[meta.Inode](c, ctx, "patch", &meta.Patch{Ino: ino, Swaps: swaps, Receipts: s.receipts, Ticket: s.ticket, Mtime: mtime})
+	i := &meta.Inode{}
+	err = c.commit(ctx, r.Inode.Bucket, blocks, func(s *stored) error {
+		t, at, err := c.do(ctx, "patch", &meta.Patch{Ino: ino, Swaps: swaps, Receipts: s.receipts, Ticket: s.ticket, Mtime: mtime}, i)
+		if err == nil && remembered {
+			c.mem.got(t, at, func() { c.mem.putPlaces(rewritten(r, i, blocks, s), at) })
+		}
 		return err
 	})
-	return i, err
+	if err != nil {
+		return nil, err
+	}
+	return i, nil
 }
+
+// rewritten is where a file's content is after some of it was replaced. Copies
+// that were there before and not uploaded now aren't known.
+func rewritten(r *meta.PiecesReply, i *meta.Inode, blocks []block, s *stored) *meta.PiecesReply {
+	out := &meta.PiecesReply{Inode: i, ChunkSize: r.ChunkSize, Servers: map[string]string{}}
+	for id, a := range r.Servers {
+		out.Servers[id] = a
+	}
+	for id, a := range s.servers {
+		out.Servers[id] = a
+	}
+	for _, p := range r.Places {
+		if !slices.ContainsFunc(blocks, func(b block) bool { return b.idx == p.Piece.Idx }) {
+			out.Places = append(out.Places, p)
+		}
+	}
+	for _, b := range blocks {
+		p := meta.Place{Piece: meta.Piece{Idx: b.idx, Hash: b.hash, Size: uint32(len(b.data))}}
+		for _, x := range s.receipts {
+			if x.Hash == b.hash {
+				p.Copies = append(p.Copies, x.Copy)
+			}
+		}
+		out.Places = append(out.Places, p)
+	}
+	return out
+}
+
+// errRemembered means that a copy wasn't where it was remembered to be.
+var errRemembered = errors.New("a chunk isn't where it was")
 
 // covers says whether spans leave nothing of the first size bytes.
 func covers(spans []Span, size int64) bool {
@@ -476,7 +546,7 @@ func (c *Client) Truncate(ctx context.Context, ino uint64, size int64, mtime int
 	for try := 0; ; try++ {
 		req := &meta.Truncate{Ino: ino, Size: uint64(size), Mtime: mtime}
 		var blocks []block
-		r, err := c.pieces(ctx, ino, uint64(size)/uint64(cs), 1)
+		r, _, err := c.pieces(ctx, ino, uint64(size)/uint64(cs), 1, true)
 		if err != nil {
 			return nil, err
 		}

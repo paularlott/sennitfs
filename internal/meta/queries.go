@@ -1,6 +1,11 @@
 package meta
 
-import "github.com/vmihailenco/msgpack/v5"
+import (
+	"errors"
+	"strings"
+
+	"github.com/vmihailenco/msgpack/v5"
+)
 
 // Queries read the state. Those marked "master" are answered by the active
 // master from what it knows besides, not from the state alone.
@@ -134,6 +139,70 @@ type (
 	}
 )
 
+// Query is a read, answered by the active master.
+type Query struct {
+	Name string `msgpack:"n"`
+	Body []byte `msgpack:"b"`
+	// Watcher is who asks, if it is one. Under a lease the master needn't make
+	// sure that it is still active: nobody else can have changed anything.
+	Watcher uint64 `msgpack:"w,omitempty"`
+	Leased  bool   `msgpack:"l,omitempty"`
+}
+
+// Answer is what a query gives, and the entry up to which the state was read.
+type Answer struct {
+	Index uint64 `msgpack:"i,omitempty"`
+	Err   *Error `msgpack:"e,omitempty"`
+	Body  []byte `msgpack:"b,omitempty"`
+}
+
+// Watch asks for changes and for the lease to go on: see package watch.
+type (
+	Watch struct {
+		ID    uint64 `msgpack:"i"` // 0 to begin
+		Ack   uint64 `msgpack:"a"` // changes up to this one are dealt with
+		Leave bool   `msgpack:"l,omitempty"`
+	}
+	Watched struct {
+		ID      uint64    `msgpack:"i"`
+		Granted bool      `msgpack:"g"` // the lease goes on, from when this was asked
+		Touched []Touched `msgpack:"t"`
+	}
+)
+
+// What a key in Change and Touched is about.
+type KeyKind int
+
+const (
+	KeyBucket KeyKind = iota
+	KeyInode          // ino
+	KeyEntry          // ino of the folder, and the name
+)
+
+// watched says whether gateways may have what is at a key in memory.
+func watched(k string) bool { return k[0] == kInode || k[0] == kEntry || k[0] == kBucket }
+
+// InodeKey and EntryKey are such keys. An entry's says whether it is a folder.
+func InodeKey(ino uint64) string { return string(key(kInode, be8(ino))) }
+
+func EntryKey(parent uint64, name string, dir bool) string {
+	return string(entryKey(parent, name, dir))
+}
+
+// ParseKey takes apart a key of Change or Touched.
+func ParseKey(k []byte) (kind KeyKind, ino uint64, name string) {
+	switch k[0] {
+	case kInode:
+		return KeyInode, be8u(k[1:]), ""
+	case kEntry:
+		return KeyEntry, be8u(k[1:]), strings.TrimSuffix(string(k[9:]), "/")
+	}
+	return KeyBucket, 0, ""
+}
+
+// EntryIno is the value of an entry's key.
+func EntryIno(v []byte) uint64 { return be8u(v) }
+
 var queries = map[string]func(v *View, body []byte) (any, error){
 	"inode":  query(func(v *View, q *QInode) (any, error) { return v.Inode(q.Ino) }),
 	"lookup": query(func(v *View, q *QLookup) (any, error) { return v.Lookup(q.Parent, q.Name) }),
@@ -197,20 +266,30 @@ func query[Q any](fn func(*View, *Q) (any, error)) func(*View, []byte) (any, err
 	}
 }
 
-// RunQuery answers a query from the state. known is false for one that isn't
+// RunQuery answers a query from the state, or returns nil for one that isn't
 // answered from it.
-func (s *State) RunQuery(name string, body []byte) (reply []byte, known bool, err error) {
+func (s *State) RunQuery(name string, body []byte) (*Answer, error) {
 	fn, known := queries[name]
 	if !known {
-		return nil, false, nil
+		return nil, nil
 	}
-	err = s.View(func(v *View) error {
+	a := &Answer{}
+	err := s.View(func(v *View) error {
+		at, err := readApplied(v.t.b)
+		if err != nil {
+			return err
+		}
+		a.Index = at.Index
 		x, err := fn(v, body)
 		if err != nil {
 			return err
 		}
-		reply = Encode(x)
+		a.Body = Encode(x)
 		return nil
 	})
-	return reply, true, err
+	var e *Error
+	if errors.As(err, &e) && e.Code != Internal {
+		a.Err, err = e, nil
+	}
+	return a, err
 }

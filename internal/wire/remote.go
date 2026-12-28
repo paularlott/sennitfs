@@ -21,12 +21,6 @@ type Bad struct {
 	Copy meta.Copy
 }
 
-// Query is a read, answered by the active master.
-type Query struct {
-	Name string
-	Body []byte
-}
-
 // Remote reaches the cluster over the network. It implements client.Cluster.
 type Remote struct {
 	Caller  *Caller
@@ -104,13 +98,20 @@ func (r *Remote) Command(ctx context.Context, c *meta.Command) (*meta.Reply, err
 	return rep, nil
 }
 
-func (r *Remote) Query(ctx context.Context, name string, body []byte) ([]byte, error) {
-	m, at := r.master()
-	b, err := r.Caller.Bytes(ctx, http.MethodPost, m.Addr, "/master/query", meta.Encode(&Query{name, body}))
-	if err != nil {
-		r.failed(err, at)
+func (r *Remote) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error) {
+	a := &meta.Answer{}
+	if err := r.Ask(ctx, "/master/query", q, a); err != nil {
+		return nil, err
 	}
-	return b, err
+	return a, nil
+}
+
+func (r *Remote) Watch(ctx context.Context, w *meta.Watch) (*meta.Watched, error) {
+	a := &meta.Watched{}
+	if err := r.Ask(ctx, "/master/watch", w, a); err != nil {
+		return nil, err
+	}
+	return a, nil
 }
 
 func (r *Remote) PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data []byte) (cp meta.Copy, err error) {

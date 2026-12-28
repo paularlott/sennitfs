@@ -180,6 +180,9 @@ func (b *backend) SetAttr(ctx context.Context, c *gonfs.Cred, ino uint64, r *gon
 			if set, err = maySet(c, a, &rest); err != nil {
 				return nil, err
 			}
+			if sameAttrs(i, &set) {
+				return i, nil
+			}
 			i, err = b.c.SetAttr(ctx, &meta.SetAttr{Ino: ino, Attrs: set, IfVersion: a.Change / changeStep})
 			if meta.CodeOf(err) != meta.Changed {
 				return i, err
@@ -199,6 +202,16 @@ func (b *backend) SetAttr(ctx context.Context, c *gonfs.Cred, ino uint64, r *gon
 	}
 	b.data.changed(i)
 	return b.data.attr(i, true), nil
+}
+
+// sameAttrs says whether setting attributes would change nothing, but the time
+// of the last change. Copying tools set much that is so already.
+func sameAttrs(i *meta.Inode, s *meta.Attrs) bool {
+	if (s.UID != nil || s.GID != nil) && i.Mode&06000 != 0 {
+		return false // it loses those bits
+	}
+	return (s.Mode == nil || *s.Mode == i.Mode) && (s.UID == nil || *s.UID == i.UID) &&
+		(s.GID == nil || *s.GID == i.GID) && (s.Mtime == nil || *s.Mtime == i.Mtime)
 }
 
 func (b *backend) truncate(ctx context.Context, a *gonfs.Attr, size uint64, mtime *int64) (*meta.Inode, error) {

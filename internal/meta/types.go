@@ -38,6 +38,7 @@ const (
 	Unavailable Code = "unavailable" // not enough masters or chunk servers now
 	TooBig      Code = "too-big"     //
 	Internal    Code = "internal"    //
+	NoWatcher   Code = "no-watcher"  // begin anew, knowing nothing
 )
 
 // Error is the failure of a request. It is part of the state's answer, so the
