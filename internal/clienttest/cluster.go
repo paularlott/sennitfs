@@ -198,12 +198,12 @@ func (c *Cluster) allocate(q *meta.QAllocate) ([]byte, error) {
 				}
 			}
 			var p meta.Placing
-			for _, s := range v.Servers() {
-				if len(have)+len(p.Servers) >= b.Copies {
-					break
-				}
-				if !slices.Contains(have, s.ID) && !slices.Contains(w.Avoid, s.ID) {
-					p.Servers = append(p.Servers, meta.Address{ID: s.ID, Addr: s.Addr})
+			for _, avoid := range [][]string{w.Avoid, nil} { // one that just failed is better than none
+				for _, s := range v.Servers() {
+					to := meta.Address{ID: s.ID, Addr: s.Addr}
+					if len(have)+len(p.Servers) < b.Copies && !slices.Contains(have, s.ID) && !slices.Contains(avoid, s.ID) && !slices.Contains(p.Servers, to) {
+						p.Servers = append(p.Servers, to)
+					}
 				}
 			}
 			if len(have)+len(p.Servers) < b.Copies {

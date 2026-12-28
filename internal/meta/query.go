@@ -221,13 +221,13 @@ func (v *View) List(bucket, prefix, delimiter, after string, max int) (*Listing,
 			for _, e := range page {
 				from = e.key
 				path := base + e.key
-				if !strings.HasPrefix(path, prefix) && !strings.HasPrefix(prefix, path) {
+				isDir := strings.HasSuffix(e.key, "/")
+				if !strings.HasPrefix(path, prefix) && !(isDir && strings.HasPrefix(prefix, path)) {
 					if path > prefix {
 						return true
 					}
 					continue
 				}
-				isDir := strings.HasSuffix(e.key, "/")
 				if !isDir && path <= after || isDir && path <= after && (delimiter != "" || !strings.HasPrefix(after, path)) {
 					continue
 				}

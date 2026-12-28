@@ -334,6 +334,15 @@ func (m *Master) Register(mux *http.ServeMux) {
 		wire.Answer(w, b)
 	})
 	wire.Handle(mux, "/master/ping", func(context.Context, *struct{}) (any, error) { return m.node.Status(), nil })
+	wire.Handle(mux, "/master/check", func(context.Context, *struct{}) (any, error) {
+		c := &wire.Checked{}
+		at, sum, err := m.state.Digest()
+		if err != nil {
+			return nil, err
+		}
+		c.Index, c.Sum = at.Index, sum
+		return c, m.state.View(func(v *meta.View) error { c.Problems = v.Check(); return nil })
+	})
 	wire.Handle(mux, "/master/hello", func(ctx context.Context, h *wire.Hello) (any, error) {
 		t := m.term.Load()
 		if t == nil {

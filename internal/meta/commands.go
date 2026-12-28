@@ -32,7 +32,7 @@ type Attrs struct {
 	GID   *uint32           `msgpack:"g,omitempty"`
 	Mtime *int64            `msgpack:"t,omitempty"`
 	Type  *string           `msgpack:"y,omitempty"`
-	Meta  map[string]string `msgpack:"x,omitempty"` // replaces all, when not nil
+	Meta  map[string]string `msgpack:"x"` // replaces all, when not nil
 }
 
 type (

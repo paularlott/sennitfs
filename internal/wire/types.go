@@ -15,6 +15,14 @@ type (
 	}
 	Welcome struct{ Epoch uint64 }
 
+	// Checked is one master's state in short: with the same index the sums are
+	// the same. Problems are contradictions in it. /master/check
+	Checked struct {
+		Index    uint64
+		Sum      string
+		Problems []string
+	}
+
 	// The rest are requests to chunk servers. Those that change something carry
 	// the epoch of the master asking, and are refused from an old one.
 

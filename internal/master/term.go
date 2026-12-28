@@ -299,6 +299,13 @@ func (t *term) allocate(q *meta.QAllocate) (*meta.Allocation, error) {
 					l = append(l, p.choose(missing-len(l), machines, w.Avoid)...)
 				}
 				if len(l) < missing {
+					// One that just failed is better than none.
+					for _, s := range l {
+						machines[s.Machine] = true
+					}
+					l = append(l, p.choose(missing-len(l), machines, nil)...)
+				}
+				if len(l) < missing {
 					return &meta.Error{Code: meta.Unavailable, Text: "not enough chunk servers for the number of copies"}
 				}
 				for _, s := range l {

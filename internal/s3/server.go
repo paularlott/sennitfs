@@ -1,0 +1,457 @@
+// Derived from Knot Pro (internal/filestore/s3), copyright Paul Arlott.
+
+// Package s3 serves the cluster's files over the S3 protocol, path-style, with
+// requests signed by AWS signature version 4.
+package s3
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/xml"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennit/internal/meta"
+)
+
+const (
+	xmlns = "http://s3.amazonaws.com/doc/2006-03-01/"
+	// defaultRegion is what clients are told when none is configured.
+	defaultRegion = "us-east-1"
+	defaultCopies = 2
+	maxXML        = 8 << 20 // 1000 keys of 1 KB, escaped
+)
+
+type Options struct {
+	Logger *slog.Logger
+	// Region is the one requests have to be signed for. With none, any will do
+	// and clients are told us-east-1.
+	Region string
+}
+
+type server struct {
+	c    *client.Client
+	o    Options
+	log  *slog.Logger
+	keys keyCache
+	now  func() time.Time
+	tick time.Duration // see slow
+}
+
+// New returns the S3 server. It has to be given requests as they came, at "/":
+// an http.ServeMux in between would redirect keys with "//" in them.
+func New(c *client.Client, o Options) http.Handler {
+	s := &server{c: c, o: o, log: o.Logger, keys: keyCache{m: map[keyID]*keyEntry{}}, now: time.Now, tick: 10 * time.Second}
+	if s.log == nil {
+		s.log = slog.New(slog.DiscardHandler)
+	}
+	return s
+}
+
+func (s *server) region() string {
+	if s.o.Region == "" {
+		return defaultRegion
+	}
+	return s.o.Region
+}
+
+// request is one request, with who made it once that is known.
+type request struct {
+	s      *server
+	w      *idleWriter
+	r      *http.Request
+	rc     *http.ResponseController
+	ctx    context.Context
+	q      url.Values
+	user   *meta.User
+	sig    *sigRequest
+	key    []byte // signing key, for signatures within the body
+	bucket string
+	object string
+}
+
+func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	rc := http.NewResponseController(w)
+	rq := &request{s: s, w: &idleWriter{ResponseWriter: w, rc: rc}, r: r, rc: rc, ctx: r.Context()}
+	id := make([]byte, 8)
+	rand.Read(id)
+	w.Header().Set("X-Amz-Request-Id", strings.ToUpper(hex.EncodeToString(id)))
+	w.Header().Set("Server", "Sennit")
+	start := time.Now()
+	defer func() {
+		// The connection may be used again.
+		rc.SetWriteDeadline(time.Time{})
+		user := ""
+		if rq.user != nil {
+			user = rq.user.Name
+		}
+		// Not the query: that of a presigned URL is as good as a password.
+		s.log.Debug("S3 request", "method", r.Method, "path", r.URL.Path, "status", rq.w.status, "user", user, "took", time.Since(start))
+	}()
+	if err := rq.serve(); err != nil {
+		rq.fail(err)
+	}
+}
+
+func (rq *request) serve() (err error) {
+	if rq.q, err = url.ParseQuery(rq.r.URL.RawQuery); err != nil {
+		return &s3Error{http.StatusBadRequest, "InvalidURI", "Couldn't parse the specified URI"}
+	}
+	sig, k, err := rq.s.authenticate(rq.r, rq.q)
+	if err != nil {
+		return err
+	}
+	rq.sig, rq.key, rq.user = sig, k.key, &k.user
+	if sig.Presigned {
+		// SDKs put headers in the query of a presigned URL. All of it is signed.
+		h := rq.r.Header.Clone()
+		for k, v := range rq.q {
+			if l := strings.ToLower(k); strings.HasPrefix(l, "x-amz-") && !authParams[l] && h.Get(k) == "" {
+				h[http.CanonicalHeaderKey(k)] = v
+				delete(rq.q, k)
+			}
+		}
+		rq.r = rq.r.WithContext(rq.ctx) // a copy
+		rq.r.Header = h
+	}
+	for k := range rq.r.Header {
+		if what := refused(strings.ToLower(k), rq.r.Header.Get(k)); what != "" {
+			return notImplemented(what)
+		}
+	}
+	rq.bucket, rq.object, _ = strings.Cut(strings.TrimPrefix(rq.r.URL.Path, "/"), "/")
+	o := rq.route()
+	if o == nil {
+		return notImplemented(rq.r.Method + " with these parameters")
+	}
+	for k := range rq.q {
+		if !authParams[strings.ToLower(k)] && k != "x-id" && !slices.Contains(o.params, k) {
+			// Not ignored: PUT with ?something must not replace the object.
+			return notImplemented("parameter " + k)
+		}
+	}
+	switch {
+	case o.access == admin && !rq.user.Admin,
+		o.access == read && !rq.user.May(rq.bucket, false),
+		o.access == write && !rq.user.May(rq.bucket, true):
+		return errAccessDenied
+	}
+	return o.run(rq)
+}
+
+var authParams = map[string]bool{"x-amz-algorithm": true, "x-amz-credential": true, "x-amz-date": true, "x-amz-expires": true,
+	"x-amz-signedheaders": true, "x-amz-signature": true, "x-amz-content-sha256": true}
+
+// refused names what a header asks for that this server would otherwise
+// silently not do.
+func refused(name, value string) string {
+	n, ok := strings.CutPrefix(name, "x-amz-")
+	if !ok || value == "" {
+		return ""
+	}
+	for _, p := range []string{"server-side-encryption", "copy-source-server-side-encryption", "tagging", "object-lock-",
+		"website-redirect-location", "grant-", "write-offset-bytes", "expected-bucket-owner", "source-expected-bucket-owner",
+		"security-token", "rename-source", "if-match-"} {
+		if strings.HasPrefix(n, p) && n != "tagging-directive" {
+			return name
+		}
+	}
+	if n == "acl" && value != "private" && value != "bucket-owner-full-control" || n == "bucket-object-lock-enabled" && !strings.EqualFold(value, "false") {
+		return name + ": " + value
+	}
+	return ""
+}
+
+type access int
+
+const (
+	anyone access = iota // with a valid signature
+	read
+	write
+	admin
+)
+
+// operation is one of S3's, with the query parameters it knows.
+type operation struct {
+	run    func(*request) error
+	access access
+	params []string
+}
+
+var (
+	opListBuckets  = &operation{(*request).listBuckets, anyone, nil}
+	opCreateBucket = &operation{(*request).createBucket, anyone, nil} // but see there
+	opDeleteBucket = &operation{(*request).deleteBucket, admin, nil}
+	opHeadBucket   = &operation{(*request).headBucket, read, nil}
+	opLocation     = &operation{(*request).location, read, []string{"location"}}
+	opVersioning   = &operation{(*request).versioning, read, []string{"versioning"}}
+	opList         = &operation{(*request).list, read, []string{"list-type", "prefix", "delimiter", "marker", "max-keys",
+		"encoding-type", "continuation-token", "start-after", "fetch-owner"}}
+	opDeleteObjects = &operation{(*request).deleteObjects, write, []string{"delete"}}
+	opGet           = &operation{(*request).get, read, []string{"response-content-type", "response-content-disposition",
+		"response-cache-control", "response-content-encoding", "response-content-language", "response-expires"}}
+	opPut            = &operation{(*request).put, write, nil}
+	opCopy           = &operation{(*request).copy, write, nil}
+	opDelete         = &operation{(*request).delete, write, nil}
+	opListUploads    = &operation{(*request).listUploads, read, []string{"uploads", "prefix", "key-marker", "upload-id-marker", "max-uploads", "encoding-type"}}
+	opStartUpload    = &operation{(*request).startUpload, write, []string{"uploads"}}
+	opPutPart        = &operation{(*request).putPart, write, []string{"uploadId", "partNumber"}}
+	opCopyPart       = &operation{(*request).copyPart, write, []string{"uploadId", "partNumber"}}
+	opListParts      = &operation{(*request).listParts, read, []string{"uploadId", "max-parts", "part-number-marker"}}
+	opCompleteUpload = &operation{(*request).completeUpload, write, []string{"uploadId"}}
+	opAbortUpload    = &operation{(*request).abortUpload, write, []string{"uploadId"}}
+)
+
+// route finds the operation, nil for one that isn't supported. Parameters it
+// doesn't look at are refused by the caller if the operation doesn't know them.
+func (rq *request) route() *operation {
+	method, copying := rq.r.Method, rq.r.Header.Get("X-Amz-Copy-Source") != ""
+	switch {
+	case rq.bucket == "":
+		if method == http.MethodGet {
+			return opListBuckets
+		}
+	case rq.object == "":
+		switch method {
+		case http.MethodGet:
+			switch {
+			case rq.q.Has("location"):
+				return opLocation
+			case rq.q.Has("versioning"):
+				return opVersioning
+			case rq.q.Has("uploads"):
+				return opListUploads
+			}
+			return opList
+		case http.MethodHead:
+			return opHeadBucket
+		case http.MethodPut:
+			return opCreateBucket
+		case http.MethodDelete:
+			return opDeleteBucket
+		case http.MethodPost:
+			if rq.q.Has("delete") {
+				return opDeleteObjects
+			}
+		}
+	case rq.q.Has("uploadId"):
+		switch method {
+		case http.MethodGet:
+			return opListParts
+		case http.MethodPut:
+			if copying {
+				return opCopyPart
+			}
+			return opPutPart
+		case http.MethodPost:
+			return opCompleteUpload
+		case http.MethodDelete:
+			return opAbortUpload
+		}
+	default:
+		switch method {
+		case http.MethodGet, http.MethodHead:
+			return opGet
+		case http.MethodPut:
+			if copying {
+				return opCopy
+			}
+			return opPut
+		case http.MethodDelete:
+			return opDelete
+		case http.MethodPost:
+			if rq.q.Has("uploads") {
+				return opStartUpload
+			}
+		}
+	}
+	return nil
+}
+
+// readXML reads a small body whole, and so checks it, before it is looked at.
+func (rq *request) readXML(v any, withChecksums, optional bool) error {
+	b, err := rq.body(withChecksums)
+	if err != nil {
+		return err
+	}
+	data, err := io.ReadAll(io.LimitReader(b, maxXML+1))
+	if err != nil {
+		return err
+	}
+	if len(data) == 0 && optional {
+		return nil
+	}
+	if len(data) > maxXML || xml.Unmarshal(data, v) != nil {
+		return errMalformedXML
+	}
+	return nil
+}
+
+// slow answers with what fn returns. If that takes long, the answer is begun
+// and kept alive with spaces, as S3 does, or clients would give up and ask
+// again. An error then comes in an answer of status 200, which SDKs look for.
+func (rq *request) slow(fn func() (any, error)) error {
+	begun := false
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		t := time.NewTicker(rq.s.tick)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+			}
+			if begun {
+				io.WriteString(rq.w, " ")
+			} else {
+				begun = true
+				rq.w.Header().Set("Content-Type", "application/xml")
+				io.WriteString(rq.w, xml.Header)
+			}
+			rq.rc.Flush()
+		}
+	}()
+	v, err := func() (any, error) {
+		defer func() { close(stop); <-stopped }()
+		return fn()
+	}()
+	if !begun {
+		if err != nil {
+			return err
+		}
+		return rq.xml(http.StatusOK, v)
+	}
+	if err != nil {
+		se := mapError(err)
+		rq.logError(se, err)
+		v = rq.errorXML(se)
+	}
+	xml.NewEncoder(rq.w).Encode(v)
+	return nil
+}
+
+func s3Time(ns int64) string { return time.Unix(0, ns).UTC().Format("2006-01-02T15:04:05.000Z") }
+
+func quote(etag string) string { return `"` + etag + `"` }
+
+// ---- buckets
+
+type owner struct {
+	ID          string
+	DisplayName string
+}
+
+func (rq *request) owner() *owner { return &owner{rq.user.Name, rq.user.Name} }
+
+func (rq *request) listBuckets() error {
+	l, err := rq.s.c.Buckets(rq.ctx)
+	if err != nil {
+		return err
+	}
+	type bucket struct{ Name, CreationDate string }
+	out := struct {
+		XMLName xml.Name `xml:"ListAllMyBucketsResult"`
+		Xmlns   string   `xml:"xmlns,attr"`
+		Owner   *owner
+		Buckets []bucket `xml:"Buckets>Bucket"`
+	}{Xmlns: xmlns, Owner: rq.owner()}
+	for _, b := range l {
+		if rq.user.May(b.Name, false) {
+			out.Buckets = append(out.Buckets, bucket{b.Name, s3Time(b.Created)})
+		}
+	}
+	return rq.xml(http.StatusOK, out)
+}
+
+func (rq *request) headBucket() error {
+	if _, err := rq.s.c.Bucket(rq.ctx, rq.bucket); err != nil {
+		return err
+	}
+	rq.w.Header().Set("X-Amz-Bucket-Region", rq.s.region())
+	rq.w.WriteHeader(http.StatusOK)
+	return nil
+}
+
+func (rq *request) location() error {
+	if _, err := rq.s.c.Bucket(rq.ctx, rq.bucket); err != nil {
+		return err
+	}
+	region := rq.s.region()
+	if region == defaultRegion {
+		region = "" // as S3 has it
+	}
+	return rq.xml(http.StatusOK, struct {
+		XMLName xml.Name `xml:"LocationConstraint"`
+		Xmlns   string   `xml:"xmlns,attr"`
+		Region  string   `xml:",chardata"`
+	}{Xmlns: xmlns, Region: region})
+}
+
+func (rq *request) versioning() error {
+	if _, err := rq.s.c.Bucket(rq.ctx, rq.bucket); err != nil {
+		return err
+	}
+	return rq.xml(http.StatusOK, struct {
+		XMLName xml.Name `xml:"VersioningConfiguration"`
+		Xmlns   string   `xml:"xmlns,attr"`
+	}{Xmlns: xmlns})
+}
+
+func (rq *request) createBucket() error {
+	var in struct {
+		XMLName xml.Name `xml:"CreateBucketConfiguration"`
+	}
+	if err := rq.readXML(&in, true, true); err != nil {
+		return err
+	}
+	errOwned := &s3Error{http.StatusConflict, "BucketAlreadyOwnedByYou", "The bucket exists already"}
+	if !rq.user.Admin {
+		// Some clients, rclone for one, make sure of the bucket this way before
+		// they write, and are content when it is there.
+		if rq.user.May(rq.bucket, false) {
+			if _, err := rq.s.c.Bucket(rq.ctx, rq.bucket); err == nil {
+				return errOwned
+			}
+		}
+		return errAccessDenied
+	}
+	copies := defaultCopies
+	if v := rq.r.Header.Get("X-Sennit-Copies"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 9 {
+			return invalid("x-sennit-copies must be from 1 to 9")
+		}
+		copies = n
+	}
+	_, err := rq.s.c.CreateBucket(rq.ctx, &meta.CreateBucket{Name: rq.bucket, Copies: copies, UID: rq.user.UID, GID: rq.user.GID})
+	switch meta.CodeOf(err) {
+	case meta.OK:
+	case meta.Exists:
+		return errOwned
+	case meta.Invalid:
+		return &s3Error{http.StatusBadRequest, "InvalidBucketName", "The specified bucket is not valid: 3 to 63 lower-case letters, digits, dots and dashes"}
+	default:
+		return err
+	}
+	rq.w.Header().Set("Location", "/"+rq.bucket)
+	rq.w.WriteHeader(http.StatusOK)
+	return nil
+}
+
+func (rq *request) deleteBucket() error {
+	if err := rq.s.c.DeleteBucket(rq.ctx, rq.bucket); err != nil {
+		return err
+	}
+	rq.w.WriteHeader(http.StatusNoContent)
+	return nil
+}

@@ -51,6 +51,9 @@ func (c *chunkCache) put(h meta.Hash, b []byte) {
 	if _, ok := c.m[h]; ok || int64(len(b)) > c.max {
 		return
 	}
+	if cap(b) > len(b)+len(b)/8 {
+		b = slices.Clone(b) // or it would hold on to more than is counted
+	}
 	c.m[h] = c.lru.PushFront(&cached{h, b})
 	c.size += int64(len(b))
 	for c.size > c.max {
@@ -199,7 +202,7 @@ func (c *Client) stream(ctx context.Context, i *meta.Inode, off, length int64, w
 				if err == io.EOF {
 					err = nil
 				}
-				if err == nil && now.Version != i.Version && (now.Unlinked == 0 || now.Size != i.Size) {
+				if err == nil && now.Data != i.Data {
 					err = &meta.Error{Code: meta.Changed, Text: "the file changed while it was read"}
 				}
 				ch <- block{b[:n], err}
@@ -531,7 +534,14 @@ func (c *Client) Build(ctx context.Context, b *meta.Bucket, r io.Reader, asFile 
 	next := func() (blocks []block, end bool, err error) {
 		for len(blocks) < batch {
 			data := make([]byte, cs)
-			n, err := io.ReadFull(r, data)
+			// Not io.ReadFull, whose error for a short last piece looks like
+			// that of a body that was cut off.
+			n, err := 0, error(nil)
+			for n < cs && err == nil {
+				var m int
+				m, err = r.Read(data[n:])
+				n += m
+			}
 			if n > 0 {
 				data = data[:n]
 				sum.Write(data)
@@ -539,7 +549,7 @@ func (c *Client) Build(ctx context.Context, b *meta.Bucket, r io.Reader, asFile 
 				idx++
 				out.Size += int64(n)
 			}
-			if err == io.EOF || err == io.ErrUnexpectedEOF {
+			if err == io.EOF {
 				return blocks, true, nil
 			}
 			if err != nil {

@@ -536,7 +536,7 @@ func (t *tx) resize(i *Inode, size uint64, mtime int64) {
 	if mtime == 0 {
 		mtime = t.now
 	}
-	i.Size, i.Mtime, i.ETag = size, mtime, ""
+	i.Size, i.Mtime, i.ETag, i.Data = size, mtime, "", t.index
 	t.changed(i)
 }
 
@@ -637,11 +637,13 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 	if p == nil {
 		return nil, errf(Internal, "bucket %s has no root", b.Name)
 	}
+	there := false // the folder named
 	for k, n := range names {
 		if k == len(names)-1 && !isDir {
 			break
 		}
 		next, ok := t.lookup(p.Ino, n)
+		there = ok
 		if !ok {
 			next = &Inode{Ino: t.newIno(), Bucket: b.ID, Kind: Dir, Mode: b.DirMode, UID: r.UID, GID: r.GID, Mtime: t.now, Implicit: true}
 			t.link(p, n, next)
@@ -651,7 +653,21 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 		}
 		p = next
 	}
+	if r.Upload != "" {
+		if _, ok := t.get(key(kUpload, []byte(r.Upload))); !ok {
+			return nil, errf(NoEntry, "no upload %s", r.Upload)
+		}
+	}
 	if isDir {
+		there = there && !p.Implicit
+		switch {
+		case r.IfAbsent && there:
+			return nil, errf(Changed, "%s exists", r.Path)
+		case r.IfMatch != "" && !there:
+			return nil, errf(NoEntry, "%s", r.Path)
+		case r.IfMatch != "" && p.Tag() != r.IfMatch:
+			return nil, errf(Changed, "%s", r.Path)
+		}
 		p.Implicit = false
 		r.Attrs.apply(p)
 		t.changed(p)
@@ -683,7 +699,7 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 		if len(r.Pieces) > MaxPieces {
 			return nil, errf(TooBig, "%d pieces", len(r.Pieces))
 		}
-		i = &Inode{Ino: t.newIno(), Bucket: b.ID, Kind: File}
+		i = &Inode{Ino: t.newIno(), Bucket: b.ID, Kind: File, Data: t.index}
 		var swaps []Swap
 		for _, c := range r.Pieces {
 			swaps = append(swaps, Swap{Idx: c.Idx, New: c.Hash, Size: c.Size})
