@@ -25,11 +25,11 @@ if [ "${1:-}" != inside ]; then
 fi
 v=$2; limit=$3; dev=$4; files=$5; rsyncs=$6; made=$7; CHECK=$8; parallel=$9; shift; floor=$9
 apk add -q nfs-utils rsync tar coreutils procps python3 diffutils
-/t/sennit dev -dir /data/dev $dev >/data/out 2>&1 & pid=$!
+/t/sennit dev --dir /data/dev $dev >/data/out 2>&1 & pid=$!
 for i in $(seq 100); do grep -q "is running" /data/out && break; sleep 0.3; done
 grep -q "is running" /data/out || { cat /data/out; exit 1; }
 if [ $v = fuse ]; then
-	mkdir -p /mnt/s; SENNIT_TIMES=/data/times /t/sennit mount -config /data/dev/m1.toml -path demo /mnt/s 2>/data/mount.log & mnt=$!
+	mkdir -p /mnt/s; SENNIT_TIMES=/data/times /t/sennit mount --config /data/dev/m1.toml --path demo /mnt/s 2>/data/mount.log & mnt=$!
 	for i in $(seq 50); do grep -q " /mnt/s fuse" /proc/mounts && break; sleep 0.1; done
 	grep -q " /mnt/s fuse" /proc/mounts || { cat /data/mount.log; exit 1; }
 elif [ $v = 3 ]; then o=vers=3,nolock,mountport=7795,mountproto=tcp; else o=vers=4.0; fi

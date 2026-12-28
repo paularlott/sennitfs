@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/paularlott/cli"
 
 	"github.com/paularlott/sennit/internal/app"
 	"github.com/paularlott/sennit/internal/client"
@@ -20,17 +20,26 @@ import (
 	"github.com/paularlott/sennit/internal/wire"
 )
 
-// dev runs a cluster of separate processes on this machine.
-func dev(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("dev", flag.ExitOnError)
-	dir := fs.String("dir", ".dev", "folder for its data, logs and configurations")
-	masters, chunks := fs.Int("masters", 3, "masters"), fs.Int("chunks", 4, "chunk servers")
-	disks := fs.Int("disks", 2, "disks of each chunk server (folders, here)")
-	s3, nfs := fs.Int("s3", 2, "S3 servers"), fs.Int("nfs", 2, "NFS servers")
-	port := fs.Int("port", 7700, "first port")
-	fs.Parse(args)
+var devCommand = &cli.Command{
+	Name:  "dev",
+	Usage: "Start a whole cluster on this machine, to try it",
+	Flags: []cli.Flag{
+		&cli.StringFlag{Name: "dir", DefaultValue: ".dev", Usage: "folder for its data, logs and configurations"},
+		&cli.IntFlag{Name: "masters", DefaultValue: 3, Usage: "masters"},
+		&cli.IntFlag{Name: "chunks", DefaultValue: 4, Usage: "chunk servers"},
+		&cli.IntFlag{Name: "disks", DefaultValue: 2, Usage: "disks of each chunk server (folders, here)"},
+		&cli.IntFlag{Name: "s3", DefaultValue: 2, Usage: "S3 servers"},
+		&cli.IntFlag{Name: "nfs", DefaultValue: 2, Usage: "NFS servers"},
+		&cli.IntFlag{Name: "port", DefaultValue: 7700, Usage: "first port"},
+	},
+	Run: dev,
+}
 
-	root, err := filepath.Abs(*dir)
+// dev runs a cluster of separate processes on this machine.
+func dev(ctx context.Context, cmd *cli.Command) error {
+	masters, chunks, disks := cmd.GetInt("masters"), cmd.GetInt("chunks"), cmd.GetInt("disks")
+	s3, nfs, port := cmd.GetInt("s3"), cmd.GetInt("nfs"), cmd.GetInt("port")
+	root, err := filepath.Abs(cmd.GetString("dir"))
 	if err != nil {
 		return err
 	}
@@ -43,9 +52,9 @@ func dev(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	at := func(n int) string { return fmt.Sprintf("127.0.0.1:%d", *port+n) }
+	at := func(n int) string { return fmt.Sprintf("127.0.0.1:%d", port+n) }
 	var list []string
-	for i := range *masters {
+	for i := range masters {
 		list = append(list, fmt.Sprintf("m%d=%s", i+1, at(i*2)))
 	}
 	var nodes []*app.Config
@@ -56,7 +65,7 @@ func dev(ctx context.Context, args []string) error {
 		fill(c)
 		nodes = append(nodes, c)
 	}
-	for i := range *masters {
+	for i := range masters {
 		add(fmt.Sprintf("m%d", i+1), func(c *app.Config) {
 			c.Master = &app.MasterConfig{DownWait: app.Duration(30 * time.Second)}
 			if i == 0 {
@@ -64,18 +73,18 @@ func dev(ctx context.Context, args []string) error {
 			}
 		})
 	}
-	for i := range *chunks {
+	for i := range chunks {
 		add(fmt.Sprintf("c%d", i+1), func(c *app.Config) {
 			c.Chunks = &app.ChunksConfig{}
-			for d := range *disks {
+			for d := range disks {
 				c.Chunks.Disks = append(c.Chunks.Disks, filepath.Join(root, c.Name, fmt.Sprintf("disk%d", d+1)))
 			}
 		})
 	}
-	for i := range *s3 {
+	for i := range s3 {
 		add(fmt.Sprintf("s3-%d", i+1), func(c *app.Config) { c.S3 = &app.S3Config{Listen: at(90 + i)} })
 	}
-	for i := range *nfs {
+	for i := range nfs {
 		add(fmt.Sprintf("nfs-%d", i+1), func(c *app.Config) { c.NFS = &app.NFSConfig{Listen: at(95 + i)} })
 	}
 
@@ -112,7 +121,7 @@ func dev(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		p := exec.Command(self, "run", "-config", path)
+		p := exec.Command(self, "run", "--config", path)
 		p.Stdout, p.Stderr = log, log
 		p.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // ctrl-C is for this process, which stops them in order
 		if err := p.Start(); err != nil {
@@ -139,7 +148,7 @@ func dev(ctx context.Context, args []string) error {
 	user := filepath.Join(root, "s3-user")
 	go func() {
 		defer cl.Close()
-		_, err := cl.CreateBucket(ctx, &meta.CreateBucket{Name: "demo", Copies: min(2, *chunks), FileMode: 0644, DirMode: 0755})
+		_, err := cl.CreateBucket(ctx, &meta.CreateBucket{Name: "demo", Copies: min(2, chunks), FileMode: 0644, DirMode: 0755})
 		if meta.CodeOf(err) == meta.Exists {
 			err = nil
 		}
@@ -159,10 +168,10 @@ func dev(ctx context.Context, args []string) error {
 			}
 			fmt.Printf("\nSennit is running. Ctrl-C stops it; the data stays in %s\n\n", root)
 			fmt.Printf("  UI      http://%s  password: sennit\n", at(80))
-			for i := range *s3 {
+			for i := range s3 {
 				fmt.Printf("  S3      http://%s\n", at(90+i))
 			}
-			for i := range *nfs {
+			for i := range nfs {
 				fmt.Printf("  NFS     %s\n", at(95+i))
 			}
 			fmt.Printf("\n  An S3 admin's keys are in  %s\n  Command line:  export SENNIT_CONFIG=%s\n\n", user, conf)

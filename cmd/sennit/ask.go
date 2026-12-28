@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"slices"
@@ -13,167 +12,269 @@ import (
 	"time"
 
 	"github.com/dustin/go-humanize"
+	"github.com/paularlott/cli"
 
 	"github.com/paularlott/sennit/internal/app"
 	"github.com/paularlott/sennit/internal/client"
 	"github.com/paularlott/sennit/internal/meta"
 )
 
-// parse takes flags from before, between and after the other arguments.
-func parse(fs *flag.FlagSet, args []string) (rest []string) {
-	for {
-		fs.Parse(args)
-		if args = fs.Args(); len(args) == 0 {
-			return rest
+// load reads the configuration that --config names.
+func load(cmd *cli.Command) (*app.Config, error) {
+	path := cmd.GetString("config")
+	if path == "" {
+		return nil, errors.New("give --config FILE or set SENNIT_CONFIG")
+	}
+	return app.Load(path)
+}
+
+// ask makes a command of what asks a running cluster. What fn writes is
+// lined up in columns.
+func ask(fn func(ctx context.Context, cmd *cli.Command, c *client.Client, w *tabwriter.Writer) error) func(context.Context, *cli.Command) error {
+	return func(ctx context.Context, cmd *cli.Command) error {
+		conf, err := load(cmd)
+		if err != nil {
+			return err
 		}
-		rest, args = append(rest, args[0]), args[1:]
+		remote, err := conf.Remote()
+		if err != nil {
+			return err
+		}
+		c := client.New(client.Config{Cluster: remote, Gateway: fmt.Sprintf("cli-%d-%d", os.Getpid(), time.Now().UnixNano()), Kind: "cli", Patience: 15 * time.Second})
+		defer c.Close()
+		w := tabwriter.NewWriter(os.Stdout, 0, 8, 2, ' ', 0)
+		defer w.Flush()
+		return fn(ctx, cmd, c, w)
 	}
 }
 
-type mode uint32
+func arg(name, usage string) cli.Argument {
+	return &cli.StringArg{Name: name, Usage: usage, Required: true}
+}
 
-func (m *mode) String() string { return fmt.Sprintf("%04o", uint32(*m)) }
-func (m *mode) Set(s string) error {
+func owner() []cli.Flag {
+	return []cli.Flag{
+		&cli.Uint32Flag{Name: "uid", Usage: "owner"},
+		&cli.Uint32Flag{Name: "gid", Usage: "group"},
+	}
+}
+
+func access() []cli.Flag {
+	return []cli.Flag{
+		&cli.BoolFlag{Name: "admin", Usage: "may do anything"},
+		&cli.StringFlag{Name: "read", Usage: "buckets to read, by comma; \"*\" for all"},
+		&cli.StringFlag{Name: "write", Usage: "buckets to read and write, by comma; \"*\" for all"},
+	}
+}
+
+// mode is a flag for permissions, in octal as chmod takes them.
+func mode(name, def, usage string) cli.Flag {
+	return &cli.StringFlag{Name: name, DefaultValue: def, Usage: usage, ValidateFlag: func(cmd *cli.Command) error {
+		if _, err := octal(cmd.GetString(name)); err != nil {
+			return fmt.Errorf("--%s %q isn't a mode such as %s", name, cmd.GetString(name), def)
+		}
+		return nil
+	}}
+}
+
+func octal(s string) (uint32, error) {
 	v, err := strconv.ParseUint(s, 8, 12)
-	*m = mode(v)
-	return err
+	return uint32(v), err
 }
 
-func ask(ctx context.Context, what string, args []string) error {
-	fs := flag.NewFlagSet(what, flag.ExitOnError)
-	path := fs.String("config", os.Getenv("SENNIT_CONFIG"), "configuration `file`")
-	copies := fs.Int("copies", 2, "machines each chunk is on")
-	uid, gid := fs.Uint("uid", 0, "owner"), fs.Uint("gid", 0, "group")
-	fileMode, dirMode := mode(0644), mode(0755)
-	fs.Var(&fileMode, "file-mode", "of files made over S3")
-	fs.Var(&dirMode, "dir-mode", "of folders made over S3")
-	admin := fs.Bool("admin", false, "may do anything")
-	read, write := fs.String("read", "", "buckets, by comma"), fs.String("write", "", "buckets to read and write, by comma")
-	key, secret := fs.String("key", "", "access key (made up)"), fs.String("secret-file", "", "file with the secret (made up)")
-	args = parse(fs, args)
-	for len(args) < 2 {
-		args = append(args, "")
+func grants(cmd *cli.Command) (l []meta.Grant) {
+	comma := func(r rune) bool { return r == ',' }
+	for _, b := range strings.FieldsFunc(cmd.GetString("read"), comma) {
+		l = append(l, meta.Grant{Bucket: b})
 	}
-	verb, name := args[0], args[1]
+	for _, b := range strings.FieldsFunc(cmd.GetString("write"), comma) {
+		l = append(l, meta.Grant{Bucket: b, Write: true})
+	}
+	return l
+}
 
-	if !slices.Contains([]string{"status", "bucket", "user", "server"}, what) {
-		return fmt.Errorf("unknown command %q; try \"sennit help\"", what)
-	}
-	if *path == "" {
-		return errors.New("give -config FILE or set SENNIT_CONFIG")
-	}
-	conf, err := app.Load(*path)
-	if err != nil {
-		return err
-	}
-	remote, err := conf.Remote()
-	if err != nil {
-		return err
-	}
-	c := client.New(client.Config{Cluster: remote, Gateway: fmt.Sprintf("cli-%d-%d", os.Getpid(), time.Now().UnixNano()), Kind: "cli", Patience: 15 * time.Second})
-	defer c.Close()
-	w := tabwriter.NewWriter(os.Stdout, 0, 8, 2, ' ', 0)
-	defer w.Flush()
-
-	grants := func() (l []meta.Grant) {
-		for _, b := range strings.FieldsFunc(*read, comma) {
-			l = append(l, meta.Grant{Bucket: b})
-		}
-		for _, b := range strings.FieldsFunc(*write, comma) {
-			l = append(l, meta.Grant{Bucket: b, Write: true})
-		}
-		return l
-	}
-	switch what + " " + verb {
-	case "status ":
+var statusCommand = &cli.Command{
+	Name:  "status",
+	Usage: "Show masters, chunk servers and chunks",
+	Run: ask(func(ctx context.Context, _ *cli.Command, c *client.Client, w *tabwriter.Writer) error {
 		return status(ctx, c, w)
-	case "bucket list":
-		l, err := c.Buckets(ctx)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintln(w, "BUCKET\tCOPIES\tITEMS\tSIZE\tCREATED")
-		for _, b := range l {
-			fmt.Fprintf(w, "%s\t%d\t%d\t%s\t%s\n", b.Name, b.Copies, b.Files, humanize.IBytes(uint64(b.Bytes)), time.Unix(0, b.Created).Format(time.DateTime))
-		}
-		return nil
-	case "bucket create":
-		_, err := c.CreateBucket(ctx, &meta.CreateBucket{Name: name, Copies: *copies, FileMode: uint32(fileMode), DirMode: uint32(dirMode), UID: uint32(*uid), GID: uint32(*gid)})
-		return err
-	case "bucket copies":
-		if len(args) < 3 {
-			return errors.New("how many copies?")
-		}
-		n, err := strconv.Atoi(args[2])
-		if err != nil {
-			return err
-		}
-		_, err = c.UpdateBucket(ctx, &meta.UpdateBucket{Name: name, Copies: n})
-		return err
-	case "bucket delete":
-		return c.DeleteBucket(ctx, name)
-	case "user list":
-		l, err := c.Users(ctx)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintln(w, "NAME\tACCESS KEY\tUID:GID\tACCESS")
-		for _, u := range l {
-			fmt.Fprintf(w, "%s\t%s\t%d:%d\t%s\n", u.Name, u.Key, u.UID, u.GID, access(u))
-		}
-		return nil
-	case "user create":
-		sec := ""
-		if *secret != "" {
-			b, err := os.ReadFile(*secret)
-			if err != nil {
-				return err
-			}
-			sec = strings.TrimSpace(string(b))
-		}
-		u, err := c.PutUser(ctx, meta.User{Name: name, Key: *key, Admin: *admin, UID: uint32(*uid), GID: uint32(*gid), Grants: grants()}, sec)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(w, "access key\t%s\n", u.User.Key)
-		if sec == "" {
-			fmt.Fprintf(w, "secret key\t%s\n", u.Secret)
-			fmt.Fprintln(w, "The secret can't be shown again.")
-		}
-		return nil
-	case "user access":
-		l, err := c.Users(ctx)
-		if err != nil {
-			return err
-		}
-		i := slices.IndexFunc(l, func(u *meta.User) bool { return u.Key == name })
-		if i < 0 {
-			return fmt.Errorf("no user has access key %q", name)
-		}
-		u := *l[i]
-		u.Admin, u.Grants = *admin, grants()
-		_, err = c.PutUser(ctx, u, "")
-		return err
-	case "user delete":
-		return c.DeleteUser(ctx, name)
-	case "server list":
-		s, err := c.Status(ctx)
-		if err != nil {
-			return err
-		}
-		servers(w, s)
-		return nil
-	case "server drain", "server undrain":
-		return c.DrainServer(ctx, name, verb == "drain")
-	case "server forget":
-		return c.Do(ctx, "server-forget", &meta.ForgetServer{ID: name}, nil)
-	}
-	return fmt.Errorf("unknown command \"%s %s\"; try \"sennit help\"", what, verb)
+	}),
 }
 
-func comma(r rune) bool { return r == ',' }
+var bucketCommand = &cli.Command{
+	Name:  "bucket",
+	Usage: "Manage buckets",
+	Commands: []*cli.Command{
+		{
+			Name: "list", Usage: "List buckets",
+			Run: ask(func(ctx context.Context, _ *cli.Command, c *client.Client, w *tabwriter.Writer) error {
+				l, err := c.Buckets(ctx)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintln(w, "BUCKET\tCOPIES\tITEMS\tSIZE\tCREATED")
+				for _, b := range l {
+					fmt.Fprintf(w, "%s\t%d\t%d\t%s\t%s\n", b.Name, b.Copies, b.Files, humanize.IBytes(uint64(b.Bytes)), time.Unix(0, b.Created).Format(time.DateTime))
+				}
+				return nil
+			}),
+		},
+		{
+			Name: "create", Usage: "Make a bucket",
+			Arguments: []cli.Argument{arg("name", "the new bucket")},
+			Flags: append(owner(),
+				&cli.IntFlag{Name: "copies", DefaultValue: 2, Usage: "machines each chunk is on"},
+				mode("file-mode", "0644", "of files made over S3"),
+				mode("dir-mode", "0755", "of folders made over S3")),
+			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
+				files, err := octal(cmd.GetString("file-mode"))
+				dirs, err2 := octal(cmd.GetString("dir-mode"))
+				if err := errors.Join(err, err2); err != nil {
+					return err
+				}
+				_, err = c.CreateBucket(ctx, &meta.CreateBucket{Name: cmd.GetStringArg("name"), Copies: cmd.GetInt("copies"),
+					FileMode: files, DirMode: dirs, UID: cmd.GetUint32("uid"), GID: cmd.GetUint32("gid")})
+				return err
+			}),
+		},
+		{
+			Name: "copies", Usage: "Change how many machines each chunk is on",
+			Arguments: []cli.Argument{arg("name", "the bucket"), &cli.IntArg{Name: "copies", Usage: "how many", Required: true}},
+			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
+				_, err := c.UpdateBucket(ctx, &meta.UpdateBucket{Name: cmd.GetStringArg("name"), Copies: cmd.GetIntArg("copies")})
+				return err
+			}),
+		},
+		{
+			Name: "delete", Usage: "Delete an empty bucket",
+			Arguments: []cli.Argument{arg("name", "the bucket")},
+			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
+				return c.DeleteBucket(ctx, cmd.GetStringArg("name"))
+			}),
+		},
+	},
+}
 
-func access(u *meta.User) string {
+var userCommand = &cli.Command{
+	Name:  "user",
+	Usage: "Manage S3 users",
+	Commands: []*cli.Command{
+		{
+			Name: "list", Usage: "List users, without their secrets",
+			Run: ask(func(ctx context.Context, _ *cli.Command, c *client.Client, w *tabwriter.Writer) error {
+				l, err := c.Users(ctx)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintln(w, "NAME\tACCESS KEY\tUID:GID\tACCESS")
+				for _, u := range l {
+					fmt.Fprintf(w, "%s\t%s\t%d:%d\t%s\n", u.Name, u.Key, u.UID, u.GID, can(u))
+				}
+				return nil
+			}),
+		},
+		{
+			Name: "create", Usage: "Make a user and show the secret, once",
+			Arguments: []cli.Argument{arg("name", "the new user")},
+			Flags: append(append(access(), owner()...),
+				&cli.StringFlag{Name: "key", Usage: "access key; made up unless given"},
+				&cli.StringFlag{Name: "secret-file", Usage: "file with the secret; made up unless given"}),
+			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, w *tabwriter.Writer) error {
+				secret := ""
+				if f := cmd.GetString("secret-file"); f != "" {
+					b, err := os.ReadFile(f)
+					if err != nil {
+						return err
+					}
+					if secret = strings.TrimSpace(string(b)); secret == "" {
+						return fmt.Errorf("%s has no secret in it", f)
+					}
+				}
+				u, err := c.PutUser(ctx, meta.User{Name: cmd.GetStringArg("name"), Key: cmd.GetString("key"), Admin: cmd.GetBool("admin"),
+					UID: cmd.GetUint32("uid"), GID: cmd.GetUint32("gid"), Grants: grants(cmd)}, secret)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(w, "access key\t%s\n", u.User.Key)
+				if secret == "" {
+					fmt.Fprintf(w, "secret key\t%s\n", u.Secret)
+					fmt.Fprintln(w, "The secret can't be shown again.")
+				}
+				return nil
+			}),
+		},
+		{
+			Name: "access", Usage: "Change what a user may do",
+			Description: "The flags say all that the user may do from now on. What isn't given is taken away.",
+			Arguments:   []cli.Argument{arg("key", "the user's access key")},
+			Flags:       access(),
+			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
+				l, err := c.Users(ctx)
+				if err != nil {
+					return err
+				}
+				key := cmd.GetStringArg("key")
+				i := slices.IndexFunc(l, func(u *meta.User) bool { return u.Key == key })
+				if i < 0 {
+					return fmt.Errorf("no user has access key %q", key)
+				}
+				u := *l[i]
+				u.Admin, u.Grants = cmd.GetBool("admin"), grants(cmd)
+				_, err = c.PutUser(ctx, u, "")
+				return err
+			}),
+		},
+		{
+			Name: "delete", Usage: "Delete a user",
+			Arguments: []cli.Argument{arg("key", "the user's access key")},
+			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
+				return c.DeleteUser(ctx, cmd.GetStringArg("key"))
+			}),
+		},
+	},
+}
+
+var serverCommand = &cli.Command{
+	Name:  "server",
+	Usage: "Manage chunk servers",
+	Commands: []*cli.Command{
+		{
+			Name: "list", Usage: "List chunk servers and their disks",
+			Run: ask(func(ctx context.Context, _ *cli.Command, c *client.Client, w *tabwriter.Writer) error {
+				s, err := c.Status(ctx)
+				if err != nil {
+					return err
+				}
+				servers(w, s)
+				return nil
+			}),
+		},
+		{
+			Name: "drain", Usage: "Move everything off a chunk server",
+			Arguments: []cli.Argument{arg("name", "the chunk server")},
+			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
+				return c.DrainServer(ctx, cmd.GetStringArg("name"), true)
+			}),
+		},
+		{
+			Name: "undrain", Usage: "Use a drained chunk server again",
+			Arguments: []cli.Argument{arg("name", "the chunk server")},
+			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
+				return c.DrainServer(ctx, cmd.GetStringArg("name"), false)
+			}),
+		},
+		{
+			Name: "forget", Usage: "Remove a chunk server that is gone for good",
+			Arguments: []cli.Argument{arg("name", "the chunk server")},
+			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
+				return c.Do(ctx, "server-forget", &meta.ForgetServer{ID: cmd.GetStringArg("name")}, nil)
+			}),
+		},
+	},
+}
+
+// can says what a user may do.
+func can(u *meta.User) string {
 	if u.Admin {
 		return "admin"
 	}

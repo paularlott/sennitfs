@@ -38,7 +38,7 @@ Faults: other masters and the active one killed, paused, cut off in one or both 
 ## The mount
 
 - **A client in a test cluster** that makes files in its own memory, against others that ask for them at any moment, with answers lost and masters changing: `go test ./internal/clienttest`. `test/mutate-holds.sh` breaks fourteen rules of this one at a time, and a test notices each.
-- **`test/mount.sh`** passed, with real processes. A mount killed with `kill -9` while making files lost only ones closed in the last 10 to 11 ms (29 of 8,220, 46 of 18,501 and 34 of 18,585), and none that was synced. With `-sync` it lost none. Stopped while in use, or unmounted at once, none. With the active master frozen while two mounts wrote 33,531 and 35,876 files: no error, none lost, and 4.4 s the longest wait.
+- **`test/mount.sh`** passed, with real processes. A mount killed with `kill -9` while making files lost only ones closed in the last 10 to 11 ms (29 of 8,220, 46 of 18,501 and 34 of 18,585), and none that was synced. With `--sync` it lost none. Stopped while in use, or unmounted at once, none. With the active master frozen while two mounts wrote 33,531 and 35,876 files: no error, none lost, and 4.4 s the longest wait.
 - **`test/tree.sh`** compared copies of up to 400,000 files with the originals. This found one real mistake, since put right: files a little over 32 MiB lost the time that rsync had set.
 
 ## The disk
@@ -48,6 +48,7 @@ Race detection found one mistake in the chunk store that could have ended a chun
 ## S3 and NFS
 
 - **`test/nfs.sh`**, NFSv3 and v4.0, passed. A whole cluster, both NFS servers mounted by Linux: files written over one protocol read over the other, uid, gid and mode kept, renames, a few bytes changed inside a file. Then writing through both servers while the active master is paused for 15 s and a chunk server for 10 s: no write failed, and all of them were right through the other server and over S3.
+- **`test/cli.sh`** passed: every command but `mount`, with its flags before, between and after, and wrong use, on a cluster of 7 processes on the Mac.
 - **`test/s3.sh`** with rclone, passed: 150 MiB multipart upload, ranges, server-side copy, move, sync with deletions, all content compared through the other server.
 - **`internal/nfs/linuxtest/run.sh`**: 336 checks passed over NFSv3, NFSv4.0 and the mount, against the cluster in memory. Create, rename, partial writes, chown, chmod, locks between servers, `git`, `fio`, and what ordinary users may not do.
 

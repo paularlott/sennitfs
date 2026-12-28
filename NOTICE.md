@@ -24,8 +24,8 @@ Before Sennit gets an open licence, Paul has to decide that this code may be und
 | Licence | Modules |
 | --- | --- |
 | Apache 2.0 | cockroachdb (crlib, errors, logtags, redact, swiss, tokenbucket), go-git/go-billy, matttproud/golang_protobuf_extensions, minio/minlz, prometheus (client_golang, client_model, common, procfs), RaduBerinde (axisds, btreemap) |
-| MIT | beorn7/perks, BurntSushi/toml, cespare/xxhash, dustin/go-humanize, getsentry/sentry-go, kr/pretty, kr/text, paularlott/gossip, paularlott/logger, shamaton/msgpack |
-| BSD | **cockroachdb/pebble**, gogo/protobuf, golang (protobuf, snappy, x/exp, x/sys, x/text), google/uuid, **hanwen/go-fuse** (Linux only), klauspost/compress (parts Apache 2.0 and MIT), pkg/errors, rogpeppe/go-internal, vmihailenco/msgpack, vmihailenco/tagparser, willscott/go-nfs-client, google.golang.org/protobuf |
+| MIT | beorn7/perks, BurntSushi/toml, cespare/xxhash, dustin/go-humanize, getsentry/sentry-go, kr/pretty, kr/text, paularlott/cli, paularlott/gossip, paularlott/logger, shamaton/msgpack |
+| BSD | **cockroachdb/pebble**, fsnotify/fsnotify, gogo/protobuf, golang (protobuf, snappy, x/exp, x/sys, x/text), google/uuid, **hanwen/go-fuse** (Linux only), klauspost/compress (parts Apache 2.0 and MIT), pkg/errors, rogpeppe/go-internal, vmihailenco/msgpack, vmihailenco/tagparser, willscott/go-nfs-client, google.golang.org/protobuf |
 | ISC | rasky/go-xdr |
 
 Most of these come with Pebble, the store for metadata. `sentry-go` is one of them: Pebble's error package can use it to report crashes to a server. Sennit never sets that up, so it sends nothing.

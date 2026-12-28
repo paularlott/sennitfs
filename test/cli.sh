@@ -1,0 +1,85 @@
+#!/bin/sh
+# Uses every command but mount (see mount.sh) on a small cluster of its own,
+# on ports from 17700 and in a temporary folder.
+#   test/cli.sh
+set -eu
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d); s=$tmp/sennit; dev=
+trap '[ -z "$dev" ] || { kill $dev; wait $dev || true; }; rm -rf "$tmp"' EXIT
+go build -o "$s" ./cmd/sennit
+unset SENNIT_CONFIG
+bad=0
+ok() { echo "ok $1"; }
+fail() { echo "FAILED $1: $out"; bad=1; }
+# has WHAT PATTERN COMMAND...: it succeeds and prints a line like that.
+has() { w=$1 p=$2; shift 2; if out=$("$s" "$@" 2>&1) && echo "$out" | grep -Eq -- "$p"; then ok "$w"; else fail "$w"; fi; }
+# no WHAT PATTERN COMMAND...: it fails and says so.
+no() { w=$1 p=$2; shift 2; if out=$("$s" "$@" 2>&1); then fail "$w"; elif echo "$out" | grep -Eq -- "$p"; then ok "$w"; else fail "$w"; fi; }
+
+"$s" dev --dir "$tmp/dev" --port 17700 --masters 3 --chunks 3 --disks 1 --s3 1 --nfs=1 >"$tmp/out" 2>&1 & dev=$!
+i=0; until grep -q "Sennit is running" "$tmp/out"; do i=$((i + 1)); [ $i -lt 60 ] && kill -0 $dev || { cat "$tmp/out"; exit 1; }; sleep 1; done
+ok "dev"
+c=$tmp/dev/m1.toml
+
+has "help" "^   bucket " --help
+has "help of a command" "--copies int" bucket create --help
+has "version" "version ." --version
+has "key" "^[A-Za-z0-9+/]{43}=$" key
+has "completion" sennit completion bash
+no "no configuration" "give --config" status
+no "one dash" "two dashes: --config" status -config "$c"
+no "unknown command" "status" statu --config "$c"
+no "unknown command in a group" "create" bucket creat x --config "$c"
+no "unknown flag" "unknown flag: --copy" bucket create x --copy 2 --config "$c"
+no "too many arguments" "too many" status now --config "$c"
+
+has "--config first" active --config "$c" status
+has "--config last" active status --config "$c"
+has "--config=" active status --config="$c"
+has "-c" active status -c "$c"
+export SENNIT_CONFIG="$c"
+has "SENNIT_CONFIG" active status
+
+has "bucket create" "" bucket create one
+has "  with 2 copies unless given" "^one +2 " bucket list
+has "bucket create, all flags" "" bucket create --copies 3 two --uid 1000 --gid 1001 --file-mode 0640 --dir-mode 2750
+has "  has its copies" "^two +3 " bucket list
+no "bucket create, again" "exist" bucket create one
+no "bucket create, no name" "missing required argument: name" bucket create
+no "bucket create, wrong mode" "isn't a mode" bucket create x --file-mode 0888
+no "bucket create, mode too large" "isn't a mode" bucket create x --dir-mode 17777
+no "bucket create, wrong uid" "" bucket create x --uid -1
+has "bucket copies" "" bucket copies one 3
+has "  changed" "^one +3 " bucket list
+no "bucket copies, no number" "missing required argument: copies" bucket copies one
+no "bucket copies, not a number" "invalid integer" bucket copies one many
+has "bucket delete" "" bucket delete one
+no "bucket delete, again" "." bucket delete one
+
+has "user create" "^secret key" user create anna --read two,demo --write "*" --uid 1000 --gid 1001
+has "  has its rights" "^anna .* 1000:1001 +two \(read\), demo \(read\), \* \(write\)" user list
+head -c 30 /dev/urandom | base64 >"$tmp/secret"
+has "user create, own key and secret" "^access key +SENNITCLITEST" user create ben --admin --key SENNITCLITEST --secret-file "$tmp/secret"
+if echo "$out" | grep -q secret; then fail "  doesn't show the secret"; else ok "  doesn't show the secret"; fi
+has "  is an admin" "^ben +SENNITCLITEST .* admin" user list
+: >"$tmp/empty"
+no "user create, empty secret" "no secret in it" user create carl --secret-file "$tmp/empty"
+has "user access" "" user access SENNITCLITEST --read two
+has "  replaces all rights" "^ben +SENNITCLITEST +0:0 +two \(read\)$" user list
+no "user access, unknown" "no user has" user access NOBODY --admin
+has "user delete" "" user delete SENNITCLITEST
+out=$("$s" user list); case $out in *SENNITCLITEST*) fail "  is gone" ;; *) ok "  is gone" ;; esac
+
+has "server list" "^c3 .* up " server list
+has "server drain" "" server drain c3
+has "  is draining" "^c3 .*draining" server list
+has "server undrain" "" server undrain c3
+out=$("$s" server list); case $out in *draining*) fail "  isn't draining" ;; *) ok "  isn't draining" ;; esac
+no "server forget, no name" "missing required argument" server forget
+no "server forget, one that is up" "." server forget c3
+c3=$(pgrep -f "run --config $tmp/dev/c3.toml"); kill -STOP $c3
+i=0; until "$s" server list | grep -Eq "^c3 .*DOWN" || [ $i -ge 60 ]; do i=$((i + 1)); sleep 1; done
+has "server forget, one that is down" "" server forget c3
+out=$("$s" server list); case $out in *c3*) fail "  is gone" ;; *) ok "  is gone" ;; esac
+kill -CONT $c3
+exit $bad

@@ -19,7 +19,7 @@ v=$2; fails=0
 is() { if [ "$2" = "$3" ]; then echo "ok $1"; else echo "FAIL $1: got '$2', want '$3'"; fails=1; fi; }
 apk add -q nfs-utils rclone coreutils procps
 cd /root
-/t/sennit dev -dir /root/dev >/root/dev.out 2>&1 & dev=$!
+/t/sennit dev --dir /root/dev >/root/dev.out 2>&1 & dev=$!
 for i in $(seq 100); do grep -q "is running" dev.out && break; sleep 0.3; done
 grep -q "is running" dev.out || { cat dev.out; exit 1; }
 export SENNIT_CONFIG=/root/dev/m1.toml
@@ -56,11 +56,11 @@ copy() { # name, runs until stopped; keeps sums of what was saved with fsync
 : >/tmp/failed; copy 1 $a & w1=$!; copy 2 $b & w2=$!
 sleep 3
 active=$(/t/sennit status | awk '$3 == "active" {print $1; exit}')
-pid=$(pgrep -f "run -config /root/dev/$active.toml"); echo "pausing $active"; kill -STOP $pid; sleep 15
+pid=$(pgrep -f "run --config /root/dev/$active.toml"); echo "pausing $active"; kill -STOP $pid; sleep 15
 next=$(SENNIT_CONFIG=/root/dev/c1.toml /t/sennit status | awk '$3 == "active" {print $1; exit}')
 [ -n "$next" ] && [ "$next" != "$active" ] && echo "ok $next took over" || { echo "FAIL no other master took over: '$next'"; fails=1; }
 kill -CONT $pid; sleep 3
-pid=$(pgrep -f "run -config /root/dev/c2.toml"); echo "pausing c2"; kill -STOP $pid; sleep 10; kill -CONT $pid; sleep 2
+pid=$(pgrep -f "run --config /root/dev/c2.toml"); echo "pausing c2"; kill -STOP $pid; sleep 10; kill -CONT $pid; sleep 2
 touch /tmp/stop; wait $w1 $w2
 is "no write failed" "$(cat /tmp/failed)" ""
 echo "note $(wc -l </tmp/sums) files written and saved meanwhile"

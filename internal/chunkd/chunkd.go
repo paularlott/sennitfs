@@ -127,7 +127,7 @@ func (s *Server) open(d *disk) {
 		if ok, e := chunkstore.Exists(d.path); e != nil {
 			err = e
 		} else if !ok {
-			err = errors.New("there were chunks here before and now there is nothing: is the disk mounted? If it was replaced, start once with -accept-new-disks")
+			err = errors.New("there were chunks here before and now there is nothing: is the disk mounted? If it was replaced, start once with --accept-new-disks")
 		}
 	}
 	if err != nil {

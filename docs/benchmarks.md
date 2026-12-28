@@ -22,7 +22,7 @@ For comparison, one rsync of either tree takes about 4 s within the memory of th
 - **400,000 files in under a minute** is reached with several rsyncs at once, and not with one.
 - **CephFS takes about 3 minutes for the first of these**, by Paul's account, on other hardware and over a real network. So this comparison is only an indication until it is run on the same servers.
 - One rsync makes some 18 calls for each file, one after another, and that is what limits it. The masters and disks have room to spare, so **several at once are faster**.
-- A mount remembers up to 2 million names and files (`-remember`), which takes up to about 2.6 GB of memory. With fewer than the tree has, rsync is slower: 134 s instead of 82 s for the 400,000 with a limit of 500,000, measured one after the other.
+- A mount remembers up to 2 million names and files (`--remember`), which takes up to about 2.6 GB of memory. With fewer than the tree has, rsync is slower: 134 s instead of 82 s for the 400,000 with a limit of 500,000, measured one after the other.
 - Over a 2.5 Gbps network, all that is written goes out twice, for two copies. For the 3.5 GiB of the first tree that alone is about 25 s.
 
 ## What it writes to the disk

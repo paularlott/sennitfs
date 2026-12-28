@@ -14,7 +14,7 @@ A *sennit* is braided cordage: several strands, so it holds when one parts.
 
 ## Try it
 
-You need Go 1.26 or later.
+You need Go 1.26.1 or later.
 
 ```bash
 go build -o bin/sennit ./cmd/sennit
@@ -34,6 +34,8 @@ This starts 3 masters, 4 chunk servers with 2 disks each, 2 S3 servers and 2 NFS
 SENNIT_CONFIG=.dev/m1.toml bin/sennit status
 ```
 
+`bin/sennit --help` lists the commands, and `--help` after any of them what it takes. Long flags have two dashes. `source <(sennit completion zsh)` (or `bash`, `fish`, `powershell`) completes commands and flags, once `sennit` is in your `PATH`.
+
 **S3**, here with rclone and the bucket `demo`:
 
 ```bash
@@ -51,10 +53,10 @@ For NFSv3 use `vers=3,nolock,proto=tcp,mountproto=tcp,port=7795,mountport=7795`.
 **Mount**, on Linux, as root. About 6 to 7 times as fast as NFS for many small files:
 
 ```bash
-bin/sennit mount -config .dev/m1.toml -path demo /mnt
+bin/sennit mount --config .dev/m1.toml --path demo /mnt
 ```
 
-Up to 2 million files and names are remembered, in up to 2.6 GB of memory; `-remember` changes that. It runs until it is stopped or `/mnt` is unmounted. The configuration only has to have the masters and the cluster key. If the machine itself dies, new files closed in the last 10 ms or so may be missing; `-sync` prevents that, and is slower. There are no hard links.
+Up to 2 million files and names are remembered, in up to 2.6 GB of memory; `--remember` changes that. It runs until it is stopped or `/mnt` is unmounted. The configuration only has to have the masters and the cluster key. If the machine itself dies, new files closed in the last 10 ms or so may be missing; `--sync` prevents that, and is slower. There are no hard links.
 
 To see a failover, find the active master with `status`, pause its process with `kill -STOP`, and go on using the files. (`dev` stops everything if one of its processes ends, so pause it rather than kill it.)
 
@@ -90,23 +92,24 @@ password_file = "/etc/sennit/ui-password"
 ```
 
 ```bash
-sennit run -config /etc/sennit/node1.toml
+sennit run --config /etc/sennit/node1.toml
 ```
 
 Leave out the sections a machine shouldn't do. All settings are in [internal/app/config.go](internal/app/config.go).
 
-- **A master restored from a backup:** start it once with `-recover-master`.
-- **All machines lost power:** the cluster starts by itself once every master is back. If one never will be, start the others once with `-trust-master-data`.
-- **A disk that was replaced:** start its chunk server once with `-accept-new-disks`.
+- **A master restored from a backup:** start it once with `--recover-master`.
+- **All machines lost power:** the cluster starts by itself once every master is back. If one never will be, start the others once with `--trust-master-data`.
+- **A disk that was replaced:** start its chunk server once with `--accept-new-disks`.
 - **A new bucket's top folder** belongs to root with mode 0755 unless you say otherwise, so ordinary NFS users can't write there until you `chown` it.
 
 ## Tests
 
-All but the first three need Docker. They use containers of their own and remove them.
+All but the first four need Docker. They use containers of their own and remove them.
 
 | Command | What it does |
 | --- | --- |
 | `go test -race ./...` | Unit tests, a simulation of the masters' log, S3 with rclone if it is installed |
+| `test/cli.sh` | Every command but `mount`, on a small cluster of its own |
 | `test/mutate-mlog.sh` | Breaks each safety rule of the log in turn, to see that a test notices |
 | `test/mutate-holds.sh` | The same for the rules by which a mount makes files in its own memory |
 | `test/fault/run.sh 8 4 -chunks 4` | **The failure test:** 8 runs, 4 at once. Real processes are killed, paused, cut off and brought back with old data during writes |

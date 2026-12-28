@@ -76,14 +76,14 @@ A majority only protects a write if masters don't forget what they acknowledged.
 - When it starts, it asks the others what they last heard. It takes part only after at least `majority - 1` of them answered, which it would need anyway.
 - If a witness remembers more than it has, or its disk is empty, it is **recovering**: it doesn't promise, doesn't count towards a majority and can't be active. It needs an answer from **all** the other masters. The active master saves an entry before it asks anybody to acknowledge it, so whatever this one acknowledged and forgot is known to whoever asked. Then it takes the highest promise among the answers, and follows the active master until it has at least the newest log position among them.
 - If another master turns out to be recovering too, everybody is asked again, and it goes on only if no more have forgotten than may fail (with 3 masters, one).
-- **After a power cut** a master may lack the last second of its log, and knows it, as it wasn't stopped properly and the machine has been restarted. It recovers in the same way, but as its promises are all there it doesn't count against that limit. So a cluster whose machines all lost power starts by itself once **every** master is back, with the newest log any of them has. If one never comes back, `-trust-master-data` starts it without.
+- **After a power cut** a master may lack the last second of its log, and knows it, as it wasn't stopped properly and the machine has been restarted. It recovers in the same way, but as its promises are all there it doesn't count against that limit. So a cluster whose machines all lost power starts by itself once **every** master is back, with the newest log any of them has. If one never comes back, `--trust-master-data` starts it without.
 - When every other master answers with an empty log, no write was ever acknowledged, and it starts as a member of a new cluster.
 
 A recovering master counts as a failed one. With 3 masters, a restored one plus another failure stops writes until that other one is back.
 
-**The gap that remains.** Sennit notices old data only if a master it can reach remembers more. If one is restored from a copy while the only other master that saw its last writes is cut off, nobody can tell, and those writes can be lost. With 3 masters that is two failures at once. So **start a master restored from a backup with `-recover-master`**, which has it catch up whatever the others say.
+**The gap that remains.** Sennit notices old data only if a master it can reach remembers more. If one is restored from a copy while the only other master that saw its last writes is cut off, nobody can tell, and those writes can be lost. With 3 masters that is two failures at once. So **start a master restored from a backup with `--recover-master`**, which has it catch up whatever the others say.
 
-If more masters lost their data than may fail, none can be trusted and the cluster stays stopped. `-trust-master-data` starts one all the same, and says that acknowledged writes may be lost.
+If more masters lost their data than may fail, none can be trusted and the cluster stays stopped. `--trust-master-data` starts one all the same, and says that acknowledged writes may be lost.
 
 ### A fixed set of masters
 
@@ -152,7 +152,7 @@ What that means for files not saved yet:
 
 - `fsync` of a file, or of its folder, returns only once it is saved.
 - **If the machine with the mount dies, new files closed in about the last 10 ms may be missing**, as with a local disk, where it is up to 30 seconds. If a master or chunk server dies, nothing is.
-- With `-sync`, closing a file always waits until the cluster has it. That is slower.
+- With `--sync`, closing a file always waits until the cluster has it. That is slower.
 - If the machine is cut off for over a second, it can't be asked. Others then go on without it. If somebody makes a file of the same name in that time, both are kept, one as `NAME.conflict-NUMBER`, and it is logged.
 
 A machine with a mount has the cluster key, and so can do anything. Give others NFS or S3.
@@ -178,7 +178,7 @@ Chunks are never changed in place.
 
 In the log, not only in the chunk servers' reports. A new active master then knows at once where everything is, and "are there enough copies left?" is decided in one order rather than from what one master believes. The cost is a log entry for each batch of repairs. Reports are used to correct it: when a chunk server starts it lists what it has. Copies it should have but doesn't are asked about again by stamp, then struck off and repaired. Ones nobody knows are leftovers.
 
-A disk is known by a number written on it, so a replaced disk is a new one, and its old copies are missing. A chunk server remembers which disk was where. If it finds an empty folder instead, it doesn't use it, as most likely the disk isn't mounted. `-accept-new-disks` says it was replaced.
+A disk is known by a number written on it, so a replaced disk is a new one, and its old copies are missing. A chunk server remembers which disk was where. If it finds an empty folder instead, it doesn't use it, as most likely the disk isn't mounted. `--accept-new-disks` says it was replaced.
 
 After every start of a chunk server its copies are compared with the records once. Until then they don't count as "already stored", as a power loss may have taken some. If a chunk is stored again on a machine that has it, the record takes the new copy and the old one is condemned, because only the new one is known to be there.
 

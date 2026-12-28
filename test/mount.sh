@@ -19,7 +19,7 @@ fails=0
 is() { if [ "$2" = "$3" ]; then echo "ok $1"; else echo "FAIL $1: got '$2', want '$3'"; fails=1; fi; }
 apk add -q rclone coreutils procps python3
 cd /data
-/t/sennit dev -dir /data/dev >dev.out 2>&1 & dev=$!
+/t/sennit dev --dir /data/dev >dev.out 2>&1 & dev=$!
 for i in $(seq 100); do grep -q "is running" dev.out && break; sleep 0.3; done
 grep -q "is running" dev.out || { cat dev.out; exit 1; }
 . /data/dev/s3-user
@@ -27,7 +27,7 @@ export RCLONE_CONFIG=/dev/null RCLONE_CONFIG_S_TYPE=s3 RCLONE_CONFIG_S_PROVIDER=
 	RCLONE_CONFIG_S_ACCESS_KEY_ID=$AWS_ACCESS_KEY_ID RCLONE_CONFIG_S_SECRET_ACCESS_KEY=$AWS_SECRET_ACCESS_KEY
 up() { # folder, flags: mounts, and sets pid
 	mkdir -p $1 2>/dev/null || true
-	/t/sennit mount -config /data/dev/m1.toml -path demo ${2:-} $1 2>>/data/mount$(echo $1 | tr / -).log & pid=$!
+	/t/sennit mount --config /data/dev/m1.toml --path demo ${2:-} $1 2>>/data/mount$(echo $1 | tr / -).log & pid=$!
 	for i in $(seq 100); do [ "$(stat -f -c %T $1 2>/dev/null)" = fuseblk ] || grep -q " $1 fuse" /proc/mounts && ls $1 >/dev/null 2>&1 && return; sleep 0.1; done
 	echo "FAIL mount $1"; cat /data/mount*.log; exit 1
 }
@@ -101,11 +101,11 @@ wait $a 2>/dev/null || true
 up /a; a=$pid
 is "it mounts again over the dead one" "$(ls /a/synced | wc -l)" 100
 
-# With -sync nothing is lost even so.
-up /c -sync; c=$pid
+# With --sync nothing is lost even so.
+up /c --sync; c=$pid
 python3 make.py /c/ksync 5 >ksync.log & maker=$!
 sleep 2; kill -9 $c; wait $maker || true
-is "a killed one with -sync: nothing closed is lost" "$(python3 check.py /b/ksync ksync.log 0.000001)" good
+is "a killed one with --sync: nothing closed is lost" "$(python3 check.py /b/ksync ksync.log 0.000001)" good
 umount -l /c
 
 # Stopped while programs use it: what was closed is saved before it ends.
@@ -124,7 +124,7 @@ python3 make.py /a/m1 14 >m1.log & x=$!
 python3 make.py /b/m2 14 >m2.log & y=$!
 sleep 3
 active=$(SENNIT_CONFIG=/data/dev/c1.toml /t/sennit status | awk '$3 == "active" {print $1; exit}')
-pid=$(pgrep -f "run -config /data/dev/$active.toml"); echo "pausing $active"
+pid=$(pgrep -f "run --config /data/dev/$active.toml"); echo "pausing $active"
 kill -STOP $pid; sleep 7; kill -CONT $pid # it learns only now that it isn't any more
 wait $x $y
 is "no program noticed" "$(cat m1.log m2.log | grep -c error)" 0

@@ -131,7 +131,7 @@ func (c *cluster) setup() {
 }
 
 func (n *node) start(flags ...string) {
-	args := append([]string{"netns", "exec", n.name, *bin, "run", "-config", filepath.Join(dir, n.name+".toml")}, flags...)
+	args := append([]string{"netns", "exec", n.name, *bin, "run", "--config", filepath.Join(dir, n.name+".toml")}, flags...)
 	n.cmd = exec.Command("ip", args...)
 	n.cmd.Stdout, n.cmd.Stderr = n.log, n.log
 	must(n.cmd.Start())
@@ -351,7 +351,7 @@ func faults() []fault {
 		must(os.Rename(copied, n.data()))
 		var flags []string
 		if n.master && c.r.IntN(2) == 0 {
-			flags = append(flags, "-recover-master")
+			flags = append(flags, "--recover-master")
 		}
 		n.start(flags...)
 	}
@@ -421,7 +421,7 @@ func faults() []fault {
 				n.start() // as if it weren't mounted
 				c.hold(0, 10)
 				n.kill()
-				n.start("-accept-new-disks")
+				n.start("--accept-new-disks")
 			}),
 			both("chunk server and active master cut", 2, chunk, func(c *cluster, n *node) {
 				a := activeM(c)

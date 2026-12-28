@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"os/signal"
@@ -11,39 +9,45 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/paularlott/sennit/internal/app"
+	"github.com/paularlott/cli"
+
 	"github.com/paularlott/sennit/internal/client"
 	"github.com/paularlott/sennit/internal/nfs"
 	"github.com/paularlott/sennit/internal/timing"
 )
 
+var mountCommand = &cli.Command{
+	Name:        "mount",
+	Usage:       "Mount the storage on this machine, on Linux as root",
+	Description: "It runs until it is stopped or the folder is unmounted. Of the configuration only the masters and the cluster key are used.",
+	Arguments:   []cli.Argument{arg("folder", "where to mount")},
+	Flags: []cli.Flag{
+		&cli.StringFlag{Name: "path", Usage: "a bucket, or a folder in one; all buckets unless given"},
+		&cli.IntFlag{Name: "remember", DefaultValue: 2_000_000, Usage: "how many files' and names' metadata to keep in memory at most"},
+		&cli.BoolFlag{Name: "sync", Usage: "making and closing a new file always waits until the cluster has it"},
+	},
+	Run: mount,
+}
+
 // mount mounts the storage on this machine until ctx ends or it is unmounted.
-func mount(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("mount", flag.ExitOnError)
-	path := fs.String("config", os.Getenv("SENNIT_CONFIG"), "configuration `file`; its masters and cluster key are used")
-	what := fs.String("path", "", "a `bucket`, or a folder in one (all buckets)")
-	remember := fs.Int("remember", 2_000_000, "how many files' and names' metadata to keep in memory at most")
-	sync := fs.Bool("sync", false, "making and closing a new file always waits until the cluster has it")
-	fs.Parse(args)
-	if fs.NArg() != 1 {
-		return errors.New("which folder to mount at?")
-	}
-	at, err := filepath.Abs(fs.Arg(0))
+func mount(ctx context.Context, cmd *cli.Command) error {
+	at, err := filepath.Abs(cmd.GetStringArg("folder"))
 	if err != nil {
 		return err
 	}
-	c, err := app.Load(*path)
+	c, err := load(cmd)
 	if err != nil {
 		return err
 	}
+	what := strings.Trim(cmd.GetString("path"), "/")
 	remote, err := c.Remote()
 	if err != nil {
 		return err
 	}
 	host, _ := os.Hostname()
 	log := logger(os.Stderr, c.LogLevel).With("mount", at)
-	x, cl, err := nfs.StartMount(client.Config{Cluster: remote, Gateway: host + ":" + at, Kind: "mount", Logger: log, Remember: *remember},
-		nfs.MountOptions{At: at, Path: strings.Trim(*what, "/"), Logger: log, Sync: *sync})
+	x, cl, err := nfs.StartMount(client.Config{Cluster: remote, Gateway: host + ":" + at, Kind: "mount", Logger: log, Remember: cmd.GetInt("remember")},
+		nfs.MountOptions{At: at, Path: what, Logger: log, Sync: cmd.GetBool("sync")})
 	if err != nil {
 		return fmt.Errorf("%s can't be mounted: %w", at, err)
 	}
@@ -58,7 +62,7 @@ func mount(ctx context.Context, args []string) error {
 			}
 		}()
 	}
-	log.Info("mounted", "path", "/"+*what)
+	log.Info("mounted", "path", "/"+what)
 	gone := make(chan struct{})
 	go func() { x.Wait(); close(gone) }()
 	select {
