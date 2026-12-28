@@ -8,6 +8,7 @@ tmp=$(mktemp -d); s=$tmp/sennit; dev=
 trap '[ -z "$dev" ] || { kill $dev; wait $dev || true; }; rm -rf "$tmp"' EXIT
 go build -o "$s" ./cmd/sennit
 unset SENNIT_CONFIG
+export SENNIT_NAME=wrong SENNIT_DATA=/nowhere # dev mustn't pass these on
 bad=0
 ok() { echo "ok $1"; }
 fail() { echo "FAILED $1: $out"; bad=1; }
@@ -19,6 +20,7 @@ no() { w=$1 p=$2; shift 2; if out=$("$s" "$@" 2>&1); then fail "$w"; elif echo "
 "$s" dev --dir "$tmp/dev" --port 17700 --masters 3 --chunks 3 --disks 1 --s3 1 --nfs=1 >"$tmp/out" 2>&1 & dev=$!
 i=0; until grep -q "Sennit is running" "$tmp/out"; do i=$((i + 1)); [ $i -lt 60 ] && kill -0 $dev || { cat "$tmp/out"; exit 1; }; sleep 1; done
 ok "dev"
+unset SENNIT_NAME SENNIT_DATA
 c=$tmp/dev/m1.toml
 
 has "help" "^   bucket " --help
@@ -37,6 +39,19 @@ has "--config first" active --config "$c" status
 has "--config last" active status --config "$c"
 has "--config=" active status --config="$c"
 has "-c" active status -c "$c"
+# Without a file, as flags and in the environment.
+m=127.0.0.1:17700; k=$tmp/dev/cluster.key
+has "no file, flags" active status --masters m1=$m --masters m2=127.0.0.1:17702 --masters m3=127.0.0.1:17704 --cluster-key-file "$k"
+no "no file, no key" "key" status --masters m1=$m
+export SENNIT_MASTERS="m1=$m,m2=127.0.0.1:17702,m3=127.0.0.1:17704" SENNIT_CLUSTER_KEY_FILE="$k"
+has "no file, environment" active status
+no "a flag goes before it" "isn't name=host:port" status --masters nonsense
+unset SENNIT_MASTERS SENNIT_CLUSTER_KEY_FILE
+has "run lists settings" "SENNIT_MASTER_FLUSH_EVERY, cfg: master.flush_every" run --help
+no "run, no unit" "invalid duration" run --config "$c" --master-flush-every 3
+no "run, never flushing" "can't be negative" run --config "$c" --master-flush-every=-1s
+no "run, for a role that isn't there" "no \[chunks\] section" run --config "$c" --chunks-flush-every 3s
+
 export SENNIT_CONFIG="$c"
 has "SENNIT_CONFIG" active status
 

@@ -122,6 +122,7 @@ func dev(ctx context.Context, cmd *cli.Command) error {
 			return err
 		}
 		p := exec.Command(self, "run", "--config", path)
+		p.Env = app.WithoutSettings(os.Environ()) // one name or folder for all wouldn't do
 		p.Stdout, p.Stderr = log, log
 		p.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // ctrl-C is for this process, which stops them in order
 		if err := p.Start(); err != nil {

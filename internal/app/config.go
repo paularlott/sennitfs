@@ -20,30 +20,33 @@ import (
 
 // Config is the file each process is started with. A role runs when its section
 // is there.
+//
+// Every setting with a usage has a flag and an environment variable of its own:
+// see settings.go. Secrets don't, as others can see a command line.
 type Config struct {
 	// Name of this process, unique in the cluster.
-	Name string `toml:"name"`
+	Name string `toml:"name" usage:"name of this process, unique in the cluster"`
 	// ClusterKey is the secret all parts share, from "sennit key", or the file
 	// that has it.
 	ClusterKey     string `toml:"cluster_key,omitempty"`
-	ClusterKeyFile string `toml:"cluster_key_file,omitempty"`
+	ClusterKeyFile string `toml:"cluster_key_file,omitempty" usage:"file with the cluster key" path:"yes"`
 	// Masters lists all masters as "name=host:port", the same on every machine
 	// and in the same order.
-	Masters []string `toml:"masters"`
+	Masters []string `toml:"masters" usage:"all masters as name=host:port, the same everywhere and in the same order"`
 	// Data is the folder for what this process keeps, except chunks.
-	Data string `toml:"data"`
+	Data string `toml:"data" usage:"folder for what this process keeps, except chunks" path:"yes"`
 
 	// Listen is where the other parts reach this one, and Advertise the address
 	// they use, when that differs.
-	Listen    string `toml:"listen"`
-	Advertise string `toml:"advertise,omitempty"`
+	Listen    string `toml:"listen" usage:"address where the other parts reach this one"`
+	Advertise string `toml:"advertise,omitempty" usage:"address they use, when it is another" default:"that of --listen"`
 	// Gossip is the same for gossip (UDP and TCP): the next port unless given.
-	Gossip          string `toml:"gossip,omitempty"`
-	GossipAdvertise string `toml:"gossip_advertise,omitempty"`
+	Gossip          string `toml:"gossip,omitempty" usage:"address for gossip" default:"one port after --listen"`
+	GossipAdvertise string `toml:"gossip_advertise,omitempty" usage:"address the others use for gossip, when it is another"`
 	// Join lists gossip addresses to start from: the masters' unless given.
-	Join []string `toml:"join,omitempty"`
+	Join []string `toml:"join,omitempty" usage:"gossip addresses to start from" default:"those of the masters"`
 
-	LogLevel string `toml:"log_level,omitempty"` // debug, info, warn, error
+	LogLevel string `toml:"log_level,omitempty" usage:"debug, info, warn or error" default:"info"`
 
 	Master *MasterConfig `toml:"master,omitempty"`
 	Chunks *ChunksConfig `toml:"chunks,omitempty"`
@@ -76,64 +79,72 @@ type MasterConfig struct {
 	// FlushEvery is how often the disk is told to store what was written (1s).
 	// "0s" is before each answer. In between, a change is in the memory of a
 	// majority of the masters.
-	FlushEvery *Duration `toml:"flush_every,omitempty"`
-	CacheMB    int       `toml:"cache_mb,omitempty"` // of what is read (256)
+	FlushEvery *Duration `toml:"flush_every,omitempty" usage:"how often the log is flushed to the disk, 0s for before each answer" default:"1s"`
+	CacheMB    int       `toml:"cache_mb,omitempty" usage:"memory for what is read, in MB" default:"256"`
 
 	// These are fixed when the cluster is made, by the first active master.
-	ChunkSize      int      `toml:"chunk_size,omitempty"`      // 1048576
-	TicketTime     Duration `toml:"ticket_time,omitempty"`     // 1h: to use uploaded chunks within
-	UnusedTime     Duration `toml:"unused_time,omitempty"`     // 24h: an unused chunk is kept
-	SessionTime    Duration `toml:"session_time,omitempty"`    // 1m
-	RemovedTime    Duration `toml:"removed_time,omitempty"`    // 1h: a removed file can still be read by who has it open
-	UnfinishedTime Duration `toml:"unfinished_time,omitempty"` // 24h: an upload left half done is kept
+	ChunkSize      int      `toml:"chunk_size,omitempty" usage:"in bytes. Fixed when the cluster is made" default:"1048576"`
+	TicketTime     Duration `toml:"ticket_time,omitempty" usage:"uploaded chunks have to be used within. Fixed when the cluster is made" default:"1h"`
+	UnusedTime     Duration `toml:"unused_time,omitempty" usage:"an unused chunk is kept for. Fixed when the cluster is made" default:"24h"`
+	SessionTime    Duration `toml:"session_time,omitempty" usage:"a silent gateway loses its locks after. Fixed when the cluster is made" default:"1m"`
+	RemovedTime    Duration `toml:"removed_time,omitempty" usage:"a removed file can be read by who has it open for. Fixed when the cluster is made" default:"1h"`
+	UnfinishedTime Duration `toml:"unfinished_time,omitempty" usage:"an upload left half done is kept for. Fixed when the cluster is made" default:"24h"`
 
-	DownWait     Duration `toml:"down_wait,omitempty"`     // 5m: before repairing for a missing chunk server
-	DeleteWait   Duration `toml:"delete_wait,omitempty"`   // 1h
-	LeftoverWait Duration `toml:"leftover_wait,omitempty"` // 24h
-	ScanEvery    Duration `toml:"scan_every,omitempty"`    // 10m
-	RepairMBps   int      `toml:"repair_mbps,omitempty"`   // 100, in megabytes a second for the whole cluster
-	Repairs      int      `toml:"repairs,omitempty"`       // 8 at once
+	DownWait     Duration `toml:"down_wait,omitempty" usage:"before repairing for a missing chunk server" default:"5m"`
+	DeleteWait   Duration `toml:"delete_wait,omitempty" usage:"before a chunk is deleted" default:"1h"`
+	LeftoverWait Duration `toml:"leftover_wait,omitempty" usage:"before a chunk that nothing knows is deleted" default:"24h"`
+	ScanEvery    Duration `toml:"scan_every,omitempty" usage:"how often all chunks are gone through" default:"10m"`
+	RepairMBps   int      `toml:"repair_mbps,omitempty" usage:"megabytes a second to repair with, in the whole cluster" default:"100"`
+	Repairs      int      `toml:"repairs,omitempty" usage:"chunks repaired at once" default:"8"`
 }
 
 type ChunksConfig struct {
-	Disks []string `toml:"disks"`
+	Disks []string `toml:"disks" usage:"folders to keep chunks in, one for each disk" path:"yes"`
 	// Machine this runs on: copies are kept on different ones (name).
-	Machine string `toml:"machine,omitempty"`
+	Machine string `toml:"machine,omitempty" usage:"the machine this is on: copies are kept on different ones" default:"--name"`
 	// FlushEvery is as for masters.
-	FlushEvery *Duration `toml:"flush_every,omitempty"`
-	MinFreeMB  int       `toml:"min_free_mb,omitempty"`
-	ScrubMBps  int       `toml:"scrub_mbps,omitempty"` // 20, -1 for none
-	ScrubEvery Duration  `toml:"scrub_every,omitempty"`
+	FlushEvery *Duration `toml:"flush_every,omitempty" usage:"how often chunks are flushed to the disks, 0s for before each answer" default:"1s"`
+	MinFreeMB  int       `toml:"min_free_mb,omitempty" usage:"MB to leave free on each disk" default:"2% of it, at most 1024"`
+	ScrubMBps  int       `toml:"scrub_mbps,omitempty" usage:"megabytes a second to check chunks with, -1 for none" default:"20"`
+	ScrubEvery Duration  `toml:"scrub_every,omitempty" usage:"how often all chunks are checked" default:"168h"`
 }
 
 type S3Config struct {
-	Listen  string `toml:"listen"`
-	Region  string `toml:"region,omitempty"`
-	TLSCert string `toml:"tls_cert,omitempty"`
-	TLSKey  string `toml:"tls_key,omitempty"`
+	Listen  string `toml:"listen" usage:"address for S3"`
+	Region  string `toml:"region,omitempty" usage:"S3 region"`
+	TLSCert string `toml:"tls_cert,omitempty" usage:"certificate file for S3" path:"yes"`
+	TLSKey  string `toml:"tls_key,omitempty" usage:"its key file" path:"yes"`
 }
 
 type NFSConfig struct {
-	Listen string `toml:"listen"`
+	Listen string `toml:"listen" usage:"address for NFS"`
 	// Allow lists who may connect, as addresses or networks (this machine only).
-	Allow []string `toml:"allow,omitempty"`
+	Allow []string `toml:"allow,omitempty" usage:"addresses or networks that may connect" default:"this machine"`
 	// RootSquash treats a client's root as nobody.
-	RootSquash bool `toml:"root_squash,omitempty"`
+	RootSquash bool `toml:"root_squash,omitempty" usage:"treat a client's root as nobody"`
 	// Remember is how many files' and names' metadata to keep in memory
 	// (500,000, of some 300 bytes each; negative for none).
-	Remember int `toml:"remember,omitempty"`
+	Remember int `toml:"remember,omitempty" usage:"how many files' and names' metadata to keep in memory, -1 for none" default:"500000"`
 }
 
 type UIConfig struct {
-	Listen       string `toml:"listen"`
+	Listen       string `toml:"listen" usage:"address for the web UI"`
 	Password     string `toml:"password,omitempty"`
-	PasswordFile string `toml:"password_file,omitempty"`
-	TLSCert      string `toml:"tls_cert,omitempty"`
-	TLSKey       string `toml:"tls_key,omitempty"`
+	PasswordFile string `toml:"password_file,omitempty" usage:"file with its password" path:"yes"`
+	TLSCert      string `toml:"tls_cert,omitempty" usage:"certificate file for the web UI" path:"yes"`
+	TLSKey       string `toml:"tls_key,omitempty" usage:"its key file" path:"yes"`
 }
 
 // Load reads a configuration and checks it.
 func Load(path string) (*Config, error) {
+	c, err := read(path)
+	if err != nil {
+		return nil, err
+	}
+	return c, c.check()
+}
+
+func read(path string) (*Config, error) {
 	c := &Config{path: path}
 	md, err := toml.DecodeFile(path, c)
 	if err != nil {
@@ -142,7 +153,7 @@ func Load(path string) (*Config, error) {
 	if u := md.Undecoded(); len(u) > 0 {
 		return nil, fmt.Errorf("%s: unknown setting %q", path, u[0].String())
 	}
-	return c, c.check()
+	return c, nil
 }
 
 // file makes a path in the configuration relative to it.
@@ -175,6 +186,10 @@ func (c *Config) check() error {
 	}
 	if c.Master != nil && !slices.ContainsFunc(peers, func(p wire.Peer) bool { return p.ID == c.Name }) {
 		return fmt.Errorf("this process has a [master] section, but %q isn't in masters", c.Name)
+	}
+	// A negative one would never flush.
+	if c.Master != nil && flushEvery(c.Master.FlushEvery) < 0 || c.Chunks != nil && flushEvery(c.Chunks.FlushEvery) < 0 {
+		return errors.New("flush_every can't be negative")
 	}
 	c.Data = c.file(c.Data)
 	if c.Chunks != nil {

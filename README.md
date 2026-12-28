@@ -95,7 +95,22 @@ password_file = "/etc/sennit/ui-password"
 sennit run --config /etc/sennit/node1.toml
 ```
 
-Leave out the sections a machine shouldn't do. All settings are in [internal/app/config.go](internal/app/config.go).
+Leave out the sections a machine shouldn't do. `sennit run --help` lists all settings.
+
+**Each setting can also be given by a flag or in the environment.** A flag goes before the environment, and that before the file:
+
+| File | Environment | Flag |
+| --- | --- | --- |
+| `log_level = "debug"` | `SENNIT_LOG_LEVEL=debug` | `--log-level debug` |
+| `flush_every = "3s"` in `[master]` | `SENNIT_MASTER_FLUSH_EVERY=3s` | `--master-flush-every 3s` |
+| `flush_every = "3s"` in `[chunks]` | `SENNIT_CHUNKS_FLUSH_EVERY=3s` | `--chunks-flush-every 3s` |
+| `disks = ["/a", "/b"]` in `[chunks]` | `SENNIT_CHUNKS_DISKS=/a,/b` | `--chunks-disks /a --chunks-disks /b` |
+
+- **Which roles run is up to the file:** a role runs when its section is there. An environment variable for another role does nothing, and a flag for one is an error.
+- **The cluster key and the UI's password** can only be given this way as files, `--cluster-key-file` and `--ui-password-file`, as others on the machine can see a command line.
+- **Folders and files** in the configuration are relative to it, and otherwise to where Sennit is started.
+- `status`, `bucket`, `user`, `server` and `mount` take `--masters`, `--cluster-key-file` and `--log-level`, and with the first two need no file.
+- `sennit dev` doesn't pass these variables on to its processes.
 
 - **A master restored from a backup:** start it once with `--recover-master`.
 - **All machines lost power:** the cluster starts by itself once every master is back. If one never will be, start the others once with `--trust-master-data`.

@@ -19,13 +19,21 @@ import (
 	"github.com/paularlott/sennit/internal/meta"
 )
 
-// load reads the configuration that --config names.
+// load reads the configuration that --config names, and what flags and the
+// environment say instead.
 func load(cmd *cli.Command) (*app.Config, error) {
-	path := cmd.GetString("config")
-	if path == "" {
-		return nil, errors.New("give --config FILE or set SENNIT_CONFIG")
+	return app.LoadFor(cmd, cmd.GetString("config"))
+}
+
+// connecting adds the flags for reaching a cluster to a command, or to all in it.
+func connecting(c *cli.Command) *cli.Command {
+	if c.Run != nil {
+		c.Flags = append(c.Flags, app.ConnectFlags()...)
 	}
-	return app.Load(path)
+	for _, sub := range c.Commands {
+		connecting(sub)
+	}
+	return c
 }
 
 // ask makes a command of what asks a running cluster. What fn writes is

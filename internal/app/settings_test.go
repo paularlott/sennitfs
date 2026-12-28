@@ -1,0 +1,156 @@
+package app
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/paularlott/cli"
+
+	"github.com/paularlott/sennit/internal/wire"
+)
+
+// load runs a command with these flags. The library takes them from os.Args.
+func load(t *testing.T, file string, args ...string) (c *Config, err error) {
+	t.Helper()
+	was := os.Args
+	defer func() { os.Args = was }()
+	os.Args = append([]string{"test"}, args...)
+	root := &cli.Command{Name: "test", Flags: RunFlags(), Run: func(_ context.Context, cmd *cli.Command) error {
+		c, err = LoadFor(cmd, file)
+		return nil
+	}}
+	if e := root.Execute(t.Context()); e != nil {
+		return nil, e
+	}
+	return c, err
+}
+
+func write(t *testing.T, more string) string {
+	t.Helper()
+	f := filepath.Join(t.TempDir(), "n.toml")
+	s := "name = \"n\"\nmasters = [\"n=h:1\"]\nlisten = \"h:1\"\ndata = \"d\"\ncluster_key = \"" + wire.NewClusterKey().String() + "\"\n" + more
+	if err := os.WriteFile(f, []byte(s), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// Every setting has a flag, but for the secrets.
+func TestSettingsComplete(t *testing.T) {
+	names := map[string]bool{}
+	for _, s := range settings {
+		s.make() // panics for a type it doesn't know
+		if names[s.flag()] {
+			t.Error("twice:", s.flag())
+		}
+		names[s.flag()] = true
+	}
+	var none []string
+	var walk func(reflect.Type)
+	walk = func(typ reflect.Type) {
+		for f := range typ.Fields() {
+			switch {
+			case f.Tag.Get("toml") == "":
+			case f.Type.Kind() == reflect.Pointer && f.Type.Elem().Kind() == reflect.Struct:
+				walk(f.Type.Elem())
+			case f.Tag.Get("usage") == "":
+				none = append(none, f.Name)
+			}
+		}
+	}
+	walk(reflect.TypeFor[Config]())
+	if got := strings.Join(none, " "); got != "ClusterKey Password" {
+		t.Error("without a flag:", got)
+	}
+}
+
+func TestSettingsOrder(t *testing.T) {
+	f := write(t, "[master]\nflush_every = \"2s\"\n[chunks]\ndisks = [\"a\"]\n")
+	flush := func(want time.Duration, args ...string) {
+		t.Helper()
+		c, err := load(t, f, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := flushEvery(c.Master.FlushEvery); got != want {
+			t.Errorf("%v: %v, not %v", args, got, want)
+		}
+		if got := flushEvery(c.Chunks.FlushEvery); got != time.Second {
+			t.Errorf("the chunks' changed too: %v", got)
+		}
+	}
+	flush(2 * time.Second)
+	t.Setenv("SENNIT_MASTER_FLUSH_EVERY", "3s")
+	flush(3 * time.Second)
+	flush(0, "--master-flush-every", "0s")
+}
+
+func TestSettingsKinds(t *testing.T) {
+	f := write(t, "[chunks]\ndisks = [\"a\"]\n[nfs]\nlisten = \"h:2\"\nroot_squash = true\n")
+	here, _ := os.Getwd()
+	c, err := load(t, f)
+	if err != nil || c.Chunks.Disks[0] != filepath.Join(filepath.Dir(f), "a") || c.Data != filepath.Join(filepath.Dir(f), "d") {
+		t.Fatal("relative to the file:", c, err)
+	}
+	t.Setenv("SENNIT_CHUNKS_DISKS", "x, /y")
+	t.Setenv("SENNIT_DATA", "") // as good as not there
+	c, err = load(t, f, "--nfs-root-squash=false", "--nfs-remember=-1", "--nfs-allow", "10.0.0.1", "--nfs-allow", "10.0.0.2", "--chunks-scrub-every", "2h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(c.Chunks.Disks, []string{filepath.Join(here, "x"), "/y"}) || c.Data != filepath.Join(filepath.Dir(f), "d") {
+		t.Error(c.Chunks.Disks, c.Data)
+	}
+	if c.NFS.RootSquash || c.NFS.Remember != -1 || len(c.NFS.Allow) != 2 || c.Chunks.ScrubEvery != Duration(2*time.Hour) {
+		t.Errorf("%+v %+v", c.NFS, c.Chunks)
+	}
+}
+
+// Settings don't turn on roles.
+func TestSettingsOfOtherRoles(t *testing.T) {
+	f := write(t, "")
+	t.Setenv("SENNIT_MASTER_FLUSH_EVERY", "3s")
+	if c, err := load(t, f); err != nil || c.Master != nil {
+		t.Error("a master by the environment:", err)
+	}
+	if _, err := load(t, f, "--chunks-disks", "/x"); err == nil || !strings.Contains(err.Error(), "no [chunks] section") {
+		t.Error(err)
+	}
+}
+
+func TestSettingsRefused(t *testing.T) {
+	f := write(t, "[master]\n")
+	for _, a := range []string{"--master-flush-every=-1s", "--master-flush-every=3", "--cluster-key-file=/none/there"} {
+		if _, err := load(t, f, a); err == nil {
+			t.Error("taken:", a)
+		}
+	}
+}
+
+// A key file given goes before the key in the file, which stays as it is.
+func TestSettingsKeyFile(t *testing.T) {
+	f := write(t, "")
+	key := wire.NewClusterKey()
+	k := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(k, []byte(key.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := load(t, f, "--cluster-key-file", k); err != nil || c.Key() != key {
+		t.Error("another key", err)
+	}
+	if _, err := load(t, "", "--masters", "n=h:1", "--cluster-key-file", k); err != nil {
+		t.Error("without a file:", err)
+	}
+	if _, err := load(t, ""); err == nil {
+		t.Error("nothing given, and taken")
+	}
+	env := WithoutSettings([]string{"PATH=x", "SENNIT_NAME=a", "SENNIT_CONFIG=c", "SENNIT_MASTER_FLUSH_EVERY=3s"})
+	if !reflect.DeepEqual(env, []string{"PATH=x", "SENNIT_CONFIG=c"}) {
+		t.Error(env)
+	}
+}

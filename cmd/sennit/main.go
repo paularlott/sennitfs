@@ -24,13 +24,13 @@ func main() {
 	root := &cli.Command{
 		Name:        "sennit",
 		Usage:       "Clustered storage over S3, NFS and a mount",
-		Description: "status, bucket, user and server ask a running cluster. For them, --config is any configuration of the cluster: its masters and cluster key are used.",
+		Description: "status, bucket, user and server ask a running cluster. For them, --config is any configuration of the cluster: its masters and cluster key are used. They can be given by --masters and --cluster-key-file instead.",
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "config", Aliases: []string{"c"}, Usage: "configuration file", EnvVars: []string{"SENNIT_CONFIG"}, Global: true},
 		},
 		Commands: []*cli.Command{
-			devCommand, runCommand, keyCommand, mountCommand,
-			statusCommand, bucketCommand, userCommand, serverCommand,
+			devCommand, runCommand, keyCommand, connecting(mountCommand),
+			connecting(statusCommand), connecting(bucketCommand), connecting(userCommand), connecting(serverCommand),
 			cli.GenerateCompletionCommand(),
 		},
 	}
@@ -57,13 +57,14 @@ var keyCommand = &cli.Command{
 }
 
 var runCommand = &cli.Command{
-	Name:  "run",
-	Usage: "Run the roles that the configuration has",
-	Flags: []cli.Flag{
+	Name:        "run",
+	Usage:       "Run the roles that the configuration has",
+	Description: "Every setting but the secrets can be given in three ways. A flag goes before its environment variable, and that before the configuration file.\n\nWhich roles run is up to the file: a role runs when its section is there. An environment variable for another role does nothing, and a flag for one is an error.",
+	Flags: append([]cli.Flag{
 		&cli.BoolFlag{Name: "recover-master", Usage: "this master's data was restored from a copy: catch up before taking part"},
 		&cli.BoolFlag{Name: "trust-master-data", Usage: "take part with this master's data although it is known to be old. Acknowledged writes may be LOST"},
 		&cli.BoolFlag{Name: "accept-new-disks", Usage: "a chunk server's disk was replaced by an empty one"},
-	},
+	}, app.RunFlags()...),
 	Run: func(ctx context.Context, cmd *cli.Command) error {
 		c, err := load(cmd)
 		if err != nil {
