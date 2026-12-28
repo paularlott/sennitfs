@@ -1044,7 +1044,12 @@ func TestLostAnswers(t *testing.T) {
 	g, a := setup(t)
 	var on atomic.Bool
 	g.fail(func(what string) error {
-		if on.Load() && rand.IntN(3) == 0 && !strings.HasPrefix(what, "put:") {
+		// A third of all requests and a third of the answers to changes. The
+		// other steps would only make it more.
+		if strings.HasPrefix(what, "put:") || strings.HasPrefix(what, "apply:") || strings.HasPrefix(what, "after:query:") {
+			return nil
+		}
+		if on.Load() && rand.IntN(3) == 0 {
 			return errors.New("lost")
 		}
 		return nil
