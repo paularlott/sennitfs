@@ -85,6 +85,7 @@ func run(ctx context.Context, args []string) error {
 	var f app.Flags
 	fs.BoolVar(&f.RecoverMaster, "recover-master", false, "this master's data was restored from a copy: catch up before taking part")
 	fs.BoolVar(&f.TrustData, "trust-master-data", false, "take part with this master's data although it is known to be old. Acknowledged writes may be LOST")
+	fs.BoolVar(&f.NewDisks, "accept-new-disks", false, "a chunk server's disk was replaced by an empty one")
 	fs.Parse(args)
 	c, err := app.Load(*path)
 	if err != nil {

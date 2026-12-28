@@ -86,9 +86,10 @@ type Inode struct {
 	Size    uint64            `msgpack:"s"`
 	Mtime   int64             `msgpack:"mt"`
 	Ctime   int64             `msgpack:"ct"`
-	Version uint64            `msgpack:"v"`  // index of the log entry that last changed it
-	Data    uint64            `msgpack:"da"` // the same for its content alone
-	Parent  uint64            `msgpack:"p"`  // 0 for a bucket's root and what is in no folder
+	Version uint64            `msgpack:"v"`            // index of the log entry that last changed it
+	Data    uint64            `msgpack:"da"`           // the same for its content alone
+	Verf    string            `msgpack:"vf,omitempty"` // of the request that made it
+	Parent  uint64            `msgpack:"p"`            // 0 for a bucket's root and what is in no folder
 	Name    string            `msgpack:"n"`
 	Target  string            `msgpack:"t,omitempty"` // of a symbolic link
 	ETag    string            `msgpack:"e,omitempty"` // as S3 stored it, "" once changed another way

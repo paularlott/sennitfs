@@ -25,6 +25,7 @@ import (
 type Flags struct {
 	RecoverMaster bool // its data is from a copy and may be old
 	TrustData     bool // take part although it is known to be old
+	NewDisks      bool // a chunk server's disk was replaced by an empty one
 }
 
 // Remote returns the network side of a client, for the command line too.
@@ -113,7 +114,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		roles = append(roles, "chunks")
 		cs, err = chunkd.New(chunkd.Config{Name: c.Name, Machine: or(cc.Machine, c.Name), Addr: advertise, State: filepath.Join(c.Data, "chunks"),
 			Disks: cc.Disks, Kind: cc.Kind, Sync: cc.Sync, MinFree: uint64(cc.MinFreeMB) << 20, Remote: remote, Logger: log,
-			Scrub: int64(cc.ScrubMBps) * 1e6, ScrubEvery: time.Duration(cc.ScrubEvery)})
+			Scrub: int64(cc.ScrubMBps) * 1e6, ScrubEvery: time.Duration(cc.ScrubEvery), NewDisks: f.NewDisks})
 		if err != nil {
 			return fmt.Errorf("chunk server: %w", err)
 		}

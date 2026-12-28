@@ -321,10 +321,16 @@ func makeEntry(t *tx, r *Make) (any, *Error) {
 	if r.Kind < File || r.Kind > Symlink || len(r.Target) > 4096 || (r.Kind == Symlink) != (r.Target != "") {
 		return nil, errf(Invalid, "kind %d", r.Kind)
 	}
-	if _, ok := t.lookup(p.Ino, r.Name); ok {
+	if len(r.Verf) > 64 {
+		return nil, errf(Invalid, "verifier")
+	}
+	if old, ok := t.lookup(p.Ino, r.Name); ok {
+		if r.Verf != "" && old.Verf == r.Verf && old.Kind == r.Kind {
+			return old, nil // the same request again
+		}
 		return nil, errf(Exists, "%s", r.Name)
 	}
-	i := &Inode{Ino: t.newIno(), Bucket: p.Bucket, Kind: r.Kind, Mode: r.Mode & 07777, UID: r.UID, GID: r.GID,
+	i := &Inode{Ino: t.newIno(), Bucket: p.Bucket, Verf: r.Verf, Kind: r.Kind, Mode: r.Mode & 07777, UID: r.UID, GID: r.GID,
 		Target: r.Target, Mtime: t.now}
 	if r.Kind == Symlink {
 		i.Mode, i.Size = 0777, uint64(len(r.Target))

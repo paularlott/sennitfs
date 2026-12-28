@@ -34,6 +34,8 @@ type Config struct {
 	MinFree uint64
 	Remote  *wire.Remote
 	Logger  *slog.Logger
+	// NewDisks accepts an empty folder where a disk with chunks was before.
+	NewDisks bool
 
 	// Scrub is the bytes a second read, at most, to look for damage, on each
 	// disk (20 MB/s, negative for none).
@@ -116,15 +118,53 @@ func New(cfg Config) (*Server, error) {
 
 // open opens a disk. One that fails doesn't keep the others from being used.
 func (s *Server) open(d *disk) {
+	was, err := s.knownDisk(d.path)
+	if err == nil && was != "" && !s.cfg.NewDisks {
+		// An empty folder is most likely a disk that isn't mounted. Starting
+		// anew there would fill the disk below it.
+		if ok, e := chunkstore.Exists(d.path); e != nil {
+			err = e
+		} else if !ok {
+			err = errors.New("there were chunks here before and now there is nothing: is the disk mounted? If it was replaced, start once with -accept-new-disks")
+		}
+	}
+	if err != nil {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.err == nil || d.err.Error() != err.Error() {
+			s.log.Error("a disk can't be used", "disk", d.path, "error", err)
+		}
+		d.id, d.err = was, err
+		return
+	}
 	st, err := chunkstore.Open(d.path, chunkstore.Options{Sync: s.cfg.Sync, Kind: s.cfg.Kind, Logger: s.log, MinFree: s.cfg.MinFree})
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.st, d.err = st, err; err != nil {
 		s.log.Error("a disk can't be used", "disk", d.path, "error", err)
-		d.st = nil
+		d.st, d.id = nil, was
 		return
 	}
 	d.id = st.ID()
+	if d.id != was {
+		if err := os.WriteFile(s.diskFile(d.path), []byte(d.id), 0600); err != nil {
+			s.log.Warn("remembering a disk", "disk", d.path, "error", err)
+		}
+	}
+}
+
+// diskFile remembers which disk was at a path.
+func (s *Server) diskFile(path string) string {
+	h := chunkstore.Sum([]byte(path))
+	return filepath.Join(s.cfg.State, "disk-"+h.String()[:16])
+}
+
+func (s *Server) knownDisk(path string) (id string, err error) {
+	b, err := os.ReadFile(s.diskFile(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return strings.TrimSpace(string(b)), err
 }
 
 func (s *Server) Start() {
@@ -260,7 +300,7 @@ func (s *Server) disk(id string) *disk {
 	return nil
 }
 
-// status describes the disks. known is false while one of them can't be named.
+// status describes the disks, and lists those whose id is known.
 func (s *Server) status() (list []meta.DiskStatus, disks []meta.Disk) {
 	for _, d := range s.disks {
 		st := meta.DiskStatus{Path: d.path}

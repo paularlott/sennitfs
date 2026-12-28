@@ -1,0 +1,151 @@
+package wire
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/mlog"
+)
+
+func serve(t *testing.T, k ClusterKey, mux *http.ServeMux) string {
+	t.Helper()
+	conf, _, err := k.TLS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Serve(l, mux, conf, slog.New(slog.DiscardHandler))
+	t.Cleanup(func() { s.Close() })
+	return l.Addr().String()
+}
+
+func caller(t *testing.T, k ClusterKey) *Caller {
+	t.Helper()
+	_, conf, err := k.TLS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return NewCaller(conf)
+}
+
+func TestOnlyWithTheKey(t *testing.T) {
+	k := NewClusterKey()
+	mux := http.NewServeMux()
+	var got atomic.Int32
+	Handle(mux, "/x", func(_ context.Context, s *string) (any, error) { got.Add(1); return *s + "!", nil })
+	addr := serve(t, k, mux)
+	var out string
+	if err := caller(t, k).Call(t.Context(), addr, "/x", "hello", &out); err != nil || out != "hello!" {
+		t.Fatal(out, err)
+	}
+	if err := caller(t, NewClusterKey()).Call(t.Context(), addr, "/x", "hello", &out); err == nil {
+		t.Fatal("served somebody with another key")
+	}
+	// Without a certificate at all.
+	_, conf, _ := k.TLS()
+	conf.Certificates = nil
+	if err := NewCaller(conf).Call(t.Context(), addr, "/x", "hello", &out); err == nil {
+		t.Fatal("served somebody without a certificate")
+	}
+	if got.Load() != 1 {
+		t.Fatal("handled", got.Load())
+	}
+	// A server with another key isn't believed.
+	if err := caller(t, NewClusterKey()).Call(t.Context(), serve(t, k, mux), "/x", "hello", &out); err == nil {
+		t.Fatal("believed a server with another key")
+	}
+}
+
+func TestErrorsKeepTheirCode(t *testing.T) {
+	k := NewClusterKey()
+	mux := http.NewServeMux()
+	Handle(mux, "/x", func(context.Context, *string) (any, error) {
+		return nil, &meta.Error{Code: meta.Locked, Lock: &meta.Lock{Owner: "me"}}
+	})
+	Handle(mux, "/y", func(context.Context, *string) (any, error) { return nil, errors.New("plain") })
+	c, addr := caller(t, k), serve(t, k, mux)
+	var e *meta.Error
+	if err := c.Call(t.Context(), addr, "/x", "", nil); !errors.As(err, &e) || e.Code != meta.Locked || e.Lock.Owner != "me" {
+		t.Fatal(err)
+	}
+	if err := c.Call(t.Context(), addr, "/y", "", nil); err == nil || errors.As(err, &e) {
+		t.Fatal(err)
+	}
+}
+
+func TestOtherListOfMasters(t *testing.T) {
+	k := NewClusterKey()
+	mux := http.NewServeMux()
+	ServeLog(mux, []Peer{{"a", ""}, {"b", ""}, {"c", ""}}, func() *mlog.Node { return nil }, nil)
+	addr := serve(t, k, mux)
+	for _, x := range []struct {
+		l    []Peer
+		code meta.Code
+	}{
+		{[]Peer{{"a", addr}, {"b", addr}, {"c", addr}}, meta.Unavailable}, // starting
+		{[]Peer{{"b", addr}, {"a", addr}, {"c", addr}}, meta.Denied},
+		{[]Peer{{"a", addr}, {"b", addr}, {"c", addr}, {"d", addr}, {"e", addr}}, meta.Denied},
+	} {
+		_, err := NewLogTransport(caller(t, k), x.l).Confirm(t.Context(), "a", &mlog.ConfirmReq{})
+		if meta.CodeOf(err) != x.code {
+			t.Errorf("%v: %v, not %v", x.l, err, x.code)
+		}
+	}
+}
+
+// Many requests at once find the active master soon, wherever it is and
+// whatever the others say.
+func TestFindsTheActiveMaster(t *testing.T) {
+	k := NewClusterKey()
+	var active atomic.Int32
+	names := []string{"a", "b", "c"}
+	var peers []Peer
+	for i, n := range names {
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /master/query", func(w http.ResponseWriter, r *http.Request) {
+			if at := active.Load(); int(at) != i {
+				hint := names[at]
+				if i == 0 {
+					hint = ""
+				}
+				Fail(w, &meta.Error{Code: meta.NotActive, Text: hint})
+				return
+			}
+			Answer(w, meta.Encode(&meta.Info{ChunkSize: 1}))
+		})
+		peers = append(peers, Peer{n, serve(t, k, mux)})
+	}
+	cl := client.New(client.Config{Cluster: NewRemote(caller(t, k), peers), Gateway: "x", Patience: 10 * time.Second})
+	for round := range 9 {
+		active.Store(int32(round * 2 % 3))
+		var wg sync.WaitGroup
+		took := make([]time.Duration, 2+round*4)
+		for i := range took {
+			wg.Go(func() {
+				begun := time.Now()
+				var out meta.Info
+				if err := cl.Query(t.Context(), "info", &meta.QInfo{}, &out); err != nil {
+					t.Error(err)
+				}
+				took[i] = time.Since(begun)
+			})
+		}
+		wg.Wait()
+		if m := slices.Max(took); m > 700*time.Millisecond {
+			t.Errorf("round %d: %v to find it", round, m)
+		}
+	}
+}

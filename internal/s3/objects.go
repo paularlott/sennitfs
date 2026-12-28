@@ -278,6 +278,9 @@ func oneTag(v string) (string, error) {
 func (rq *request) name(p *meta.PutObject, b *client.Built) (*meta.Inode, error) {
 	p.Bucket, p.Path, p.UID, p.GID = rq.bucket, rq.object, rq.user.UID, rq.user.GID
 	i, err := rq.s.c.Put(rq.ctx, p, b)
+	if p.Upload != "" && p.IfMatch == "" && meta.CodeOf(err) == meta.NoEntry {
+		err = errNoSuchUpload // aborted meanwhile
+	}
 	if err != nil {
 		rq.s.c.Discard(b) // nothing happens to one that was named after all
 		if meta.CodeOf(err) == meta.Changed && (p.IfAbsent || p.IfMatch != "") {

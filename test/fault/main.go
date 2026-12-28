@@ -419,7 +419,10 @@ func faults() []fault {
 				c.say("%s loses a disk", n.name)
 				n.kill()
 				must(os.RemoveAll(n.data() + "/disk1"))
-				n.start()
+				n.start() // as if it weren't mounted
+				c.hold(0, 10)
+				n.kill()
+				n.start("-accept-new-disks")
 			}),
 			both("chunk server and active master cut", 2, chunk, func(c *cluster, n *node) {
 				a := activeM(c)

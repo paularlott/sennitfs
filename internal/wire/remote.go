@@ -2,6 +2,7 @@ package wire
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -55,29 +56,34 @@ func (r *Remote) master() (Peer, int) {
 	return r.masters[r.cur], r.cur
 }
 
-func (r *Remote) Elsewhere() {
-	r.mu.Lock()
-	r.cur = (r.cur + 1) % len(r.masters)
-	r.mu.Unlock()
-}
+// Elsewhere does nothing: failed has already moved on, from the master that
+// failed. Doing it here, for whichever is current by now, would let requests
+// that fail together step past the active master time after time.
+func (r *Remote) Elsewhere() {}
 
-// follow remembers which master another one said is active. Elsewhere, which
-// the caller makes after a failure, would step past it, so it steps back one.
-func (r *Remote) follow(err error, from int) {
-	e, ok := err.(*meta.Error)
-	if !ok || e.Code != meta.NotActive {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.cur != from {
-		return
-	}
-	for i, m := range r.masters {
-		if m.ID == e.Text && i != from {
-			r.cur = (i + len(r.masters) - 1) % len(r.masters)
+// failed chooses another master to ask, if the one that was asked is no good:
+// the one it named as active, or the next.
+func (r *Remote) failed(err error, at int) {
+	next := (at + 1) % len(r.masters)
+	var e *meta.Error
+	if errors.As(err, &e) {
+		switch e.Code {
+		case meta.NotActive:
+			for i, m := range r.masters {
+				if m.ID == e.Text && i != at {
+					next = i
+				}
+			}
+		case meta.Unavailable:
+		default:
+			return // an answer
 		}
 	}
+	r.mu.Lock()
+	if r.cur == at {
+		r.cur = next
+	}
+	r.mu.Unlock()
 }
 
 // Ask makes one attempt at a request to the active master.
@@ -85,7 +91,7 @@ func (r *Remote) Ask(ctx context.Context, path string, in, out any) error {
 	m, at := r.master()
 	err := r.Caller.Call(ctx, m.Addr, path, in, out)
 	if err != nil {
-		r.follow(err, at)
+		r.failed(err, at)
 	}
 	return err
 }
@@ -102,7 +108,7 @@ func (r *Remote) Query(ctx context.Context, name string, body []byte) ([]byte, e
 	m, at := r.master()
 	b, err := r.Caller.Bytes(ctx, http.MethodPost, m.Addr, "/master/query", meta.Encode(&Query{name, body}))
 	if err != nil {
-		r.follow(err, at)
+		r.failed(err, at)
 	}
 	return b, err
 }

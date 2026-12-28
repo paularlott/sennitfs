@@ -65,6 +65,7 @@ type session struct {
 	next uint64
 	open map[uint64]bool // requests with no answer yet
 	stop context.CancelFunc
+	gone sync.Once
 }
 
 func New(cfg Config) *Client {
@@ -199,7 +200,9 @@ func (c *Client) Do(ctx context.Context, op string, body, out any) error {
 			c.lost(s)
 			var u *Unknown
 			// Refused at the first attempt, it can't have been made before.
-			if !errors.As(err, &u) && try < 3 {
+			// But what was to be done under the old session's locks must not be
+			// done without them: OnSessionLost ends such requests' contexts.
+			if !errors.As(err, &u) && try < 3 && ctx.Err() == nil {
 				continue
 			}
 		}
@@ -207,20 +210,21 @@ func (c *Client) Do(ctx context.Context, op string, body, out any) error {
 	}
 }
 
+// lost gives a session up. It returns, to whoever calls it, after OnSessionLost
+// has: until then no new session is begun.
 func (c *Client) lost(s *session) {
-	c.mu.Lock()
-	was := c.sess == s
-	if was {
-		c.sess = nil
-	}
-	c.mu.Unlock()
-	if was {
+	s.gone.Do(func() {
 		s.stop()
 		c.log.Warn("the session ended", "session", s.id)
 		if c.cfg.OnSessionLost != nil {
 			c.cfg.OnSessionLost()
 		}
-	}
+		c.mu.Lock()
+		if c.sess == s {
+			c.sess = nil
+		}
+		c.mu.Unlock()
+	})
 }
 
 // session returns the session, opening one if there is none.

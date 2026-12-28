@@ -57,7 +57,8 @@ type (
 	}
 
 	// Make makes a file, folder or link in a folder. It fails with Exists when
-	// the name is taken.
+	// the name is taken, but returns what is there if that was made with the
+	// same Verf, for NFS clients that ask again.
 	Make struct {
 		Parent uint64 `msgpack:"p"`
 		Name   string `msgpack:"n"`
@@ -66,6 +67,7 @@ type (
 		UID    uint32 `msgpack:"u"`
 		GID    uint32 `msgpack:"g"`
 		Target string `msgpack:"t,omitempty"`
+		Verf   string `msgpack:"v,omitempty"`
 	} // Inode
 
 	SetAttr struct {
