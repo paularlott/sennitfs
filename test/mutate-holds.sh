@@ -46,7 +46,11 @@ wait
 one large-seen-early client/holding.go 'if err == nil && rest && (' 'if m.mu.Lock(); err == nil && rest { m.dropDraft(d) }; m.mu.Unlock()
 	if err == nil && rest && (' &
 one retry-forgets client/holding.go 'm.holds.tried[ino] = true' '_ = m.holds.tried[ino]' &
-# (That late answers aren't kept is checked twice in the code, so breaking one
-# check shows nothing.)
+# Requests that are on their way when another master takes over.
+one old-number-kept client/client.go 'cmd.Watcher, cmd.Hold = who, 0' 'cmd.Hold = 0' &
+one attempt-goes-on client/remember.go 'stop := context.AfterFunc(all, cancel)' 'stop := context.AfterFunc(all, func() {})' &
+wait
+# (That late answers aren't kept, and that a repeated request holds nothing, is
+# checked twice in the code, so breaking one check shows nothing.)
 one held-files-kept client/remember.go 'return k.at < max(' 'return false && k.at < max(' &
 wait

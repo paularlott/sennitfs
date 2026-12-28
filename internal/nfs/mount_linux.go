@@ -3,8 +3,10 @@ package nfs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
+	"os"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -41,6 +43,7 @@ type Mount struct {
 	data   *store
 	locks  *locks
 	log    *slog.Logger
+	at     string
 	root   uint64 // the file number of what is mounted
 	srv    *fuse.Server
 	cancel context.CancelFunc
@@ -120,7 +123,7 @@ func newMount(c *client.Client, o MountOptions, ready func(*Mount)) (*Mount, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Mount{RawFileSystem: fuse.NewDefaultRawFileSystem(), c: c, log: o.Logger, ctx: ctx, cancel: cancel,
-		id: "mount " + strconv.FormatInt(time.Now().UnixNano(), 36), pages: map[uint64]uint64{}, tell: map[note]bool{}, told: make(chan struct{}, 1)}
+		at: o.At, id: "mount " + strconv.FormatInt(time.Now().UnixNano(), 36), pages: map[uint64]uint64{}, tell: map[note]bool{}, told: make(chan struct{}, 1)}
 	m.locks = newLocks(ctx, c, o.Logger)
 	m.data = newStore(ctx, c, o.Logger, o.MaxDirty, m.locks.held)
 	m.data.saved = m.saved
@@ -170,7 +173,21 @@ func newMount(c *client.Client, o MountOptions, ready func(*Mount)) (*Mount, err
 		m.Close()
 		return nil, err
 	}
+	m.readAhead()
 	return m, nil
+}
+
+// readAhead has the kernel ask for more at once when a file is read in order,
+// 1 MiB and not 128 KiB. It works without, only slower.
+func (m *Mount) readAhead() {
+	var st unix.Stat_t
+	err := unix.Stat(m.at, &st)
+	if err == nil {
+		err = os.WriteFile(fmt.Sprintf("/sys/class/bdi/%d:%d/read_ahead_kb", unix.Major(uint64(st.Dev)), unix.Minor(uint64(st.Dev))), []byte("1024"), 0)
+	}
+	if err != nil {
+		m.log.Info("the kernel's read-ahead stays as it is", "error", err)
+	}
 }
 
 // Wait returns when it was unmounted.

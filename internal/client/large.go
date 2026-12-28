@@ -1,0 +1,156 @@
+package client
+
+import (
+	"context"
+	"sync"
+
+	"github.com/paularlott/sennit/internal/meta"
+)
+
+// large is for reading files of more than smallPieces chunks, for which memory
+// doesn't keep where their content is. It keeps that for the ones read lately,
+// and for those read in order it fetches chunks before they are asked for.
+type large struct {
+	c     *Client
+	slots chan struct{}
+
+	mu      sync.Mutex
+	files   map[uint64]*largeFile
+	windows map[window]*largePlaces
+	clock   uint64
+}
+
+// largeFile is how a file is being read.
+type largeFile struct {
+	used    uint64
+	at      int64 // where the last read ended
+	inOrder int64 // so many bytes were read in order before that
+	fetched uint64
+}
+
+// window is largeWindow pieces of a file, from the n times largeWindow-th.
+type window struct{ ino, n uint64 }
+
+// largePlaces is where a window's pieces are, for the content that r.Inode.Data
+// names. That number changes with every change of the content.
+type largePlaces struct {
+	used uint64
+	r    *meta.PiecesReply
+}
+
+const (
+	smallPieces  = 4   // up to here memory keeps them
+	largeWindow  = 256 // pieces asked for at once
+	largeWindows = 256
+	largeFiles   = 256
+	largeAhead   = 8 // chunks
+	largeAtOnce  = 16
+	largeStart   = 4 // for every quarter of a chunk read in order one is fetched ahead
+	largeShuffle = 2 // chunks: so far out of order reads can come, as several are on their way at once
+)
+
+func newLarge(c *Client) *large {
+	return &large{c: c, slots: make(chan struct{}, largeAtOnce), files: map[uint64]*largeFile{}, windows: map[window]*largePlaces{}}
+}
+
+// file is with l.mu held.
+func (l *large) file(ino uint64) *largeFile {
+	f := l.files[ino]
+	if f == nil {
+		dropOldest(l.files, largeFiles, func(f *largeFile) uint64 { return f.used })
+		f = &largeFile{}
+		l.files[ino] = f
+	}
+	l.clock++
+	f.used = l.clock
+	return f
+}
+
+// dropOldest makes room for one more.
+func dropOldest[K comparable, V any](m map[K]V, most int, used func(V) uint64) {
+	if len(m) < most {
+		return
+	}
+	var oldest K
+	least := ^uint64(0)
+	for k, v := range m {
+		if u := used(v); u < least {
+			oldest, least = k, u
+		}
+	}
+	delete(m, oldest)
+}
+
+// places is Client.pieces for reading.
+func (l *large) places(ctx context.Context, ino, first uint64, count, cs int, fresh bool) (*meta.PiecesReply, bool, error) {
+	c := l.c
+	var i *meta.Inode
+	if c.mem != nil {
+		i = c.mem.inode(ino) // as it is now, as long as the lease lasts
+	}
+	n := first / largeWindow
+	if i == nil || i.Size <= uint64(smallPieces*cs) || // or a draft
+		(first+uint64(count)-1)/largeWindow != n { // few reads are across two
+		return c.pieces(ctx, ino, first, count, fresh)
+	}
+	w := window{ino, n}
+	if !fresh {
+		l.mu.Lock()
+		if x := l.windows[w]; x != nil && x.r.Inode.Data == i.Data {
+			l.clock++
+			x.used = l.clock
+			r := *x.r
+			l.mu.Unlock()
+			r.Inode = i
+			return &r, true, nil
+		}
+		l.mu.Unlock()
+	}
+	r, remembered, err := c.pieces(ctx, ino, n*largeWindow, largeWindow, fresh)
+	if err == nil && !remembered {
+		l.mu.Lock()
+		if l.windows[w] == nil {
+			dropOldest(l.windows, largeWindows, func(x *largePlaces) uint64 { return x.used })
+		}
+		l.clock++
+		l.windows[w] = &largePlaces{l.clock, r}
+		l.mu.Unlock()
+	}
+	return r, remembered, err
+}
+
+// read notes a read, and fetches what comes next when the file is read in order.
+func (l *large) read(ino uint64, off int64, n, cs int, r *meta.PiecesReply) {
+	if l.c.mem == nil || r.Inode.Size <= uint64(smallPieces*cs) || n <= 0 {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	f := l.file(ino)
+	end := off + int64(n)
+	if d := off - f.at; d < -int64(largeShuffle*cs) || d > int64(largeShuffle*cs) {
+		f.at, f.inOrder, f.fetched = end, 0, 0
+		return
+	}
+	f.at, f.inOrder = max(f.at, end), f.inOrder+int64(n)
+	far := min(f.inOrder*largeStart/int64(cs), largeAhead, l.c.cfg.CacheBytes/8/int64(cs))
+	now := uint64(f.at-1) / uint64(cs)
+	for _, p := range r.Places {
+		idx := p.Piece.Idx
+		if idx <= max(now, f.fetched) || idx > now+uint64(far) {
+			continue
+		}
+		select {
+		case l.slots <- struct{}{}:
+		default:
+			return // at the next one
+		}
+		f.fetched = idx
+		go func() {
+			defer func() { <-l.slots }()
+			ctx, cancel := l.c.patience(l.c.ctx)
+			defer cancel()
+			l.c.read(ctx, p, r.Servers)
+		}()
+	}
+}

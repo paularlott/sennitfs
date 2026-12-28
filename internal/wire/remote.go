@@ -58,6 +58,9 @@ func (r *Remote) Elsewhere() {}
 // failed chooses another master to ask, if the one that was asked is no good:
 // the one it named as active, or the next.
 func (r *Remote) failed(err error, at int) {
+	if errors.Is(err, context.Canceled) {
+		return // by who asked: that says nothing about the master
+	}
 	next := (at + 1) % len(r.masters)
 	var e *meta.Error
 	if errors.As(err, &e) {

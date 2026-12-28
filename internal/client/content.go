@@ -186,9 +186,12 @@ func (c *Client) ReadAt(ctx context.Context, ino uint64, p []byte, off int64) (i
 	first := uint64(off) / uint64(cs)
 	last := (uint64(off) + uint64(max(len(p), 1)) - 1) / uint64(cs)
 	for try, fresh := 0, false; ; try++ {
-		r, remembered, err := c.pieces(ctx, ino, first, int(last-first+1), fresh)
+		r, remembered, err := c.large.places(ctx, ino, first, int(last-first+1), cs, fresh)
 		if err != nil {
 			return 0, nil, err
+		}
+		if try == 0 {
+			c.large.read(ino, off, len(p), cs, r)
 		}
 		n, err := c.fill(ctx, r, p, off, cs)
 		if err == nil {

@@ -43,6 +43,11 @@ type memory struct {
 	servers map[string]string // as last heard: most files' are the same
 	buckets []*meta.Bucket    // nil: not known
 	holds   holds
+
+	// attempts is cancelled, and made anew, when this client holds folders under
+	// another number.
+	attempts context.Context
+	renumber context.CancelFunc
 }
 
 type known struct {
@@ -77,6 +82,7 @@ func newMemory(c *Client, max int) *memory {
 	m := &memory{c: c, max: max, kick: make(chan struct{}, 1), holds: newHolds()}
 	m.forget()
 	m.seen, m.older = map[string]uint64{}, map[string]uint64{}
+	m.attempts, m.renumber = context.WithCancel(c.ctx)
 	go m.run()
 	return m
 }
@@ -126,6 +132,21 @@ func (m *memory) begin() (t token, who uint64, leased bool) {
 	defer m.mu.Unlock()
 	leased = m.good()
 	return token{m.era, m.gen}, m.id, leased
+}
+
+// attempt is the context for one attempt at a request, to be taken before begin.
+// It is short, and ends when the master could keep the request waiting for a
+// folder that this client itself holds, under another number by now.
+func (m *memory) attempt(ctx context.Context) (context.Context, context.CancelFunc) {
+	one, cancel := context.WithTimeout(ctx, 5*time.Second)
+	if m == nil {
+		return one, cancel
+	}
+	m.mu.Lock()
+	all := m.attempts
+	m.mu.Unlock()
+	stop := context.AfterFunc(all, cancel)
+	return one, func() { stop(); cancel() }
 }
 
 // still says whether the lease has lasted since begin.
@@ -528,7 +549,7 @@ func (m *memory) places(ino uint64) *meta.PiecesReply {
 // putPlaces keeps where a file's content is, if r has all of it.
 func (m *memory) putPlaces(r *meta.PiecesReply, at uint64) {
 	m.putInode(r.Inode, at)
-	if k := m.known(r.Inode.Ino); k != nil && k.i.Data == r.Inode.Data && len(r.Places) <= 4 {
+	if k := m.known(r.Inode.Ino); k != nil && k.i.Data == r.Inode.Data && len(r.Places) <= smallPieces {
 		if !maps.Equal(m.servers, r.Servers) {
 			m.servers = r.Servers
 		}
@@ -612,6 +633,10 @@ func (m *memory) run() {
 				}
 			}
 			claims = nil
+			if len(m.holds.dirs) > 0 {
+				m.renumber()
+				m.attempts, m.renumber = context.WithCancel(ctx)
+			}
 		}
 		for i := range w.Touched {
 			m.heard(&w.Touched[i])

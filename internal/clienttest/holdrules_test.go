@@ -608,3 +608,105 @@ func TestHoldNoAnswer(t *testing.T) {
 		}
 	}
 }
+
+// A save that is on its way when another master takes over isn't kept waiting
+// there for the folder this very client holds.
+func TestHoldNewMasterWhileSaving(t *testing.T) {
+	for _, late := range []bool{false, true} { // the attempt comes there before the client is known, or after
+		t.Run(fmt.Sprint("late ", late), func(t *testing.T) {
+			r := newRules(t)
+			d := r.mkdir(r.a.Client, "d")
+			r.fill(d, "w")
+			r.must(r.a.saveAll(t.Context()))
+			for n := range 20 {
+				if !r.draft(d, fmt.Sprint("x", n)) {
+					t.Fatal("no draft")
+				}
+			}
+			was := r.c.hub.Load()
+			begun := make(chan struct{})
+			var once sync.Once
+			r.hook(func(what string) error {
+				if what != "command:make" || r.c.hub.Load() != was && !late {
+					return nil
+				}
+				once.Do(func() { close(begun) })
+				for r.c.hub.Load() == was {
+					time.Sleep(time.Millisecond)
+				}
+				if late {
+					r.on.Store(nil)
+					time.Sleep(3 * time.Second / 2)
+				}
+				return errors.New("the master died")
+			})
+			done := make(chan error, 1)
+			go func() { done <- r.a.saveAll(t.Context()) }()
+			<-begun
+			r.c.NewMaster()
+			from := time.Now()
+			if err := <-done; err != nil {
+				t.Error("not saved:", err)
+			}
+			if d := time.Since(from); d > 3*time.Second {
+				t.Errorf("saving took %v after the new master was there", d)
+			}
+			r.hook(func(string) error { return nil })
+			for n := range 20 {
+				r.seen(r.s3, d, fmt.Sprint("x", n))
+			}
+		})
+	}
+}
+
+// A request to hold a folder that was granted by a master that then died isn't
+// granted by the next one when it is repeated: it is no new entry of the log, so
+// who learned meanwhile what is in the folder wouldn't forget it.
+func TestHoldNotByRepeating(t *testing.T) {
+	r := newRules(t)
+	d := r.mkdir(r.s3, "d")
+	was := r.c.term.Load()
+	begun, learned := make(chan struct{}), make(chan struct{})
+	var step atomic.Int32
+	r.hook(func(what string) error {
+		switch {
+		case what == "after:command:hold" && step.CompareAndSwap(0, 1):
+			close(begun)
+			for r.c.term.Load() == was {
+				time.Sleep(time.Millisecond)
+			}
+			return errors.New("the master died")
+		case what == "command:hold" && step.CompareAndSwap(1, 2):
+			<-learned
+		}
+		return nil
+	})
+	for n := range holdAfter {
+		_, err := r.a.Make(t.Context(), &meta.Make{Parent: d, Name: fmt.Sprint("m", n), Kind: meta.File, Mode: 0644})
+		r.must(err)
+	}
+	<-begun
+	r.c.NewMaster()
+	eventually(t, "that it knows the folder", func() bool {
+		r.rem.Inode(t.Context(), d)
+		r.list(r.rem, d)
+		return r.rem.Remembered(d) != nil
+	})
+	r.list(r.rem, d)
+	r.a.Inode(t.Context(), d) // is a watcher at the new master
+	time.Sleep(300 * time.Millisecond)
+	close(learned)
+	for range 30 {
+		r.a.Lookup(t.Context(), d, "new")
+		if r.draft(d, "new") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	r.a.mu.Lock()
+	made := len(r.a.files) > 0
+	r.a.mu.Unlock()
+	if made {
+		r.seen(r.rem, d, "new")
+	}
+}

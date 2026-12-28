@@ -64,8 +64,9 @@ type Client struct {
 	cfg   Config
 	log   *slog.Logger
 	cache *chunkCache
-	mem   *memory       // nil when nothing is to be remembered
-	ahead *ahead        // the same
+	mem   *memory // nil when nothing is to be remembered
+	ahead *ahead  // the same
+	large *large
 	slots chan struct{} // for uploads
 
 	ctx    context.Context
@@ -101,6 +102,7 @@ func New(cfg Config) *Client {
 	}
 	c := &Client{cfg: cfg, log: cfg.Logger, cache: newChunkCache(cfg.CacheBytes), slots: make(chan struct{}, cfg.Uploads)}
 	c.ctx, c.cancel = context.WithCancel(context.Background())
+	c.large = newLarge(c)
 	if cfg.Remember > 0 {
 		c.mem = newMemory(c, cfg.Remember)
 		c.ahead = newAhead(c)
@@ -121,7 +123,7 @@ func (c *Client) Close() error {
 	s.stop()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_, err := c.command(ctx, meta.NewCommand("session-end", &meta.EndSession{ID: s.id}), nil)
+	_, _, err := c.command(ctx, meta.NewCommand("session-end", &meta.EndSession{ID: s.id}), nil)
 	return err
 }
 
@@ -153,30 +155,38 @@ func wait(ctx context.Context, try int) error {
 
 // command repeats one command, unchanged, until it is answered. It returns
 // Unknown when it gave up after an attempt that may have been made. The reply
-// is nil when there was none.
-func (c *Client) command(ctx context.Context, cmd *meta.Command, out any) (*meta.Reply, error) {
+// is nil when there was none. The token is from before the last attempt.
+func (c *Client) command(ctx context.Context, cmd *meta.Command, out any) (t token, r *meta.Reply, err error) {
 	ctx, cancel := c.patience(ctx)
 	defer cancel()
 	maybe := false
 	for try := 0; ; try++ {
 		// One attempt is short, so a master that went silent costs little.
-		one, stop := context.WithTimeout(ctx, 5*time.Second)
-		r, err := c.cfg.Cluster.Command(one, cmd)
+		one, stop := c.mem.attempt(ctx)
+		var who uint64
+		if t, who, _ = c.mem.begin(); cmd.Session != 0 && who != cmd.Watcher {
+			// Another master knows this client by another number. Under the old
+			// one it would wait for the folders this client holds itself. But it
+			// mustn't hold one by a change that may have been made long ago:
+			// others can have learned since what is in it.
+			cmd.Watcher, cmd.Hold = who, 0
+		}
+		r, err = c.cfg.Cluster.Command(one, cmd)
 		stop()
 		if err == nil {
 			if r.Err != nil {
 				if r.Err.Code == meta.NoSession && maybe {
-					return r, &Unknown{r.Err}
+					return t, r, &Unknown{r.Err}
 				}
-				return r, r.Err
+				return t, r, r.Err
 			}
 			if out != nil {
-				return r, meta.Decode(r.Body, out)
+				return t, r, meta.Decode(r.Body, out)
 			}
-			return r, nil
+			return t, r, nil
 		}
 		if !again(err) {
-			return nil, err
+			return t, nil, err
 		}
 		if code := meta.CodeOf(err); code != meta.NotActive {
 			maybe = true
@@ -186,9 +196,9 @@ func (c *Client) command(ctx context.Context, cmd *meta.Command, out any) (*meta
 		c.cfg.Cluster.Elsewhere()
 		if wait(ctx, try) != nil {
 			if maybe {
-				return nil, &Unknown{err}
+				return t, nil, &Unknown{err}
 			}
-			return nil, &meta.Error{Code: meta.Unavailable, Text: err.Error()}
+			return t, nil, &meta.Error{Code: meta.Unavailable, Text: err.Error()}
 		}
 	}
 }
@@ -218,8 +228,7 @@ func (c *Client) do(ctx context.Context, op string, body, out any, x *extra) (to
 		}
 		cmd := meta.NewCommand(op, body)
 		cmd.Rely, cmd.Hold = x.rely, x.hold
-		var t token
-		t, cmd.Watcher, _ = c.mem.begin()
+		_, cmd.Watcher, _ = c.mem.begin()
 		x.who = cmd.Watcher
 		c.mu.Lock()
 		s.next++
@@ -232,7 +241,7 @@ func (c *Client) do(ctx context.Context, op string, body, out any, x *extra) (to
 		cmd.Session, cmd.Seq, cmd.Done = s.id, seq, done-1
 		c.mu.Unlock()
 
-		r, err := c.command(ctx, cmd, out)
+		t, r, err := c.command(ctx, cmd, out)
 		c.mem.changed(t, r)
 		c.mu.Lock()
 		delete(s.open, seq)
@@ -295,7 +304,7 @@ func (c *Client) session(ctx context.Context) (*session, error) {
 
 		var ms meta.Session
 		// Opening twice is harmless: the later one ends the earlier.
-		_, err := c.command(ctx, meta.NewCommand("session-open", &meta.OpenSession{Gateway: c.cfg.Gateway, Kind: c.cfg.Kind}), &ms)
+		_, _, err := c.command(ctx, meta.NewCommand("session-open", &meta.OpenSession{Gateway: c.cfg.Gateway, Kind: c.cfg.Kind}), &ms)
 		c.mu.Lock()
 		c.opening = nil
 		close(ch)
@@ -324,7 +333,7 @@ func (c *Client) renew(ctx context.Context, s *session) {
 		case <-ctx.Done():
 			return
 		}
-		_, err := c.command(ctx, meta.NewCommand("session-renew", &meta.RenewSession{ID: s.id}), nil)
+		_, _, err := c.command(ctx, meta.NewCommand("session-renew", &meta.RenewSession{ID: s.id}), nil)
 		if meta.CodeOf(err) == meta.NoSession {
 			c.lost(s)
 			return
@@ -345,9 +354,9 @@ func (c *Client) query(ctx context.Context, name string, q, out any) (token, uin
 	defer cancel()
 	r := &meta.Query{Name: name, Body: meta.Encode(q)}
 	for try := 0; ; try++ {
+		one, stop := c.mem.attempt(ctx)
 		var t token
 		t, r.Watcher, r.Leased = c.mem.begin()
-		one, stop := context.WithTimeout(ctx, 5*time.Second)
 		a, err := c.cfg.Cluster.Query(one, r)
 		if err == nil && r.Leased && !c.mem.still(t) {
 			// The master may not have been the active one any more.

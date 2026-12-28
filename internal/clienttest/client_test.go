@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -113,6 +114,20 @@ func TestRandomWrites(t *testing.T) {
 	c, cl, b := setup(t)
 	cl2 := c.Client("b")
 	defer cl2.Close()
+	testRandomWrites(t, b, cl, cl2, 10)
+}
+
+// The same with servers that remember, and files long enough that where their
+// content is is kept apart.
+func TestRandomWritesRemembering(t *testing.T) {
+	c, _, b := setup(t)
+	x, y := c.remembering("x", 1000), c.remembering("y", 1000)
+	defer x.Close()
+	defer y.Close()
+	testRandomWrites(t, b, x, y, 60)
+}
+
+func testRandomWrites(t *testing.T, b *meta.Bucket, cl, cl2 *client.Client, long int) {
 	i, err := cl.Make(t.Context(), &meta.Make{Parent: b.Root, Name: "f", Kind: meta.File, Mode: 0640, UID: 5, GID: 6})
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +137,7 @@ func TestRandomWrites(t *testing.T) {
 		x := []*client.Client{cl, cl2}[n%2]
 		switch rand.IntN(5) {
 		case 0:
-			size := rand.IntN(12 * cs)
+			size := rand.IntN(long * cs * 6 / 5)
 			if _, err := x.Truncate(t.Context(), i.Ino, int64(size), 0); err != nil {
 				t.Fatal(err)
 			}
@@ -145,7 +160,7 @@ func TestRandomWrites(t *testing.T) {
 		default:
 			var spans []client.Span
 			for range rand.IntN(3) + 1 {
-				s := client.Span{Off: int64(rand.IntN(10 * cs)), Data: random(rand.IntN(2*cs) + 1)}
+				s := client.Span{Off: int64(rand.IntN(long * cs)), Data: random(rand.IntN(2*cs) + 1)}
 				spans = append(spans, s)
 				if end := int(s.Off) + len(s.Data); end > len(model) {
 					model = append(model, make([]byte, end-len(model))...)
@@ -614,5 +629,54 @@ func TestSameStateEverywhere(t *testing.T) {
 	defer s.Close()
 	if a, x, err := s.Digest(); err != nil || a != at || x != sum {
 		t.Fatalf("restored %v %s, want %v %s (%v)", a, x, at, sum, err)
+	}
+}
+
+// A long file read in order asks the master for where it is a few times, not
+// for every read, and all of it is right. One read here and there fetches
+// nothing it isn't asked for.
+func TestReadLong(t *testing.T) {
+	c, cl, b := setup(t)
+	const chunks = 600
+	data := random(chunks*cs + 77)
+	i := put(t, cl, b, "long", data)
+	x := c.remembering("x", 1000)
+	defer x.Close()
+	eventually(t, "that it remembers", func() bool { x.Inode(t.Context(), i.Ino); return x.Remembered(i.Ino) != nil })
+	var queries, gets atomic.Int32
+	c.Fail = func(what string) error {
+		if what == "query:pieces" {
+			queries.Add(1)
+		} else if strings.HasPrefix(what, "get:") {
+			gets.Add(1)
+		}
+		return nil
+	}
+	p := make([]byte, cs/2)
+	for range 100 {
+		off := rand.IntN(chunks * cs)
+		if n, _, err := x.ReadAt(t.Context(), i.Ino, p, int64(off)); err != nil && err != io.EOF || n != min(len(p), len(data)-off) || !bytes.Equal(p[:n], data[off:off+n]) {
+			t.Fatal("read here and there", err)
+		}
+	}
+	if n := queries.Load(); n > 6 {
+		t.Errorf("%d queries for 100 reads here and there", n)
+	}
+	if n := gets.Load(); n > 230 { // each can touch two chunks
+		t.Errorf("%d chunks fetched for 100 reads here and there", n)
+	}
+	queries.Store(0)
+	gets.Store(0)
+	for off := 0; off < len(data); off += len(p) {
+		n, _, err := x.ReadAt(t.Context(), i.Ino, p, int64(off))
+		if err != nil && err != io.EOF || !bytes.Equal(p[:n], data[off:off+n]) || n != min(len(p), len(data)-off) {
+			t.Fatal("read in order", off, n, err)
+		}
+	}
+	if n := queries.Load(); n > 6 {
+		t.Errorf("%d queries to read %d chunks in order", n, chunks)
+	}
+	if n := gets.Load(); n > chunks+1 {
+		t.Errorf("%d chunks fetched to read %d in order", n, chunks)
 	}
 }

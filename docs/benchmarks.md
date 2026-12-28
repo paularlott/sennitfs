@@ -1,6 +1,6 @@
 # Benchmarks
 
-All on one Mac (18 cores, NVMe) in December 2026, with Linux in a container (OrbStack) and **every server and the client on this one machine**. So there is no real network between them, and the disk is faster than the SATA SSDs this is meant for. Other work was going on, and the same run can differ by 40%. **Take the figures as what the software can do, not as what the four servers will.**
+All but [the part on three servers](#on-three-small-servers) on one Mac (18 cores, NVMe) in December 2026, with Linux in a container (OrbStack) and **every server and the client on this one machine**. So there is no real network between them, and the disk is faster than the SATA SSDs this is meant for. Other work was going on, and the same run can differ by 40%. **Take the figures as what the software can do, not as what the four servers will.**
 
 ## Many small files
 
@@ -24,6 +24,41 @@ For comparison, one rsync of either tree takes about 4 s within the memory of th
 - One rsync makes some 18 calls for each file, one after another, and that is what limits it. The masters and disks have room to spare, so **several at once are faster**.
 - A mount remembers up to 2 million names and files (`--remember`), which takes up to about 2.6 GB of memory. With fewer than the tree has, rsync is slower: 134 s instead of 82 s for the 400,000 with a limit of 500,000, measured one after the other.
 - Over a 2.5 Gbps network, all that is written goes out twice, for two copies. For the 3.5 GiB of the first tree that alone is about 25 s.
+
+## On three small servers
+
+Measured by another session on Paul's own machines in December 2026, with commit `9bd83f3`, before the change to large files below. The client was one of them, a Ryzen 5 5500U, over 2.5 Gbps with a ping of 0.45 ms.
+
+| Through the Linux mount | Time |
+| --- | --- |
+| 400,000 made-up files copied in, 8 at once | 111 s |
+| The same, one rsync, and 8 at once | 322 s, 173 s |
+| The real project with `.git`, 163,019 files, 9.4 GB: one rsync | 300 s |
+| **The same without `.git`** | **150 s**, or 213 s just after mounting |
+| One file of 4 GB, written and read | 22.7 s, 40.4 s |
+
+CephFS takes about 180 s for the real project without `.git`, by Paul's account. So Sennit is faster when the mount already knows the files, and slower when it was only just mounted.
+
+With `flush_every = "0s"` for masters and chunk servers, the real project without `.git`, one run each, and no difference in content:
+
+| | Time | Flushes per SSD | Written per SSD |
+| --- | --- | --- | --- |
+| Copied in from ext4 | 244 s | 247,000 to 315,000 | 4.5 to 4.8 GB |
+| One rsync, just after mounting | 195 s | 70,000 to 178,000 | 0.7 to 1.1 GB |
+| One rsync, warm | 203 s | 180,000 to 271,000 | 1.9 to 2.4 GB |
+
+With "1s" the last two took 213 s and 150 s, on an older, fuller cluster and, for the 213 s, with timing on. So warm it was faster with "1s", and just after mounting one run each is too few to tell. Flushes with "1s" weren't reported.
+
+## Large files
+
+One file of 1,000 MB read through a mount on the Mac, everything in one container, with 0.2 ms added to each packet to be a little like a network. One run each:
+
+| | Time | Questions to the master |
+| --- | --- | --- |
+| Before | 8.5 s | 2,000 |
+| Now | 0.64 s | 10 |
+
+The mount asked the master for every 128 KiB where they are, and fetched little at once. Now it asks for 256 pieces at once, keeps the answer until the file changes, and fetches up to 8 chunks ahead when a file is read in order. **Not measured yet on the servers.**
 
 ## What it writes to the disk
 

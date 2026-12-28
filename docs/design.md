@@ -139,6 +139,7 @@ Asking the master for every name and attribute made small files slow. So gateway
 - A gateway has a **lease** of a second from the active master, renewed all the time.
 - The master tells it of every change to what it may have, and **acknowledges a change only once every gateway has forgotten the old state**, or that gateway's lease is over.
 - A new active master answers nobody until all leases given before are over (1.1 s).
+- After a new master took over, a gateway has another number there. A change that is on its way is sent again with the new one. Under the old one the master would take it for somebody else's, and ask the gateway to give up the very folder it is saving to.
 
 So a gateway that hangs holds up changes for about a second, and then its lease is over and it uses nothing from memory. The kernel of a machine with a mount also keeps names and attributes, for at most a second: another machine's change can take that long to be seen there.
 
