@@ -27,7 +27,7 @@ For comparison, one rsync of either tree takes about 4 s within the memory of th
 
 ## On three small servers
 
-Measured by another session on Paul's own machines in December 2026, the first with commit `9bd83f3`. The client was one of them, a Ryzen 5 5500U, over 2.5 Gbps with a ping of 0.45 ms.
+Measured by another session on Paul's own machines in December 2026, the first with commit `9bd83f3`. The client was one of them, a Ryzen 5 5500U, over 2.5 Gbps with a ping of 0.45 ms. **The mount remembered 500,000 names and files at most** (`--remember`), not the 2 million it does by default. Two copies of the real project are about 750,000: 163,000 files and 24,000 folders, each with a name.
 
 | Through the Linux mount | Time |
 | --- | --- |
