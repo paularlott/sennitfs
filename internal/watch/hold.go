@@ -67,6 +67,13 @@ func (h *Hub) Hold(ctx context.Context, who, dir, tag uint64) bool {
 		for n, by := range h.tickets {
 			busy = busy || n <= before && by != who
 		}
+		if x := w.holds[tag]; busy && (x == nil || x.recalled) {
+			// One of those is waiting for this very hold, which can't be
+			// given back before it was given.
+			h.release(w, tag)
+			h.mu.Unlock()
+			return false
+		}
 		if !busy {
 			h.mu.Unlock()
 			return true
@@ -149,6 +156,7 @@ func (h *Hub) recall(ctx context.Context, dirs map[uint64]bool, who uint64) (had
 			}
 			if !x.recalled {
 				x.recalled = true
+				h.step()
 				select {
 				case w.wake <- struct{}{}:
 				default:

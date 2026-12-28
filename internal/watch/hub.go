@@ -239,13 +239,3 @@ func (h *Hub) Has(id uint64) bool {
 	defer h.mu.Unlock()
 	return id != 0 && h.m[id] != nil
 }
-
-// Forget drops every watcher, for tests. Their leases have to be over.
-func (h *Hub) Forget() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	clear(h.m)
-	clear(h.holds)
-	h.began = Now()
-	h.step()
-}

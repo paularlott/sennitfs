@@ -13,6 +13,7 @@ import (
 	"io"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/paularlott/sennit/internal/chunkstore"
@@ -24,7 +25,8 @@ import (
 
 type Cluster struct {
 	State *meta.State
-	hub   *watch.Hub
+	hub   atomic.Pointer[watch.Hub]
+	term  atomic.Pointer[term]
 	over  sync.RWMutex // held while no master answers
 
 	mu      sync.Mutex
@@ -50,8 +52,11 @@ func New(dir string, servers int, chunkSize uint32) (*Cluster, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Cluster{State: s, hub: watch.NewHub(), chunks: map[string]map[meta.Hash][]byte{}, secrets: map[string]string{}, Now: time.Now}
-	s.OnChange = c.hub.Publish
+	c := &Cluster{State: s, chunks: map[string]map[meta.Hash][]byte{}, secrets: map[string]string{}, Now: time.Now}
+	c.hub.Store(watch.NewHub())
+	ctx, cancel := context.WithCancel(context.Background())
+	c.term.Store(&term{ctx, cancel})
+	s.OnChange = func(l []meta.Touched) { c.hub.Load().Publish(l) }
 	cmds := []*meta.Command{meta.NewCommand("init", &meta.Init{ChunkSize: chunkSize, Timing: Timing})}
 	for n := range servers {
 		id := fmt.Sprintf("s%d", n+1)
@@ -107,6 +112,8 @@ func (c *Cluster) Command(ctx context.Context, cmd *meta.Command) (*meta.Reply, 
 	}
 	c.over.RLock()
 	defer c.over.RUnlock()
+	ctx, end := c.during(ctx)
+	defer end()
 	who := cmd.Watcher
 	if cmd.Hold != 0 {
 		x := *cmd // this one may be sent again
@@ -150,11 +157,11 @@ func (c *Cluster) Command(ctx context.Context, cmd *meta.Command) (*meta.Reply, 
 			return nil, &meta.Error{Code: meta.NeedChunks, Chunks: missing}
 		}
 	}
-	r, err := c.hub.Command(ctx, who, cmd, c.State, func() (*meta.Reply, error) { return c.Apply(cmd) })
+	r, err := c.hub.Load().Command(ctx, who, cmd, c.State, func() (*meta.Reply, error) { return c.Apply(cmd) })
 	if err != nil {
 		return nil, err
 	}
-	if err := c.hub.Wait(ctx, c.hub.Last(), who); err != nil {
+	if err := c.hub.Load().Wait(ctx, c.hub.Load().Last(), who); err != nil {
 		return nil, err
 	}
 	if err := c.check("after:command:" + cmd.Op); err != nil {
@@ -167,6 +174,8 @@ func (c *Cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 	name, body := q.Name, q.Body
 	c.over.RLock()
 	defer c.over.RUnlock()
+	ctx, end := c.during(ctx)
+	defer end()
 	if err := c.check("query:" + name); err != nil {
 		return nil, err
 	}
@@ -213,29 +222,45 @@ func (c *Cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 		})
 		return &meta.Answer{Body: meta.Encode(st)}, err
 	}
-	a, err := c.hub.Query(ctx, q.Watcher, func(saw func(uint64)) (*meta.Answer, error) { return c.State.ReadQuery(name, body, saw) })
+	a, err := c.hub.Load().Query(ctx, q.Watcher, func(saw func(uint64)) (*meta.Answer, error) { return c.State.ReadQuery(name, body, saw) })
 	if err != nil {
 		return nil, err
 	}
 	if a == nil {
 		return nil, &meta.Error{Code: meta.Invalid, Text: "unknown query " + name}
 	}
-	return a, c.hub.Wait(ctx, c.hub.Last(), q.Watcher)
+	return a, c.hub.Load().Wait(ctx, c.hub.Load().Last(), q.Watcher)
 }
 
 func (c *Cluster) Watch(ctx context.Context, w *meta.Watch) (*meta.Watched, error) {
 	if err := c.check("watch"); err != nil {
 		return nil, err
 	}
-	return c.hub.Poll(ctx, w, func(context.Context) error { return nil })
+	return c.hub.Load().Poll(ctx, w, func(context.Context) error { return nil })
+}
+
+type term struct {
+	ctx context.Context
+	end context.CancelFunc
+}
+
+// during is ctx, and over when the master is.
+func (c *Cluster) during(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(c.term.Load().ctx, cancel)
+	return ctx, func() { stop(); cancel() }
 }
 
 // NewMaster is as if another master took over: it knows of no leases, and waits
 // until all that may have been given are over.
+//
+// Requests that wait at the old one end, without saying what became of them.
 func (c *Cluster) NewMaster() {
+	ctx, cancel := context.WithCancel(context.Background())
+	(*c.term.Swap(&term{ctx, cancel})).end()
 	c.over.Lock()
 	defer c.over.Unlock()
-	c.hub.Forget()
+	c.hub.Store(watch.NewHub())
 	time.Sleep(watch.Over)
 }
 
