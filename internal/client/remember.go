@@ -90,6 +90,7 @@ func (m *memory) is(id uint64) {
 		m.until = 0
 	}
 	m.holds.dirs, m.holds.tags = map[uint64]*held{}, map[uint64]uint64{}
+	clear(m.holds.wants)
 	m.forget()
 }
 

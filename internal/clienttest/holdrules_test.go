@@ -1,0 +1,435 @@
+package clienttest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennit/internal/meta"
+)
+
+const holdAfter = 3 // as in package client
+
+// rules is a cluster with a client a that can hold folders, one that remembers,
+// and one that does neither. on is asked at every step of a request.
+type rules struct {
+	*testing.T
+	c       *Cluster
+	a       *holder
+	rem, s3 *client.Client
+	root    uint64
+	on      atomic.Pointer[func(string) error]
+	cut     atomic.Bool // a has no master
+}
+
+// cutOff is the cluster for a client that can lose its masters.
+type cutOff struct {
+	*Cluster
+	cut *atomic.Bool
+}
+
+func (c cutOff) Command(ctx context.Context, x *meta.Command) (*meta.Reply, error) {
+	if c.cut.Load() {
+		return nil, errors.New("cut off")
+	}
+	return c.Cluster.Command(ctx, x)
+}
+
+func (c cutOff) Query(ctx context.Context, x *meta.Query) (*meta.Answer, error) {
+	if c.cut.Load() {
+		return nil, errors.New("cut off")
+	}
+	return c.Cluster.Query(ctx, x)
+}
+
+func (c cutOff) Watch(ctx context.Context, x *meta.Watch) (*meta.Watched, error) {
+	if c.cut.Load() {
+		return nil, errors.New("cut off")
+	}
+	return c.Cluster.Watch(ctx, x)
+}
+
+func newRules(t *testing.T) *rules {
+	t.Parallel()
+	c, err := New(t.TempDir(), 1, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &rules{T: t, c: c}
+	c.Fail = func(what string) error {
+		if f := r.on.Load(); f != nil {
+			return (*f)(what)
+		}
+		return nil
+	}
+	r.a, r.rem, r.s3 = holderOf(cutOff{c, &r.cut}, "a", 1000), c.remembering("rem", 1000), c.Client("s3")
+	t.Cleanup(func() {
+		r.on.Store(nil)
+		r.cut.Store(false)
+		r.a.saveAll(context.Background())
+		r.a.Close()
+		r.rem.Close()
+		r.s3.Close()
+		c.Close()
+	})
+	b, err := r.a.CreateBucket(t.Context(), &meta.CreateBucket{Name: "demo", Copies: 1})
+	r.must(err)
+	r.root = b.Root
+	return r
+}
+
+func (r *rules) must(err error) {
+	r.Helper()
+	if err != nil {
+		r.Fatal(err)
+	}
+}
+
+func (r *rules) hook(f func(string) error) { r.on.Store(&f) }
+
+func (r *rules) mkdir(c *client.Client, name string) uint64 {
+	r.Helper()
+	i, err := c.Make(r.Context(), &meta.Make{Parent: r.root, Name: name, Kind: meta.Dir, Mode: 0755})
+	r.must(err)
+	return i.Ino
+}
+
+// draft makes one in a folder, and says whether it could.
+func (r *rules) draft(dir uint64, name string) bool {
+	r.a.mu.Lock()
+	defer r.a.mu.Unlock()
+	i := r.a.Draft(&meta.Make{Parent: dir, Name: name, Kind: meta.File, Mode: 0644})
+	if i == nil {
+		return false
+	}
+	r.a.files[i.Ino] = &draftFile{data: []byte("draft " + name)}
+	return true
+}
+
+// fill makes files in a folder until they are drafts, and names the first.
+func (r *rules) fill(dir uint64, name string) string {
+	r.Helper()
+	for n := range 400 {
+		x := fmt.Sprint(name, n)
+		r.a.Lookup(r.Context(), dir, x) // as the kernel does
+		if r.draft(dir, x) {
+			return x
+		}
+		_, err := r.a.Make(r.Context(), &meta.Make{Parent: dir, Name: x, Kind: meta.File, Mode: 0644})
+		r.must(err)
+		time.Sleep(10 * time.Millisecond)
+	}
+	r.Fatal("the folder was never held")
+	return ""
+}
+
+// seen checks that a client finds a draft that a made.
+func (r *rules) seen(c *client.Client, dir uint64, name string) {
+	r.Helper()
+	if got, err := contentOf(r.Context(), c, dir, name); err != nil || got != "draft "+name {
+		r.Errorf("%s has %q: %v", name, got, err)
+	}
+}
+
+func (r *rules) list(c *client.Client, dir uint64) {
+	r.Helper()
+	_, err := c.ReadDir(r.Context(), dir, "", 2000)
+	r.must(err)
+}
+
+func eventually(t *testing.T, what string, f func() bool) {
+	t.Helper()
+	for range 500 {
+		if f() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("never: ", what)
+}
+
+// Who knew a folder before it was held forgets it.
+func TestHoldForgotten(t *testing.T) {
+	r := newRules(t)
+	d := r.mkdir(r.s3, "d")
+	r.rem.Inode(r.Context(), r.root)
+	time.Sleep(300 * time.Millisecond) // it has its lease
+	r.fill(r.mkdir(r.a.Client, "other"), "x")
+	var asked atomic.Bool
+	r.hook(func(what string) error {
+		if what == "command:hold" && asked.CompareAndSwap(false, true) {
+			// Nothing in it changes any more after this.
+			time.Sleep(50 * time.Millisecond)
+			r.rem.Inode(r.Context(), d)
+			r.list(r.rem, d)
+		}
+		return nil
+	})
+	for n := range holdAfter {
+		_, err := r.a.Make(r.Context(), &meta.Make{Parent: d, Name: fmt.Sprint("x", n), Kind: meta.File, Mode: 0644})
+		r.must(err)
+	}
+	eventually(t, "a draft", func() bool { return r.draft(d, "new") })
+	r.seen(r.rem, d, "new")
+}
+
+// An answer from before a folder was held, that arrives after, isn't kept.
+func TestHoldLateAnswer(t *testing.T) {
+	r := newRules(t)
+	d := r.mkdir(r.s3, "d")
+	r.rem.Inode(r.Context(), r.root)
+	time.Sleep(300 * time.Millisecond) // it has its lease
+	r.fill(r.mkdir(r.a.Client, "other"), "x")
+	goOn, waits, done := make(chan struct{}), make(chan struct{}, 2), make(chan error, 2)
+	var inode, lookup, asked atomic.Bool
+	r.hook(func(what string) error {
+		switch {
+		case what == "after:query:lookup" && asked.Load() && lookup.CompareAndSwap(false, true),
+			what == "after:query:inode" && asked.Load() && inode.CompareAndSwap(false, true):
+			waits <- struct{}{}
+			<-goOn
+		case what == "command:hold" && asked.CompareAndSwap(false, true):
+			// Nothing in it changes any more after this.
+			time.Sleep(50 * time.Millisecond)
+			go func() {
+				_, err := r.rem.Inode(r.Context(), d)
+				done <- err
+			}()
+			go func() {
+				if _, err := r.rem.Lookup(r.Context(), d, "late"); meta.CodeOf(err) != meta.NoEntry {
+					done <- fmt.Errorf("there already: %v", err)
+					return
+				}
+				done <- nil
+			}()
+			<-waits
+			<-waits
+		}
+		return nil
+	})
+	for n := range holdAfter {
+		_, err := r.a.Make(r.Context(), &meta.Make{Parent: d, Name: fmt.Sprint("x", n), Kind: meta.File, Mode: 0644})
+		r.must(err)
+	}
+	eventually(t, "a draft", func() bool { return r.draft(d, "first") })
+	time.Sleep(50 * time.Millisecond)
+	close(goOn)
+	r.must(<-done)
+	r.must(<-done)
+	if !r.draft(d, "late") {
+		t.Fatal("no draft")
+	}
+	r.seen(r.rem, d, "late")
+}
+
+// A folder isn't held before changes by others that didn't notice are made.
+func TestHoldWaitsForChanges(t *testing.T) {
+	r := newRules(t)
+	d := r.mkdir(r.s3, "d")
+	first, waits, goOn := atomic.Bool{}, make(chan struct{}), make(chan struct{})
+	r.hook(func(what string) error {
+		if what == "apply:make" && first.CompareAndSwap(false, true) {
+			close(waits)
+			<-goOn
+		}
+		return nil
+	})
+	done := make(chan error)
+	go func() {
+		_, err := r.s3.Make(r.Context(), &meta.Make{Parent: d, Name: "one", Kind: meta.File, Mode: 0600})
+		done <- err
+	}()
+	<-waits
+	drafted := false
+	for n := 0; n < 60 && !drafted; n++ {
+		_, err := r.a.Make(r.Context(), &meta.Make{Parent: d, Name: fmt.Sprint("x", n), Kind: meta.File})
+		r.must(err)
+		time.Sleep(10 * time.Millisecond)
+		drafted = r.draft(d, "one")
+	}
+	close(goOn)
+	err := <-done
+	if drafted && err == nil {
+		t.Error("both made it")
+	}
+	if !drafted && err != nil {
+		t.Error(err)
+	}
+}
+
+// One that was cut off for longer than its lease makes no more drafts. What it
+// had made is kept, under another name if that was taken.
+func TestHoldCutOff(t *testing.T) {
+	r := newRules(t)
+	d := r.mkdir(r.a.Client, "d")
+	r.fill(d, "w")
+	r.must(r.a.saveAll(t.Context()))
+	r.a.Lookup(t.Context(), d, "both")
+	if !r.draft(d, "both") {
+		t.Fatal("no draft")
+	}
+	r.cut.Store(true)
+	a := r.a.Client
+	eventually(t, "that the lease ends", func() bool { return a.Remembered(d) == nil })
+	if r.draft(d, "more") {
+		t.Error("a draft without a lease")
+	}
+	i, err := r.s3.Make(r.Context(), &meta.Make{Parent: d, Name: "both", Kind: meta.File, Mode: 0644})
+	r.must(err)
+	_, err = r.s3.WriteAt(r.Context(), i.Ino, []client.Span{{Data: []byte("theirs")}}, 1)
+	r.must(err)
+	r.cut.Store(false)
+	r.must(r.a.saveAll(r.Context()))
+	if got, err := contentOf(r.Context(), r.s3, d, "both"); err != nil || got != "theirs" {
+		t.Errorf("the other's file has %q: %v", got, err)
+	}
+	p, err := r.s3.ReadDir(r.Context(), d, "", 100)
+	r.must(err)
+	kept := false
+	for _, i := range p.List {
+		if i.Name != "both" {
+			got, _ := contentOf(r.Context(), r.s3, d, i.Name)
+			kept = kept || got == "draft both"
+		}
+	}
+	if !kept {
+		t.Error("what was made while cut off is lost")
+	}
+}
+
+// While a folder is given back, nothing more is made in it here.
+func TestHoldGivingBack(t *testing.T) {
+	r := newRules(t)
+	d := r.mkdir(r.a.Client, "d")
+	r.fill(d, "w")
+	r.must(r.a.saveAll(t.Context()))
+	r.a.Lookup(t.Context(), d, "first")
+	if !r.draft(d, "first") {
+		t.Fatal("no draft")
+	}
+	first, waits, goOn := atomic.Bool{}, make(chan struct{}), make(chan struct{})
+	r.hook(func(what string) error {
+		if what == "command:make" && first.CompareAndSwap(false, true) {
+			close(waits)
+			<-goOn
+		}
+		return nil
+	})
+	done := make(chan error)
+	go func() {
+		got, err := contentOf(r.Context(), r.s3, d, "first")
+		if err == nil && got != "draft first" {
+			err = errors.New(got)
+		}
+		done <- err
+	}()
+	<-waits
+	if r.draft(d, "second") {
+		t.Error("a draft in a folder that is given back")
+	}
+	select {
+	case err := <-done:
+		t.Error("answered before it was handed over", err)
+	default:
+	}
+	close(goOn)
+	r.must(<-done)
+}
+
+// Making what another has as a draft fails, and so does removing its folder.
+func TestHoldInTheWay(t *testing.T) {
+	r := newRules(t)
+	d := r.mkdir(r.a.Client, "d")
+	r.fill(d, "w")
+	r.must(r.a.saveAll(t.Context()))
+	for n, c := range []*client.Client{r.s3, r.rem} {
+		name := fmt.Sprint("n", n)
+		eventually(t, "a draft", func() bool {
+			r.a.Lookup(t.Context(), d, name)
+			if r.draft(d, name) {
+				return true
+			}
+			r.fill(d, fmt.Sprint("again", n, time.Now().UnixNano()))
+			return false
+		})
+		if _, err := c.Make(t.Context(), &meta.Make{Parent: d, Name: name, Kind: meta.File}); meta.CodeOf(err) != meta.Exists {
+			t.Error("made what was there already:", err)
+		}
+		r.seen(c, d, name)
+	}
+	e := r.mkdir(r.a.Client, "e")
+	if !r.draft(e, "in") {
+		t.Fatal("no draft in a folder made here")
+	}
+	if err := r.s3.Remove(t.Context(), r.root, "e", true); meta.CodeOf(err) != meta.NotEmpty {
+		t.Error("removed a folder with a draft in it:", err)
+	}
+}
+
+// One that is back after its lease was over doesn't hold what it held: others
+// may know the folder by now.
+func TestHoldNotClaimedLate(t *testing.T) {
+	r := newRules(t)
+	d := r.mkdir(r.a.Client, "d")
+	r.fill(d, "w")
+	r.must(r.a.saveAll(t.Context()))
+	r.cut.Store(true)
+	eventually(t, "that the lease ends", func() bool { return r.a.Remembered(d) == nil })
+	r.rem.Inode(t.Context(), d)
+	time.Sleep(300 * time.Millisecond)
+	r.list(r.rem, d) // knows all of it now
+	r.rem.Inode(t.Context(), d)
+	r.cut.Store(false)
+	drafted := false
+	for range 50 {
+		r.list(r.a.Client, d)
+		r.a.Inode(t.Context(), d)
+		if drafted = r.draft(d, "new"); drafted {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !drafted {
+		if r.rem.Remembered(d) == nil {
+			t.Error("the other forgot the folder by itself: this shows nothing")
+		}
+		return
+	}
+	r.seen(r.rem, d, "new")
+}
+
+// In a folder too long to be listed at once, names that were looked up and not
+// found can be given to drafts, and no others.
+func TestHoldLongFolder(t *testing.T) {
+	r := newRules(t)
+	d := r.mkdir(r.s3, "d")
+	slots := make(chan struct{}, 16)
+	var wg sync.WaitGroup
+	for n := range 2100 {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			if _, err := r.s3.Make(t.Context(), &meta.Make{Parent: d, Name: fmt.Sprint("old", n), Kind: meta.File}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	for n := range holdAfter {
+		_, err := r.a.Make(t.Context(), &meta.Make{Parent: d, Name: fmt.Sprint("x", n), Kind: meta.File})
+		r.must(err)
+	}
+	eventually(t, "a draft", func() bool {
+		r.a.Lookup(t.Context(), d, "new")
+		return r.draft(d, "new")
+	})
+	if r.draft(d, "old2099") || r.draft(d, "unknown") {
+		t.Error("a draft with a name that isn't known to be free")
+	}
+	r.seen(r.s3, d, "new")
+}

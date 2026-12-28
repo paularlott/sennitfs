@@ -33,7 +33,9 @@ type draftFile struct {
 	done bool
 }
 
-func (c *Cluster) holder(name string, max int) *holder {
+func (c *Cluster) holder(name string, max int) *holder { return holderOf(c, name, max) }
+
+func holderOf(c client.Cluster, name string, max int) *holder {
 	h := &holder{files: map[uint64]*draftFile{}}
 	h.Client = client.New(client.Config{Cluster: c, Gateway: name, Kind: "test", Patience: 10 * time.Second, Remember: max, Settle: h.settle})
 	return h
@@ -170,7 +172,7 @@ func TestHolding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.State.Close()
+	defer c.Close()
 	c.Fail = func(what string) error {
 		if n := rand.IntN(100); n < 5 && what != "watch" {
 			time.Sleep(time.Duration(rand.IntN(3000)) * time.Microsecond)
@@ -316,7 +318,7 @@ func TestHoldingLapses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.State.Close()
+	defer c.Close()
 	var quiet atomic.Int64
 	c.Fail = func(what string) error {
 		if what == "watch" && quiet.Load() > int64(watch.Now()) || rand.IntN(300) == 0 {

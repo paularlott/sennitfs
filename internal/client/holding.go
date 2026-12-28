@@ -37,6 +37,7 @@ type wanted struct {
 const (
 	holdAfter  = 3                // files made in a folder within two seconds
 	holdIdle   = 5 * time.Second  // then it is given back
+	holdAgain  = 2 * time.Second  // between attempts for one folder, as others may want it too
 	holdMost   = 5000             // folders
 	holdGive   = 10 * time.Second // the longest others are kept waiting
 	inosAtOnce = 4096
@@ -134,9 +135,9 @@ func (m *memory) want(dir uint64) {
 	if w.n++; w.n != holdAfter || now < w.not {
 		return
 	}
-	w.not = now + 5*time.Second
+	w.not = now + holdAgain
 	if x != nil { // what is in it was forgotten
-		go m.c.ReadDir(m.c.ctx, dir, "", 2000)
+		go m.learn(m.c.ctx, dir)
 		return
 	}
 	tag := m.newTag()
@@ -150,14 +151,27 @@ func (m *memory) want(dir uint64) {
 			return
 		}
 		m.granted(x.who, dir, tag)
+		m.learn(ctx, dir)
+	}()
+}
+
+// learn asks for what mayDraft has to know of a folder. A listing says it all
+// unless files are made there meanwhile, or it is a long one. Then only names
+// that were looked up and not found are known to be free.
+func (m *memory) learn(ctx context.Context, dir uint64) {
+	for try := range 3 {
+		if p, err := m.c.ReadDir(ctx, dir, "", 2000); err != nil || p.More {
+			break
+		}
 		m.mu.Lock()
 		f := m.folders[dir]
 		whole := f != nil && f.whole
 		m.mu.Unlock()
-		if !whole {
-			m.c.ReadDir(ctx, dir, "", 2000)
+		if whole || wait(ctx, try) != nil {
+			break
 		}
-	}()
+	}
+	m.c.Inode(ctx, dir)
 }
 
 // giveBack saves the drafts in a folder and lets others have it.
@@ -330,11 +344,11 @@ func (m *memory) mayDraft(dir uint64, name string) bool {
 	}
 	x.used = watch.Now()
 	d, f := m.inodes[dir], m.folders[dir]
-	if d == nil || f == nil || !f.whole || m.holds.names[dir][name] != 0 {
+	if d == nil || f == nil || m.holds.names[dir][name] != 0 {
 		return false
 	}
 	e, ok := f.names[name]
-	return !ok || e.ino == 0
+	return ok && e.ino == 0 || !ok && f.whole
 }
 
 func (m *memory) putDraft(i *meta.Inode) {

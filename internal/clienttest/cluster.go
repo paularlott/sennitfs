@@ -157,7 +157,12 @@ func (c *Cluster) Command(ctx context.Context, cmd *meta.Command) (*meta.Reply, 
 			return nil, &meta.Error{Code: meta.NeedChunks, Chunks: missing}
 		}
 	}
-	r, err := c.hub.Load().Command(ctx, who, cmd, c.State, func() (*meta.Reply, error) { return c.Apply(cmd) })
+	r, err := c.hub.Load().Command(ctx, who, cmd, c.State, func() (*meta.Reply, error) {
+		if err := c.check("apply:" + cmd.Op); err != nil {
+			return nil, err
+		}
+		return c.Apply(cmd)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +234,10 @@ func (c *Cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 	if a == nil {
 		return nil, &meta.Error{Code: meta.Invalid, Text: "unknown query " + name}
 	}
-	return a, c.hub.Load().Wait(ctx, c.hub.Load().Last(), q.Watcher)
+	if err := c.hub.Load().Wait(ctx, c.hub.Load().Last(), q.Watcher); err != nil {
+		return nil, err
+	}
+	return a, c.check("after:query:" + name)
 }
 
 func (c *Cluster) Watch(ctx context.Context, w *meta.Watch) (*meta.Watched, error) {
@@ -237,6 +245,13 @@ func (c *Cluster) Watch(ctx context.Context, w *meta.Watch) (*meta.Watched, erro
 		return nil, err
 	}
 	return c.hub.Load().Poll(ctx, w, func(context.Context) error { return nil })
+}
+
+// Close ends the cluster once no request is being answered. Later ones wait
+// for ever.
+func (c *Cluster) Close() {
+	c.over.Lock()
+	c.State.Close()
 }
 
 type term struct {
