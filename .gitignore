@@ -1,0 +1,6 @@
+/bin/
+/.dev/
+/.lab/
+node_modules/
+*.test
+.DS_Store
