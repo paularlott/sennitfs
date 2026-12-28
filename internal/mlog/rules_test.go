@@ -118,10 +118,33 @@ func TestPromiseForgottenBeforeTakingOver(t *testing.T) {
 	n := testNode(t, "m1", d, "m1", "m2", "m3")
 	f := &fakeNet{}
 	n.cfg.Transport, n.mode = f, modeFollowing
-	n.wg.Add(1)
-	go n.applyLoop()
+	n.spawn(n.applyLoop)
 	defer n.Stop()
 	if err := n.Activate(context.Background()); err == nil || f.appended || d.Last().Index != 0 {
 		t.Fatalf("took over by a promise that no longer stood: %v", err)
+	}
+}
+
+// A recovering master needs every other master's answer. The one that is left
+// out may be the only one that knows what this one acknowledged and forgot.
+func TestRecoveringNeedsEveryAnswer(t *testing.T) {
+	n := testNode(t, "m1", newMemStorage(), "m1", "m2", "m3")
+	if n.mode != modeRecovering {
+		t.Fatal("mode", n.mode)
+	}
+	m2 := &AskResp{Self: Witness{Promised: 64, Last: Position{64, 5}}, Ready: true}
+	m3 := &AskResp{Self: Witness{Promised: 128, Last: Position{64, 9}}, Ready: true}
+	for range 3 { // the second round settles it, when all answer
+		if _, err := n.joinLocked(map[string]*AskResp{"m2": m2}); err != nil || n.target != nil {
+			t.Fatalf("went by one answer of two: %v, %v", n.target, err)
+		}
+	}
+	for range 3 {
+		if _, err := n.joinLocked(map[string]*AskResp{"m2": m2, "m3": m3}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n.target == nil || n.target.Index != 9 || n.promised.Load() != 128 {
+		t.Fatalf("target %v, promised %d", n.target, n.promised.Load())
 	}
 }

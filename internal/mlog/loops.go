@@ -8,7 +8,6 @@ import (
 
 // applyLoop applies committed entries, in order, on every master.
 func (n *Node) applyLoop() {
-	defer n.wg.Done()
 	for {
 		select {
 		case <-n.applyCh:
@@ -108,16 +107,14 @@ func (n *Node) pullSnapshotLocked(peer string) {
 		return
 	}
 	n.pulling = true
-	n.wg.Add(1)
-	go func() {
-		defer n.wg.Done()
+	n.spawn(func() {
 		if err := n.takeSnapshot(n.ctx, peer); err != nil {
 			n.log.Warn("copying the state failed", "from", peer, "error", err)
 		}
 		n.mu.Lock()
 		n.pulling = false
 		n.mu.Unlock()
-	}()
+	})
 }
 
 // takeSnapshot replaces the state with peer's, which holds only committed
@@ -186,7 +183,6 @@ func (n *Node) askAll(tell bool) map[string]*AskResp {
 
 // witnessLoop has the others remember what this master has.
 func (n *Node) witnessLoop() {
-	defer n.wg.Done()
 	for n.sleep(n.cfg.WitnessEvery) {
 		if n.Ready() {
 			n.askAll(true)
@@ -196,7 +192,6 @@ func (n *Node) witnessLoop() {
 
 // joinLoop finds out, once, whether this master's data can be relied on.
 func (n *Node) joinLoop() {
-	defer n.wg.Done()
 	wait := 20 * time.Millisecond
 	for {
 		answers := n.askAll(false)

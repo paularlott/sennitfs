@@ -1,0 +1,108 @@
+# Sennit
+
+LAN shared storage over **S3** and **NFS**, on several machines that each have a disk or more to spare. One Go binary, nothing else to run.
+
+A *sennit* is braided cordage: several strands, so it holds when one parts.
+
+> **This is a proof of concept.** It is well tested for one (see [docs/testing.md](docs/testing.md)), but not on real servers, nor through a real power cut. Don't keep the only copy of anything on it.
+
+- **Masters** (3 or 5) keep buckets, folders, files, S3 users and where chunks are. A write is acknowledged once a majority has it. If the active one goes, another takes over in about 5 seconds.
+- **Chunk servers** store 1 MiB chunks on any number of disks. Equal chunks are stored once. Each is on as many machines as its bucket asks for, and that is kept up by itself.
+- **S3 and NFS servers**, as many as you like, move data directly to and from the chunk servers. The same files are seen through both, with uid, gid and mode.
+
+[docs/design.md](docs/design.md) says how it works, what can be lost, and whether CRDTs would do for the metadata.
+
+## Try it
+
+You need Go 1.26 or later.
+
+```bash
+go build -o bin/sennit ./cmd/sennit
+```
+
+```bash
+bin/sennit dev
+```
+
+This starts 3 masters, 4 chunk servers with 2 disks each, 2 S3 servers and 2 NFS servers, all on this machine and only reachable from it. It prints their addresses. Ctrl-C stops them. The data stays in `.dev`; delete that folder to start afresh.
+
+**Web UI:** http://127.0.0.1:7780, password `sennit`.
+
+**Command line:**
+
+```bash
+SENNIT_CONFIG=.dev/m1.toml bin/sennit status
+```
+
+**S3**, here with rclone and the bucket `demo`:
+
+```bash
+. .dev/s3-user && rclone lsf ":s3,provider=Other,env_auth=true,endpoint='http://127.0.0.1:7790':demo"
+```
+
+**NFS**, on Linux, as root. `/demo` is a bucket and `/` has them all:
+
+```bash
+mount -t nfs -o vers=4.0,proto=tcp,port=7795 127.0.0.1:/demo /mnt
+```
+
+For NFSv3 use `vers=3,nolock,proto=tcp,mountproto=tcp,port=7795,mountport=7795`. A Mac as NFS client hasn't been tried.
+
+To see a failover, find the active master with `status`, pause its process with `kill -STOP`, and go on using the files. (`dev` stops everything if one of its processes ends, so pause it rather than kill it.)
+
+## Run it on several machines
+
+Each machine has one configuration with the roles it takes. Make the key once with `sennit key` and put the same one on all, readable only by the user Sennit runs as.
+
+```toml
+name = "node1"                       # different on each
+cluster_key_file = "/etc/sennit/key"
+masters = ["node1=10.0.0.1:7700", "node2=10.0.0.2:7700", "node3=10.0.0.3:7700"]  # the same on all, in this order
+data = "/var/lib/sennit"
+listen = "10.0.0.1:7700"             # TCP for Sennit, UDP and TCP for gossip
+
+[master]                             # only on those listed above
+
+[chunks]
+disks = ["/mnt/ssd1", "/mnt/ssd2"]
+# kind = "files"                     # faster than "badger", the default: see docs/benchmarks.md
+# chunk_sync = true                  # fsync before acknowledging
+
+[s3]
+listen = "10.0.0.1:9000"
+
+[nfs]
+listen = "10.0.0.1:2049"
+allow = ["10.0.0.0/24"]              # these are believed about who their users are
+# root_squash = true
+
+[ui]
+listen = "10.0.0.1:8080"
+password_file = "/etc/sennit/ui-password"
+```
+
+```bash
+sennit run -config /etc/sennit/node1.toml
+```
+
+Leave out the sections a machine shouldn't do. All settings are in [internal/app/config.go](internal/app/config.go). With Badger for chunks, allow about 4,000 open files for each TB.
+
+- **A master restored from a backup:** start it once with `-recover-master`.
+- **A disk that was replaced:** start its chunk server once with `-accept-new-disks`.
+- **A new bucket's top folder** belongs to root with mode 0755 unless you say otherwise, so ordinary NFS users can't write there until you `chown` it.
+
+## Tests
+
+The last three need Docker. They use containers of their own and remove them.
+
+| Command | What it does |
+| --- | --- |
+| `go test -race ./...` | Unit tests, a simulation of the masters' log, S3 with rclone if it is installed |
+| `test/mutate-mlog.sh` | Breaks each safety rule of the log in turn, to see that a test notices |
+| `test/fault/run.sh 8 4 -chunks 4` | **The failure test:** 8 runs, 4 at once. Real processes are killed, paused, cut off and brought back with old data during writes |
+| `test/nfs.sh 4` | A whole cluster in a container, mounted over NFSv4.0 (or `3`) and used over S3 as well, also during a failover |
+| `internal/nfs/linuxtest/run.sh` | The NFS server in detail, with Linux's client |
+
+## Licence
+
+None yet: that is for Paul to choose. Some of the S3 code comes from Knot Pro, whose licence is commercial. See [NOTICE.md](NOTICE.md).

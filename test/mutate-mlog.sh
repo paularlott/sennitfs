@@ -4,6 +4,8 @@
 cd "$(dirname "$0")/.." || exit 1
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 want=$1
+# The build failing would look like a rule being noticed.
+go vet ./internal/mlog && go test -run 'Rec|Earl|Prom|Stop' ./internal/mlog >/dev/null || { echo "BROKEN  the tests fail as they are"; exit 1; }
 one() { # name file old new
   [ -z "$want" ] || [ "$want" = "$1" ] || return 0
   python3 - "$tmp/$1" "internal/mlog/$2" "$3" "$4" <<'P' || { echo "BROKEN  $1: pattern not found"; return; }
@@ -16,7 +18,8 @@ json.dump({"Replace":{os.path.abspath(f):d+'.go'}},open(d+'.json','w'))
 P
   if go test -overlay "$tmp/$1.json" ./internal/mlog -timeout 90s -run . -sim.runs "${RUNS:-800}" >"$tmp/$1.out" 2>&1
   then echo "MISSED  $1"
-  elif grep -qE 'setup failed' "$tmp/$1.out"; then echo "BROKEN  $1: didn't build"
+  elif ! grep -q -- '--- FAIL' "$tmp/$1.out" || grep -qE 'build failed|setup failed|timed out' "$tmp/$1.out"; then
+    echo "BROKEN  $1: didn't build, or didn't end"; 
   else echo "caught  $1: $(grep -m1 -oE 'LOST[^,]*|missed[^,]*|applied as|panic: [a-z ]*|contradicts|settle|Test[A-Za-z]* ' "$tmp/$1.out")"; fi
 }
 one no-copy active.go 'if best.Less(p.resp.Last)' 'if false && best.Less(p.resp.Last)' &

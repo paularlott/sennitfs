@@ -308,7 +308,10 @@ func (w *world) client(ctx context.Context, name int) {
 		if len(up) == 0 {
 			continue
 		}
-		n := w.nodes[up[w.rnd(len(up))]].n
+		id := up[w.rnd(len(up))]
+		w.mu.Lock()
+		n := w.nodes[id].n
+		w.mu.Unlock()
 		if _, ok := n.Active(); !ok {
 			continue
 		}
@@ -331,7 +334,7 @@ func (w *world) client(ctx context.Context, name int) {
 			}
 			continue
 		}
-		id := fmt.Sprintf("c%d-%d", name, i)
+		id = fmt.Sprintf("c%d-%d", name, i)
 		c, cancel := context.WithTimeout(ctx, 3*time.Second)
 		_, err := n.Propose(c, []byte(id))
 		cancel()

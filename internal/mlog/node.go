@@ -57,6 +57,9 @@ type Node struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
+	spawnMu sync.Mutex // guards adding to wg against Stop waiting for it
+	stopped bool
+
 	// promised is the hard state's, readable without mu.
 	promised atomic.Uint64
 
@@ -205,15 +208,28 @@ func New(cfg Config) (*Node, error) {
 
 // Start begins taking part. Handlers may be called from before.
 func (n *Node) Start() {
-	n.wg.Add(3)
-	go n.applyLoop()
-	go n.witnessLoop()
-	go n.joinLoop()
+	n.spawn(n.applyLoop)
+	n.spawn(n.witnessLoop)
+	n.spawn(n.joinLoop)
+}
+
+// spawn runs f in a goroutine that Stop waits for. After Stop it doesn't, and
+// returns false: storage may be closed by then.
+func (n *Node) spawn(f func()) bool {
+	n.spawnMu.Lock()
+	defer n.spawnMu.Unlock()
+	if !n.stopped {
+		n.wg.Go(f)
+	}
+	return !n.stopped
 }
 
 func (n *Node) Stop() {
 	n.Deactivate()
 	n.cancel()
+	n.spawnMu.Lock()
+	n.stopped = true
+	n.spawnMu.Unlock()
 	n.wg.Wait()
 	// A handler may be in a write still.
 	n.mu.Lock()

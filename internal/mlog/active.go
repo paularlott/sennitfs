@@ -65,15 +65,15 @@ func (n *Node) takeOver(ctx context.Context, t *term) error {
 	defer cancel()
 	answers := make(chan promise, len(n.peers))
 	for _, p := range n.peers {
-		n.wg.Add(1)
-		go func() {
-			defer n.wg.Done()
+		if !n.spawn(func() {
 			r, err := n.cfg.Transport.Prepare(pctx, p, &PrepareReq{From: n.cfg.ID, Epoch: t.epoch})
 			if err != nil {
 				r = nil
 			}
 			answers <- promise{p, r}
-		}()
+		}) {
+			return ErrStopped
+		}
 	}
 	var promised []promise
 	for got := 0; len(promised) < n.majority-1; got++ {
@@ -144,9 +144,8 @@ func (n *Node) takeOver(ctx context.Context, t *term) error {
 		return err
 	}
 	t.start = last.Index + 1
-	n.wg.Add(len(n.peers))
 	for _, p := range n.peers {
-		go n.replicate(t, p)
+		n.spawn(func() { n.replicate(t, p) })
 	}
 	n.advanceLocked(t)
 	n.mu.Unlock()
@@ -162,9 +161,10 @@ func (n *Node) takeOver(ctx context.Context, t *term) error {
 	if n.term != t {
 		return errBehind
 	}
+	if !n.spawn(func() { n.propose(t) }) {
+		return ErrStopped
+	}
 	n.mode = modeActive
-	n.wg.Add(1)
-	go n.propose(t)
 	n.log.Info("active", "epoch", t.epoch, "at", n.cfg.Storage.Last(), "copied_from", from)
 	return nil
 }
@@ -240,7 +240,6 @@ func (n *Node) copyLog(ctx context.Context, t *term, peer string, best Position)
 
 // replicate sends the log to one master for as long as t lasts.
 func (n *Node) replicate(t *term, peer string) {
-	defer n.wg.Done()
 	s := n.cfg.Storage
 	next := t.start
 	for t.ctx.Err() == nil {
@@ -377,7 +376,6 @@ func (n *Node) advanceLocked(t *term) {
 
 // propose writes requests to the log in batches.
 func (n *Node) propose(t *term) {
-	defer n.wg.Done()
 	for {
 		var batch []*waiter
 		select {
@@ -490,9 +488,10 @@ func (n *Node) confirm(ctx context.Context, t *term) error {
 	}
 	r := t.confirmNext
 	if !t.confirming {
-		t.confirming = true
-		n.wg.Add(1)
-		go n.confirmLoop(t)
+		if t.confirming = n.spawn(func() { n.confirmLoop(t) }); !t.confirming {
+			t.confirmMu.Unlock()
+			return ErrNotActive
+		}
 	}
 	t.confirmMu.Unlock()
 	select {
@@ -506,7 +505,6 @@ func (n *Node) confirm(ctx context.Context, t *term) error {
 }
 
 func (n *Node) confirmLoop(t *term) {
-	defer n.wg.Done()
 	for {
 		t.confirmMu.Lock()
 		r := t.confirmNext
@@ -527,15 +525,13 @@ func (n *Node) confirmOnce(t *term) error {
 	defer cancel()
 	answers := make(chan *ConfirmResp, len(n.peers))
 	for _, p := range n.peers {
-		n.wg.Add(1)
-		go func() {
-			defer n.wg.Done()
+		n.spawn(func() {
 			r, err := n.cfg.Transport.Confirm(ctx, p, &ConfirmReq{From: n.cfg.ID, Epoch: t.epoch})
 			if err != nil {
 				r = nil
 			}
 			answers <- r
-		}()
+		})
 	}
 	ok := 1
 	for range n.peers {
