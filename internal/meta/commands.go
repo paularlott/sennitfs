@@ -5,13 +5,21 @@ import "github.com/vmihailenco/msgpack/v5"
 // Command is one entry of the log. Requests from S3, NFS and UI servers have a
 // session and a number, by which asking again returns the first answer.
 type Command struct {
-	Op      string             `msgpack:"o"`
-	Session uint64             `msgpack:"s,omitempty"`
-	Seq     uint64             `msgpack:"q,omitempty"`
-	Done    uint64             `msgpack:"d,omitempty"` // answers up to this one have arrived
-	Now     int64              `msgpack:"t"`           // set by the active master
-	Watcher uint64             `msgpack:"w,omitempty"` // who asks, if it is one; not in the log
-	Body    msgpack.RawMessage `msgpack:"b"`
+	Op      string `msgpack:"o"`
+	Session uint64 `msgpack:"s,omitempty"`
+	Seq     uint64 `msgpack:"q,omitempty"`
+	Done    uint64 `msgpack:"d,omitempty"` // answers up to this one have arrived
+	Now     int64  `msgpack:"t"`           // set by the active master
+	Watcher uint64 `msgpack:"w,omitempty"` // who asks, if it is one; not in the log
+	// Rely are chunks the change uses without having uploaded them now. The
+	// active master sees first that enough copies are there. Not in the log.
+	Rely *Rely              `msgpack:"y,omitempty"`
+	Body msgpack.RawMessage `msgpack:"b"`
+}
+
+type Rely struct {
+	Bucket uint32 `msgpack:"b"`
+	Hashes []Hash `msgpack:"h"`
 }
 
 // Reply is what applying a command returned.

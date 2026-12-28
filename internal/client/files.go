@@ -117,7 +117,7 @@ func (c *Client) DeleteBucket(ctx context.Context, name string) error {
 
 func (c *Client) Make(ctx context.Context, r *meta.Make) (*meta.Inode, error) {
 	i := &meta.Inode{}
-	t, at, err := c.do(ctx, "make", r, i)
+	t, at, err := c.do(ctx, "make", r, i, nil)
 	if err != nil {
 		return nil, err
 	}

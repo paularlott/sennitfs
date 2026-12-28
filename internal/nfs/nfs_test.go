@@ -234,7 +234,11 @@ func TestFailedFlush(t *testing.T) {
 	root := a.mount("/files")
 	h, _, _ := a.create(root, "f", 0644)
 	for _, broken := range []string{"put:", "command:patch", "after:command:patch", "query:allocate"} {
-		want := random(10000)
+		n := 10000
+		if broken == "query:allocate" {
+			n = 100_000 // where to put less than that is known
+		}
+		want := random(n)
 		verf, st := a.write(h, 0, want, 0)
 		must(t, st, ok, "write")
 		x.failing(func(what string) error {
@@ -251,7 +255,7 @@ func TestFailedFlush(t *testing.T) {
 		must(t, st, ok, "write")
 		copy(want, "stable")
 		copy(want[100:], "more")
-		if at, _ := a.attr(h); at.Size != 10000 {
+		if at, _ := a.attr(h); at.Size != uint64(n) {
 			t.Fatalf("size %d", at.Size)
 		}
 		x.failing(nil)

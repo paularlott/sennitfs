@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/paularlott/sennit/internal/chunkstore"
 	"github.com/paularlott/sennit/internal/meta"
@@ -29,6 +30,13 @@ type chunkCache struct {
 type cached struct {
 	h meta.Hash
 	b []byte
+}
+
+// has says whether a chunk is here. Then it is, or was, stored in the cluster.
+func (c *chunkCache) has(h meta.Hash) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.m[h] != nil
 }
 
 func newChunkCache(max int64) *chunkCache {
@@ -265,11 +273,66 @@ type stored struct {
 	receipts []meta.Receipt
 	ticket   int64
 	servers  map[string]string // the addresses of those they are from
+	rely     *meta.Rely        // chunks that weren't uploaded
+}
+
+// advice is where chunks can be put, as the master said a moment ago.
+type advice struct {
+	*meta.Allocation
+	at     time.Time
+	asking bool
+}
+
+const (
+	adviceNew  = time.Second // then it is asked for again
+	adviceGood = 5 * time.Second
+	small      = 64 << 10 // up to here a chunk is sooner uploaded than asked about
+)
+
+// advised returns where to put chunks of a bucket without asking first, nil
+// when that isn't known.
+func (c *Client) advised(bucket uint32) *meta.Allocation {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	a := c.advice[bucket]
+	if a == nil || time.Since(a.at) > adviceGood {
+		return nil
+	}
+	if time.Since(a.at) > adviceNew && !a.asking {
+		a.asking = true
+		go c.allocate(c.ctx, &meta.QAllocate{Bucket: bucket})
+	}
+	return a.Allocation
+}
+
+func (c *Client) allocate(ctx context.Context, q *meta.QAllocate) (*meta.Allocation, error) {
+	asked := time.Now()
+	a, err := ask[meta.Allocation](c, ctx, "allocate", q)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err != nil {
+		delete(c.advice, q.Bucket)
+		return nil, err
+	}
+	if c.advice == nil {
+		c.advice = map[uint32]*advice{}
+	}
+	c.advice[q.Bucket] = &advice{Allocation: a, at: asked}
+	return a, nil
+}
+
+// unadvised forgets advice that turned out bad.
+func (c *Client) unadvised(bucket uint32) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.advice, bucket)
 }
 
 // store puts blocks on as many machines as the bucket asks for. force holds the
-// hashes that have to be uploaded even if they seem to be there.
-func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force map[meta.Hash]bool) (*stored, error) {
+// hashes that have to be uploaded even if they seem to be there. With rely,
+// chunks this server had to do with lately are taken to be stored, for the
+// master to check with the change.
+func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force map[meta.Hash]bool, rely bool) (*stored, error) {
 	ctx, cancel := c.patience(ctx)
 	defer cancel()
 	type job struct {
@@ -277,23 +340,48 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 		data []byte
 	}
 	var jobs []*job
+	out := &stored{servers: map[string]string{}}
 	seen := map[meta.Hash]bool{}
+	quick := rely
 	for _, b := range blocks {
 		if len(b.data) > 0 && !seen[b.hash] {
 			seen[b.hash] = true
+			if rely && !force[b.hash] && c.cache.has(b.hash) {
+				if out.rely == nil {
+					out.rely = &meta.Rely{Bucket: bucket}
+				}
+				out.rely.Hashes = append(out.rely.Hashes, b.hash)
+				continue
+			}
+			quick = quick && !force[b.hash] && len(b.data) <= small
 			jobs = append(jobs, &job{want: meta.Want{Hash: b.hash, Size: uint32(len(b.data)), Force: force[b.hash]}, data: b.data})
 		}
 	}
-	out := &stored{servers: map[string]string{}}
 	var mu sync.Mutex
 	for try := 0; len(jobs) > 0; try++ {
-		q := &meta.QAllocate{Bucket: bucket}
-		for _, j := range jobs {
-			q.Chunks = append(q.Chunks, j.want)
+		var a *meta.Allocation
+		if quick && try == 0 {
+			if v := c.advised(bucket); v != nil {
+				a = &meta.Allocation{Ticket: v.Ticket}
+				for _, j := range jobs {
+					l := meta.Choose(j.want.Hash, v.Servers, v.Copies, nil)
+					if len(l) < v.Copies {
+						a = nil
+						break
+					}
+					a.Items = append(a.Items, meta.Placing{Servers: l})
+				}
+			}
 		}
-		a, err := ask[meta.Allocation](c, ctx, "allocate", q)
-		if err != nil {
-			return nil, err
+		if a == nil {
+			q := &meta.QAllocate{Bucket: bucket}
+			for _, j := range jobs {
+				q.Chunks = append(q.Chunks, j.want)
+			}
+			var err error
+			if a, err = c.allocate(ctx, q); err != nil {
+				return nil, err
+			}
 		}
 		if len(a.Items) != len(jobs) {
 			return nil, errors.New("the master answered for other chunks")
@@ -333,6 +421,7 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 		wg.Wait()
 		jobs = slices.DeleteFunc(jobs, func(j *job) bool { return !failed[j] })
 		if len(jobs) > 0 {
+			c.unadvised(bucket)
 			if try > 3 { // a server that failed may be back
 				for _, j := range jobs {
 					j.want.Avoid = nil
@@ -356,7 +445,7 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 func (c *Client) commit(ctx context.Context, bucket uint32, blocks []block, change func(*stored) error) error {
 	force := map[meta.Hash]bool{}
 	for try := 0; ; try++ {
-		s, err := c.store(ctx, bucket, blocks, force)
+		s, err := c.store(ctx, bucket, blocks, force, try == 0)
 		if err != nil {
 			return err
 		}
@@ -366,7 +455,8 @@ func (c *Client) commit(ctx context.Context, bucket uint32, blocks []block, chan
 			return err
 		}
 		for _, h := range e.Chunks {
-			force[h] = true
+			// One relied on may still be stored well enough, or nearly.
+			force[h] = try > 0 || s.rely == nil || !slices.Contains(s.rely.Hashes, h)
 		}
 	}
 }
@@ -481,7 +571,7 @@ func (c *Client) writePieces(ctx context.Context, ino uint64, cs int, idxs []uin
 	}
 	i := &meta.Inode{}
 	err = c.commit(ctx, r.Inode.Bucket, blocks, func(s *stored) error {
-		t, at, err := c.do(ctx, "patch", &meta.Patch{Ino: ino, Swaps: swaps, Receipts: s.receipts, Ticket: s.ticket, Mtime: mtime}, i)
+		t, at, err := c.do(ctx, "patch", &meta.Patch{Ino: ino, Swaps: swaps, Receipts: s.receipts, Ticket: s.ticket, Mtime: mtime}, i, s.rely)
 		if err == nil && remembered {
 			c.mem.got(t, at, func() { c.mem.putPlaces(rewritten(r, i, blocks, s), at) })
 		}
@@ -562,7 +652,8 @@ func (c *Client) Truncate(ctx context.Context, ino uint64, size int64, mtime int
 		var t *meta.Truncated
 		err = c.commit(ctx, r.Inode.Bucket, blocks, func(s *stored) (err error) {
 			req.Receipts, req.Ticket = s.receipts, s.ticket
-			t, err = do[meta.Truncated](c, ctx, "truncate", req)
+			t = &meta.Truncated{}
+			_, _, err = c.do(ctx, "truncate", req, t, s.rely)
 			return err
 		})
 		if meta.CodeOf(err) == meta.Changed && try < 200 || err == nil && t.More {
@@ -668,7 +759,8 @@ func (c *Client) Build(ctx context.Context, b *meta.Bucket, r io.Reader, asFile 
 					for _, b := range blocks {
 						p.Swaps = append(p.Swaps, meta.Swap{Idx: b.idx, New: b.hash, Size: uint32(len(b.data))})
 					}
-					return c.Do(ctx, "patch", p, nil)
+					_, _, err := c.do(ctx, "patch", p, nil, s.rely)
+					return err
 				})
 				if err != nil {
 					select {
@@ -717,7 +809,8 @@ func (c *Client) Put(ctx context.Context, r *meta.PutObject, b *Built) (*meta.In
 	var i *meta.Inode
 	err := c.commit(ctx, b.bucket, b.blocks, func(s *stored) (err error) {
 		r.Receipts, r.Ticket = s.receipts, s.ticket
-		i, err = do[meta.Inode](c, ctx, "put-object", r)
+		i = &meta.Inode{}
+		_, _, err = c.do(ctx, "put-object", r, i, s.rely)
 		return err
 	})
 	return i, err

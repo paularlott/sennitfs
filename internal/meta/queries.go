@@ -76,6 +76,15 @@ type (
 	Allocation struct {
 		Ticket int64
 		Items  []Placing // for each Want
+		// Servers are all that take chunks now, and Copies is what the bucket
+		// asks for, for choosing places without asking for a while.
+		Servers []Taker
+		Copies  int
+	}
+	Taker struct {
+		Address
+		Machine string
+		Free    uint64
 	}
 	// Placing: upload the chunk to all of Servers, none when enough have it.
 	Placing struct{ Servers []Address }

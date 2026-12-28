@@ -3,8 +3,7 @@ package master
 import (
 	"context"
 	"log/slog"
-	"math"
-	"math/rand/v2"
+	"maps"
 	"reflect"
 	"slices"
 	"sync"
@@ -215,37 +214,71 @@ func (p *place) of(c meta.Copy) (where, *server) {
 	return up, s
 }
 
-// choose picks n servers on different machines, none of those in not, with a
-// chance in proportion to their free space.
-func (p *place) choose(n int, not map[string]bool, avoid []string) (out []*server) {
-	type cand struct {
-		s   *server
-		key float64
-	}
-	var l []cand
+// takers are the servers that chunks can be put on now.
+func (p *place) takers() (l []meta.Taker) {
 	for _, s := range p.servers {
-		if s.where != up || s.Draining || s.free < 64<<20 || not[s.Machine] || slices.Contains(avoid, s.ID) {
-			continue
+		if s.where == up && !s.Draining && s.free >= 64<<20 {
+			l = append(l, meta.Taker{Address: meta.Address{ID: s.ID, Addr: s.Addr}, Machine: s.Machine, Free: s.free})
 		}
-		l = append(l, cand{s, math.Pow(rand.Float64(), 1e9/float64(s.free))})
 	}
-	slices.SortFunc(l, func(a, b cand) int {
-		if a.key > b.key {
-			return -1
-		}
-		return 1
-	})
-	used := map[string]bool{}
-	for _, c := range l {
-		if len(out) == n {
-			break
-		}
-		if !used[c.s.Machine] {
-			used[c.s.Machine] = true
-			out = append(out, c.s)
-		}
+	return l
+}
+
+// choose picks n servers for a chunk on different machines, none of those in
+// not nor any to avoid.
+func (p *place) choose(h meta.Hash, n int, not map[string]bool, avoid []string) (out []*server) {
+	l := slices.DeleteFunc(p.takers(), func(t meta.Taker) bool { return slices.Contains(avoid, t.ID) })
+	for _, a := range meta.Choose(h, l, n, not) {
+		out = append(out, p.servers[a.ID])
 	}
 	return out
+}
+
+// there returns the machines with a copy of a chunk that can be relied on now,
+// and all with one on record. One that is away or not yet checked is as good as
+// none.
+func (p *place) there(c *meta.Chunk, avoid []string) (machines, recorded map[string]bool) {
+	machines, recorded = map[string]bool{}, map[string]bool{}
+	for _, x := range c.Copies {
+		at, s := p.of(x)
+		if s != nil {
+			recorded[s.Machine] = true
+		}
+		if at == up && s.checked && !slices.Contains(avoid, s.ID) {
+			machines[s.Machine] = true
+		}
+	}
+	return machines, recorded
+}
+
+// relied sees that chunks a change uses unasked are stored well enough.
+func (t *term) relied(r *meta.Rely) error {
+	p, err := t.places()
+	if err != nil {
+		return err
+	}
+	var missing []meta.Hash
+	if err := t.view(func(v *meta.View) error {
+		b, ok := v.BucketByID(r.Bucket)
+		if !ok {
+			return &meta.Error{Code: meta.NoBucket}
+		}
+		for _, h := range r.Hashes {
+			if c, ok := v.Chunk(h); ok {
+				if m, _ := p.there(c, nil); len(m) >= b.Copies {
+					continue
+				}
+			}
+			missing = append(missing, h)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return &meta.Error{Code: meta.NeedChunks, Text: "not stored on enough machines now", Chunks: missing}
+	}
+	return nil
 }
 
 func (t *term) allocate(q *meta.QAllocate) (*meta.Allocation, error) {
@@ -256,13 +289,14 @@ func (t *term) allocate(q *meta.QAllocate) (*meta.Allocation, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &meta.Allocation{Ticket: time.Now().UnixNano()}
+	a := &meta.Allocation{Ticket: time.Now().UnixNano(), Servers: p.takers()}
 	err = t.view(func(v *meta.View) error {
 		a.Ticket = max(a.Ticket, v.Info().Now)
 		b, ok := v.BucketByID(q.Bucket)
 		if !ok {
 			return &meta.Error{Code: meta.NoBucket}
 		}
+		a.Copies = b.Copies
 		for _, w := range q.Chunks {
 			machines := map[string]bool{}
 			for _, id := range w.Have {
@@ -272,16 +306,9 @@ func (t *term) allocate(q *meta.QAllocate) (*meta.Allocation, error) {
 			}
 			recorded := map[string]bool{}
 			if c, ok := v.Chunk(w.Hash); ok && !w.Force {
-				for _, x := range c.Copies {
-					at, s := p.of(x)
-					if s != nil {
-						recorded[s.Machine] = true
-					}
-					// One that is away or not yet checked is as good as none.
-					if at == up && s.checked && !slices.Contains(w.Avoid, s.ID) {
-						machines[s.Machine] = true
-					}
-				}
+				var m map[string]bool
+				m, recorded = p.there(c, w.Avoid)
+				maps.Copy(machines, m)
 			}
 			var pl meta.Placing
 			if missing := b.Copies - len(machines); missing > 0 {
@@ -294,19 +321,19 @@ func (t *term) allocate(q *meta.QAllocate) (*meta.Allocation, error) {
 				for k := range recorded {
 					not[k] = true
 				}
-				l := p.choose(missing, not, w.Avoid)
+				l := p.choose(w.Hash, missing, not, w.Avoid)
 				if len(l) < missing {
 					for _, s := range l {
 						machines[s.Machine] = true
 					}
-					l = append(l, p.choose(missing-len(l), machines, w.Avoid)...)
+					l = append(l, p.choose(w.Hash, missing-len(l), machines, w.Avoid)...)
 				}
 				if len(l) < missing {
 					// One that just failed is better than none.
 					for _, s := range l {
 						machines[s.Machine] = true
 					}
-					l = append(l, p.choose(missing-len(l), machines, nil)...)
+					l = append(l, p.choose(w.Hash, missing-len(l), machines, nil)...)
 				}
 				if len(l) < missing {
 					return &meta.Error{Code: meta.Unavailable, Text: "not enough chunk servers for the number of copies"}

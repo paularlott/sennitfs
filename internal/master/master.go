@@ -414,6 +414,12 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (*meta.Reply, err
 			return nil, &meta.Error{Code: meta.Denied, Text: c.Op}
 		}
 	}
+	if y := c.Rely; y != nil {
+		c.Rely = nil
+		if err := t.relied(y); err != nil {
+			return nil, err
+		}
+	}
 	r, err := m.do(ctx, c)
 	if err == nil {
 		at := r.Index

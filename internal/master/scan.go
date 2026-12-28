@@ -508,7 +508,7 @@ func (t *term) repair(h meta.Hash) {
 	if len(from) == 0 || len(counted) >= need {
 		return
 	}
-	for _, s := range p.choose(need-len(counted), not, nil) {
+	for _, s := range p.choose(c.Hash, need-len(counted), not, nil) {
 		if !t.pace.take(t.ctx, int(c.Size)) {
 			return
 		}

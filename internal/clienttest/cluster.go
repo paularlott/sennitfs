@@ -84,6 +84,7 @@ func (c *Cluster) Apply(cmd *meta.Command) (*meta.Reply, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	x := *cmd
+	x.Rely, x.Watcher = nil, 0
 	x.Now = c.Now().UnixNano()
 	res, err := c.State.Apply([]mlog.Entry{{Index: c.index + 1, Epoch: 1, Data: meta.Encode(&x)}})
 	if err != nil {
@@ -124,6 +125,26 @@ func (c *Cluster) Command(ctx context.Context, cmd *meta.Command) (*meta.Reply, 
 		cmd = &x
 	} else if !meta.FromClients(cmd.Op) {
 		return nil, &meta.Error{Code: meta.Denied, Text: cmd.Op}
+	}
+	if y := cmd.Rely; y != nil {
+		var missing []meta.Hash
+		if err := c.State.View(func(v *meta.View) error {
+			b, ok := v.BucketByID(y.Bucket)
+			if !ok {
+				return &meta.Error{Code: meta.NoBucket}
+			}
+			for _, h := range y.Hashes {
+				if ch, ok := v.Chunk(h); !ok || len(ch.Copies) < b.Copies {
+					missing = append(missing, h)
+				}
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		if len(missing) > 0 {
+			return nil, &meta.Error{Code: meta.NeedChunks, Chunks: missing}
+		}
 	}
 	r, err := c.Apply(cmd)
 	if err != nil {
@@ -222,6 +243,10 @@ func (c *Cluster) allocate(q *meta.QAllocate) ([]byte, error) {
 		b, ok := v.BucketByID(q.Bucket)
 		if !ok {
 			return &meta.Error{Code: meta.NoBucket}
+		}
+		a.Copies = b.Copies
+		for _, s := range v.Servers() {
+			a.Servers = append(a.Servers, meta.Taker{Address: meta.Address{ID: s.ID, Addr: s.Addr}, Machine: s.Machine, Free: 1e9})
 		}
 		for _, w := range q.Chunks {
 			have := slices.Clone(w.Have)

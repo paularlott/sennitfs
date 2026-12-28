@@ -65,6 +65,7 @@ type Client struct {
 	sess    *session
 	opening chan struct{}
 	info    *meta.Info
+	advice  map[uint32]*advice // by bucket
 }
 
 type session struct {
@@ -168,6 +169,8 @@ func (c *Client) command(ctx context.Context, cmd *meta.Command, out any) (*meta
 		}
 		if code := meta.CodeOf(err); code != meta.NotActive {
 			maybe = true
+			// Done or not, it isn't to be refused for this now.
+			cmd.Rely = nil
 		}
 		c.cfg.Cluster.Elsewhere()
 		if wait(ctx, try) != nil {
@@ -187,18 +190,21 @@ func (u *Unknown) Unwrap() error { return u.Err }
 
 // Do makes a change exactly once, however often it has to be asked for.
 func (c *Client) Do(ctx context.Context, op string, body, out any) error {
-	_, _, err := c.do(ctx, op, body, out)
+	_, _, err := c.do(ctx, op, body, out, nil)
 	return err
 }
 
 // do is Do, and says which entry of the log it was, 0 if that isn't known.
-func (c *Client) do(ctx context.Context, op string, body, out any) (token, uint64, error) {
+// rely names chunks the change uses that weren't uploaded for it: the answer is
+// NeedChunks if they aren't stored well enough now.
+func (c *Client) do(ctx context.Context, op string, body, out any, rely *meta.Rely) (token, uint64, error) {
 	for try := 0; ; try++ {
 		s, err := c.session(ctx)
 		if err != nil {
 			return token{}, 0, err
 		}
 		cmd := meta.NewCommand(op, body)
+		cmd.Rely = rely
 		var t token
 		t, cmd.Watcher, _ = c.mem.begin()
 		c.mu.Lock()
