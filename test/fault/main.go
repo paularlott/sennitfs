@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"log/slog"
 	"math/rand/v2"
 	"os"
@@ -434,7 +433,7 @@ func faults() []fault {
 			}),
 			both("chunks damaged on disk", 1, chunk, func(c *cluster, n *node) {
 				n.kill()
-				c.say("damaged %d files on %s", damage(n, c.r), n.name)
+				c.say("damaged %d places on %s", damage(n, c.r), n.name)
 				n.start()
 			}),
 			fault{"all chunk servers killed", 1, func(c *cluster) {
@@ -451,30 +450,23 @@ func faults() []fault {
 	return l
 }
 
-// damage overwrites some bytes within the files with chunk data on one disk.
+// damage overwrites some bytes in the packs of one disk, at 1 to 20 places in
+// each.
 func damage(n *node, r *rand.Rand) (hit int) {
-	filepath.WalkDir(n.data()+"/disk2", func(p string, d os.DirEntry, err error) error {
-		file := strings.Contains(p, "/chunks/")
-		if err != nil || d.IsDir() || !file && !strings.HasSuffix(p, ".vlog") || file && r.IntN(10) > 0 {
-			return nil
-		}
+	l, _ := filepath.Glob(n.data() + "/disk2/packs/*.pack")
+	for _, p := range l {
 		f, err := os.OpenFile(p, os.O_RDWR, 0)
 		if err != nil {
-			return nil
+			continue
 		}
-		defer f.Close()
-		// Only within written data: Badger's files are longer than that.
-		b, _ := io.ReadAll(f)
-		used := len(b)
-		for used > 0 && b[used-1] == 0 {
-			used--
+		if fi, err := f.Stat(); err == nil && fi.Size() > 10_000 {
+			for range 1 + r.IntN(20) {
+				f.WriteAt([]byte("damage!"), r.Int64N(fi.Size()-7))
+				hit++
+			}
 		}
-		if used > 100000 || file && used > 100 {
-			f.WriteAt([]byte("damage!"), int64(used/3+r.IntN(used/3)))
-			hit++
-		}
-		return nil
-	})
+		f.Close()
+	}
 	return hit
 }
 
