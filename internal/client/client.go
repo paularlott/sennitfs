@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/timing"
 )
 
 // Cluster is the network below: one attempt at one request.
@@ -61,6 +62,7 @@ type Client struct {
 	log   *slog.Logger
 	cache *chunkCache
 	mem   *memory       // nil when nothing is to be remembered
+	ahead *ahead        // the same
 	slots chan struct{} // for uploads
 
 	ctx    context.Context
@@ -98,6 +100,7 @@ func New(cfg Config) *Client {
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	if cfg.Remember > 0 {
 		c.mem = newMemory(c, cfg.Remember)
+		c.ahead = newAhead(c)
 	}
 	return c
 }
@@ -203,6 +206,7 @@ func (c *Client) Do(ctx context.Context, op string, body, out any) error {
 // rely names chunks the change uses that weren't uploaded for it: the answer is
 // NeedChunks if they aren't stored well enough now.
 func (c *Client) do(ctx context.Context, op string, body, out any, rely *meta.Rely) (token, uint64, error) {
+	defer timing.Of("command " + op).Since(time.Now())
 	for try := 0; ; try++ {
 		s, err := c.session(ctx)
 		if err != nil {
@@ -330,6 +334,7 @@ func (c *Client) Query(ctx context.Context, name string, q, out any) error {
 
 // query is Query, and says up to which entry of the log the answer goes.
 func (c *Client) query(ctx context.Context, name string, q, out any) (token, uint64, error) {
+	defer timing.Of("query " + name).Since(time.Now())
 	ctx, cancel := c.patience(ctx)
 	defer cancel()
 	r := &meta.Query{Name: name, Body: meta.Encode(q)}

@@ -17,6 +17,7 @@ import (
 
 	"github.com/paularlott/sennit/internal/client"
 	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/timing"
 )
 
 // Mount is the cluster mounted on this machine through FUSE. It does what an
@@ -73,6 +74,30 @@ type handle struct {
 	from uint64 // the cookie before the first of list
 	eof  bool
 }
+
+var (
+	tLookup      = timing.Of("fuse lookup")
+	tMkdir       = timing.Of("fuse mkdir")
+	tSymlink     = timing.Of("fuse symlink")
+	tReadlink    = timing.Of("fuse readlink")
+	tUnlink      = timing.Of("fuse unlink")
+	tRmdir       = timing.Of("fuse rmdir")
+	tRename      = timing.Of("fuse rename")
+	tGetAttr     = timing.Of("fuse getattr")
+	tSetAttr     = timing.Of("fuse setattr")
+	tOpen        = timing.Of("fuse open")
+	tCreate      = timing.Of("fuse create")
+	tRead        = timing.Of("fuse read")
+	tWrite       = timing.Of("fuse write")
+	tFlush       = timing.Of("fuse flush")
+	tFsync       = timing.Of("fuse fsync")
+	tRelease     = timing.Of("fuse release")
+	tSetLk       = timing.Of("fuse setlk")
+	tSetLkw      = timing.Of("fuse setlkw")
+	tOpenDir     = timing.Of("fuse opendir")
+	tReadDir     = timing.Of("fuse readdir")
+	tReadDirPlus = timing.Of("fuse readdirplus")
+)
 
 const kernelKeeps = time.Second
 
@@ -313,6 +338,7 @@ const tooLong = fuse.Status(syscall.ENAMETOOLONG)
 // ---- names
 
 func (m *Mount) Lookup(cancel <-chan struct{}, h *fuse.InHeader, name string, out *fuse.EntryOut) fuse.Status {
+	defer tLookup.Since(time.Now())
 	if longName(name) {
 		return tooLong
 	}
@@ -345,10 +371,12 @@ func (m *Mount) make(cancel <-chan struct{}, h *fuse.InHeader, r *meta.Make, out
 }
 
 func (m *Mount) Mkdir(cancel <-chan struct{}, in *fuse.MkdirIn, name string, out *fuse.EntryOut) fuse.Status {
+	defer tMkdir.Since(time.Now())
 	return m.make(cancel, &in.InHeader, &meta.Make{Name: name, Kind: meta.Dir, Mode: in.Mode & 07777}, out)
 }
 
 func (m *Mount) Symlink(cancel <-chan struct{}, h *fuse.InHeader, target, name string, out *fuse.EntryOut) fuse.Status {
+	defer tSymlink.Since(time.Now())
 	if len(target) > 4096 {
 		return tooLong
 	}
@@ -367,6 +395,7 @@ func (m *Mount) Link(<-chan struct{}, *fuse.LinkIn, string, *fuse.EntryOut) fuse
 }
 
 func (m *Mount) Readlink(cancel <-chan struct{}, h *fuse.InHeader) (out []byte, st fuse.Status) {
+	defer tReadlink.Since(time.Now())
 	st = m.do(cancel, func() error {
 		a, err := m.b.GetAttr(m.ctx, m.ino(h.NodeId))
 		if err == nil {
@@ -382,14 +411,17 @@ func (m *Mount) remove(cancel <-chan struct{}, h *fuse.InHeader, name string, ki
 }
 
 func (m *Mount) Unlink(cancel <-chan struct{}, h *fuse.InHeader, name string) fuse.Status {
+	defer tUnlink.Since(time.Now())
 	return m.remove(cancel, h, name, gonfs.RemoveFile)
 }
 
 func (m *Mount) Rmdir(cancel <-chan struct{}, h *fuse.InHeader, name string) fuse.Status {
+	defer tRmdir.Since(time.Now())
 	return m.remove(cancel, h, name, gonfs.RemoveDir)
 }
 
 func (m *Mount) Rename(cancel <-chan struct{}, in *fuse.RenameIn, from, to string) fuse.Status {
+	defer tRename.Since(time.Now())
 	if in.Flags != 0 {
 		return fuse.EINVAL // tools then do without
 	}
@@ -413,6 +445,7 @@ func (m *Mount) Rename(cancel <-chan struct{}, in *fuse.RenameIn, from, to strin
 // ---- attributes
 
 func (m *Mount) GetAttr(cancel <-chan struct{}, in *fuse.GetAttrIn, out *fuse.AttrOut) fuse.Status {
+	defer tGetAttr.Since(time.Now())
 	return m.do(cancel, func() error {
 		a, err := m.b.GetAttr(m.ctx, m.ino(in.NodeId))
 		if err == nil {
@@ -424,6 +457,7 @@ func (m *Mount) GetAttr(cancel <-chan struct{}, in *fuse.GetAttrIn, out *fuse.At
 }
 
 func (m *Mount) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.AttrOut) fuse.Status {
+	defer tSetAttr.Since(time.Now())
 	ino := m.ino(in.NodeId)
 	if ino == rootIno {
 		return fuse.EPERM
@@ -512,6 +546,7 @@ func (m *Mount) fresh(i *meta.Inode) bool {
 }
 
 func (m *Mount) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut) fuse.Status {
+	defer tOpen.Since(time.Now())
 	return m.do(cancel, func() error {
 		i, err := m.b.inode(m.ctx, m.ino(in.NodeId))
 		if err != nil {
@@ -526,6 +561,7 @@ func (m *Mount) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut)
 }
 
 func (m *Mount) Create(cancel <-chan struct{}, in *fuse.CreateIn, name string, out *fuse.CreateOut) fuse.Status {
+	defer tCreate.Since(time.Now())
 	for {
 		st := m.make(cancel, &in.InHeader, &meta.Make{Name: name, Kind: meta.File, Mode: in.Mode & 07777}, &out.EntryOut)
 		if st == fuse.OK {
@@ -569,6 +605,7 @@ func (m *Mount) Create(cancel <-chan struct{}, in *fuse.CreateIn, name string, o
 }
 
 func (m *Mount) Read(cancel <-chan struct{}, in *fuse.ReadIn, buf []byte) (fuse.ReadResult, fuse.Status) {
+	defer tRead.Since(time.Now())
 	var n int
 	st := m.do(cancel, func() (err error) {
 		n, _, _, err = m.b.Read(m.ctx, local, m.ino(in.NodeId), buf[:min(len(buf), int(in.Size))], in.Offset)
@@ -578,6 +615,7 @@ func (m *Mount) Read(cancel <-chan struct{}, in *fuse.ReadIn, buf []byte) (fuse.
 }
 
 func (m *Mount) Write(cancel <-chan struct{}, in *fuse.WriteIn, data []byte) (uint32, fuse.Status) {
+	defer tWrite.Since(time.Now())
 	r := &gonfs.WriteRequest{Cred: local, Ino: m.ino(in.NodeId), Off: in.Offset, Data: append([]byte(nil), data...)}
 	st := m.do(cancel, func() error {
 		r.Epoch = m.b.Epoch()
@@ -604,6 +642,7 @@ func (m *Mount) save(cancel <-chan struct{}, f *file) fuse.Status {
 
 // Flush is called for every close.
 func (m *Mount) Flush(cancel <-chan struct{}, in *fuse.FlushIn) fuse.Status {
+	defer tFlush.Since(time.Now())
 	h := m.handle(in.Fh)
 	if h == nil {
 		return fuse.OK
@@ -620,6 +659,7 @@ func (m *Mount) Flush(cancel <-chan struct{}, in *fuse.FlushIn) fuse.Status {
 }
 
 func (m *Mount) Fsync(cancel <-chan struct{}, in *fuse.FsyncIn) fuse.Status {
+	defer tFsync.Since(time.Now())
 	if h := m.handle(in.Fh); h != nil {
 		return m.save(cancel, h.f)
 	}
@@ -627,6 +667,7 @@ func (m *Mount) Fsync(cancel <-chan struct{}, in *fuse.FsyncIn) fuse.Status {
 }
 
 func (m *Mount) Release(_ <-chan struct{}, in *fuse.ReleaseIn) {
+	defer tRelease.Since(time.Now())
 	x, ok := m.handles.LoadAndDelete(in.Fh)
 	if !ok {
 		return
@@ -706,9 +747,11 @@ func (m *Mount) GetLk(cancel <-chan struct{}, in *fuse.LkIn, out *fuse.LkOut) fu
 }
 
 func (m *Mount) SetLk(cancel <-chan struct{}, in *fuse.LkIn) fuse.Status {
+	defer tSetLk.Since(time.Now())
 	return m.lock(cancel, in, false)
 }
 func (m *Mount) SetLkw(cancel <-chan struct{}, in *fuse.LkIn) fuse.Status {
+	defer tSetLkw.Since(time.Now())
 	return m.lock(cancel, in, true)
 }
 
@@ -761,6 +804,7 @@ func (m *Mount) SessionLost() {
 // ---- folders
 
 func (m *Mount) OpenDir(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut) fuse.Status {
+	defer tOpenDir.Since(time.Now())
 	out.Fh = m.next.Add(1)
 	m.handles.Store(out.Fh, &handle{ino: m.ino(in.NodeId)})
 	return fuse.OK
@@ -771,10 +815,12 @@ func (m *Mount) ReleaseDir(in *fuse.ReleaseIn) { m.handles.Delete(in.Fh) }
 func (m *Mount) FsyncDir(<-chan struct{}, *fuse.FsyncIn) fuse.Status { return fuse.OK }
 
 func (m *Mount) ReadDir(cancel <-chan struct{}, in *fuse.ReadIn, out *fuse.DirEntryList) fuse.Status {
+	defer tReadDir.Since(time.Now())
 	return m.readDir(cancel, in, out, false)
 }
 
 func (m *Mount) ReadDirPlus(cancel <-chan struct{}, in *fuse.ReadIn, out *fuse.DirEntryList) fuse.Status {
+	defer tReadDirPlus.Since(time.Now())
 	return m.readDir(cancel, in, out, true)
 }
 

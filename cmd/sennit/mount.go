@@ -6,14 +6,17 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 
 	"github.com/paularlott/sennit/internal/app"
 	"github.com/paularlott/sennit/internal/client"
 	"github.com/paularlott/sennit/internal/meta"
 	"github.com/paularlott/sennit/internal/nfs"
+	"github.com/paularlott/sennit/internal/timing"
 )
 
 // mount mounts the storage on this machine until ctx ends or it is unmounted.
@@ -63,6 +66,16 @@ func mount(ctx context.Context, args []string) error {
 		return fmt.Errorf("%s can't be mounted: %w", at, err)
 	}
 	m.Store(x)
+	if f := os.Getenv("SENNIT_TIMES"); f != "" { // SIGUSR1 writes there what took how long
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, syscall.SIGUSR1)
+		go func() {
+			for range sig {
+				os.WriteFile(f, []byte(timing.Table()), 0600)
+				timing.Reset()
+			}
+		}()
+	}
 	log.Info("mounted", "path", "/"+*what)
 	gone := make(chan struct{})
 	go func() { x.Wait(); close(gone) }()

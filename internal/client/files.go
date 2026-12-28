@@ -76,6 +76,7 @@ func (c *Client) ReadDir(ctx context.Context, ino uint64, after string, max int)
 	if err != nil {
 		return nil, err
 	}
+	c.ahead.listed(ino, after != "", p.List)
 	if after == "" && !p.More {
 		c.mem.listed(t, at, ino, p.List)
 	} else {

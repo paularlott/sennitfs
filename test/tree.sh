@@ -4,7 +4,8 @@
 # in one container.
 #   test/tree.sh FOLDER [3|4|fuse] [SECONDS_PER_STEP]
 # The folder is only read; .git is left out. SENNIT is a binary to use instead
-# of building one, DEV has more flags for "sennit dev", KEEP=1 profiles.
+# of building one, FILES copies only so many files, RSYNCS repeats the second step,
+# DEV has more flags for "sennit dev", KEEP=1 profiles.
 set -eu
 if [ "${1:-}" != inside ]; then
 	src=$(cd "$1" && pwd); cd "$(dirname "$0")/.."
@@ -16,35 +17,44 @@ if [ "${1:-}" != inside ]; then
 	fi
 	cp test/tree.sh "$tmp/"
 	docker run --rm --privileged --cpus 10 --memory 12g --name $name -v "$tmp:/t:ro" -v "$src:/src:ro" -v /data alpine:latest \
-		sh /t/tree.sh inside "${2:-3}" "${3:-100}" "${DEV:-}"
+		sh /t/tree.sh inside "${2:-3}" "${3:-100}" "${DEV:-}" "${FILES:-0}" "${RSYNCS:-1}"
 	exit
 fi
-v=$2; limit=$3; dev=$4
+v=$2; limit=$3; dev=$4; files=$5; rsyncs=$6
 apk add -q nfs-utils rsync tar coreutils procps
 /t/sennit dev -dir /data/dev $dev >/data/out 2>&1 & pid=$!
 for i in $(seq 100); do grep -q "is running" /data/out && break; sleep 0.3; done
 grep -q "is running" /data/out || { cat /data/out; exit 1; }
 if [ $v = fuse ]; then
-	mkdir -p /mnt/s; /t/sennit mount -config /data/dev/m1.toml -path demo /mnt/s 2>/data/mount.log & mnt=$!
+	mkdir -p /mnt/s; SENNIT_TIMES=/data/times /t/sennit mount -config /data/dev/m1.toml -path demo /mnt/s 2>/data/mount.log & mnt=$!
 	for i in $(seq 50); do grep -q " /mnt/s fuse" /proc/mounts && break; sleep 0.1; done
 	grep -q " /mnt/s fuse" /proc/mounts || { cat /data/mount.log; exit 1; }
 elif [ $v = 3 ]; then o=vers=3,nolock,mountport=7795,mountproto=tcp; else o=vers=4.0; fi
 [ $v = fuse ] || { mkdir -p /mnt/s; mount -t nfs -o $o,proto=tcp,port=7795,hard,noatime,rsize=1048576,wsize=1048576 127.0.0.1:/demo /mnt/s; }
 # The tree in memory, so that reading it isn't what is timed.
-mkdir /mem; mount -t tmpfs -o size=6g none /mem; tar -C /src --exclude=./.git -cf - . 2>/dev/null | tar -C /mem -xf -
+mkdir /mem; mount -t tmpfs -o size=6g none /mem; 
+if [ $files = 0 ]; then tar -C /src --exclude=./.git -cf - . 2>/dev/null | tar -C /mem -xf -; else
+	(cd /src; find . -path ./.git -prune -o -type f -print | head -n $files | tar -cf - -T - 2>/dev/null) | tar -C /mem -xf -
+fi
+
 total=$(find /mem -type f | wc -l); echo "$total files"
 ops() { awk '/device .* mounted on \/mnt\/s / {on=1} /per-op/ {if (on) p=1; next} p && /:/ {sub(":","",$1); print $1, $2, $8}' /proc/self/mountstats; }
 step() { # name, folder it fills, command
+	[ $v != fuse ] || { kill -USR1 $mnt; sleep 0.3; }
 	ops >/tmp/before; s=$(date +%s.%N)
 	code=0; timeout -s KILL $limit sh -c "$3" || code=$?
 	t=$(echo "$(date +%s.%N) - $s" | bc); ops >/tmp/after
 	n=$([ $code = 0 ] && echo $total || find $2 -type f | wc -l)
 	echo "$1: $n files in $t s, $(echo "$n / $t" | bc) files/s$([ $code = 0 ] || echo " (stopped, code $code)")"
+	[ $v != fuse ] || { rm -f /data/times; kill -USR1 $mnt; sleep 0.3; sed 's/^/  /' /data/times; }
 	awk 'NR==FNR {b[$1]=$2; m[$1]=$3; next} $2-b[$1] > '$n'/50 {c=$2-b[$1]; t=$3-m[$1]; printf "  %-12s %5.2f a file, %6.3f ms each, %6.3f ms a file\n", $1, c/'$n', t/c, t/'$n'}' /tmp/before /tmp/after
 }
 step "copied in, 8 at once" /mnt/s/a "mkdir /mnt/s/a; cd /mem; ls -A | xargs -P 8 -I{} cp -a {} /mnt/s/a/"
-echo 3 >/proc/sys/vm/drop_caches
-step "rsync -a a/ b/" /mnt/s/b "rsync -a /mnt/s/a/ /mnt/s/b/"
+for i in $(seq $rsyncs); do
+	sync; sleep 2; echo 3 >/proc/sys/vm/drop_caches # so that it reads from the disk
+	to=b; [ $i = 1 ] || to=b$i
+	step "rsync -a a/ $to/" /mnt/s/$to "rsync -a /mnt/s/a/ /mnt/s/$to/"
+done
 [ -z "${CHECK:-1}" ] || { [ "$(find /mnt/s/b -type f | wc -l)" = $total ] && diff -r /mem /mnt/s/b >/dev/null 2>&1 && echo "the copy is right" || echo "the copy isn't complete"; }
 grep -h TRACE /data/dev/*.log 2>/dev/null | awk '{k=$2; for (i=3; i<NF-1; i++) k=k" "$i; v=$NF; sub("us","",v); n[k]+=$(NF-1); t[k]+=v*$(NF-1)} END {for (k in n) printf "  %-26s %8d %7.0f us\n", k, n[k], t[k]/n[k]}' | sort # by a binary made to
 [ $v != fuse ] || { grep -v INFO /data/mount.log | tail -5; kill -INT $mnt; wait $mnt || echo "the mount ended badly"; }

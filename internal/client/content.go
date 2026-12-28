@@ -15,21 +15,62 @@ import (
 
 	"github.com/paularlott/sennit/internal/chunkstore"
 	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/timing"
 )
 
 // chunkCache keeps the chunks used last. A chunk never changes, so what is here
 // is never out of date.
 type chunkCache struct {
-	mu   sync.Mutex
-	max  int64
-	size int64
-	lru  *list.List
-	m    map[meta.Hash]*list.Element
+	getting map[meta.Hash]chan struct{} // closed when it was got, or not
+	mu      sync.Mutex
+	max     int64
+	size    int64
+	lru     *list.List
+	m       map[meta.Hash]*list.Element
 }
 
 type cached struct {
 	h meta.Hash
 	b []byte
+}
+
+// want returns a chunk, or nil and what to call after getting it. Others who
+// want it wait for that.
+func (c *chunkCache) want(ctx context.Context, h meta.Hash) ([]byte, func()) {
+	for {
+		if b := c.get(h); b != nil {
+			return b, nil
+		}
+		c.mu.Lock()
+		if c.m[h] != nil {
+			c.mu.Unlock()
+			continue
+		}
+		wait := c.getting[h]
+		if wait == nil || ctx.Err() != nil {
+			ch := make(chan struct{})
+			if wait == nil {
+				if c.getting == nil {
+					c.getting = map[meta.Hash]chan struct{}{}
+				}
+				c.getting[h] = ch
+			}
+			c.mu.Unlock()
+			return nil, func() {
+				if wait == nil {
+					c.mu.Lock()
+					delete(c.getting, h)
+					c.mu.Unlock()
+					close(ch)
+				}
+			}
+		}
+		c.mu.Unlock()
+		select {
+		case <-wait:
+		case <-ctx.Done():
+		}
+	}
 }
 
 // has says whether a chunk is here. Then it is, or was, stored in the cluster.
@@ -74,9 +115,11 @@ func (c *chunkCache) put(h meta.Hash, b []byte) {
 
 // read returns a chunk's content. It must not be changed.
 func (c *Client) read(ctx context.Context, p meta.Place, servers map[string]string) ([]byte, error) {
-	if b := c.cache.get(p.Piece.Hash); b != nil {
+	b, done := c.cache.want(ctx, p.Piece.Hash)
+	if b != nil {
 		return b, nil
 	}
+	defer done()
 	copies := slices.Clone(p.Copies)
 	rand.Shuffle(len(copies), func(i, j int) { copies[i], copies[j] = copies[j], copies[i] })
 	var errs []error
@@ -85,7 +128,9 @@ func (c *Client) read(ctx context.Context, p meta.Place, servers map[string]stri
 		if addr == "" {
 			continue
 		}
+		began := time.Now()
 		b, err := c.cfg.Cluster.GetChunk(ctx, meta.Address{ID: cp.Server, Addr: addr}, p.Piece.Hash)
+		timing.Of("chunk get").Since(began)
 		if err == nil && chunkstore.Sum(b) == p.Piece.Hash {
 			c.cache.put(p.Piece.Hash, b)
 			return b, nil
@@ -131,6 +176,9 @@ func (c *Client) ReadAt(ctx context.Context, ino uint64, p []byte, off int64) (i
 	cs, err := c.ChunkSize(ctx)
 	if err != nil {
 		return 0, nil, err
+	}
+	if off == 0 {
+		c.ahead.reading(ino)
 	}
 	first := uint64(off) / uint64(cs)
 	last := (uint64(off) + uint64(max(len(p), 1)) - 1) / uint64(cs)
@@ -403,7 +451,9 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 				go func() {
 					defer wg.Done()
 					defer func() { <-c.slots }()
+					began := time.Now()
 					cp, err := c.cfg.Cluster.PutChunk(ctx, to, j.want.Hash, j.data)
+					timing.Of("chunk put").Since(began)
 					mu.Lock()
 					defer mu.Unlock()
 					if err != nil {
