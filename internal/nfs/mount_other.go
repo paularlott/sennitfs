@@ -10,8 +10,7 @@ import (
 	"github.com/paularlott/sennit/internal/meta"
 )
 
-// NewMount is for Linux only.
-func NewMount(c *client.Client, o MountOptions) (*Mount, error) {
+func newMount(c *client.Client, o MountOptions, ready func(*Mount)) (*Mount, error) {
 	return nil, errors.New("mounting works on Linux only; elsewhere mount an NFS server")
 }
 

@@ -9,12 +9,10 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"syscall"
 
 	"github.com/paularlott/sennit/internal/app"
 	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/meta"
 	"github.com/paularlott/sennit/internal/nfs"
 	"github.com/paularlott/sennit/internal/timing"
 )
@@ -44,38 +42,12 @@ func mount(ctx context.Context, args []string) error {
 	}
 	host, _ := os.Hostname()
 	log := logger(os.Stderr, c.LogLevel).With("mount", at)
-	var m atomic.Pointer[nfs.Mount]
-	conf := client.Config{Cluster: remote, Gateway: host + ":" + at, Kind: "mount", Logger: log, Remember: *remember,
-		OnSessionLost: func() {
-			if m := m.Load(); m != nil {
-				m.SessionLost()
-			}
-		},
-		OnTouched: func(k meta.KeyKind, ino uint64, name string) {
-			if m := m.Load(); m != nil {
-				m.Touched(k, ino, name)
-			}
-		},
-		OnForgot: func() {
-			if m := m.Load(); m != nil {
-				m.Forgot()
-			}
-		}}
-	if !*sync {
-		conf.Settle = func(ctx context.Context, ino uint64) error {
-			if m := m.Load(); m != nil {
-				return m.Settle(ctx, ino)
-			}
-			return nil
-		}
-	}
-	cl := client.New(conf)
-	defer cl.Close()
-	x, err := nfs.NewMount(cl, nfs.MountOptions{At: at, Path: strings.Trim(*what, "/"), Logger: log})
+	x, cl, err := nfs.StartMount(client.Config{Cluster: remote, Gateway: host + ":" + at, Kind: "mount", Logger: log, Remember: *remember},
+		nfs.MountOptions{At: at, Path: strings.Trim(*what, "/"), Logger: log, Sync: *sync})
 	if err != nil {
 		return fmt.Errorf("%s can't be mounted: %w", at, err)
 	}
-	m.Store(x)
+	defer cl.Close()
 	if f := os.Getenv("SENNIT_TIMES"); f != "" { // SIGUSR1 writes there what took how long
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGUSR1)

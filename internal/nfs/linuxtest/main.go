@@ -1,5 +1,6 @@
 // Command linuxtest serves a cluster in memory through two NFS servers, for
-// run.sh to mount with Linux's own client.
+// run.sh to mount with Linux's own client, or with "fuse" mounts it at /a, /b
+// and /root1 by itself.
 //
 // SIGUSR1 ends the first server's session behind its back, as the masters do
 // with one that has been away. SIGTERM closes all and checks the cluster.
@@ -36,9 +37,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	fuse := len(os.Args) > 1 && os.Args[1] == "fuse"
 	var servers [2]*nfs.Server
 	var clients [2]*client.Client
 	for n := range servers {
+		if fuse {
+			clients[n] = k.Client(fmt.Sprint("client", n+1))
+			continue
+		}
 		log := slog.New(slog.NewTextHandler(os.Stderr, nil)).With("server", n+1)
 		clients[n] = client.New(client.Config{Cluster: k, Gateway: fmt.Sprintf("nfs%d", n+1), Kind: "nfs", Logger: log,
 			OnSessionLost: func() { servers[n].SessionLost() }})
@@ -49,6 +55,23 @@ func run() error {
 	for _, b := range []string{"files", "other"} {
 		if _, err := clients[0].CreateBucket(context.Background(), &meta.CreateBucket{Name: b, Copies: 2, DirMode: 0777}); err != nil {
 			return err
+		}
+	}
+	var mounts []*nfs.Mount
+	var theirs []*client.Client
+	if fuse {
+		for n, at := range []string{"/a", "/b", "/root1"} {
+			os.MkdirAll(at, 0755)
+			log := slog.New(slog.NewTextHandler(os.Stderr, nil)).With("mount", at)
+			o := nfs.MountOptions{At: at, Path: "files", Logger: log}
+			if n == 2 {
+				o.Path = ""
+			}
+			m, cl, err := nfs.StartMount(client.Config{Cluster: k, Gateway: fmt.Sprintf("nfs%d", n+1), Kind: "mount", Logger: log, Remember: 100_000}, o)
+			if err != nil {
+				return err
+			}
+			mounts, theirs = append(mounts, m), append(theirs, cl)
 		}
 	}
 	fmt.Println("ready")
@@ -74,9 +97,17 @@ func run() error {
 		}
 		fmt.Println("ended session", id)
 	}
-	for n := range servers {
-		if err := servers[n].Close(); err != nil {
+	for n, m := range mounts {
+		if err := m.Close(); err != nil {
 			return err
+		}
+		theirs[n].Close()
+	}
+	for n := range servers {
+		if servers[n] != nil {
+			if err := servers[n].Close(); err != nil {
+				return err
+			}
 		}
 		clients[n].Close()
 	}

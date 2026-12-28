@@ -47,6 +47,7 @@ type Mount struct {
 	ctx    context.Context
 	wg     sync.WaitGroup
 	once   sync.Once
+	gone   chan struct{} // closed once it is unmounted
 	err    error
 	id     string // of this mount, as the owner of locks
 
@@ -71,6 +72,9 @@ type handle struct {
 
 	mu    sync.Mutex
 	owner map[string]bool // who took locks by it
+	// broken is set when those were lost. Whoever has it open thinks to have
+	// them still, so nothing more is written by it until they are given up.
+	broken bool
 
 	// A folder's, as listed last.
 	list []gonfs.DirEntry
@@ -106,7 +110,8 @@ const kernelKeeps = time.Second
 
 var local = &gonfs.Cred{Known: true} // root: the kernel has checked
 
-func NewMount(c *client.Client, o MountOptions) (*Mount, error) {
+// newMount mounts. ready is called before anybody can use it.
+func newMount(c *client.Client, o MountOptions, ready func(*Mount)) (*Mount, error) {
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.DiscardHandler)
 	}
@@ -130,9 +135,10 @@ func NewMount(c *client.Client, o MountOptions) (*Mount, error) {
 	if err := unix.Access(o.At, unix.F_OK); errors.Is(err, unix.ENOTCONN) {
 		unix.Unmount(o.At, unix.MNT_DETACH)
 	}
+	ready(m)
 	m.srv, err = fuse.NewServer(m, o.At, &fuse.MountOptions{
 		AllowOther: true, DirectMount: true, FsName: "sennit:/" + o.Path, Name: "sennit",
-		Options: []string{"default_permissions"}, EnableLocks: true, DisableXAttrs: true,
+		Options: []string{"default_permissions"}, EnableLocks: true, DisableXAttrs: true, DisableSplice: true,
 		MaxWrite: 1 << 20, MaxBackground: 64, ExtraCapabilities: fuse.CAP_READDIRPLUS_AUTO,
 		Logger: slog.NewLogLogger(o.Logger.Handler(), slog.LevelWarn),
 	})
@@ -155,7 +161,11 @@ func NewMount(c *client.Client, o MountOptions) (*Mount, error) {
 			}
 		}
 	})
-	go m.srv.Serve()
+	m.gone = make(chan struct{})
+	go func() {
+		m.srv.Serve()
+		close(m.gone)
+	}()
 	if err := m.srv.WaitMount(); err != nil {
 		m.Close()
 		return nil, err
@@ -164,12 +174,21 @@ func NewMount(c *client.Client, o MountOptions) (*Mount, error) {
 }
 
 // Wait returns when it was unmounted.
-func (m *Mount) Wait() { m.srv.Wait() }
+func (m *Mount) Wait() { <-m.gone }
 
 // Close unmounts, and saves what is still held.
 func (m *Mount) Close() error {
 	m.once.Do(func() {
-		if err := m.srv.Unmount(); err != nil {
+		m.data.mu.Lock()
+		m.data.noDrafts = true
+		m.data.mu.Unlock()
+		var err error
+		select {
+		case <-m.gone:
+		default:
+			err = m.srv.Unmount()
+		}
+		if err != nil {
 			// Somebody is using it. They keep what they have open until they
 			// end, but it won't work any more.
 			m.log.Warn("still in use", "error", err)
@@ -191,7 +210,7 @@ func (m *Mount) String() string { return "sennit" }
 // Touched is to be called when another client changed something.
 func (m *Mount) Touched(kind meta.KeyKind, ino uint64, name string) {
 	switch kind {
-	case meta.KeyInode:
+	case meta.KeyInode, meta.KeyHeld:
 		name = ""
 	case meta.KeyEntry:
 	default:
@@ -577,7 +596,7 @@ func (m *Mount) Create(cancel <-chan struct{}, in *fuse.CreateIn, name string, o
 	defer tCreate.Since(time.Now())
 	if d := m.ino(in.NodeId); d != rootIno && !m.data.full() {
 		if i := m.c.Draft(&meta.Make{Parent: d, Name: name, Kind: meta.File, Mode: in.Mode & 07777, UID: in.Uid, GID: in.Gid}); i != nil {
-			f := m.data.newDraft(i.Ino)
+			f := m.data.draft(i.Ino)
 			m.entry(m.data.attr(i, true), &out.EntryOut)
 			m.open(i.Ino, &out.OpenOut)
 			m.data.unuse(f)
@@ -638,9 +657,19 @@ func (m *Mount) Read(cancel <-chan struct{}, in *fuse.ReadIn, buf []byte) (fuse.
 
 func (m *Mount) Write(cancel <-chan struct{}, in *fuse.WriteIn, data []byte) (uint32, fuse.Status) {
 	defer tWrite.Since(time.Now())
+	h := m.handle(in.Fh)
 	r := &gonfs.WriteRequest{Cred: local, Ino: m.ino(in.NodeId), Off: in.Offset, Data: append([]byte(nil), data...)}
 	st := m.do(cancel, func() error {
+		// If locks are lost after this, the write is refused and comes back here.
 		r.Epoch = m.b.Epoch()
+		if h != nil {
+			h.mu.Lock()
+			broken := h.broken
+			h.mu.Unlock()
+			if broken {
+				return fail(gonfs.NFSStatusIO, nil)
+			}
+		}
 		_, _, err := m.b.Write(m.ctx, r)
 		return err
 	})
@@ -652,7 +681,7 @@ func (m *Mount) Write(cancel <-chan struct{}, in *fuse.WriteIn, data []byte) (ui
 
 // Settle is to be called to save a draft: see client.Config.
 func (m *Mount) Settle(ctx context.Context, ino uint64) error {
-	f := m.data.use(ino)
+	f := m.data.draft(ino)
 	defer m.data.unuse(f)
 	return m.data.save(ctx, f)
 }
@@ -796,6 +825,9 @@ func (m *Mount) lock(cancel <-chan struct{}, in *fuse.LkIn, wait bool) fuse.Stat
 	id := owner(in.Owner, in.LkFlags&fuse.LK_FLOCK != 0)
 	o, r := gonfs.LockOwner{Client: m.id, Owner: id}, lockRange(&in.Lk)
 	if in.Lk.Typ == syscall.F_UNLCK {
+		h.mu.Lock()
+		h.broken = false
+		h.mu.Unlock()
 		return m.do(cancel, func() error { return m.locks.Unlock(o, name(h.ino), r) })
 	}
 	h.mu.Lock()
@@ -831,7 +863,17 @@ func (m *Mount) lock(cancel <-chan struct{}, in *fuse.LkIn, wait bool) fuse.Stat
 // SessionLost is as for Server: programs that wrote under a lock get EIO.
 func (m *Mount) SessionLost() {
 	m.log.Warn("the session was lost, and all locks with it")
-	m.data.lost(m.locks.reset())
+	was := m.locks.reset()
+	m.handles.Range(func(_, x any) bool {
+		h := x.(*handle)
+		h.mu.Lock()
+		if len(h.owner) > 0 && was(h.ino) {
+			h.owner, h.broken = nil, true
+		}
+		h.mu.Unlock()
+		return true
+	})
+	m.data.lost(was)
 }
 
 // ---- folders
@@ -845,7 +887,15 @@ func (m *Mount) OpenDir(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenO
 
 func (m *Mount) ReleaseDir(in *fuse.ReleaseIn) { m.handles.Delete(in.Fh) }
 
-func (m *Mount) FsyncDir(<-chan struct{}, *fuse.FsyncIn) fuse.Status { return fuse.OK }
+// FsyncDir saves the files that were made in a folder and aren't in the cluster.
+func (m *Mount) FsyncDir(cancel <-chan struct{}, in *fuse.FsyncIn) fuse.Status {
+	return m.do(cancel, func() error {
+		if err := m.c.SettleDir(m.ctx, m.ino(in.NodeId)); err != nil {
+			return status(err, true)
+		}
+		return nil
+	})
+}
 
 func (m *Mount) ReadDir(cancel <-chan struct{}, in *fuse.ReadIn, out *fuse.DirEntryList) fuse.Status {
 	defer tReadDir.Since(time.Now())

@@ -43,8 +43,9 @@ type store struct {
 	verf  [8]byte
 	epoch uint64 // goes up when data is dropped
 
-	drafts int
-	closed []*file // drafts, in the order they were closed
+	drafts   int
+	noDrafts bool    // no new ones, as this ends
+	closed   []*file // drafts, in the order they were closed
 }
 
 const (
@@ -321,6 +322,24 @@ func (s *store) hold(ctx context.Context, f *file) error {
 	}
 }
 
+// holdSaved is hold for a change that the cluster makes to the file: it has to
+// have it. The client would save a draft first, and wait for this one's hold.
+func (s *store) holdSaved(ctx context.Context, f *file) error {
+	if err := s.hold(ctx, f); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	draft := f.draft
+	s.mu.Unlock()
+	if draft || s.c.IsDraft(f.ino) {
+		if err := s.saveHeld(f); err != nil {
+			<-f.busy
+			return err
+		}
+	}
+	return nil
+}
+
 // save gives the cluster all that was written before the call. If it fails the
 // data is still here, to be saved another time, unless the file is gone.
 func (s *store) save(ctx context.Context, f *file) error {
@@ -463,7 +482,7 @@ func (s *store) flushFile(ino uint64) error {
 func (s *store) change(ctx context.Context, ino uint64, fn func() (*meta.Inode, error)) (*meta.Inode, error) {
 	f := s.use(ino)
 	defer s.unuse(f)
-	if err := s.hold(ctx, f); err != nil {
+	if err := s.holdSaved(ctx, f); err != nil {
 		return nil, err
 	}
 	defer func() { <-f.busy }()
@@ -683,7 +702,7 @@ func (s *store) rename(ctx context.Context, r *meta.Rename, ino uint64) (*meta.I
 	}
 	f = s.use(ino)
 	defer s.unuse(f)
-	if err := s.hold(ctx, f); err != nil {
+	if err := s.holdSaved(ctx, f); err != nil {
 		return nil, err
 	}
 	defer func() { <-f.busy }()
@@ -713,13 +732,16 @@ const (
 	draftMost = 20_000
 )
 
-// newDraft notes that a file was made that the cluster doesn't have.
-func (s *store) newDraft(ino uint64) *file {
+// draft returns a file, to be unused, and notes it if the cluster doesn't have
+// it. The client can want one saved before the one who made it got to note that.
+func (s *store) draft(ino uint64) *file {
 	f := s.use(ino)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	f.draft, f.made = true, time.Now()
-	s.drafts++
+	if !f.draft && s.c.IsDraft(ino) {
+		f.draft, f.made = true, time.Now()
+		s.drafts++
+	}
 	return f
 }
 
@@ -727,7 +749,7 @@ func (s *store) newDraft(ino uint64) *file {
 func (s *store) full() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.drafts >= draftMost || s.total > s.max*3/4
+	return s.noDrafts || s.drafts >= draftMost || s.total > s.max*3/4
 }
 
 // closing is to be called when a file was closed. Drafts are saved soon then.

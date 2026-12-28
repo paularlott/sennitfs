@@ -11,16 +11,17 @@ does() { w=$1; shift; if "$@"; then ok "$w"; else bad "$w ($*)"; fi; }
 fails() { w=$1; shift; if "$@" 2>/dev/null; then bad "$w: succeeded ($*)"; else ok "$w"; fi; }
 
 apk add -q nfs-utils fio git python3 coreutils tar setpriv || exit 1
-/t/linuxtest >/tmp/server.log 2>&1 &
+case $suite in *f | drafts) v=fuse ;; *3) v=3 ;; *) v=4 ;; esac
+/t/linuxtest $v >/tmp/server.log 2>&1 &
 server=$!
 for i in $(seq 100); do grep -q ready /tmp/server.log && break; sleep 0.1; done
 
 m() { # version port what where
+	[ $1 != fuse ] || return 0 # done
 	if [ $1 = 3 ]; then o=vers=3,nolock,mountport=$2,proto=tcp,mountproto=tcp; else o=vers=4.0,proto=tcp; fi
 	mkdir -p $4
 	timeout 20 mount -t nfs -o $o,port=$2,nosharecache,hard$opts 127.0.0.1:$3 $4 || { echo "FAIL mount $*"; cat /tmp/server.log; exit 1; }
 }
-case $suite in *3) v=3 ;; *) v=4 ;; esac
 # Linux keeps attributes for 3 to 60 s, whatever the server does. The basic
 # suites have it keep them for 1 s, and wait for that where a name or an
 # attribute is looked at that the other mount changed.
@@ -98,6 +99,7 @@ assert os.pread(f, 9, 0) == b"onetwo"'
 	does "chgrp to a group one is in" setpriv --reuid 1000 --regid 1000 --groups 1000,3000 chgrp 3000 /a/tmp/f
 	fails "chgrp to another" setpriv --reuid 1000 --regid 1000 --groups 1000,3000 chgrp 4000 /a/tmp/f
 	is "the group" "$(stat -c %g /a/tmp/f)" 3000
+	[ $v != fuse ] || settle # the kernel goes by what it knows
 	does "the group can read" setpriv --reuid 2000 --regid 2000 --groups 3000 cat /b/tmp/f
 	fails "others can't" as 2000 cat /b/tmp/f
 	as 1000 sh -c 'echo x >/a/tmp/suid; chmod 4777 /a/tmp/suid'; settle
@@ -188,8 +190,9 @@ case $suite in
 basic*) basic ;;
 users*) users ;;
 bulk*) bulk ;;
-locks) python3 /t/locks.py locks /a /b || fails=1 ;;
-lost) python3 /t/locks.py lost /a /b $server || fails=1 ;;
+drafts) python3 /t/drafts.py /a /b || fails=1 ;;
+locks*) python3 /t/locks.py locks /a /b || fails=1 ;;
+lost*) python3 /t/locks.py lost /a /b $server || fails=1 ;;
 esac
 
 cd /
@@ -197,6 +200,6 @@ for x in /root1 /a /b; do
 	if mountpoint -q $x; then timeout 60 umount $x && ok "umount $x" || bad "umount $x"; fi
 done
 kill $server; wait $server || bad "the server"
-grep -E 'panic|badly|error' /tmp/server.log && [ $suite != lost ] && bad "errors in the server's log"
+grep -E 'panic|badly|error' /tmp/server.log && [ ${suite#lost} = "$suite" ] && bad "errors in the server's log"
 tail -1 /tmp/server.log
 [ $fails = 0 ] || { echo "$fails failed"; tail -40 /tmp/server.log; exit 1; }

@@ -284,6 +284,9 @@ func (c *Client) settleName(ctx context.Context, dir uint64, name string) error 
 	return c.cfg.Settle(ctx, ino)
 }
 
+// SettleDir saves all drafts in a folder.
+func (c *Client) SettleDir(ctx context.Context, dir uint64) error { return c.mem.settleDir(ctx, dir) }
+
 // settleDir saves all drafts in a folder.
 func (m *memory) settleDir(ctx context.Context, dir uint64) error {
 	if m.noDrafts() {
