@@ -5,7 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/cockroachdb/pebble/v2"
 	"github.com/vmihailenco/msgpack/v5"
 )
 
@@ -57,7 +57,7 @@ const (
 // tx is one entry's changes. They are kept aside until it has succeeded, so an
 // entry that is refused changes nothing.
 type tx struct {
-	b     *badger.Txn
+	b     pebble.Reader     // the entries before this one included
 	dirty map[string][]byte // nil value: deleted
 	order []string
 	index uint64
@@ -74,17 +74,15 @@ func (t *tx) get(k []byte) ([]byte, bool) {
 			return v, v != nil
 		}
 	}
-	it, err := t.b.Get(k)
-	if errors.Is(err, badger.ErrKeyNotFound) {
+	v, c, err := t.b.Get(k)
+	if errors.Is(err, pebble.ErrNotFound) {
 		return nil, false
 	}
 	if err != nil {
 		panic(storeError{err})
 	}
-	v, err := it.ValueCopy(nil)
-	if err != nil {
-		panic(storeError{err})
-	}
+	v = append([]byte{}, v...)
+	c.Close()
 	return v, true
 }
 
@@ -105,14 +103,14 @@ func (t *tx) del(k []byte) {
 	t.dirty[string(k)] = nil
 }
 
-func (t *tx) flush() error {
+func (t *tx) flush(w pebble.Writer) error {
 	for _, k := range t.order {
 		v := t.dirty[k]
 		var err error
 		if v == nil {
-			err = t.b.Delete([]byte(k))
+			err = w.Delete([]byte(k), nil)
 		} else {
-			err = t.b.Set([]byte(k), v)
+			err = w.Set([]byte(k), v, nil)
 		}
 		if err != nil {
 			return err
@@ -149,26 +147,51 @@ func (t *tx) save(k []byte, v any) {
 // scan walks the keys with a prefix from after start on, as they were before
 // this entry, until fn returns false. Values are only valid during fn.
 func (t *tx) scan(prefix, start []byte, values bool, fn func(k, v []byte) bool) {
-	o := badger.DefaultIteratorOptions
-	o.Prefix, o.PrefetchValues = prefix, values
-	it := t.b.NewIterator(o)
-	defer it.Close()
+	it := t.iter(prefix)
+	defer closeIter(it)
 	if start == nil {
 		start = prefix
 	}
-	for it.Seek(start); it.ValidForPrefix(prefix); it.Next() {
-		item := it.Item()
+	for ok := it.SeekGE(start); ok; ok = it.Next() {
 		var v []byte
 		if values {
-			var err error
-			if v, err = item.ValueCopy(nil); err != nil {
+			x, err := it.ValueAndErr()
+			if err != nil {
 				panic(storeError{err})
 			}
+			v = append([]byte{}, x...)
 		}
-		if !fn(item.KeyCopy(nil), v) {
+		if !fn(append([]byte{}, it.Key()...), v) {
 			return
 		}
 	}
+}
+
+// iter goes through the keys with a prefix. It has to be ended by closeIter.
+func (t *tx) iter(prefix []byte) *pebble.Iterator {
+	it, err := t.b.NewIter(&pebble.IterOptions{LowerBound: prefix, UpperBound: after(prefix)})
+	if err != nil {
+		panic(storeError{err})
+	}
+	return it
+}
+
+// closeIter ends an iterator, and panics if that ended early for an error.
+func closeIter(it *pebble.Iterator) {
+	if err := it.Close(); err != nil {
+		panic(storeError{err})
+	}
+}
+
+// after is the first key beyond all with a prefix.
+func after(prefix []byte) []byte {
+	k := append([]byte{}, prefix...)
+	for i := len(k) - 1; i >= 0; i-- {
+		if k[i]++; k[i] != 0 {
+			return k[:i+1]
+		}
+	}
+	return nil
 }
 
 func (t *tx) inode(ino uint64) (*Inode, bool) { return load[Inode](t, key(kInode, be8(ino))) }

@@ -43,7 +43,7 @@ var Timing = meta.Timing{Ticket: int64(time.Hour), Unused: int64(24 * time.Hour)
 
 // New makes a cluster in dir with servers s1, s2... each on its own machine.
 func New(dir string, servers int, chunkSize uint32) (*Cluster, error) {
-	s, err := meta.Open(dir, false, nil)
+	s, err := meta.Open(dir, 0, nil)
 	if err != nil {
 		return nil, err
 	}

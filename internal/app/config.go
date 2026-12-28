@@ -57,6 +57,14 @@ type Config struct {
 
 type Duration time.Duration
 
+// flushEvery is a second unless given.
+func flushEvery(d *Duration) time.Duration {
+	if d == nil {
+		return time.Second
+	}
+	return time.Duration(*d)
+}
+
 func (d *Duration) UnmarshalText(b []byte) error {
 	x, err := time.ParseDuration(string(b))
 	*d = Duration(x)
@@ -65,8 +73,11 @@ func (d *Duration) UnmarshalText(b []byte) error {
 func (d Duration) MarshalText() ([]byte, error) { return []byte(time.Duration(d).String()), nil }
 
 type MasterConfig struct {
-	// Sync has the disk store each change before it is acknowledged (true).
-	Sync *bool `toml:"meta_sync,omitempty"`
+	// FlushEvery is how often the disk is told to store what was written (1s).
+	// "0s" is before each answer. In between, a change is in the memory of a
+	// majority of the masters.
+	FlushEvery *Duration `toml:"flush_every,omitempty"`
+	CacheMB    int       `toml:"cache_mb,omitempty"` // of what is read (256)
 
 	// These are fixed when the cluster is made, by the first active master.
 	ChunkSize      int      `toml:"chunk_size,omitempty"`      // 1048576
@@ -87,12 +98,12 @@ type MasterConfig struct {
 type ChunksConfig struct {
 	Disks []string `toml:"disks"`
 	// Machine this runs on: copies are kept on different ones (name).
-	Machine    string   `toml:"machine,omitempty"`
-	Sync       bool     `toml:"chunk_sync,omitempty"`
-	Kind       string   `toml:"kind,omitempty"` // "badger" or "files"
-	MinFreeMB  int      `toml:"min_free_mb,omitempty"`
-	ScrubMBps  int      `toml:"scrub_mbps,omitempty"` // 20, -1 for none
-	ScrubEvery Duration `toml:"scrub_every,omitempty"`
+	Machine string `toml:"machine,omitempty"`
+	// FlushEvery is as for masters.
+	FlushEvery *Duration `toml:"flush_every,omitempty"`
+	MinFreeMB  int       `toml:"min_free_mb,omitempty"`
+	ScrubMBps  int       `toml:"scrub_mbps,omitempty"` // 20, -1 for none
+	ScrubEvery Duration  `toml:"scrub_every,omitempty"`
 }
 
 type S3Config struct {

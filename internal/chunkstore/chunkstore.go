@@ -6,9 +6,10 @@
 // stamp is deleted. So an order to delete an old copy can't remove one made
 // since.
 //
-// There are two kinds, which differ only in where the content goes: "badger"
-// puts it in Badger's value log, "files" in a file for each chunk. Both keep
-// the stamps in Badger, under keys of their own, so listing never reads data.
+// Chunks are added to the end of large files, packs, by one writer for all
+// requests waiting at the time. An index says where each is. It can be made
+// again from the packs, and only they are ever flushed. The space of deleted
+// chunks comes back by copying what is left of a pack to the current one.
 package chunkstore
 
 import (
@@ -24,12 +25,6 @@ import (
 
 // MaxSize is the largest chunk that can be stored.
 const MaxSize = 4 << 20
-
-// The kinds of store.
-const (
-	KindBadger = "badger"
-	KindFiles  = "files"
-)
 
 var (
 	ErrNotFound = errors.New("chunkstore: chunk not found")
@@ -96,20 +91,17 @@ type Usage struct {
 
 // Options for Open.
 type Options struct {
-	// Sync makes Put and Delete wait until the disk has it. Without it that takes
-	// up to about 10 seconds, and when opening after a crash the chunks stored
-	// since are read, and dropped if they aren't intact.
-	Sync   bool
-	Kind   string // KindBadger (default) or KindFiles
-	Logger *slog.Logger
+	// FlushEvery is how often what was written is flushed to the disk, 0 for
+	// before Put and Delete return. A power cut can take what was stored since.
+	// It is missed when the store is opened again.
+	FlushEvery time.Duration
+	Logger     *slog.Logger
 
 	// MinFree is the space to leave free: Put returns ErrFull rather than go
-	// below it. 0 means 1 GiB, or 2% of the filesystem if that is less. With
-	// Badger a disk that is really full ends the process, so don't go lower.
+	// below it. 0 means 1 GiB, or 2% of the filesystem if that is less.
 	MinFree uint64
-
-	valueLogFileSize int64 // for tests
-	syncEvery        time.Duration
+	// PackSize is about how large each pack gets (512 MiB).
+	PackSize int64
 }
 
 // Store keeps chunks on one disk. All methods can be used concurrently.
@@ -132,8 +124,8 @@ type Store interface {
 	// result means the end.
 	List(after Hash, max int) ([]Info, error)
 	Usage() (Usage, error)
-	// Reclaim gives space from deleted chunks back to the filesystem. Other
-	// calls can go on meanwhile, more slowly.
+	// Reclaim compacts the packs it is worth it for. Other calls can go on
+	// meanwhile.
 	Reclaim(ctx context.Context) error
 	Close() error
 }

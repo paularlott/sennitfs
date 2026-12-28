@@ -1,166 +1,817 @@
 package chunkstore
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
-	"sync/atomic"
+	"syscall"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/cockroachdb/pebble/v2"
 )
 
-// content is where the chunks' content is kept, the one thing the two kinds do
-// differently. The store holds the chunk's lock around each call.
-type content interface {
-	// read returns the content if it is there and matches the hash, otherwise
-	// ErrNotFound or ErrCorrupt.
-	read(h Hash) ([]byte, error)
-	// write stores content, replacing any. It may use txn, in which its first
-	// stamp is stored next, or finish before.
-	write(txn *badger.Txn, h Hash, data []byte) error
-	// remove deletes content in txn, which also deletes the last stamp, or
-	// returns a function to do it once that is committed.
-	remove(txn *badger.Txn, h Hash) (after func() error, err error)
-	// each calls fn with every stored hash, in order.
-	each(fn func(Hash) error) error
-	// reclaim gives space back. compact says there were deletes since the last
-	// time.
-	reclaim(ctx context.Context, compact bool) error
-	// salvage looks for older copies of content that Reclaim was moving when the
-	// machine stopped, puts them back and calls found.
-	salvage(want map[Hash]bool, found func(Hash)) error
+type pack struct {
+	id uint32
+	f  *os.File
+
+	mu   sync.RWMutex // held to read from f, and to close it
+	gone bool
+
+	// Under store.mu.
+	size int64
+	use  use
+	// How many deletions it has, by the pack that has what was deleted. They
+	// are needed as long as that is there.
+	dels map[uint32]int64
 }
 
-const stripes = 1024
+// use is how much of a pack is still needed, but for deletions.
+type use struct{ bytes, data, chunks int64 }
+
+// needed is how many bytes of a pack are. mu is held.
+func (s *store) needed(p *pack) int64 {
+	n := p.use.bytes
+	for id, k := range p.dels {
+		if id != p.id && s.packs[id] != nil {
+			n += k * (headSize + stampSize)
+		}
+	}
+	return n
+}
+
+type place struct {
+	pack uint32
+	at   int64
+}
+
+func (p place) before(o place) bool { return p.pack < o.pack || p.pack == o.pack && p.at < o.at }
 
 type store struct {
-	id   string
 	dir  string
+	id   string
+	o    Options
 	log  *slog.Logger
 	lock *os.File
-	db   *badger.DB
-	blog *badgerLog
-	data content
+	db   *pebble.DB
 
-	// gate is held for reading by every call. Held for writing, nothing else
-	// uses the database.
-	gate   sync.RWMutex
+	ops    chan *op
+	quit   chan struct{}
+	wg     sync.WaitGroup
+	closeM sync.RWMutex // held for reading by calls in progress
 	closed bool
+	reclM  sync.Mutex // one reclaim at a time
 
-	// chunks has the lock for each hash, shared by those with equal first bits.
-	chunks [stripes]sync.RWMutex
+	// Only the writer changes these, under mu.
+	mu     sync.RWMutex
+	packs  map[uint32]*pack
+	cur    *pack
+	total  use
+	safe   place // everything before is on the disk
+	broken error
 
-	minFree uint64
-	sync    bool
-	syncing sync.Mutex
-	loop    sync.WaitGroup // the background sync
-	faulted atomic.Bool    // see catchFault
+	written int64 // since the system was last told to begin writing out
 
-	reclaiming sync.Mutex
-	stop       context.CancelFunc // ends Reclaim when closing
-	stopped    context.Context
-
-	mu      sync.Mutex
-	used    uint64
-	count   int64
-	deleted bool  // something was, since the last Reclaim
-	litter  bool  // content without a stamp may have been left behind
-	dirty   bool  // something was written since the last background sync
-	last    int64 // latest time given out
+	spaceM  sync.Mutex
+	spaceAt time.Time
+	spaceT  uint64
+	spaceF  uint64
 }
 
-// Open opens the store in dir, making it if the directory is new or empty.
-func Open(dir string, o Options) (_ Store, err error) {
-	if o.Kind == "" {
-		o.Kind = KindBadger
-	}
-	if o.Kind != KindBadger && o.Kind != KindFiles {
-		return nil, fmt.Errorf("chunkstore: unknown kind %q", o.Kind)
-	}
+// op is something for the writer to do.
+type op struct {
+	kind  byte
+	hash  Hash
+	data  []byte
+	stamp Stamp
+	fresh bool  // the content that is there is no good
+	from  place // of a chunk to be moved, or lost
+	err   error
+	done  chan struct{}
+}
+
+const (
+	opPut  = 'p'
+	opDel  = 'd'
+	opMove = 'm' // to the current pack, if it still is at from
+	opLose = 'l' // its content can't be read
+)
+
+func Open(dir string, o Options) (Store, error) {
 	if o.Logger == nil {
-		o.Logger = slog.Default()
+		o.Logger = slog.New(slog.DiscardHandler)
 	}
-	if o.valueLogFileSize == 0 {
-		o.valueLogFileSize = defaultValueLogFileSize
+	if o.PackSize == 0 {
+		o.PackSize = 512 << 20
 	}
-	if o.syncEvery == 0 {
-		o.syncEvery = syncEvery
+	if o.PackSize > 3<<30 {
+		return nil, errors.New("chunkstore: packs can't be larger than 3 GiB")
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	s := &store{dir: dir, log: o.Logger.With("dir", dir), deleted: true, sync: o.Sync, minFree: o.MinFree}
-	s.blog = &badgerLog{Logger: s.log}
-	s.stopped, s.stop = context.WithCancel(context.Background())
-	defer func() {
-		if err != nil {
-			s.stop()
-			s.loop.Wait()
-			if s.db != nil {
-				s.closeDB()
-			}
-			if s.lock != nil {
-				s.lock.Close()
-			}
-		}
-	}()
-	if s.lock, err = lockDir(dir); err != nil {
-		return nil, err
-	}
-	if s.id, err = diskID(dir, o.Kind); err != nil {
-		return nil, err
-	}
-	if s.minFree == 0 {
-		total, _, err := diskSpace(dir)
-		if err != nil {
-			return nil, err
-		}
-		s.minFree = min(1<<30, total/50)
-	}
-	at, state, err := s.readState()
+	lock, err := lockDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	if o.Kind == KindBadger {
-		err = s.openBadger(o)
-	} else {
-		err = s.openFiles(o)
+	s := &store{dir: dir, o: o, log: o.Logger, lock: lock, packs: map[uint32]*pack{},
+		ops: make(chan *op, 256), quit: make(chan struct{})}
+	if err := s.open(); err != nil {
+		if s.db != nil {
+			s.db.Close()
+		}
+		for _, p := range s.packs {
+			p.f.Close()
+		}
+		lock.Close()
+		return nil, err
 	}
-	if err != nil {
-		return nil, fmt.Errorf("chunkstore: opening %s: %w", dir, err)
-	}
-	if err = s.tidy(); err != nil {
-		return nil, fmt.Errorf("chunkstore: checking %s: %w", dir, err)
-	}
-	if err = s.startSyncing(o, at, state); err != nil {
-		return nil, fmt.Errorf("chunkstore: checking %s: %w", dir, err)
+	s.wg.Go(s.writer)
+	if o.FlushEvery > 0 {
+		s.wg.Go(s.flusher)
 	}
 	return s, nil
 }
 
-func (s *store) ID() string { return s.id }
+func (s *store) packPath(id uint32) string {
+	return filepath.Join(s.dir, packsName, fmt.Sprintf("%08x.pack", id))
+}
 
-// enter starts a call, unless the store is closed. Every enter needs a
-// gate.RUnlock.
+func (s *store) open() (err error) {
+	if s.id, err = diskID(s.dir); err != nil {
+		return err
+	}
+	if s.o.MinFree == 0 {
+		total, _, err := diskSpace(s.dir)
+		if err != nil {
+			return err
+		}
+		s.o.MinFree = min(1<<30, total/50)
+	}
+	if err := os.MkdirAll(filepath.Join(s.dir, packsName), 0o700); err != nil {
+		return err
+	}
+	list, err := os.ReadDir(filepath.Join(s.dir, packsName))
+	if err != nil {
+		return err
+	}
+	for _, e := range list {
+		var id uint32
+		if n, err := fmt.Sscanf(e.Name(), "%08x.pack", &id); n != 1 || err != nil || id == 0 {
+			continue
+		}
+		f, err := os.OpenFile(s.packPath(id), os.O_RDWR, 0)
+		if err != nil {
+			return err
+		}
+		s.packs[id] = &pack{id: id, f: f}
+		fi, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		s.packs[id].size = fi.Size()
+	}
+
+	index := filepath.Join(s.dir, indexName)
+	_, err = os.Stat(index)
+	anew := errors.Is(err, fs.ErrNotExist)
+	if s.db, err = openIndex(index, s.log); err != nil {
+		if !pebble.IsCorruptionError(err) && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("chunkstore: opening the index: %w", err)
+		}
+		s.log.Error("the index of chunks is damaged and is made again", "disk", s.dir, "error", err)
+		if err := os.RemoveAll(index); err != nil {
+			return err
+		}
+		anew = true
+		if s.db, err = openIndex(index, s.log); err != nil {
+			return err
+		}
+	}
+	if anew && len(s.packs) > 0 {
+		s.log.Warn("reading every pack to make the index", "disk", s.dir, "packs", len(s.packs))
+	}
+	return s.recover()
+}
+
+// recover brings the index up to date with the packs.
+func (s *store) recover() error {
+	var known place // the index has everything before
+	if v, c, err := s.db.Get(keyAt); err == nil {
+		s.safe = place{binary.BigEndian.Uint32(v), int64(binary.BigEndian.Uint64(v[4:]))}
+		known = place{binary.BigEndian.Uint32(v[12:]), int64(binary.BigEndian.Uint64(v[16:]))}
+		c.Close()
+	} else if !errors.Is(err, pebble.ErrNotFound) {
+		return err
+	}
+	it, err := s.db.NewIter(&pebble.IterOptions{LowerBound: []byte("p"), UpperBound: []byte("q")})
+	if err != nil {
+		return err
+	}
+	missing := map[uint32]bool{}
+	var old [][]byte
+	for ok := it.First(); ok; ok = it.Next() {
+		v, err := it.ValueAndErr()
+		if err != nil {
+			return errors.Join(err, it.Close())
+		}
+		u := use{int64(binary.BigEndian.Uint64(v)), int64(binary.BigEndian.Uint64(v[8:])), int64(binary.BigEndian.Uint64(v[16:]))}
+		id := binary.BigEndian.Uint32(it.Key()[1:])
+		if p := s.packs[id]; p != nil {
+			p.use, p.dels = u, map[uint32]int64{}
+			for v = v[24:]; len(v) > 0; v = v[12:] {
+				p.dels[binary.BigEndian.Uint32(v)] = int64(binary.BigEndian.Uint64(v[4:]))
+			}
+			s.total.data += u.data
+			s.total.chunks += u.chunks
+		} else {
+			if u.chunks > 0 {
+				missing[id] = true
+			}
+			old = append(old, slices.Clone(it.Key()))
+		}
+	}
+	if err := it.Close(); err != nil {
+		return err
+	}
+	for _, k := range old {
+		if err := s.db.Delete(k, pebble.NoSync); err != nil {
+			return err
+		}
+	}
+
+	ids := slices.Sorted(maps.Keys(s.packs))
+	from, damaged := s.safe, len(missing) > 0
+	seen := map[place]bool{}
+	begun, records := time.Now(), 0
+	// A stamp that was kept from an old pack can come after the deletion of the
+	// one before it. So what has no stamps left is only dropped at the end.
+	bare := map[Hash]bool{}
+	b := s.newBatch()
+	for _, id := range ids {
+		p := s.packs[id]
+		at := int64(0)
+		if id < from.pack {
+			continue
+		} else if id == from.pack {
+			at = from.at
+		}
+		if at > p.size {
+			damaged = true
+			continue
+		}
+		end, skipped, err := scan(p.f, id, at, func(at int64, r *record) error {
+			records++
+			if r.kind == kindData {
+				seen[place{id, at + r.length() - int64(r.size)}] = from != place{}
+			}
+			if err := b.replay(place{id, at}, r, !(place{id, at}).before(known)); err != nil {
+				return err
+			}
+			if e := b.now[r.hash]; e != nil && len(e.stamps) == 0 {
+				bare[r.hash] = true
+			} else {
+				delete(bare, r.hash)
+			}
+			if len(b.now) >= 10000 {
+				err := b.commit(s.safe, from)
+				b = s.newBatch()
+				return err
+			}
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("chunkstore: reading %s: %w", p.f.Name(), err)
+		}
+		if skipped > 0 || end < p.size {
+			damaged = true
+			s.log.Warn("part of a pack can't be read", "pack", p.f.Name(), "skipped", skipped, "at_the_end", p.size-end)
+		}
+		if end < p.size {
+			// Nothing after end is a record: what was being written.
+			if err := p.f.Truncate(end); err != nil {
+				return err
+			}
+			p.size = end
+		}
+	}
+	for h := range bare {
+		if _, err := b.get(h); err != nil {
+			return err
+		}
+		b.now[h] = nil
+	}
+	if err := b.commit(s.safe, from); err != nil {
+		return err
+	}
+	if damaged && from != (place{}) {
+		if err := s.dropUnseen(from, seen, missing); err != nil {
+			return err
+		}
+	}
+	// What was read is only in the system's memory perhaps.
+	for _, id := range ids {
+		if id >= from.pack {
+			if err := flush(s.packs[id].f); err != nil {
+				return err
+			}
+		}
+	}
+	if n := len(ids); n > 0 {
+		s.cur = s.packs[ids[n-1]]
+		s.safe = place{s.cur.id, s.cur.size}
+	} else if err := s.roll(); err != nil {
+		return err
+	}
+	if err := s.newBatch().commit(s.safe, s.safe); err != nil {
+		return err
+	}
+	if records > 0 || damaged {
+		s.log.Info("read what the index lacked", "disk", s.dir, "records", records, "took", time.Since(begun).Round(time.Millisecond))
+		return s.db.Flush()
+	}
+	return nil
+}
+
+// dropUnseen removes chunks from the index that aren't in the packs: a power
+// cut took them before they were flushed.
+func (s *store) dropUnseen(from place, seen map[place]bool, missing map[uint32]bool) error {
+	b, n := s.newBatch(), 0
+	err := entries(s.db, []byte("c"), func(h Hash, e *entry) (bool, error) {
+		at := place{e.pack, int64(e.at)}
+		if e.pack == 0 || !missing[e.pack] && (at.before(from) || seen[at]) {
+			return true, nil
+		}
+		n++
+		b.old[h], b.now[h] = e, nil
+		return true, nil
+	})
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		s.log.Warn("chunks were lost, and will be copied from elsewhere", "disk", s.dir, "chunks", n)
+	}
+	return b.commit(s.safe, from)
+}
+
+// batch collects changes to the index that go together.
+type batch struct {
+	s    *store
+	old  map[Hash]*entry
+	now  map[Hash]*entry
+	dels map[uint32]map[uint32]int64 // to be added to each pack's
+}
+
+func (s *store) newBatch() *batch {
+	return &batch{s: s, old: map[Hash]*entry{}, now: map[Hash]*entry{}, dels: map[uint32]map[uint32]int64{}}
+}
+
+func (b *batch) get(h Hash) (*entry, error) {
+	if e, ok := b.now[h]; ok {
+		return e, nil
+	}
+	e, err := b.s.lookup(b.s.db, h)
+	if err == nil {
+		b.old[h], b.now[h] = e, e
+	}
+	return e, err
+}
+
+// deletion counts one in pack in, of what was in pack of.
+func (b *batch) deletion(in, of uint32) {
+	if b.dels[in] == nil {
+		b.dels[in] = map[uint32]int64{}
+	}
+	b.dels[in][of]++
+}
+
+// replay does again what a record says. It is new when the index can't have it.
+func (b *batch) replay(at place, r *record, isNew bool) error {
+	e, err := b.get(r.hash)
+	if err != nil {
+		return err
+	}
+	switch r.kind {
+	case kindData:
+		for i := range r.stamps {
+			r.stamps[i].pack = at.pack
+		}
+		b.now[r.hash] = &entry{pack: at.pack, at: uint32(at.at + r.length() - int64(r.size)), size: r.size, stamps: r.stamps}
+	case kindStamp:
+		if e != nil {
+			r.stamps[0].pack = at.pack
+			b.now[r.hash] = e.without(r.stamps[0].stamp).with(r.stamps[0])
+		}
+	case kindDelete:
+		if e != nil {
+			b.now[r.hash] = e.without(r.stamps[0].stamp)
+		}
+		if isNew {
+			b.deletion(at.pack, r.size)
+		}
+	}
+	return nil
+}
+
+func (e *entry) with(s stamped) *entry {
+	n := *e
+	n.stamps = append(slices.Clone(e.stamps), s)
+	return &n
+}
+
+func (e *entry) without(s Stamp) *entry {
+	n := *e
+	n.stamps = slices.DeleteFunc(slices.Clone(e.stamps), func(x stamped) bool { return x.stamp == s })
+	return &n
+}
+
+// commit writes the changes to the index, with a place before which all is on
+// the disk, and one before which it is in the index.
+func (b *batch) commit(safe, known place) error {
+	s := b.s
+	w := s.db.NewBatch()
+	defer w.Close()
+	uses := map[uint32]use{}
+	var chunks, data int64
+	count := func(id uint32, bytes, data, chunks int64) {
+		if u, ok := uses[id]; ok || s.packs[id] != nil {
+			if !ok {
+				u = s.packs[id].use
+			}
+			uses[id] = use{u.bytes + bytes, u.data + data, u.chunks + chunks}
+		}
+	}
+	add := func(e *entry, sign int64) {
+		if e == nil {
+			return
+		}
+		for _, x := range e.stamps {
+			if x.pack != e.pack {
+				count(x.pack, sign*(headSize+stampSize), 0, 0)
+			}
+		}
+		if s.packs[e.pack] == nil { // its content is lost
+			return
+		}
+		chunks, data = chunks+sign, data+sign*int64(e.size)
+		count(e.pack, sign*(headSize+stampSize+int64(e.size)), sign*int64(e.size), sign)
+	}
+	for h, e := range b.now {
+		old := b.old[h]
+		if old == e {
+			continue
+		}
+		add(old, -1)
+		add(e, 1)
+		var err error
+		if e == nil {
+			err = w.Delete(chunkKey(h), nil)
+		} else {
+			err = w.Set(chunkKey(h), e.encode(), nil)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	dels := map[uint32]map[uint32]int64{}
+	for id, l := range b.dels {
+		count(id, 0, 0, 0)
+		m := map[uint32]int64{}
+		for of, k := range s.packs[id].dels {
+			if s.packs[of] != nil {
+				m[of] = k
+			}
+		}
+		for of, k := range l {
+			m[of] += k
+		}
+		dels[id] = m
+	}
+	for id, u := range uses {
+		v := binary.BigEndian.AppendUint64(nil, uint64(u.bytes))
+		v = binary.BigEndian.AppendUint64(v, uint64(u.data))
+		v = binary.BigEndian.AppendUint64(v, uint64(u.chunks))
+		m := dels[id]
+		if m == nil {
+			m = s.packs[id].dels
+		}
+		for of, k := range m {
+			v = binary.BigEndian.AppendUint32(v, of)
+			v = binary.BigEndian.AppendUint64(v, uint64(k))
+		}
+		if err := w.Set(packKey(id), v, nil); err != nil {
+			return err
+		}
+	}
+	v := binary.BigEndian.AppendUint32(nil, safe.pack)
+	v = binary.BigEndian.AppendUint64(v, uint64(safe.at))
+	v = binary.BigEndian.AppendUint32(v, known.pack)
+	if err := w.Set(keyAt, binary.BigEndian.AppendUint64(v, uint64(known.at)), nil); err != nil {
+		return err
+	}
+	if err := s.db.Apply(w, pebble.NoSync); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, u := range uses {
+		s.packs[id].use = u
+	}
+	for id, m := range dels {
+		s.packs[id].dels = m
+	}
+	s.total.chunks += chunks
+	s.total.data += data
+	return nil
+}
+
+// roll begins a new pack.
+func (s *store) roll() error {
+	id := uint32(1)
+	if s.cur != nil {
+		if err := flush(s.cur.f); err != nil {
+			return err
+		}
+		id = s.cur.id + 1
+	}
+	f, err := os.OpenFile(s.packPath(id), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := syncDir(filepath.Join(s.dir, packsName)); err != nil {
+		f.Close()
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cur = &pack{id: id, f: f}
+	s.packs[id] = s.cur
+	s.safe = place{id, 0}
+	return nil
+}
+
+// writer does all writing, many requests at a time.
+func (s *store) writer() {
+	for {
+		var ops []*op
+		select {
+		case o := <-s.ops:
+			ops = append(ops, o)
+		case <-s.quit:
+			return
+		}
+		size := len(ops[0].data)
+	more:
+		for size < 8<<20 && len(ops) < 1000 {
+			select {
+			case o := <-s.ops:
+				ops = append(ops, o)
+				size += len(o.data)
+			default:
+				break more
+			}
+		}
+		err := s.write(ops)
+		for _, o := range ops {
+			if err != nil {
+				o.err = err
+			}
+			close(o.done)
+		}
+	}
+}
+
+func (s *store) write(ops []*op) error {
+	s.mu.RLock()
+	broken := s.broken
+	s.mu.RUnlock()
+	if broken != nil {
+		return broken
+	}
+	if s.cur.size >= s.o.PackSize {
+		if err := s.roll(); err != nil {
+			if errors.Is(err, syscall.ENOSPC) {
+				return ErrFull
+			}
+			return s.breaks(err)
+		}
+	}
+	p, b := s.cur, s.newBatch()
+	at, now := p.size, time.Now().UnixMilli()
+	var buf []byte
+	bufAt := at
+	out := func() error {
+		if len(buf) == 0 {
+			return nil
+		}
+		_, err := p.f.WriteAt(buf, bufAt)
+		bufAt += int64(len(buf))
+		buf = buf[:0]
+		return err
+	}
+	add := func(r *record) error {
+		buf = r.appendHead(buf, p.id)
+		at += r.length()
+		if r.kind != kindData {
+			return nil
+		}
+		if len(r.data) < 128<<10 {
+			buf = append(buf, r.data...)
+			return nil
+		}
+		if err := out(); err != nil {
+			return err
+		}
+		_, err := p.f.WriteAt(r.data, bufAt)
+		bufAt += int64(len(r.data))
+		return err
+	}
+	do := func(o *op) error {
+		e, err := b.get(o.hash)
+		if err != nil {
+			return err
+		}
+		data := func(stamps []stamped) error {
+			stamps = slices.Clone(stamps)
+			for i := range stamps {
+				stamps[i].pack = p.id
+			}
+			r := &record{kind: kindData, hash: o.hash, size: uint32(len(o.data)), stamps: stamps, data: o.data}
+			err := add(r)
+			b.now[o.hash] = &entry{pack: p.id, at: uint32(at - int64(r.size)), size: r.size, stamps: stamps}
+			return err
+		}
+		switch o.kind {
+		case opPut:
+			st := stamped{o.stamp, now, p.id}
+			if e == nil {
+				return data([]stamped{st})
+			}
+			if e.pack == 0 || o.fresh && o.from == (place{e.pack, int64(e.at)}) {
+				return data(e.with(st).stamps)
+			}
+			b.now[o.hash] = e.with(st)
+			return add(&record{kind: kindStamp, hash: o.hash, stamps: []stamped{st}})
+		case opDel:
+			if e == nil || !e.has(o.stamp) {
+				return nil
+			}
+			b.deletion(p.id, e.pack)
+			if e = e.without(o.stamp); len(e.stamps) == 0 {
+				e = nil
+			}
+			of := b.now[o.hash].pack
+			b.now[o.hash] = e
+			return add(&record{kind: kindDelete, hash: o.hash, size: of, stamps: []stamped{{o.stamp, now, 0}}})
+		case opMove, opLose:
+			if e == nil || o.from != (place{e.pack, int64(e.at)}) {
+				return nil
+			}
+			if o.kind == opMove {
+				return data(e.stamps)
+			}
+			n := *e
+			n.pack, n.at = 0, 0
+			b.now[o.hash] = &n
+		case kindDelete: // kept from an old pack
+			b.deletion(p.id, o.from.pack)
+			return add(&record{kind: kindDelete, hash: o.hash, size: o.from.pack, stamps: []stamped{{o.stamp, now, 0}}})
+		case kindStamp:
+			if e == nil {
+				return nil
+			}
+			i := slices.IndexFunc(e.stamps, func(x stamped) bool { return x.stamp == o.stamp && x.pack == o.from.pack })
+			if i < 0 {
+				return nil
+			}
+			n := *e
+			n.stamps = slices.Clone(e.stamps)
+			n.stamps[i].pack = p.id
+			b.now[o.hash] = &n
+			return add(&record{kind: kindStamp, hash: o.hash, stamps: []stamped{n.stamps[i]}})
+		}
+		return nil
+	}
+	var err error
+	for _, o := range ops {
+		if err = do(o); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		err = out()
+	}
+	if err == nil && s.o.FlushEvery == 0 && at > p.size {
+		if err = flush(p.f); err != nil {
+			return s.breaks(err)
+		}
+	}
+	if err != nil {
+		// Nothing of it is in the index. The next write goes over it.
+		if e := p.f.Truncate(p.size); e != nil {
+			return s.breaks(errors.Join(err, e))
+		}
+		if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+			s.spaceM.Lock()
+			s.spaceAt = time.Time{}
+			s.spaceM.Unlock()
+			return ErrFull
+		}
+		return err
+	}
+	s.mu.Lock()
+	grown := at - p.size
+	p.size = at
+	if s.o.FlushEvery == 0 {
+		s.safe = place{p.id, at}
+	}
+	safe := s.safe
+	s.mu.Unlock()
+	if s.written += grown; s.written >= 16<<20 {
+		// Or a flush would find a second's worth at once, and be in the way.
+		startWriting(p.f, at-s.written, s.written)
+		s.written = 0
+	}
+	if err := b.commit(safe, place{p.id, at}); err != nil {
+		return s.breaks(err)
+	}
+	return nil
+}
+
+// breaks ends writing until the store is opened again. After a flush failed,
+// another may succeed without the data being there.
+func (s *store) breaks(err error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.broken == nil {
+		s.broken = fmt.Errorf("chunkstore: %s can't be written: %w", s.dir, err)
+		s.log.Error("a disk can't be written", "disk", s.dir, "error", err)
+	}
+	return s.broken
+}
+
+func (s *store) flusher() {
+	t := time.NewTicker(s.o.FlushEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+		case <-s.quit:
+			return
+		}
+		if err := s.flushNow(); err != nil {
+			s.breaks(err)
+		}
+	}
+}
+
+// flushNow makes all that was written before it durable.
+func (s *store) flushNow() error {
+	s.mu.RLock()
+	p, at := s.cur, place{s.cur.id, s.cur.size}
+	done := s.safe == at
+	s.mu.RUnlock()
+	if done {
+		return nil
+	}
+	// roll flushes a pack before it begins the next.
+	if err := flush(p.f); err != nil && !errors.Is(err, os.ErrClosed) {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.safe.before(at) {
+		s.safe = at
+	}
+	return nil
+}
+
+// do hands something to the writer and waits for it.
+func (s *store) do(o *op) error {
+	o.done = make(chan struct{})
+	s.ops <- o
+	<-o.done
+	return o.err
+}
+
 func (s *store) enter() error {
-	s.gate.RLock()
+	s.closeM.RLock()
 	if s.closed {
-		s.gate.RUnlock()
+		s.closeM.RUnlock()
 		return ErrClosed
 	}
 	return nil
 }
 
-func (s *store) chunk(h Hash) *sync.RWMutex {
-	return &s.chunks[binary.BigEndian.Uint16(h[:])%stripes]
-}
+func (s *store) ID() string { return s.id }
 
 func (s *store) Put(h Hash, data []byte) (Stamp, error) {
 	if len(data) > MaxSize {
@@ -172,444 +823,310 @@ func (s *store) Put(h Hash, data []byte) (Stamp, error) {
 	if err := s.enter(); err != nil {
 		return Stamp{}, err
 	}
-	defer s.gate.RUnlock()
-	l := s.chunk(h)
-	l.Lock()
-	defer l.Unlock()
-
-	stamp := newStamp()
-	hadStamp, err := s.stamped(h, stamp)
-	if err != nil {
+	defer s.closeM.RUnlock()
+	if _, free, err := s.space(); err != nil {
+		return Stamp{}, err
+	} else if free < s.o.MinFree+uint64(len(data)) {
+		return Stamp{}, ErrFull
+	}
+	o := &op{kind: opPut, hash: h, data: data, stamp: newStamp()}
+	// Content that is there already has to be good to be relied on.
+	switch _, at, err := s.read(h); {
+	case errors.Is(err, ErrCorrupt):
+		o.fresh, o.from = true, at
+	case err != nil && !errors.Is(err, ErrNotFound):
 		return Stamp{}, err
 	}
-	_, rerr := s.data.read(h)
+	return o.stamp, s.do(o)
+}
 
-	txn := s.db.NewTransaction(true)
-	defer txn.Discard()
-	if rerr != nil {
-		if !errors.Is(rerr, ErrNotFound) {
-			s.log.Warn("replacing a damaged chunk", "chunk", h, "err", rerr)
-		}
-		_, free, err := diskSpace(s.dir)
+func (s *store) read(h Hash) (data []byte, at place, err error) {
+	for {
+		e, err := s.lookup(s.db, h)
 		if err != nil {
-			return Stamp{}, err
+			return nil, at, err
 		}
-		if free < s.minFree+uint64(len(data)) {
-			return Stamp{}, ErrFull
+		if e == nil {
+			return nil, at, ErrNotFound
 		}
-		if err := s.data.write(txn, h, data); err != nil {
-			s.leftBehind()
-			return Stamp{}, err
+		if at = (place{e.pack, int64(e.at)}); e.pack == 0 {
+			return nil, at, ErrCorrupt
 		}
-	}
-	if err := txn.Set(stampKey(h, stamp), encodeInfo(uint32(len(data)), s.now())); err != nil {
-		s.leftBehind()
-		return Stamp{}, err
-	}
-	if err := s.commit(txn); err != nil {
-		s.leftBehind()
-		return Stamp{}, err
-	}
-	s.mu.Lock()
-	if !hadStamp {
-		s.used += uint64(len(data))
-		s.count++
-	}
-	if rerr != nil && !errors.Is(rerr, ErrNotFound) {
-		s.deleted = true // the damaged data
-	}
-	s.mu.Unlock()
-	return stamp, nil
-}
-
-// commit commits, and fails if a sync has failed, which Badger may only log.
-// What is on the disk is unknown after that, so later writes fail as well.
-func (s *store) commit(txn *badger.Txn) error {
-	if err := txn.Commit(); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	s.dirty = true
-	s.mu.Unlock()
-	if s.blog.syncFailed.Load() {
-		return errSyncFailed
-	}
-	return nil
-}
-
-func (s *store) leftBehind() {
-	s.mu.Lock()
-	s.litter = true
-	s.mu.Unlock()
-}
-
-// stamped reports whether h has a stamp other than except.
-func (s *store) stamped(h Hash, except Stamp) (found bool, err error) {
-	err = s.db.View(func(txn *badger.Txn) error {
-		it := txn.NewIterator(badger.IteratorOptions{Prefix: hashKey(stampPrefix, h)})
-		defer it.Close()
-		for it.Rewind(); it.Valid() && !found; it.Next() {
-			found = !bytes.Equal(it.Item().Key()[dataKeyLen:], except[:])
+		s.mu.RLock()
+		p := s.packs[e.pack]
+		s.mu.RUnlock()
+		if p == nil {
+			continue // moved meanwhile
 		}
-		return nil
-	})
-	return found, err
+		p.mu.RLock()
+		if p.gone {
+			p.mu.RUnlock()
+			continue
+		}
+		b := make([]byte, e.size)
+		_, err = p.f.ReadAt(b, int64(e.at))
+		p.mu.RUnlock()
+		if err != nil {
+			return nil, at, fmt.Errorf("%w: %v", ErrCorrupt, err)
+		}
+		if Sum(b) != h {
+			return nil, at, ErrCorrupt
+		}
+		return b, at, nil
+	}
 }
 
 func (s *store) Get(h Hash) ([]byte, error) {
 	if err := s.enter(); err != nil {
 		return nil, err
 	}
-	defer s.gate.RUnlock()
-	l := s.chunk(h)
-	l.RLock()
-	defer l.RUnlock()
-	return s.data.read(h)
+	defer s.closeM.RUnlock()
+	b, _, err := s.read(h)
+	return b, err
 }
 
 func (s *store) Has(h Hash, st Stamp) (bool, error) {
 	if err := s.enter(); err != nil {
 		return false, err
 	}
-	defer s.gate.RUnlock()
-	return s.has(h, st)
-}
-
-func (s *store) has(h Hash, st Stamp) (bool, error) {
-	err := s.db.View(func(txn *badger.Txn) error {
-		_, err := txn.Get(stampKey(h, st))
-		return err
-	})
-	if errors.Is(err, badger.ErrKeyNotFound) {
-		return false, nil
-	}
-	return err == nil, err
+	defer s.closeM.RUnlock()
+	e, err := s.lookup(s.db, h)
+	return e != nil && e.has(st), err
 }
 
 func (s *store) Delete(h Hash, st Stamp) error {
 	if err := s.enter(); err != nil {
 		return err
 	}
-	defer s.gate.RUnlock()
-	l := s.chunk(h)
-	l.Lock()
-	defer l.Unlock()
-
-	txn := s.db.NewTransaction(true)
-	defer txn.Discard()
-	item, err := txn.Get(stampKey(h, st))
-	if errors.Is(err, badger.ErrKeyNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	in, err := decodeInfo(item)
-	if err != nil {
-		return err
-	}
-	others, err := s.stamped(h, st)
-	if err != nil {
-		return err
-	}
-	if err := txn.Delete(stampKey(h, st)); err != nil {
-		return err
-	}
-	if others {
-		return s.commit(txn)
-	}
-	after, err := s.data.remove(txn, h)
-	if err != nil {
-		return err
-	}
-	if err := s.commit(txn); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	s.used -= uint64(in.Size)
-	s.count--
-	s.deleted = true
-	s.mu.Unlock()
-	if after != nil {
-		if err := after(); err != nil {
-			// The stamp is gone, which is what was asked. Reclaim tries again.
-			s.log.Warn("couldn't remove a deleted chunk", "chunk", h, "err", err)
-			s.leftBehind()
-		}
-	}
-	return nil
+	defer s.closeM.RUnlock()
+	return s.do(&op{kind: opDel, hash: h, stamp: st})
 }
 
-func (s *store) List(after Hash, max int) ([]Info, error) {
+func (s *store) List(after Hash, max int) (list []Info, err error) {
 	if err := s.enter(); err != nil {
 		return nil, err
 	}
-	defer s.gate.RUnlock()
-	if max < 1 {
-		max = 1
+	defer s.closeM.RUnlock()
+	from := chunkKey(after)
+	if after != (Hash{}) {
+		from = append(from, 0)
 	}
-	var out []Info
-	err := s.db.View(func(txn *badger.Txn) error {
-		it := txn.NewIterator(badger.IteratorOptions{Prefix: []byte{stampPrefix}})
-		defer it.Close()
-		// The longest possible key of this hash and one byte more.
-		from := append(hashKey(stampPrefix, after), bytes.Repeat([]byte{0xff}, stampLen+1)...)
-		for it.Seek(from); it.Valid(); it.Next() {
-			in, err := decodeInfo(it.Item())
-			if err != nil {
-				return err
-			}
-			if len(out) >= max && in.Hash != out[len(out)-1].Hash {
-				break
-			}
-			out = append(out, in)
+	err = entries(s.db, from, func(h Hash, e *entry) (bool, error) {
+		for _, x := range e.stamps {
+			list = append(list, Info{Hash: h, Stamp: x.stamp, Size: e.size, StoredAt: x.at})
 		}
-		return nil
+		return len(list) < max, nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
+	return list, err
 }
 
-func (s *store) Usage() (Usage, error) {
+func (s *store) space() (total, free uint64, err error) {
+	s.spaceM.Lock()
+	defer s.spaceM.Unlock()
+	if time.Since(s.spaceAt) > 500*time.Millisecond {
+		if s.spaceT, s.spaceF, err = diskSpace(s.dir); err != nil {
+			return 0, 0, err
+		}
+		s.spaceAt = time.Now()
+	}
+	return s.spaceT, s.spaceF, nil
+}
+
+func (s *store) Usage() (u Usage, err error) {
 	if err := s.enter(); err != nil {
-		return Usage{}, err
+		return u, err
 	}
-	defer s.gate.RUnlock()
-	total, free, err := diskSpace(s.dir)
-	if err != nil {
-		return Usage{}, err
+	defer s.closeM.RUnlock()
+	if u.Total, u.Free, err = s.space(); err != nil {
+		return u, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return Usage{Total: total, Free: free - min(free, s.minFree), Used: s.used, Chunks: s.count}, nil
-}
-
-func (s *store) Reclaim(ctx context.Context) error {
-	s.reclaiming.Lock()
-	defer s.reclaiming.Unlock()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	defer context.AfterFunc(s.stopped, cancel)()
-
-	s.gate.RLock()
-	closed := s.closed
-	s.gate.RUnlock()
-	if closed {
-		return ErrClosed
-	}
-	if s.faulted.Load() {
-		return errFaulted
-	}
-
-	s.mu.Lock()
-	deleted, litter := s.deleted, s.litter
-	s.deleted, s.litter = false, false
-	s.mu.Unlock()
-	err := s.reclaim(ctx, deleted, litter)
-	if err != nil {
-		s.mu.Lock()
-		s.deleted = s.deleted || deleted
-		s.litter = s.litter || litter
-		s.mu.Unlock()
-		if s.stopped.Err() != nil {
-			return ErrClosed
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	u.Used, u.Chunks = uint64(s.total.data), s.total.chunks
+	// What only compacting gives back is as good as free.
+	for _, p := range s.packs {
+		if p != s.cur {
+			u.Free += uint64(max(p.size-s.needed(p), 0))
 		}
 	}
-	return err
+	u.Free -= min(u.Free, s.o.MinFree)
+	return u, s.broken
 }
 
-func (s *store) reclaim(ctx context.Context, deleted, litter bool) error {
-	if litter {
-		if err := s.sweep(ctx); err != nil {
-			return err
-		}
-	}
-	return s.data.reclaim(ctx, deleted)
-}
-
-// Close waits for calls in progress. A Reclaim stops at its next step.
 func (s *store) Close() error {
-	s.stop()
-	s.loop.Wait()
-	s.reclaiming.Lock()
-	defer s.reclaiming.Unlock()
-	s.gate.Lock()
-	defer s.gate.Unlock()
+	s.closeM.Lock()
+	defer s.closeM.Unlock()
 	if s.closed {
 		return nil
 	}
 	s.closed = true
-	if err := s.closeDB(); err != nil {
-		return err // still locked: Badger may not be done
+	close(s.quit)
+	s.wg.Wait()
+	s.mu.RLock()
+	err := s.broken
+	s.mu.RUnlock()
+	if err == nil {
+		if err = s.flushNow(); err == nil {
+			err = s.newBatch().commit(s.safe, s.safe)
+		}
 	}
-	err := s.lastSync()
+	err = errors.Join(err, s.db.Flush(), s.db.Close())
+	for _, p := range s.packs {
+		p.f.Close()
+	}
 	return errors.Join(err, s.lock.Close())
 }
 
-func (s *store) lastSync() error {
-	if s.blog.syncFailed.Load() {
-		return errSyncFailed // and the next Open checks what is there
+// worth is how much of a pack has to be unused for it to be compacted: half,
+// and less when the disk is filling up.
+func (s *store) worth() float64 {
+	total, free, err := s.space()
+	switch {
+	case err != nil || total == 0 || float64(free)/float64(total) > 0.2:
+		return 0.5
+	case float64(free)/float64(total) > 0.1:
+		return 0.25
 	}
-	if err := syncDisk(s.dir); err != nil {
-		return err
-	}
-	return s.writeState(s.now(), stateClean)
+	return 0.1
 }
 
-// closeDB closes Badger. After a fault that never ends, see catchFault.
-func (s *store) closeDB() error {
-	if !s.faulted.Load() {
-		return s.db.Close()
-	}
-	done := make(chan error, 1)
-	go func() { done <- s.db.Close() }()
-	select {
-	case err := <-done:
-		return err
-	case <-time.After(5 * time.Second):
-		return errFaulted
-	}
-}
-
-var errFaulted = errors.New("chunkstore: reading the disk failed, and the store is stuck until the process restarts")
-
-// survey compares the content with the stamps.
-func (s *store) survey() (orphans []Hash, missing []Info, used uint64, count int64, err error) {
-	err = s.db.View(func(txn *badger.Txn) error {
-		it := txn.NewIterator(badger.IteratorOptions{Prefix: []byte{stampPrefix}})
-		defer it.Close()
-		it.Rewind()
-		// stamps takes all of the next hash's, up to limit.
-		stamps := func(limit *Hash) (ins []Info, err error) {
-			for ; it.Valid(); it.Next() {
-				in, err := decodeInfo(it.Item())
-				if err != nil {
-					return nil, err
-				}
-				if limit != nil && bytes.Compare(in.Hash[:], limit[:]) > 0 || len(ins) > 0 && in.Hash != ins[0].Hash {
-					break
-				}
-				ins = append(ins, in)
-			}
-			return ins, nil
-		}
-		err := s.data.each(func(h Hash) error {
-			for {
-				ins, err := stamps(&h)
-				if err != nil {
-					return err
-				}
-				if len(ins) == 0 {
-					orphans = append(orphans, h)
-					return nil
-				}
-				if ins[0].Hash == h {
-					used += uint64(ins[0].Size)
-					count++
-					return nil
-				}
-				missing = append(missing, ins...)
-			}
-		})
-		if err != nil {
+func (s *store) Reclaim(ctx context.Context) error {
+	s.reclM.Lock()
+	defer s.reclM.Unlock()
+	for {
+		if err := s.enter(); err != nil {
 			return err
 		}
-		for {
-			ins, err := stamps(nil)
-			if err != nil || len(ins) == 0 {
-				return err
+		worth := s.worth()
+		var p *pack
+		most := 0.0
+		s.mu.RLock()
+		for _, x := range s.packs {
+			if x == s.cur || x.size == 0 {
+				continue
 			}
-			missing = append(missing, ins...)
-		}
-	})
-	return
-}
-
-// tidy puts right what a crash left when opening: content without a stamp goes,
-// and so do stamps without content, which only a power failure can leave. The
-// master then sees that those copies are gone and has them made again.
-func (s *store) tidy() error {
-	orphans, missing, used, count, err := s.survey()
-	if err != nil {
-		return err
-	}
-	s.used, s.count = used, count
-	if len(missing) > 0 {
-		s.log.Error("chunks are missing, probably lost in a power failure", "stamps", len(missing))
-		wb := s.db.NewWriteBatch()
-		defer wb.Cancel()
-		for _, in := range missing {
-			if err := wb.Delete(stampKey(in.Hash, in.Stamp)); err != nil {
-				return err
+			if d := 1 - float64(s.needed(x))/float64(x.size); d >= worth && d > most {
+				p, most = x, d
 			}
 		}
-		if err := wb.Flush(); err != nil {
+		s.mu.RUnlock()
+		var err error
+		if p != nil {
+			err = s.compact(ctx, p)
+		}
+		s.closeM.RUnlock()
+		if p == nil || err != nil {
 			return err
 		}
 	}
-	for _, h := range orphans {
-		if err := s.removeOrphan(h); err != nil {
-			return err
-		}
-	}
-	if len(orphans) > 0 {
-		s.log.Info("removed content without a stamp", "chunks", len(orphans))
-	}
-	return nil
 }
 
-// sweep removes content without a stamp while the store is in use.
-func (s *store) sweep(ctx context.Context) error {
-	if err := s.enter(); err != nil {
+// compact moves what is needed out of a pack and removes it.
+func (s *store) compact(ctx context.Context, p *pack) error {
+	begun := time.Now()
+	var ops []*op
+	size := 0
+	send := func() error {
+		var err error
+		for _, o := range ops {
+			o.done = make(chan struct{})
+			s.ops <- o
+		}
+		for _, o := range ops {
+			<-o.done
+			err = errors.Join(err, o.err)
+		}
+		ops, size = nil, 0
 		return err
 	}
-	defer s.gate.RUnlock()
-	orphans, _, _, _, err := s.survey()
-	if err != nil {
-		return err
+	s.mu.RLock()
+	was, exists := s.needed(p), func(id uint32) bool {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		return s.packs[id] != nil && id != p.id
 	}
-	for _, h := range orphans {
+	s.mu.RUnlock()
+	_, _, err := scan(p.f, p.id, 0, func(at int64, r *record) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := s.removeOrphan(h); err != nil {
-			return err
+		switch r.kind {
+		case kindData:
+			from := place{p.id, at + r.length() - int64(r.size)}
+			e, err := s.lookup(s.db, r.hash)
+			if err != nil {
+				return err
+			}
+			if e == nil || (place{e.pack, int64(e.at)}) != from {
+				return nil
+			}
+			o := &op{kind: opMove, hash: r.hash, data: slices.Clone(r.data), from: from}
+			if Sum(o.data) != r.hash {
+				o.kind = opLose
+			}
+			ops, size = append(ops, o), size+len(o.data)
+		case kindStamp:
+			e, err := s.lookup(s.db, r.hash)
+			if err != nil {
+				return err
+			}
+			if e != nil && e.pack != p.id && slices.ContainsFunc(e.stamps, func(x stamped) bool { return x.stamp == r.stamps[0].stamp && x.pack == p.id }) {
+				ops = append(ops, &op{kind: kindStamp, hash: r.hash, stamp: r.stamps[0].stamp, from: place{p.id, 0}})
+			}
+		case kindDelete:
+			// Without it, making the index anew would bring the stamp back.
+			if exists(r.size) {
+				ops = append(ops, &op{kind: kindDelete, hash: r.hash, stamp: r.stamps[0].stamp, from: place{r.size, 0}})
+			}
 		}
+		if size >= 4<<20 || len(ops) >= 200 {
+			return send()
+		}
+		return nil
+	})
+	if err == nil {
+		err = send()
 	}
-	return nil
-}
-
-func (s *store) removeOrphan(h Hash) error {
-	l := s.chunk(h)
-	l.Lock()
-	defer l.Unlock()
-	// It may have been stored since the survey.
-	if found, err := s.stamped(h, Stamp{}); err != nil || found {
-		return err
-	}
-	txn := s.db.NewTransaction(true)
-	defer txn.Discard()
-	after, err := s.data.remove(txn, h)
 	if err != nil {
 		return err
 	}
-	if err := s.commit(txn); err != nil {
+	s.mu.RLock()
+	left := p.use.chunks
+	s.mu.RUnlock()
+	if left > 0 {
+		// Damage kept some from being found.
+		if err := entries(s.db, []byte("c"), func(h Hash, e *entry) (bool, error) {
+			if e.pack == p.id {
+				ops = append(ops, &op{kind: opLose, hash: h, from: place{e.pack, int64(e.at)}})
+			}
+			return true, nil
+		}); err != nil {
+			return err
+		}
+		s.log.Warn("some chunks of a pack can't be read", "pack", p.f.Name(), "chunks", len(ops))
+		for all := ops; len(all) > 0; {
+			ops = all[:min(len(all), 200)]
+			all = all[len(ops):]
+			if err := send(); err != nil {
+				return err
+			}
+		}
+	}
+	// The copies have to be on the disk before the originals go.
+	if err := s.flushNow(); err != nil {
+		return s.breaks(err)
+	}
+	if err := s.db.Flush(); err != nil {
 		return err
 	}
-	if after != nil {
-		return after()
-	}
-	return nil
-}
-
-func makeDir(dir string, sync bool) error {
-	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
-	}
-	if sync {
-		return syncDir(filepath.Dir(dir))
-	}
-	return nil
+	s.mu.Lock()
+	delete(s.packs, p.id)
+	s.mu.Unlock()
+	p.mu.Lock()
+	p.gone = true
+	err = errors.Join(os.Remove(p.f.Name()), p.f.Close())
+	p.mu.Unlock()
+	err = errors.Join(err, s.db.Delete(packKey(p.id), pebble.NoSync))
+	s.log.Info("compacted a pack", "disk", s.dir, "pack", p.id, "size", p.size, "kept", was, "took", time.Since(begun).Round(time.Millisecond))
+	return err
 }

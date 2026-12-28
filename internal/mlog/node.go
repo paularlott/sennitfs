@@ -66,6 +66,7 @@ type Node struct {
 	mu      sync.Mutex // held across writes to Storage
 	mode    mode
 	fresh   bool   // never had data
+	tail    bool   // while recovering: see HardState
 	leader  string // whose epoch it follows
 	seen    uint64 // highest epoch heard of
 	commit  uint64
@@ -173,14 +174,14 @@ func New(cfg Config) (*Node, error) {
 	}
 	if cfg.TrustData && hs.Recovering {
 		n.log.Warn("taking part with data that is known to be incomplete, as told to")
-		hs.Recovering = false
+		hs.Recovering, hs.Tail = false, false
 		if err := cfg.Storage.SaveHard(hs); err != nil {
 			return nil, err
 		}
 	}
 	n.mode = modeStarting
 	if hs.Recovering {
-		n.mode = modeRecovering
+		n.mode, n.tail = modeRecovering, hs.Tail
 	}
 	n.promised.Store(hs.Promised)
 	n.seen = hs.Promised
@@ -274,6 +275,16 @@ func (n *Node) Ready() bool {
 
 func (n *Node) votes() bool { return n.failed == nil && n.mode >= modeFollowing }
 
+// recovered ends recovering: this master has all it may have acknowledged.
+func (n *Node) recovered() error {
+	if err := n.save(HardState{Promised: n.promised.Load()}); err != nil {
+		return err
+	}
+	n.mode, n.fresh, n.tail, n.target = modeFollowing, false, false, nil
+	n.log.Info("recovered", "at", n.cfg.Storage.Last())
+	return nil
+}
+
 // Active returns the epoch this master is active in. It is what it believes:
 // only ReadBarrier and Propose establish it.
 func (n *Node) Active() (epoch uint64, ok bool) {
@@ -345,7 +356,7 @@ func (n *Node) promiseLocked(epoch uint64) error {
 	if n.term != nil && n.term.epoch < epoch {
 		n.stepDownLocked("a higher epoch was promised")
 	}
-	return n.save(HardState{Promised: epoch, Recovering: n.mode == modeRecovering})
+	return n.save(HardState{Promised: epoch, Recovering: n.mode == modeRecovering, Tail: n.tail})
 }
 
 func (n *Node) stepDownLocked(why string) {

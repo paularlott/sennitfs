@@ -33,7 +33,8 @@ const (
 	mib = 1 << 20
 )
 
-var kinds = []string{chunkstore.KindBadger, chunkstore.KindFiles}
+// kinds has the one there is. Others were compared before: docs/benchmarks.md.
+var kinds = []string{"packs"}
 
 // chunk is content that can be made again: the same random bytes for all, with
 // a number of its own in front.
@@ -127,8 +128,12 @@ func header(title string, cells ...any) {
 	row(slices.Repeat([]any{"---"}, len(cells))...)
 }
 
-func open(dir, kind string, sync bool) chunkstore.Store {
-	s, err := chunkstore.Open(dir, chunkstore.Options{Kind: kind, Sync: sync, Logger: silent})
+func open(dir, _ string, sync bool) chunkstore.Store {
+	every := time.Second
+	if sync {
+		every = 0
+	}
+	s, err := chunkstore.Open(dir, chunkstore.Options{FlushEvery: every, Logger: silent})
 	check(err)
 	return s
 }
@@ -369,14 +374,14 @@ func benchReclaim(root string) {
 			check(s.Close()) // cuts off what the file being written has too much
 			after := onDisk(dir)
 			row(kind, 3072, full/mib, fmt.Sprintf("%.0f", float64(half)/deletes.Seconds()), fmt.Sprintf("%d (%d new)", u.Used/mib, stored), deleted/mib, after/mib, fmt.Sprintf("%.2f", took.Seconds()))
-			if kind == chunkstore.KindBadger {
+			{
 				slow = append(slow,
 					[]any{kind, "before", fmt.Sprintf("%.0f", g0), ms(at(get0, .5)), ms(at(get0, .99)), ms(at(put0, .5)), ms(at(put0, .99)), ms(at(put0, 1))},
 					[]any{kind, "during", fmt.Sprintf("%.0f", g1), ms(at(get1, .5)), ms(at(get1, .99)), ms(at(put1, .5)), ms(at(put1, .99)), ms(at(put1, 1))})
 			}
 			check(os.RemoveAll(dir))
 		}
-		header("Two readers and 50 puts/s, before and during that Reclaim. With files Reclaim does nothing.",
+		header("Two readers and 50 puts/s, before and during that Reclaim.",
 			"kind", "", "get MB/s", "get p50 ms", "get p99 ms", "put p50 ms", "put p99 ms", "put max ms")
 		for _, r := range slow {
 			row(r...)
@@ -389,6 +394,8 @@ func main() {
 	dir := flag.String("dir", os.TempDir(), "where to make the test directory")
 	only := flag.String("only", "put,get,list,reclaim", "what to run")
 	cpus := flag.Int("cpus", 8, "CPU cores to use")
+	sys := flag.String("device", "", "for wear: where the block device's counts are, such as /sys/block/loop3")
+	small := flag.Int("small", 800_000, "for wear: how many chunks of 4 KiB")
 	flag.Parse()
 	runtime.GOMAXPROCS(min(*cpus, runtime.NumCPU()))
 
@@ -416,7 +423,8 @@ func main() {
 	for _, b := range []struct {
 		name string
 		fn   func(string)
-	}{{"put", benchPut}, {"get", benchGet}, {"list", benchList}, {"reclaim", benchReclaim}} {
+	}{{"put", benchPut}, {"get", benchGet}, {"list", benchList}, {"reclaim", benchReclaim},
+		{"wear", func(root string) { benchWear(root, *sys, *small, 2000) }}} {
 		if slices.Contains(strings.Split(*only, ","), b.name) {
 			b.fn(root)
 		}

@@ -5,8 +5,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-
-	"github.com/dgraph-io/badger/v4"
 )
 
 // View is the state at one moment, for reading.
@@ -14,8 +12,8 @@ type View struct{ t *tx }
 
 // View calls fn with the state as it is now. fn must not call State's methods.
 func (s *State) View(fn func(*View) error) (err error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.use.RLock()
+	defer s.use.RUnlock()
 	defer func() {
 		if p := recover(); p != nil {
 			se, ok := p.(storeError)
@@ -25,16 +23,16 @@ func (s *State) View(fn func(*View) error) (err error) {
 			err = se.err
 		}
 	}()
-	return s.db.View(func(b *badger.Txn) error {
-		t := &tx{b: b}
-		if i, ok := load[Info](t, key(kInfo)); ok {
-			t.info = *i
-		}
-		if x, ok := load[Timing](t, key(kInfo, []byte("timing"))); ok {
-			t.time = *x
-		}
-		return fn(&View{t})
-	})
+	b := s.db.NewSnapshot()
+	defer b.Close()
+	t := &tx{b: b}
+	if i, ok := load[Info](t, key(kInfo)); ok {
+		t.info = *i
+	}
+	if x, ok := load[Timing](t, key(kInfo, []byte("timing"))); ok {
+		t.time = *x
+	}
+	return fn(&View{t})
 }
 
 func fail(e *Error) error {

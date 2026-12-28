@@ -46,6 +46,10 @@ func (e Entry) pos() Position { return Position{Epoch: e.Epoch, Index: e.Index} 
 type HardState struct {
 	Promised   uint64
 	Recovering bool // its data can't be trusted to hold what it acknowledged
+	// Tail is set with Recovering when only entries at the end of the log can
+	// be missing, as after a power cut with flushing in the background. Its
+	// promises are all there.
+	Tail bool
 }
 
 // Witness is what one master last said of itself.
@@ -70,6 +74,8 @@ type Storage interface {
 	// EpochAt returns the epoch of an entry, or of the base.
 	EpochAt(index uint64) (uint64, bool)
 	Last() Position
+	// Flushed is what Last would be after a power cut now, or less.
+	Flushed() Position
 	// Base is the position before the first entry kept.
 	Base() Position
 	// Compact forgets entries up to and including index, which becomes the base.
@@ -109,6 +115,7 @@ type Transport interface {
 type PrepareReq struct {
 	From  string
 	Epoch uint64
+	Last  Position // what the sender has
 }
 
 type PrepareResp struct {
@@ -172,12 +179,15 @@ type AskReq struct {
 	// Tell is set when Self may be kept as a witness: from a master that is
 	// taking part, never one that is starting.
 	Tell bool
+	// Self is only what a power cut would leave, or a witness might remember
+	// what is nowhere any more.
 	Self Witness
 }
 
 type AskResp struct {
 	Self       Witness
 	Recovering bool // its data, and so its witnesses, can't be relied on
+	Tail       bool // see HardState
 	Ready      bool
 	Known      bool // whether You holds anything
 	You        Witness

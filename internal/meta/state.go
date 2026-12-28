@@ -14,42 +14,47 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/dgraph-io/badger/v4"
-	"github.com/dgraph-io/badger/v4/options"
+	"github.com/cockroachdb/pebble/v2"
+	"github.com/cockroachdb/pebble/v2/bloom"
+	"github.com/cockroachdb/pebble/v2/sstable"
 
-	"github.com/paularlott/sennit/internal/chunkstore"
 	"github.com/paularlott/sennit/internal/mlog"
 )
 
-// State is the masters' state in Badger. It implements mlog.StateMachine. What
-// it lacks when it is opened is applied again from the log, which is only
-// shortened after Sync.
+// State is the masters' state, in Pebble. It implements mlog.StateMachine.
+//
+// Pebble's own log is off, as the masters have one. New changes are in memory
+// and go to disk now and then, sorted, all up to some entry. After a crash the
+// state is as it was then, whole, and the entries since are applied again. The
+// log is only shortened after Sync, which writes everything out.
 type State struct {
-	dir  string
-	sync bool
-	log  *slog.Logger
+	dir   string
+	cache int64
+	log   *slog.Logger
 
-	mu sync.RWMutex // held for reading while db is used, for writing to replace it
-	db *badger.DB
+	use sync.RWMutex // held for reading while db is used, for writing to replace it
+	db  *pebble.DB
+
+	mu sync.RWMutex // held for writing by Apply
 	at mlog.Position
 }
 
 var kApplied = key(kInfo, []byte("applied"))
 
 // Open opens the state in a folder. Below it is one folder for the database in
-// use, named in the file CURRENT.
-//
-// With sync off a power loss can do worse than lose the last writes: Badger
-// starts a new file every 64 MiB, and may be left with the new one and without
-// the end of the one before, which nothing would notice.
-func Open(dir string, sync bool, log *slog.Logger) (*State, error) {
+// use, named in the file CURRENT. cache is how many bytes of memory to use for
+// what is read, 0 for 256 MiB.
+func Open(dir string, cache int64, log *slog.Logger) (*State, error) {
+	if cache <= 0 {
+		cache = 256 << 20
+	}
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	s := &State{dir: dir, sync: sync, log: log}
+	s := &State{dir: dir, cache: cache, log: log}
 	cur, err := os.ReadFile(filepath.Join(dir, "CURRENT"))
 	if errors.Is(err, os.ErrNotExist) {
 		cur = []byte("state-1")
@@ -69,7 +74,7 @@ func Open(dir string, sync bool, log *slog.Logger) (*State, error) {
 			os.RemoveAll(filepath.Join(dir, e.Name()))
 		}
 	}
-	if s.db, err = openDB(filepath.Join(dir, string(cur)), sync, log); err != nil {
+	if s.db, err = openDB(filepath.Join(dir, string(cur)), cache, log); err != nil {
 		return nil, err
 	}
 	if s.at, err = readApplied(s.db); err != nil {
@@ -111,52 +116,57 @@ func SyncDir(dir string) error {
 	return d.Sync()
 }
 
-func openDB(dir string, sync bool, log *slog.Logger) (*badger.DB, error) {
-	o := badger.DefaultOptions(dir).WithSyncWrites(sync).WithLogger(badgerLog{log}).
-		WithCompression(options.None).WithBlockCacheSize(64 << 20).WithIndexCacheSize(32 << 20).
-		WithMemTableSize(64 << 20).WithNumMemtables(3).WithNumCompactors(2).
-		WithValueThreshold(64 << 10).WithValueLogFileSize(64 << 20).WithMetricsEnabled(false)
-	if err := chunkstore.RemoveEmpty(o.Dir); err != nil {
-		return nil, err
+func openDB(dir string, cache int64, log *slog.Logger) (*pebble.DB, error) {
+	o := &pebble.Options{
+		DisableWAL:                  true,
+		FormatMajorVersion:          pebble.FormatNewest,
+		CacheSize:                   cache,
+		MemTableSize:                64 << 20,
+		MemTableStopWritesThreshold: 6,
+		L0CompactionThreshold:       4,
+		LBaseMaxBytes:               256 << 20,
+		CompactionConcurrencyRange:  func() (int, int) { return 1, 3 },
+		BytesPerSync:                1 << 20,
+		Logger:                      pebbleLog{log},
 	}
-	return badger.Open(o)
+	for i := range o.Levels {
+		o.Levels[i].FilterPolicy = bloom.FilterPolicy(10)
+		o.Levels[i].FilterType = pebble.TableFilter
+		o.Levels[i].BlockSize = 16 << 10
+		o.Levels[i].Compression = func() *sstable.CompressionProfile { return sstable.SnappyCompression }
+	}
+	return pebble.Open(dir, o)
 }
 
-type badgerLog struct{ l *slog.Logger }
+// pebbleLog passes Pebble's errors on.
+type pebbleLog struct{ l *slog.Logger }
 
-func (b badgerLog) Errorf(f string, a ...any) {
-	b.l.Error("badger: " + strings.TrimSpace(fmt.Sprintf(f, a...)))
+func (pebbleLog) Infof(string, ...any) {}
+func (p pebbleLog) Errorf(f string, a ...any) {
+	p.l.Error("pebble: " + strings.TrimSpace(fmt.Sprintf(f, a...)))
 }
-func (b badgerLog) Warningf(f string, a ...any) {
-	b.l.Warn("badger: " + strings.TrimSpace(fmt.Sprintf(f, a...)))
-}
-func (b badgerLog) Infof(string, ...any)  {}
-func (b badgerLog) Debugf(string, ...any) {}
-
-// BadgerLogger passes Badger's warnings and errors on.
-func BadgerLogger(l *slog.Logger) badger.Logger { return badgerLog{l} }
-
-func readApplied(db *badger.DB) (p mlog.Position, err error) {
-	err = db.View(func(b *badger.Txn) error {
-		it, err := b.Get(kApplied)
-		if errors.Is(err, badger.ErrKeyNotFound) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		return it.Value(func(v []byte) error {
-			p = mlog.Position{Epoch: be8u(v), Index: be8u(v[8:])}
-			return nil
-		})
-	})
-	return p, err
+func (p pebbleLog) Fatalf(f string, a ...any) {
+	p.Errorf(f, a...)
+	panic("pebble: " + fmt.Sprintf(f, a...))
 }
 
+func readApplied(db pebble.Reader) (p mlog.Position, err error) {
+	v, c, err := db.Get(kApplied)
+	if errors.Is(err, pebble.ErrNotFound) {
+		return p, nil
+	}
+	if err != nil {
+		return p, err
+	}
+	defer c.Close()
+	return mlog.Position{Epoch: be8u(v), Index: be8u(v[8:])}, nil
+}
+
+// Close writes everything out first, so that opening is quick.
 func (s *State) Close() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.db.Close()
+	s.use.Lock()
+	defer s.use.Unlock()
+	return errors.Join(s.db.Flush(), s.db.Close())
 }
 
 func (s *State) Applied() mlog.Position {
@@ -165,37 +175,21 @@ func (s *State) Applied() mlog.Position {
 	return s.at
 }
 
+// Sync returns once everything applied before is on the disk.
 func (s *State) Sync() error {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.db.Sync()
+	s.use.RLock()
+	defer s.use.RUnlock()
+	return s.db.Flush()
 }
 
-// Apply applies entries as one transaction, or as several if they are too much
-// for one, each with the position it reaches.
-func (s *State) Apply(entries []mlog.Entry) ([]any, error) {
+// Apply applies entries, all together with the position they reach.
+func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
+	s.use.RLock()
+	defer s.use.RUnlock()
 	s.mu.Lock() // at changes with the data
 	defer s.mu.Unlock()
-	return s.apply(entries)
-}
-
-func (s *State) apply(entries []mlog.Entry) (res []any, err error) {
-	res, err = s.applyOnce(entries)
-	if errors.Is(err, badger.ErrTxnTooBig) && len(entries) > 1 {
-		half := len(entries) / 2
-		a, err := s.apply(entries[:half])
-		if err != nil {
-			return nil, err
-		}
-		b, err := s.apply(entries[half:])
-		return append(a, b...), err
-	}
-	return res, err
-}
-
-func (s *State) applyOnce(entries []mlog.Entry) (res []any, err error) {
-	b := s.db.NewTransaction(true)
-	defer b.Discard()
+	b := s.db.NewIndexedBatch()
+	defer b.Close()
 	defer func() {
 		if p := recover(); p != nil {
 			se, ok := p.(storeError)
@@ -214,17 +208,17 @@ func (s *State) applyOnce(entries []mlog.Entry) (res []any, err error) {
 			}
 			t := &tx{b: b, dirty: map[string][]byte{}, index: e.Index}
 			rep = t.run(&c)
-			if err := t.flush(); err != nil {
+			if err := t.flush(b); err != nil {
 				return nil, err
 			}
 		}
 		res = append(res, rep)
 	}
 	last := entries[len(entries)-1]
-	if err := b.Set(kApplied, append(be8(last.Epoch), be8(last.Index)...)); err != nil {
+	if err := b.Set(kApplied, append(be8(last.Epoch), be8(last.Index)...), nil); err != nil {
 		return nil, err
 	}
-	if err := b.Commit(); err != nil {
+	if err := s.db.Apply(b, pebble.NoSync); err != nil {
 		return nil, err
 	}
 	s.at = mlog.Position{Epoch: last.Epoch, Index: last.Index}
@@ -234,46 +228,61 @@ func (s *State) applyOnce(entries []mlog.Entry) (res []any, err error) {
 const snapMagic = "sennit-state-1\n"
 
 // Snapshot writes the whole state: a header, then each key and value, then the
-// checksum of it all.
+// checksum of it all. Changes go on meanwhile and aren't in it.
 func (s *State) Snapshot(w io.Writer) error {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	h := sha256.New()
 	bw := bufio.NewWriterSize(io.MultiWriter(w, h), 1<<16)
-	if _, err := bw.WriteString(snapMagic); err != nil {
+	if _, err := s.each(func(at mlog.Position) error {
+		bw.WriteString(snapMagic)
+		_, err := bw.Write(append(be8(at.Epoch), be8(at.Index)...))
 		return err
-	}
-	if _, err := bw.Write(append(be8(s.at.Epoch), be8(s.at.Index)...)); err != nil {
+	}, func(k, v []byte) error {
+		bw.Write(lengths(k, v))
+		bw.Write(k)
+		_, err := bw.Write(v)
 		return err
-	}
-	err := s.db.View(func(b *badger.Txn) error {
-		it := b.NewIterator(badger.DefaultIteratorOptions)
-		defer it.Close()
-		for it.Rewind(); it.Valid(); it.Next() {
-			i := it.Item()
-			if err := i.Value(func(v []byte) error {
-				var n [8]byte
-				binary.BigEndian.PutUint32(n[:], uint32(len(i.Key())))
-				binary.BigEndian.PutUint32(n[4:], uint32(len(v)))
-				bw.Write(n[:])
-				bw.Write(i.Key())
-				_, err := bw.Write(v)
-				return err
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		return err
 	}
 	bw.Write(make([]byte, 8))
 	if err := bw.Flush(); err != nil {
 		return err
 	}
-	_, err = w.Write(h.Sum(nil))
+	_, err := w.Write(h.Sum(nil))
 	return err
+}
+
+func lengths(k, v []byte) []byte {
+	n := binary.BigEndian.AppendUint32(nil, uint32(len(k)))
+	return binary.BigEndian.AppendUint32(n, uint32(len(v)))
+}
+
+// each goes through the whole state as it is now.
+func (s *State) each(begin func(mlog.Position) error, fn func(k, v []byte) error) (at mlog.Position, err error) {
+	s.use.RLock()
+	defer s.use.RUnlock()
+	b := s.db.NewSnapshot()
+	defer b.Close()
+	if at, err = readApplied(b); err != nil {
+		return at, err
+	}
+	if err := begin(at); err != nil {
+		return at, err
+	}
+	it, err := b.NewIter(nil)
+	if err != nil {
+		return at, err
+	}
+	for ok := it.First(); ok; ok = it.Next() {
+		v, err := it.ValueAndErr()
+		if err == nil {
+			err = fn(it.Key(), v)
+		}
+		if err != nil {
+			return at, errors.Join(err, it.Close())
+		}
+	}
+	return at, it.Close()
 }
 
 type hashReader struct {
@@ -308,7 +317,7 @@ func (s *State) Restore(r io.Reader) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
-	db, err := openDB(dir, s.sync, s.log)
+	db, err := openDB(dir, s.cache, s.log)
 	if err != nil {
 		return err
 	}
@@ -319,8 +328,12 @@ func (s *State) Restore(r io.Reader) error {
 			os.RemoveAll(dir)
 		}
 	}()
-	wb := db.NewWriteBatch()
-	defer wb.Cancel()
+	wb := db.NewBatch()
+	write := func() error {
+		err := errors.Join(db.Apply(wb, pebble.NoSync), wb.Close())
+		wb = db.NewBatch()
+		return err
+	}
 	for {
 		var n [8]byte
 		if _, err := io.ReadFull(hr, n[:]); err != nil {
@@ -337,8 +350,13 @@ func (s *State) Restore(r io.Reader) error {
 		if _, err := io.ReadFull(hr, kv); err != nil {
 			return err
 		}
-		if err := wb.Set(kv[:kl:kl], kv[kl:]); err != nil {
+		if err := wb.Set(kv[:kl:kl], kv[kl:], nil); err != nil {
 			return err
+		}
+		if wb.Len() > 4<<20 {
+			if err := write(); err != nil {
+				return err
+			}
 		}
 	}
 	want := hr.h.Sum(nil)
@@ -349,26 +367,32 @@ func (s *State) Restore(r io.Reader) error {
 	if string(sum) != string(want) {
 		return errors.New("damaged snapshot: checksum")
 	}
-	if err := wb.Flush(); err != nil {
+	if err := write(); err != nil {
 		return err
 	}
 	if got, err := readApplied(db); err != nil || got != at {
 		return fmt.Errorf("snapshot says %v but holds %v: %v", at, got, err)
 	}
-	if err := db.Sync(); err != nil {
+	if err := db.Flush(); err != nil {
 		return err
 	}
 	if err := SyncDir(dir); err != nil {
 		return err
 	}
+	s.use.Lock()
+	defer s.use.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	cur, err := os.ReadFile(filepath.Join(s.dir, "CURRENT"))
+	if err != nil {
+		return err
+	}
 	if err := s.setCurrent(name); err != nil {
 		return err
 	}
 	old := s.db
 	s.db, s.at, ok = db, at, true
-	oldDir := old.Opts().Dir
+	oldDir := filepath.Join(s.dir, string(cur))
 	if err := old.Close(); err != nil {
 		s.log.Warn("closing the old state", "error", err)
 	}
@@ -379,26 +403,11 @@ func (s *State) Restore(r io.Reader) error {
 // position.
 func (s *State) Digest() (at mlog.Position, sum string, err error) {
 	h := sha256.New()
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	err = s.db.View(func(b *badger.Txn) error {
-		it := b.NewIterator(badger.DefaultIteratorOptions)
-		defer it.Close()
-		for it.Rewind(); it.Valid(); it.Next() {
-			i := it.Item()
-			if err := i.Value(func(v []byte) error {
-				var n [8]byte
-				binary.BigEndian.PutUint32(n[:], uint32(len(i.Key())))
-				binary.BigEndian.PutUint32(n[4:], uint32(len(v)))
-				h.Write(n[:])
-				h.Write(i.Key())
-				h.Write(v)
-				return nil
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
+	at, err = s.each(func(mlog.Position) error { return nil }, func(k, v []byte) error {
+		h.Write(lengths(k, v))
+		h.Write(k)
+		_, err := h.Write(v)
+		return err
 	})
-	return s.at, fmt.Sprintf("%x", h.Sum(nil)), err
+	return at, fmt.Sprintf("%x", h.Sum(nil)), err
 }

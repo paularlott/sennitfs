@@ -27,16 +27,15 @@ import (
 )
 
 type Config struct {
-	Name    string // this chunk server's
-	Machine string // copies are kept on different ones
-	Addr    string // where others reach it
-	State   string // folder for the little it keeps besides chunks
-	Disks   []string
-	Kind    string
-	Sync    bool
-	MinFree uint64
-	Remote  *wire.Remote
-	Logger  *slog.Logger
+	Name       string // this chunk server's
+	Machine    string // copies are kept on different ones
+	Addr       string // where others reach it
+	State      string // folder for the little it keeps besides chunks
+	Disks      []string
+	FlushEvery time.Duration // see chunkstore.Options
+	MinFree    uint64
+	Remote     *wire.Remote
+	Logger     *slog.Logger
 	// NewDisks accepts an empty folder where a disk with chunks was before.
 	NewDisks bool
 
@@ -140,7 +139,7 @@ func (s *Server) open(d *disk) {
 		d.id, d.err = was, err
 		return
 	}
-	st, err := chunkstore.Open(d.path, chunkstore.Options{Sync: s.cfg.Sync, Kind: s.cfg.Kind, Logger: s.log, MinFree: s.cfg.MinFree})
+	st, err := chunkstore.Open(d.path, chunkstore.Options{FlushEvery: s.cfg.FlushEvery, Logger: s.log, MinFree: s.cfg.MinFree})
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.st, d.err = st, err; err != nil {
@@ -587,7 +586,7 @@ func (s *Server) scrub(d *disk) {
 
 // reclaim gives the space of deleted chunks back, now and then.
 func (s *Server) reclaim(d *disk) {
-	for s.sleep(10 * time.Minute) {
+	for s.sleep(time.Minute) {
 		s.yield()
 		if err := d.use(func(st chunkstore.Store) error { return st.Reclaim(s.ctx) }); err != nil && s.ctx.Err() == nil {
 			s.log.Warn("reclaiming space", "disk", d.path, "error", err)

@@ -1,58 +1,122 @@
-// Package logstore keeps a master's log and its promises in Badger.
+// Package logstore keeps a master's log and its promises in plain files.
+//
+// Everything is appended to one file at a time, in frames with a number and a
+// checksum. A frame is there whole or not at all, and one flush makes it and
+// all before it durable. Files that are no longer needed are used again, so
+// that a flush needs no change to the file system.
 package logstore
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
+	"io"
 	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
-	"github.com/dgraph-io/badger/v4/options"
-
-	"github.com/paularlott/sennit/internal/chunkstore"
-	"github.com/paularlott/sennit/internal/meta"
 	"github.com/paularlott/sennit/internal/mlog"
 )
 
-// Keys: "h" the hard state, "b" generation and base, "w"+name a witness,
-// "e"+generation+index an entry (epoch, then data). Starting the log anew only
-// changes the generation, so it is one small write whatever the log's length.
+// A frame is a header and then its body, whose first byte is its kind:
+//
+//	S  what a file begins with: hard state, base and witnesses
+//	H  the hard state
+//	W  a witness
+//	E  entries, which replace all from the first one's index on
+//	C  a new base, entries up to which are gone
+//	R  a new base, with no entries
+const headSize = 24 // magic, length of the body, number, checksum, 0
+
 var (
-	kHard = []byte("h")
-	kBase = []byte("b")
+	magic = []byte("SNLG")
+	table = crc32.MakeTable(crc32.Castagnoli)
 )
 
 // run is a stretch of entries of one epoch, from index first on.
 type run struct{ first, epoch uint64 }
 
+// place is where an entry's data is.
+type place struct {
+	file *segment
+	at   int64
+	size uint32
+	sum  uint32
+}
+
+type segment struct {
+	f     *os.File
+	path  string
+	first uint64 // number of its first frame
+	last  uint64 // highest index of an entry in it
+}
+
 type Store struct {
-	db      *badger.DB
-	log     *slog.Logger
 	dir     string
+	log     *slog.Logger
+	every   time.Duration
+	size    int64
 	minFree uint64
 
-	mu   sync.RWMutex
-	gen  uint64
-	base mlog.Position
-	last mlog.Position
-	runs []run // of the entries after base
-	wit  map[string]mlog.Witness
+	// Held by writers, and by whatever reads the fields below.
+	mu     sync.RWMutex
+	files  []*segment // the last one is written to
+	end    int64      // of what is in it
+	next   uint64     // number of the next frame
+	hard   mlog.HardState
+	exists bool
+	base   mlog.Position
+	places []place // of the entries after base
+	runs   []run   // the same
+	last   mlog.Position
+	safe   mlog.Position // last, when it was last flushed
+	wit    map[string]mlog.Witness
+	guess  bool  // while reading: entries up to base were in a file that is gone
+	broken error // a write failed, and what is on the disk isn't known
+	dirty  bool
+	buf    []byte
 
 	checked time.Time // when free space was last looked at
 	full    error
+
+	doubt  doubt
+	stop   chan struct{}
+	closed sync.WaitGroup
 }
 
 type Options struct {
-	Sync   bool // each write waits for the disk
+	// Every is how often to flush what was written, 0 for before each write
+	// returns. The hard state is always flushed at once.
+	Every  time.Duration
 	Logger *slog.Logger
-	// MinFree is the space below which writing is refused (256 MiB). Badger
-	// ends the process when a disk is really full.
+	// MinFree is the space below which writing is refused (256 MiB).
 	MinFree uint64
+	// FileSize is about how large each file is (64 MiB).
+	FileSize int64
+	boot     string // of this machine, for tests
 }
+
+// doubt is what may be wrong with a log, found when it is opened. It is saved in
+// the hard state before anything else is.
+type doubt int
+
+const (
+	none doubt = iota
+	// The machine stopped before the last writes were flushed. Entries at the
+	// end, and witnesses, may be missing. The hard state isn't.
+	tail
+	// Something that had been flushed can't be read. What came after it is gone,
+	// a promise perhaps too.
+	damage
+)
 
 func Open(dir string, o Options) (*Store, error) {
 	if o.Logger == nil {
@@ -61,25 +125,163 @@ func Open(dir string, o Options) (*Store, error) {
 	if o.MinFree == 0 {
 		o.MinFree = 256 << 20
 	}
-	if err := chunkstore.RemoveEmpty(dir); err != nil {
+	if o.FileSize == 0 {
+		o.FileSize = 64 << 20
+	}
+	if o.boot == "" {
+		o.boot = bootID()
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	db, err := badger.Open(badger.DefaultOptions(dir).WithSyncWrites(o.Sync).WithLogger(meta.BadgerLogger(o.Logger)).
-		WithCompression(options.None).WithBlockCacheSize(16 << 20).WithIndexCacheSize(8 << 20).
-		WithMemTableSize(64 << 20).WithNumMemtables(2).WithNumCompactors(2).WithDetectConflicts(false).
-		WithValueThreshold(1 << 20).WithValueLogFileSize(64 << 20).WithMetricsEnabled(false))
-	if err != nil {
+	s := &Store{dir: dir, log: o.Logger, every: o.Every, size: o.FileSize, minFree: o.MinFree,
+		wit: map[string]mlog.Witness{}, stop: make(chan struct{})}
+	// While the log may hold what isn't flushed, a file says on which boot of
+	// the machine. A process that is killed loses nothing: the system has it.
+	mark := filepath.Join(dir, "unflushed")
+	was, err := os.ReadFile(mark)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	s := &Store{db: db, log: o.Logger, dir: dir, minFree: o.MinFree, wit: map[string]mlog.Witness{}}
+	if err == nil && (o.boot == "" || string(was) != o.boot) {
+		s.doubt = tail
+	}
 	if err := s.load(); err != nil {
-		db.Close()
+		s.closeFiles()
 		return nil, err
+	}
+	if s.guess {
+		s.closeFiles()
+		return nil, fmt.Errorf("the log in %s lacks entries before %d", dir, s.base.Index+1)
+	}
+	// What a process wrote before it was killed is still to be flushed.
+	if n := len(s.files); n > 0 {
+		if err := flush(s.files[n-1].f); err != nil {
+			s.closeFiles()
+			return nil, err
+		}
+	}
+	s.safe = s.last
+	if s.doubt == damage || s.doubt == tail && s.exists {
+		s.log.Warn("the log may lack the last changes", "damaged", s.doubt == damage, "last", s.last)
+		s.hard = mlog.HardState{Promised: s.hard.Promised, Recovering: true,
+			Tail: s.doubt == tail && (s.hard.Tail || !s.hard.Recovering)}
+		s.exists = true
+	}
+	if len(s.files) == 0 || s.doubt != none || s.end >= s.size {
+		if err := s.roll(); err != nil {
+			s.closeFiles()
+			return nil, err
+		}
+	}
+	if s.every > 0 {
+		if err = writeFile(mark, []byte(o.boot)); err == nil {
+			err = syncDir(dir)
+		}
+	} else if err = os.Remove(mark); errors.Is(err, os.ErrNotExist) {
+		err = nil
+	} else if err == nil {
+		err = syncDir(dir)
+	}
+	if err != nil {
+		s.closeFiles()
+		return nil, err
+	}
+	if s.every > 0 {
+		s.closed.Go(s.flushLoop)
 	}
 	return s, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func bootID() string {
+	if b, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
+		return strings.TrimSpace(string(b))
+	}
+	id, _ := bootSession()
+	return id
+}
+
+func writeFile(path string, b []byte) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	return errors.Join(err, f.Sync(), f.Close())
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
+}
+
+func (s *Store) closeFiles() {
+	for _, f := range s.files {
+		f.f.Close()
+	}
+}
+
+func (s *Store) Close() error {
+	close(s.stop)
+	s.closed.Wait()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.closeFiles()
+	if s.broken != nil {
+		return s.broken
+	}
+	if err := flush(s.files[len(s.files)-1].f); err != nil {
+		return err
+	}
+	if s.broken = errors.New("the log is closed"); s.every == 0 {
+		return nil
+	}
+	if err := os.Remove(filepath.Join(s.dir, "unflushed")); err != nil {
+		return err
+	}
+	return syncDir(s.dir)
+}
+
+func (s *Store) flushLoop() {
+	t := time.NewTicker(s.every)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+		case <-s.stop:
+			return
+		}
+		// Writing goes on meanwhile. roll flushes a file it leaves.
+		s.mu.Lock()
+		f, dirty, last := s.files[len(s.files)-1], s.dirty && s.broken == nil, s.last
+		s.dirty = false
+		s.mu.Unlock()
+		if !dirty {
+			continue
+		}
+		err := flush(f.f)
+		s.mu.Lock()
+		if err == nil {
+			s.safe = last
+		} else if !errors.Is(err, os.ErrClosed) { // roll flushed it
+			s.breaks(err)
+		}
+		s.mu.Unlock()
+	}
+}
+
+// breaks ends all writing. After a flush failed, trying again may succeed
+// without the data being there. mu is held.
+func (s *Store) breaks(err error) error {
+	if s.broken == nil {
+		s.broken = fmt.Errorf("writing the log: %w", err)
+		s.log.Error("the log can't be written", "error", err)
+	}
+	return s.broken
+}
 
 func u64(b []byte) uint64 { return binary.BigEndian.Uint64(b) }
 func put(b []byte, v ...uint64) []byte {
@@ -88,80 +290,353 @@ func put(b []byte, v ...uint64) []byte {
 	}
 	return b
 }
-func (s *Store) key(index uint64) []byte { return put([]byte("e"), s.gen, index) }
+
+// name of the file whose first frame has a number.
+func (s *Store) name(first uint64) string {
+	return filepath.Join(s.dir, fmt.Sprintf("log-%016x", first))
+}
 
 func (s *Store) load() error {
-	var stale [][]byte
-	err := s.db.View(func(t *badger.Txn) error {
-		if v, err := get(t, kBase); err != nil {
-			return err
-		} else if v != nil {
-			s.gen, s.base = u64(v), mlog.Position{Epoch: u64(v[8:]), Index: u64(v[16:])}
-		}
-		s.last = s.base
-		it := t.NewIterator(badger.DefaultIteratorOptions)
-		defer it.Close()
-		for it.Seek([]byte("w")); it.ValidForPrefix([]byte("w")); it.Next() {
-			v, err := it.Item().ValueCopy(nil)
-			if err != nil {
-				return err
-			}
-			s.wit[string(it.Item().Key()[1:])] = mlog.Witness{Promised: u64(v), Last: mlog.Position{Epoch: u64(v[8:]), Index: u64(v[16:])}}
-		}
-		for it.Seek([]byte("e")); it.ValidForPrefix([]byte("e")); it.Next() {
-			k := it.Item().KeyCopy(nil)
-			gen, index := u64(k[1:]), u64(k[9:])
-			if gen != s.gen || index <= s.base.Index {
-				stale = append(stale, k)
-				continue
-			}
-			if index != s.last.Index+1 {
-				return fmt.Errorf("the log has entry %d after %d", index, s.last.Index)
-			}
-			if err := it.Item().Value(func(v []byte) error { s.extend(index, u64(v)); return nil }); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	names, err := filepath.Glob(filepath.Join(s.dir, "log-*"))
 	if err != nil {
 		return err
 	}
-	return s.drop(stale)
+	slices.Sort(names)
+	for i, path := range names {
+		var first uint64
+		if _, err := fmt.Sscanf(filepath.Base(path), "log-%016x", &first); err != nil {
+			return fmt.Errorf("%s: what is this?", path)
+		}
+		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			return err
+		}
+		seg := &segment{f: f, path: path, first: first}
+		b, err := io.ReadAll(f)
+		if err != nil {
+			f.Close()
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		if i > 0 && first != s.next {
+			// The file before this one was flushed before this one was begun.
+			f.Close()
+			return s.damaged(names[i:], fmt.Sprintf("%s follows frame %d", path, s.next-1))
+		}
+		if i == 0 {
+			s.next = first
+		}
+		s.files = append(s.files, seg)
+		n := 0
+		for {
+			body, ok := frame(b[n:], s.next)
+			if !ok {
+				break
+			}
+			if s.next == first && body[0] != 'S' {
+				return fmt.Errorf("%s doesn't begin as it should", path)
+			}
+			if err := s.replay(seg, body, int64(n)+headSize); err != nil {
+				return fmt.Errorf("%s, frame %d: %w", path, s.next, err)
+			}
+			n += headSize + len(body)
+			s.next++
+		}
+		s.end = int64(n)
+		// Beyond the end are zeros, frames from when the file was used before,
+		// and one that was being written. A later one than that was only
+		// written after the missing one was flushed, unless flushing is late.
+		if after(b[n:], s.next) {
+			if s.doubt == none {
+				if err := writeFile(filepath.Join(s.dir, "bad-"+filepath.Base(path)), b); err != nil {
+					return err
+				}
+			}
+			if err := errors.Join(f.Truncate(int64(n)), f.Sync()); err != nil {
+				return err
+			}
+			return s.damaged(names[i+1:], fmt.Sprintf("%s can't be read at %d", path, n))
+		}
+		if n == 0 { // the process ended while it was begun
+			s.files = s.files[:len(s.files)-1]
+			f.Close()
+			if i < len(names)-1 {
+				return s.damaged(names[i:], path+" is empty")
+			}
+			return os.Remove(path)
+		}
+	}
+	return nil
 }
 
-func get(t *badger.Txn, k []byte) ([]byte, error) {
-	it, err := t.Get(k)
-	if errors.Is(err, badger.ErrKeyNotFound) {
-		return nil, nil
+// damaged goes on with what could be read. The rest is kept under another name.
+func (s *Store) damaged(rest []string, why string) error {
+	if s.doubt == none {
+		s.doubt = damage
 	}
-	if err != nil {
-		return nil, err
-	}
-	return it.ValueCopy(nil)
-}
-
-// drop removes keys nothing refers to. Being cut short does no harm: Open does
-// the rest.
-func (s *Store) drop(keys [][]byte) error {
-	if len(keys) == 0 {
-		return nil
-	}
-	wb := s.db.NewWriteBatch()
-	defer wb.Cancel()
-	for _, k := range keys {
-		if err := wb.Delete(k); err != nil {
+	s.log.Error("the log is incomplete", "why", why, "left_out", len(rest))
+	for _, p := range rest {
+		if err := os.Rename(p, filepath.Join(s.dir, "bad-"+filepath.Base(p))); err != nil {
 			return err
 		}
 	}
-	return wb.Flush()
+	return syncDir(s.dir)
 }
 
-func (s *Store) extend(index, epoch uint64) {
-	if len(s.runs) == 0 || s.runs[len(s.runs)-1].epoch != epoch {
-		s.runs = append(s.runs, run{index, epoch})
+// frame returns the body of the frame at the start of b, if it is the one with
+// a number.
+func frame(b []byte, number uint64) ([]byte, bool) {
+	if len(b) < headSize || string(b[:4]) != string(magic) || u64(b[8:]) != number {
+		return nil, false
 	}
-	s.last = mlog.Position{Epoch: epoch, Index: index}
+	n := int(binary.BigEndian.Uint32(b[4:]))
+	if n < 1 || n > len(b)-headSize {
+		return nil, false
+	}
+	b = b[:headSize+n]
+	if crc32.Update(crc32.Checksum(b[:16], table), table, b[headSize:]) != binary.BigEndian.Uint32(b[16:]) {
+		return nil, false
+	}
+	return b[headSize:], true
+}
+
+// after reports whether b has a frame with a number above one.
+func after(b []byte, number uint64) bool {
+	for {
+		i := bytes.Index(b, magic)
+		if i < 0 {
+			return false
+		}
+		b = b[i:]
+		if len(b) >= headSize {
+			if n := u64(b[8:]); n > number {
+				if _, ok := frame(b, n); ok {
+					return true
+				}
+			}
+		}
+		b = b[4:]
+	}
+}
+
+func position(b []byte) mlog.Position { return mlog.Position{Epoch: u64(b), Index: u64(b[8:])} }
+
+func (s *Store) replay(seg *segment, body []byte, at int64) error {
+	b := body[1:]
+	switch body[0] {
+	case 'S':
+		s.hard, s.exists = decodeHard(b), b[9] == 1
+		base := position(b[10:])
+		if len(s.files) == 1 {
+			s.base, s.last = base, base
+		}
+		for b = b[26:]; len(b) > 0; b = b[1+int(b[0])+24:] {
+			s.wit[string(b[1:1+b[0]])] = decodeWitness(b[1+b[0]:])
+		}
+	case 'H':
+		s.hard, s.exists = decodeHard(b), true
+	case 'W':
+		s.wit[string(b[24:])] = decodeWitness(b)
+	case 'E':
+		at++
+		for i := 0; len(b) > 0; i++ {
+			p := mlog.Position{Index: u64(b), Epoch: u64(b[8:])}
+			n := binary.BigEndian.Uint32(b[16:])
+			if i == 0 {
+				if s.guess && p.Index <= s.base.Index || p.Index > s.last.Index+1 && len(s.files) == 1 && len(s.places) == 0 {
+					// Entries before it were in a file that is gone. They are all
+					// before a base that comes later.
+					s.base, s.places, s.runs = mlog.Position{Index: p.Index - 1}, nil, nil
+					s.last, s.guess = s.base, true
+				}
+				if p.Index <= s.base.Index || p.Index > s.last.Index+1 {
+					return fmt.Errorf("entry %d doesn't fit a log from %v to %v", p.Index, s.base, s.last)
+				}
+				s.cut(p.Index)
+			}
+			s.extend(p, place{seg, at + 24, n, binary.BigEndian.Uint32(b[20:])})
+			b, at = b[24+n:], at+24+int64(n)
+		}
+	case 'C':
+		s.compacted(position(b))
+	case 'R':
+		s.reset(position(b))
+	default:
+		return fmt.Errorf("unknown kind %q", body[0])
+	}
+	return nil
+}
+
+func encodeHard(b []byte, h mlog.HardState) []byte {
+	k := byte(0)
+	if h.Recovering {
+		if k = 1; h.Tail {
+			k = 2
+		}
+	}
+	return append(put(b, h.Promised), k)
+}
+func decodeHard(b []byte) mlog.HardState {
+	return mlog.HardState{Promised: u64(b), Recovering: b[8] > 0, Tail: b[8] == 2}
+}
+func encodeWitness(b []byte, w mlog.Witness) []byte {
+	return put(b, w.Promised, w.Last.Epoch, w.Last.Index)
+}
+func decodeWitness(b []byte) mlog.Witness {
+	return mlog.Witness{Promised: u64(b), Last: position(b[8:])}
+}
+
+// cut forgets the entries from index on.
+func (s *Store) cut(index uint64) {
+	s.places = s.places[:index-s.base.Index-1]
+	for len(s.runs) > 0 && s.runs[len(s.runs)-1].first >= index {
+		s.runs = s.runs[:len(s.runs)-1]
+	}
+}
+
+func (s *Store) extend(p mlog.Position, at place) {
+	if len(s.runs) == 0 || s.runs[len(s.runs)-1].epoch != p.Epoch {
+		s.runs = append(s.runs, run{p.Index, p.Epoch})
+	}
+	s.places = append(s.places, at)
+	s.last = p
+	at.file.last = max(at.file.last, p.Index)
+}
+
+func (s *Store) compacted(base mlog.Position) {
+	if s.guess && base.Index >= s.base.Index {
+		if s.guess = false; base.Index == s.base.Index {
+			if s.base = base; len(s.places) == 0 {
+				s.last = base
+			}
+			return
+		}
+	}
+	if base.Index <= s.base.Index {
+		return
+	}
+	if base.Index >= s.last.Index {
+		s.base, s.last, s.places, s.runs = base, base, nil, nil
+		return
+	}
+	s.places = slices.Clone(s.places[base.Index-s.base.Index:])
+	s.base = base
+	for len(s.runs) > 1 && s.runs[1].first <= base.Index+1 {
+		s.runs = s.runs[1:]
+	}
+}
+
+// begin starts a frame in buf, and end completes it.
+func (s *Store) begin(kind byte) []byte {
+	b := append(s.buf[:0], magic...)
+	b = append(b, 0, 0, 0, 0)
+	b = put(b, s.next)
+	return append(b, 0, 0, 0, 0, 0, 0, 0, 0, kind)
+}
+
+func (s *Store) write(b []byte, now bool) (at int64, err error) {
+	if s.broken != nil {
+		return 0, s.broken
+	}
+	binary.BigEndian.PutUint32(b[4:], uint32(len(b)-headSize))
+	binary.BigEndian.PutUint32(b[16:], crc32.Update(crc32.Checksum(b[:16], table), table, b[headSize:]))
+	if s.buf = b; cap(b) > 4<<20 {
+		s.buf = nil
+	}
+	f, at := s.files[len(s.files)-1], s.end
+	if _, err := f.f.WriteAt(b, at); err != nil {
+		return 0, s.breaks(err)
+	}
+	if now || s.every == 0 {
+		if err := flush(f.f); err != nil {
+			return 0, s.breaks(err)
+		}
+		s.dirty, s.safe = false, s.last
+	} else {
+		s.dirty = true
+	}
+	s.next++
+	s.end += int64(len(b))
+	return at + headSize, nil
+}
+
+// roll goes on in another file. The one before is flushed first, so that only
+// the last can lack anything.
+func (s *Store) roll() error {
+	if len(s.files) > 0 {
+		if err := flush(s.files[len(s.files)-1].f); err != nil {
+			return s.breaks(err)
+		}
+	}
+	seg := &segment{path: s.name(s.next), first: s.next}
+	spare := filepath.Join(s.dir, "spare")
+	err := os.Rename(spare, seg.path)
+	if err == nil {
+		seg.f, err = os.OpenFile(seg.path, os.O_RDWR, 0)
+	} else if errors.Is(err, os.ErrNotExist) {
+		seg.f, err = os.OpenFile(seg.path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+		if err == nil && s.every == 0 {
+			err = fill(seg.f, s.size)
+		}
+	}
+	if err != nil {
+		if seg.f != nil {
+			seg.f.Close()
+			os.Remove(seg.path)
+		}
+		return s.breaks(err)
+	}
+	s.files = append(s.files, seg)
+	s.end = 0
+	b := encodeHard(s.begin('S'), s.hard)
+	b = append(b, 0)
+	if s.exists {
+		b[len(b)-1] = 1
+	}
+	b = put(b, s.base.Epoch, s.base.Index)
+	for _, p := range slices.Sorted(maps.Keys(s.wit)) {
+		b = append(append(b, byte(len(p))), p...)
+		b = encodeWitness(b, s.wit[p])
+	}
+	if _, err := s.write(b, true); err != nil {
+		return err
+	}
+	if err := syncDir(s.dir); err != nil {
+		return s.breaks(err)
+	}
+	s.tidy()
+	return nil
+}
+
+// fill writes zeros. Overwriting them later changes nothing but data, which one
+// flush of the disk is enough for.
+func fill(f *os.File, size int64) error {
+	b := make([]byte, 1<<20)
+	for at := int64(0); at < size; at += int64(len(b)) {
+		if _, err := f.WriteAt(b[:min(int64(len(b)), size-at)], at); err != nil {
+			return err
+		}
+	}
+	return f.Sync()
+}
+
+// tidy drops files with nothing in them that is needed. Every file begins with
+// all there is but the entries.
+func (s *Store) tidy() {
+	for len(s.files) > 1 && s.files[0].last <= s.base.Index {
+		old := s.files[0]
+		old.f.Close()
+		spare := filepath.Join(s.dir, "spare")
+		_, err := os.Stat(spare)
+		if fi, e := os.Stat(old.path); s.every == 0 && errors.Is(err, os.ErrNotExist) && e == nil && fi.Size() >= s.size {
+			err = os.Rename(old.path, spare)
+		} else {
+			err = os.Remove(old.path)
+		}
+		if err != nil {
+			s.log.Warn("removing an old part of the log", "file", old.path, "error", err)
+		}
+		s.files = s.files[1:]
+	}
 }
 
 // room refuses writing on a disk that is nearly full. mu is held.
@@ -178,26 +653,19 @@ func (s *Store) room() error {
 }
 
 func (s *Store) Load() (hs mlog.HardState, exists bool, err error) {
-	err = s.db.View(func(t *badger.Txn) error {
-		v, err := get(t, kHard)
-		if err == nil && v != nil {
-			hs, exists = mlog.HardState{Promised: u64(v), Recovering: v[8] == 1}, true
-		}
-		return err
-	})
-	return hs, exists, err
-}
-
-func (s *Store) set(k, v []byte) error {
-	return s.db.Update(func(t *badger.Txn) error { return t.Set(k, v) })
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.hard, s.exists, nil
 }
 
 func (s *Store) SaveHard(h mlog.HardState) error {
-	v := append(put(nil, h.Promised), 0)
-	if h.Recovering {
-		v[8] = 1
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.write(encodeHard(s.begin('H'), h), true); err != nil {
+		return err
 	}
-	return s.set(kHard, v)
+	s.hard, s.exists = h, true
+	return nil
 }
 
 func (s *Store) Append(entries []mlog.Entry) error {
@@ -210,30 +678,33 @@ func (s *Store) Append(entries []mlog.Entry) error {
 	if first <= s.base.Index || first > s.last.Index+1 {
 		return fmt.Errorf("entry %d doesn't fit a log from %v to %v", first, s.base, s.last)
 	}
-	err := s.db.Update(func(t *badger.Txn) error {
-		for i := first + uint64(len(entries)); i <= s.last.Index; i++ {
-			if err := t.Delete(s.key(i)); err != nil {
-				return err
-			}
+	if s.end >= s.size {
+		if err := s.roll(); err != nil {
+			return err
 		}
-		for i, e := range entries {
-			if e.Index != first+uint64(i) {
-				return fmt.Errorf("entry %d is out of order", e.Index)
-			}
-			if err := t.Set(s.key(e.Index), append(put(make([]byte, 0, 8+len(e.Data)), e.Epoch), e.Data...)); err != nil {
-				return err
-			}
+	}
+	b := s.begin('E')
+	places := make([]place, len(entries))
+	for i, e := range entries {
+		if e.Index != first+uint64(i) {
+			return fmt.Errorf("entry %d is out of order", e.Index)
 		}
-		return nil
-	})
+		b = put(b, e.Index, e.Epoch)
+		sum := crc32.Checksum(e.Data, table)
+		b = binary.BigEndian.AppendUint32(b, uint32(len(e.Data)))
+		b = binary.BigEndian.AppendUint32(b, sum)
+		places[i] = place{at: int64(len(b)) - headSize, size: uint32(len(e.Data)), sum: sum}
+		b = append(b, e.Data...)
+	}
+	at, err := s.write(b, false)
 	if err != nil {
 		return err
 	}
-	for len(s.runs) > 0 && s.runs[len(s.runs)-1].first >= first {
-		s.runs = s.runs[:len(s.runs)-1]
-	}
-	for _, e := range entries {
-		s.extend(e.Index, e.Epoch)
+	s.cut(first)
+	for i, e := range entries {
+		places[i].file = s.files[len(s.files)-1]
+		places[i].at += at
+		s.extend(mlog.Position{Epoch: e.Epoch, Index: e.Index}, places[i])
 	}
 	return nil
 }
@@ -244,27 +715,43 @@ func (s *Store) Read(index uint64, maxBytes int) (out []mlog.Entry, err error) {
 	if index <= s.base.Index || index > s.last.Index {
 		return nil, nil
 	}
-	err = s.db.View(func(t *badger.Txn) error {
-		for size := 0; index <= s.last.Index && (len(out) == 0 || size < maxBytes); index++ {
-			v, err := get(t, s.key(index))
-			if err != nil {
-				return err
-			}
-			if v == nil {
-				return fmt.Errorf("entry %d is missing", index)
-			}
-			e := mlog.Entry{Index: index, Epoch: u64(v)}
-			if len(v) > 8 {
-				e.Data = v[8:]
-			}
-			if size += len(v); size > maxBytes && len(out) > 0 {
+	// Entries that follow each other in a file are read together.
+	for size := 0; index <= s.last.Index && (len(out) == 0 || size < maxBytes); {
+		p := s.places[index-s.base.Index-1]
+		n, end := 0, p.at
+		for i := index - s.base.Index - 1; i < uint64(len(s.places)); i++ {
+			q := s.places[i]
+			if q.file != p.file || q.at-end > 1024 || q.at < end || (n > 0 || len(out) > 0) && size+int(q.size)+16 > maxBytes {
 				break
 			}
-			out = append(out, e)
+			n++
+			end = q.at + int64(q.size)
+			size += int(q.size) + 16
 		}
-		return nil
-	})
-	return out, err
+		if n == 0 {
+			break
+		}
+		b := make([]byte, end-p.at)
+		if len(b) > 0 {
+			if _, err := p.file.f.ReadAt(b, p.at); err != nil {
+				return nil, fmt.Errorf("entry %d: %w", index, err)
+			}
+		}
+		for range n {
+			q := s.places[index-s.base.Index-1]
+			epoch, _ := s.epochAt(index)
+			e := mlog.Entry{Index: index, Epoch: epoch}
+			if q.size > 0 {
+				e.Data = b[q.at-p.at:][:q.size:q.size]
+			}
+			if crc32.Checksum(e.Data, table) != q.sum {
+				return nil, fmt.Errorf("entry %d is damaged", index)
+			}
+			out = append(out, e)
+			index++
+		}
+	}
+	return out, nil
 }
 
 func (s *Store) EpochAt(index uint64) (uint64, bool) {
@@ -289,6 +776,17 @@ func (s *Store) epochAt(index uint64) (uint64, bool) {
 }
 
 func (s *Store) Last() mlog.Position { s.mu.RLock(); defer s.mu.RUnlock(); return s.last }
+
+// Flushed is the end of what a power cut would leave, or an earlier one.
+func (s *Store) Flushed() mlog.Position {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.every == 0 {
+		return s.last
+	}
+	return s.safe
+}
+
 func (s *Store) Base() mlog.Position { s.mu.RLock(); defer s.mu.RUnlock(); return s.base }
 
 func (s *Store) Compact(index uint64) error {
@@ -301,45 +799,40 @@ func (s *Store) Compact(index uint64) error {
 	if !ok {
 		return fmt.Errorf("compacting to %d, beyond %v", index, s.last)
 	}
-	if err := s.set(kBase, put(nil, s.gen, epoch, index)); err != nil {
+	base := mlog.Position{Epoch: epoch, Index: index}
+	if _, err := s.write(put(s.begin('C'), base.Epoch, base.Index), true); err != nil {
 		return err
 	}
-	keys := make([][]byte, 0, index-s.base.Index)
-	for i := s.base.Index + 1; i <= index; i++ {
-		keys = append(keys, s.key(i))
-	}
-	s.base = mlog.Position{Epoch: epoch, Index: index}
-	for len(s.runs) > 1 && s.runs[1].first <= index+1 {
-		s.runs = s.runs[1:]
-	}
-	if s.last.Index == index {
-		s.runs = nil
-	}
-	return s.drop(keys)
+	s.compacted(base)
+	s.tidy()
+	return nil
 }
 
 func (s *Store) Reset(base mlog.Position) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.set(kBase, put(nil, s.gen+1, base.Epoch, base.Index)); err != nil {
+	if _, err := s.write(put(s.begin('R'), base.Epoch, base.Index), true); err != nil {
 		return err
 	}
-	var keys [][]byte
-	for i := s.base.Index + 1; i <= s.last.Index; i++ {
-		keys = append(keys, s.key(i))
+	s.reset(base)
+	s.tidy()
+	return nil
+}
+
+func (s *Store) reset(base mlog.Position) {
+	s.base, s.last, s.places, s.runs, s.guess = base, base, nil, nil, false
+	for _, f := range s.files {
+		f.last = 0 // nothing in it counts, whatever its index
 	}
-	s.gen++
-	s.base, s.last, s.runs = base, base, nil
-	return s.drop(keys)
 }
 
 func (s *Store) SaveWitness(peer string, w mlog.Witness) error {
-	if err := s.set(append([]byte("w"), peer...), put(nil, w.Promised, w.Last.Epoch, w.Last.Index)); err != nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.write(append(encodeWitness(s.begin('W'), w), peer...), false); err != nil {
 		return err
 	}
-	s.mu.Lock()
 	s.wit[peer] = w
-	s.mu.Unlock()
 	return nil
 }
 

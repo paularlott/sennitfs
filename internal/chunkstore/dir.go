@@ -15,12 +15,10 @@ import (
 // What a store's directory holds.
 const (
 	lockName   = "LOCK"
-	idName     = "ID"     // "<uuid> <kind>"
-	badgerName = "badger" // kind badger: everything
-	indexName  = "index"  // kind files: the stamps
-	chunksName = "chunks" // kind files: the content
-	tmpName    = "tmp"    // kind files: content being written
-	// and SYNCED and MOVING, see synced.go
+	idName     = "ID" // "<uuid> <layout>"
+	indexName  = "index"
+	packsName  = "packs"
+	layoutName = "packs" // what ID has behind the id
 )
 
 var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
@@ -43,7 +41,7 @@ func lockDir(dir string) (*os.File, error) {
 }
 
 // diskID returns the directory's id, giving it one if it is new.
-func diskID(dir, kind string) (string, error) {
+func diskID(dir string) (string, error) {
 	path := filepath.Join(dir, idName)
 	b, err := os.ReadFile(path)
 	if err == nil {
@@ -51,8 +49,8 @@ func diskID(dir, kind string) (string, error) {
 		if !uuidRE.MatchString(id) {
 			return "", fmt.Errorf("chunkstore: %s is damaged", path)
 		}
-		if k != kind {
-			return "", fmt.Errorf("chunkstore: %s holds a store of kind %q, not %q", dir, k, kind)
+		if k != layoutName {
+			return "", fmt.Errorf("chunkstore: %s holds a store of kind %q, which this version can't read", dir, k)
 		}
 		return id, nil
 	}
@@ -62,7 +60,7 @@ func diskID(dir, kind string) (string, error) {
 
 	// The id is written before anything else, so data without one means that it
 	// was lost. A new id would make these chunks another disk's.
-	for _, name := range []string{badgerName, indexName, chunksName} {
+	for _, name := range []string{indexName, packsName} {
 		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, fs.ErrNotExist) {
 			if err != nil {
 				return "", err
@@ -76,7 +74,7 @@ func diskID(dir, kind string) (string, error) {
 	u[6] = u[6]&0x0f | 0x40
 	u[8] = u[8]&0x3f | 0x80
 	id := fmt.Sprintf("%x-%x-%x-%x-%x", u[:4], u[4:6], u[6:8], u[8:10], u[10:])
-	if err := writeFile(path+".new", path, []byte(id+" "+kind+"\n"), true); err != nil {
+	if err := writeFile(path+".new", path, []byte(id+" "+layoutName+"\n"), true); err != nil {
 		return "", err
 	}
 	return id, syncDir(dir)

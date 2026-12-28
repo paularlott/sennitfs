@@ -3,8 +3,6 @@ package meta
 import (
 	"encoding/binary"
 	"slices"
-
-	"github.com/dgraph-io/badger/v4"
 )
 
 func be8u(b []byte) uint64 { return binary.BigEndian.Uint64(b) }
@@ -21,18 +19,15 @@ func (t *tx) chunk(h Hash) (*Chunk, bool) {
 
 // lastPieces returns up to max pieces from index first on, the last one first.
 func (t *tx) lastPieces(ino, first uint64, max int) []Piece {
-	o := badger.DefaultIteratorOptions
-	o.Prefix, o.Reverse = key(kPiece, be8(ino)), true
-	it := t.b.NewIterator(o)
-	defer it.Close()
+	it := t.iter(key(kPiece, be8(ino)))
+	defer closeIter(it)
 	var out []Piece
-	for it.Seek(append(key(kPiece, be8(ino)), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff)); it.Valid() && len(out) < max; it.Next() {
-		k := it.Item().Key()
-		idx := be8u(k[9:])
+	for ok := it.Last(); ok && len(out) < max; ok = it.Prev() {
+		idx := be8u(it.Key()[9:])
 		if idx < first {
 			break
 		}
-		v, err := it.Item().ValueCopy(nil)
+		v, err := it.ValueAndErr()
 		if err != nil {
 			panic(storeError{err})
 		}

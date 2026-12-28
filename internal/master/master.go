@@ -31,10 +31,12 @@ type Config struct {
 	ID      string
 	Masters []wire.Peer // all of them, in the same order everywhere
 	Dir     string
-	Sync    bool
-	Key     wire.ClusterKey
-	Caller  *wire.Caller
-	Logger  *slog.Logger
+	// FlushEvery is how often the log is flushed, 0 for before each answer.
+	FlushEvery time.Duration
+	Cache      int64 // bytes, for reading the state
+	Key        wire.ClusterKey
+	Caller     *wire.Caller
+	Logger     *slog.Logger
 	// Recover starts this master as one whose data may be old, whatever it
 	// looks like: for a disk restored from a copy.
 	Recover bool
@@ -122,7 +124,7 @@ func New(cfg Config) (*Master, error) {
 	if m.gcm, err = cipher.NewGCM(block); err != nil {
 		return nil, err
 	}
-	if m.store, err = logstore.Open(filepath.Join(cfg.Dir, "log"), logstore.Options{Sync: cfg.Sync, Logger: m.log}); err != nil {
+	if m.store, err = logstore.Open(filepath.Join(cfg.Dir, "log"), logstore.Options{Every: cfg.FlushEvery, Logger: m.log}); err != nil {
 		return nil, fmt.Errorf("opening the log: %w", err)
 	}
 	if cfg.Recover {
@@ -136,7 +138,7 @@ func New(cfg Config) (*Master, error) {
 			return nil, err
 		}
 	}
-	if m.state, err = meta.Open(filepath.Join(cfg.Dir, "state"), cfg.Sync, m.log); err != nil {
+	if m.state, err = meta.Open(filepath.Join(cfg.Dir, "state"), cfg.Cache, m.log); err != nil {
 		m.store.Close()
 		return nil, fmt.Errorf("opening the state: %w", err)
 	}

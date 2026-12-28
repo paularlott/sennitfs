@@ -10,7 +10,10 @@ func (n *Node) HandlePrepare(r *PrepareReq) (*PrepareResp, error) {
 		return nil, err
 	}
 	n.seen = max(n.seen, r.Epoch)
-	if !n.votes() || r.Epoch <= n.promised.Load() {
+	// One that may lack its last entries, but knows how far they went, can
+	// promise a master that has them all. Nothing it says of its own log counts.
+	trusted := n.votes() || n.failed == nil && n.tail && n.target != nil && !r.Last.Less(*n.target)
+	if !trusted || r.Epoch <= n.promised.Load() {
 		return &PrepareResp{Promised: n.promised.Load()}, nil
 	}
 	if err := n.promiseLocked(r.Epoch); err != nil {
@@ -34,7 +37,7 @@ func (n *Node) HandleConfirm(r *ConfirmReq) (*ConfirmResp, error) {
 	// promised is read without mu, which may be held across a slow write. One
 	// being written isn't answered for yet, so the older value is right.
 	n.mu.Lock()
-	votes := n.votes()
+	votes := n.votes() || n.failed == nil && n.tail // which has all its promises
 	n.mu.Unlock()
 	p := n.promised.Load()
 	return &ConfirmResp{OK: votes && p <= r.Epoch, Promised: p}, nil
@@ -80,11 +83,9 @@ func (n *Node) HandleAppend(r *AppendReq) (*AppendResp, error) {
 	// old entries of its own beyond that may be on their way out.
 	matchEpoch, _ := n.cfg.Storage.EpochAt(match)
 	if n.mode == modeRecovering && !(Position{Epoch: matchEpoch, Index: match}).Less(*n.target) {
-		n.log.Info("recovered", "at", n.cfg.Storage.Last())
-		if err := n.save(HardState{Promised: n.promised.Load()}); err != nil {
+		if err := n.recovered(); err != nil {
 			return nil, err
 		}
-		n.mode, n.fresh, n.target = modeFollowing, false, nil
 	}
 	n.commitLocked(min(r.Commit, match))
 	return &AppendResp{OK: true, Promised: r.Epoch, Match: match, Votes: n.votes()}, nil
@@ -205,9 +206,9 @@ func (n *Node) HandleAsk(r *AskReq) (*AskResp, error) {
 	}
 	return &AskResp{
 		Self:       Witness{Promised: n.promised.Load(), Last: s.Last()},
-		Recovering: n.mode == modeRecovering,
-		Ready:      n.votes(),
-		Known:      ok, You: known,
+		Recovering: n.mode == modeRecovering, Tail: n.tail,
+		Ready: n.votes(),
+		Known: ok, You: known,
 	}, nil
 }
 

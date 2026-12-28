@@ -22,6 +22,56 @@ type memStorage struct {
 	entries []Entry
 	wit     map[string]Witness
 	dead    bool
+
+	// What a power cut leaves for certain.
+	wasBase    Position
+	wasEntries []Entry
+	wasWit     map[string]Witness
+}
+
+// flush is what a real disk does in the background, and when more has to be
+// on it at once.
+func (s *memStorage) flush() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.dead {
+		s.flushL()
+	}
+}
+func (s *memStorage) flushL() {
+	s.wasBase, s.wasEntries, s.wasWit = s.base, slices.Clone(s.entries), maps.Clone(s.wit)
+}
+
+func (s *memStorage) Flushed() Position {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.wasEntries) == 0 {
+		return s.wasBase
+	}
+	return s.wasEntries[len(s.wasEntries)-1].pos()
+}
+
+// powerCut is what is found on the disk after one: what was flushed, perhaps
+// with some of what was written later.
+func (s *memStorage) powerCut(extra func(int) int) *memStorage {
+	c := s.copy()
+	now := c.entries
+	c.base, c.entries = s.wasBase, slices.Clone(s.wasEntries)
+	if n := len(now) - len(c.entries); s.base == s.wasBase && n >= 0 && extra(2) == 0 {
+		c.entries = now
+		if n > 0 && slices.EqualFunc(now[:len(s.wasEntries)], s.wasEntries, func(a, b Entry) bool { return a.pos() == b.pos() }) {
+			c.entries = now[:len(s.wasEntries)+extra(n+1)]
+		}
+	}
+	if s.wasWit != nil {
+		c.wit = maps.Clone(s.wasWit)
+	}
+	if c.exists {
+		c.hs.Tail = !c.hs.Recovering || c.hs.Tail
+		c.hs.Recovering = true
+	}
+	c.flush()
+	return c
 }
 
 func newMemStorage() *memStorage { return &memStorage{wit: map[string]Witness{}} }
@@ -29,7 +79,8 @@ func newMemStorage() *memStorage { return &memStorage{wit: map[string]Witness{}}
 func (s *memStorage) copy() *memStorage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return &memStorage{exists: s.exists, hs: s.hs, base: s.base, entries: slices.Clone(s.entries), wit: maps.Clone(s.wit)}
+	return &memStorage{exists: s.exists, hs: s.hs, base: s.base, entries: slices.Clone(s.entries), wit: maps.Clone(s.wit),
+		wasBase: s.wasBase, wasEntries: s.wasEntries, wasWit: s.wasWit}
 }
 func (s *memStorage) kill() { s.mu.Lock(); s.dead = true; s.mu.Unlock() }
 func (s *memStorage) Load() (HardState, bool, error) {
@@ -47,6 +98,7 @@ func (s *memStorage) SaveHard(h HardState) error {
 		panic("promise went down")
 	}
 	s.hs, s.exists = h, true
+	s.flushL()
 	return nil
 }
 func (s *memStorage) lastL() Position {
@@ -106,6 +158,7 @@ func (s *memStorage) Compact(i uint64) error {
 	k := i - s.base.Index
 	s.base = s.entries[k-1].pos()
 	s.entries = slices.Clone(s.entries[k:])
+	s.flushL()
 	return nil
 }
 func (s *memStorage) Reset(b Position) error {
@@ -115,6 +168,7 @@ func (s *memStorage) Reset(b Position) error {
 		return errDead
 	}
 	s.base, s.entries = b, nil
+	s.flushL()
 	return nil
 }
 func (s *memStorage) SaveWitness(p string, w Witness) error {
@@ -141,6 +195,19 @@ type memState struct {
 	ids  map[string]bool
 	orac *oracle
 	dead bool
+	disk *memState // what a power cut leaves
+}
+
+func (s *memState) powerCut() *memState {
+	s.mu.Lock()
+	d := s.disk
+	s.mu.Unlock()
+	if d == nil {
+		d = &memState{ids: map[string]bool{}, orac: s.orac}
+	}
+	c := d.copy()
+	c.disk = c.copy()
+	return c
 }
 
 type oracle struct {
@@ -162,11 +229,17 @@ func (o *oracle) check(e Entry) {
 func (s *memState) copy() *memState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return &memState{at: s.at, ids: maps.Clone(s.ids), orac: s.orac}
+	return &memState{at: s.at, ids: maps.Clone(s.ids), orac: s.orac, disk: s.disk}
 }
 func (s *memState) kill()             { s.mu.Lock(); s.dead = true; s.mu.Unlock() }
 func (s *memState) Applied() Position { s.mu.Lock(); defer s.mu.Unlock(); return s.at }
-func (s *memState) Sync() error       { return nil }
+func (s *memState) Sync() error {
+	c := s.copy()
+	s.mu.Lock()
+	s.disk = c
+	s.mu.Unlock()
+	return nil
+}
 func (s *memState) Apply(es []Entry) ([]any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -211,6 +284,7 @@ func (s *memState) Restore(r io.Reader) error {
 		return nil // nothing newer
 	}
 	s.at, s.ids = m.At, m.Ids
+	s.disk = &memState{at: m.At, ids: maps.Clone(m.Ids), orac: s.orac}
 	return nil
 }
 func (s *memState) has(id string) bool { s.mu.Lock(); defer s.mu.Unlock(); return s.ids[id] }

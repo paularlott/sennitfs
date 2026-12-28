@@ -153,7 +153,7 @@ func (n *Node) takeSnapshot(ctx context.Context, peer string) error {
 // askAll asks every other master what it knows, and returns the answers.
 func (n *Node) askAll(tell bool) map[string]*AskResp {
 	n.mu.Lock()
-	req := &AskReq{From: n.cfg.ID, Tell: tell, Self: Witness{Promised: n.promised.Load(), Last: n.cfg.Storage.Last()}}
+	req := &AskReq{From: n.cfg.ID, Tell: tell, Self: Witness{Promised: n.promised.Load(), Last: n.cfg.Storage.Flushed()}}
 	n.mu.Unlock()
 	type answer struct {
 		peer string
@@ -220,7 +220,7 @@ func (n *Node) joinLocked(answers map[string]*AskResp) (done bool, err error) {
 	if n.mode == modeStarting {
 		counted := 0
 		for peer, a := range answers {
-			if a.Recovering {
+			if a.Recovering && !a.Tail {
 				continue
 			}
 			counted++
@@ -251,6 +251,10 @@ func (n *Node) joinLocked(answers map[string]*AskResp) (done bool, err error) {
 	// still on another, as long as no more masters have forgotten than may fail.
 	// That other one may have answered here before it acknowledged, so the
 	// answers used are from a round begun after the forgetful ones were known.
+	//
+	// Masters that lost only the end of their logs, to a power cut, don't count
+	// against that limit: with all of them answering, whatever is left on any is
+	// found. If more were cut off at once than may fail, that is all there is.
 	if n.target != nil {
 		return n.mode != modeRecovering, nil
 	}
@@ -258,7 +262,10 @@ func (n *Node) joinLocked(answers map[string]*AskResp) (done bool, err error) {
 		n.forgot = nil
 		return false, nil
 	}
-	forgot := map[string]bool{}
+	forgot, wiped := map[string]bool{}, 0
+	if !n.tail {
+		wiped++
+	}
 	empty, usable, settled := last == Position{}, true, n.forgot != nil
 	target := Position{}
 	for peer, a := range answers {
@@ -274,11 +281,14 @@ func (n *Node) joinLocked(answers map[string]*AskResp) (done bool, err error) {
 		case a.Recovering:
 			forgot[peer] = true
 			settled = settled && n.forgot[peer]
+			if !a.Tail {
+				wiped++
+			}
 		case !a.Ready:
 			usable = false
 		}
 	}
-	usable = usable && len(forgot)+1 <= len(n.cfg.Members)-n.majority
+	usable = usable && wiped <= len(n.cfg.Members)-n.majority
 	n.forgot = forgot
 	switch {
 	case !settled:
@@ -287,12 +297,15 @@ func (n *Node) joinLocked(answers map[string]*AskResp) (done bool, err error) {
 		if err := n.save(HardState{Promised: promised}); err != nil {
 			return true, err
 		}
-		n.mode, n.fresh = modeFollowing, false
+		n.mode, n.fresh, n.tail = modeFollowing, false, false
 		n.log.Info("ready, in a new cluster")
 		return true, nil
 	case usable:
-		if err := n.save(HardState{Promised: promised, Recovering: true}); err != nil {
+		if err := n.save(HardState{Promised: promised, Recovering: true, Tail: n.tail}); err != nil {
 			return true, err
+		}
+		if n.tail && !last.Less(target) {
+			return true, n.recovered() // nobody has anything newer
 		}
 		n.target = &target
 		n.log.Info("recovering", "from", last, "to", target, "promised", promised)

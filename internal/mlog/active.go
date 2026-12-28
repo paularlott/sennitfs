@@ -64,9 +64,10 @@ func (n *Node) takeOver(ctx context.Context, t *term) error {
 	pctx, cancel := context.WithTimeout(ctx, n.cfg.RequestTimeout)
 	defer cancel()
 	answers := make(chan promise, len(n.peers))
+	has := n.cfg.Storage.Last()
 	for _, p := range n.peers {
 		if !n.spawn(func() {
-			r, err := n.cfg.Transport.Prepare(pctx, p, &PrepareReq{From: n.cfg.ID, Epoch: t.epoch})
+			r, err := n.cfg.Transport.Prepare(pctx, p, &PrepareReq{From: n.cfg.ID, Epoch: t.epoch, Last: has})
 			if err != nil {
 				r = nil
 			}

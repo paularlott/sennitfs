@@ -95,7 +95,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 	if mc := c.Master; mc != nil {
 		roles = append(roles, "master")
 		ms, err = master.New(master.Config{ID: c.Name, Masters: peers, Dir: filepath.Join(c.Data, "master"),
-			Sync: mc.Sync == nil || *mc.Sync, Key: c.key, Caller: caller, Logger: log, Recover: f.RecoverMaster, TrustData: f.TrustData,
+			FlushEvery: flushEvery(mc.FlushEvery), Cache: int64(mc.CacheMB) << 20, Key: c.key, Caller: caller, Logger: log, Recover: f.RecoverMaster, TrustData: f.TrustData,
 			Init: meta.Init{ChunkSize: uint32(or(mc.ChunkSize, 1<<20)), Timing: meta.Timing{
 				Ticket: int64(or(mc.TicketTime, Duration(time.Hour))), Unused: int64(or(mc.UnusedTime, Duration(24*time.Hour))),
 				Session: int64(or(mc.SessionTime, Duration(time.Minute))), Removed: int64(or(mc.RemovedTime, Duration(time.Hour))),
@@ -113,7 +113,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 	if cc := c.Chunks; cc != nil {
 		roles = append(roles, "chunks")
 		cs, err = chunkd.New(chunkd.Config{Name: c.Name, Machine: or(cc.Machine, c.Name), Addr: advertise, State: filepath.Join(c.Data, "chunks"),
-			Disks: cc.Disks, Kind: cc.Kind, Sync: cc.Sync, MinFree: uint64(cc.MinFreeMB) << 20, Remote: remote, Logger: log,
+			Disks: cc.Disks, FlushEvery: flushEvery(cc.FlushEvery), MinFree: uint64(cc.MinFreeMB) << 20, Remote: remote, Logger: log,
 			Scrub: int64(cc.ScrubMBps) * 1e6, ScrubEvery: time.Duration(cc.ScrubEvery), NewDisks: f.NewDisks})
 		if err != nil {
 			return fmt.Errorf("chunk server: %w", err)

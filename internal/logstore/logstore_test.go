@@ -14,6 +14,15 @@ import (
 	"github.com/paularlott/sennit/internal/mlog"
 )
 
+// options has files so small that there are many.
+func options(sync bool) Options {
+	o := Options{FileSize: 20000}
+	if !sync {
+		o.Every = 20 * time.Millisecond
+	}
+	return o
+}
+
 // model is what the log should hold.
 type model struct {
 	base    mlog.Position
@@ -83,7 +92,7 @@ func TestAgainstModel(t *testing.T) {
 			r := rand.New(rand.NewPCG(seed, 1))
 			dir := t.TempDir()
 			open := func() *Store {
-				s, err := Open(dir, Options{})
+				s, err := Open(dir, options(seed%2 == 0))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -156,7 +165,7 @@ func TestAgainstModel(t *testing.T) {
 // it said it had written is there.
 func TestKilled(t *testing.T) {
 	if dir := os.Getenv("SENNIT_LOG_WRITER"); dir != "" {
-		s, err := Open(dir, Options{Sync: os.Getenv("SENNIT_SYNC") != ""})
+		s, err := Open(dir, options(os.Getenv("SENNIT_SYNC") != ""))
 		if err != nil {
 			fmt.Println("error", err)
 			os.Exit(1)
@@ -194,7 +203,7 @@ func TestKilled(t *testing.T) {
 				if len(lines) > 1 { // the last may be cut short
 					fmt.Sscan(string(lines[len(lines)-2]), &told)
 				}
-				s, err := Open(dir, Options{})
+				s, err := Open(dir, options(sync != ""))
 				if err != nil {
 					t.Fatal(err)
 				}

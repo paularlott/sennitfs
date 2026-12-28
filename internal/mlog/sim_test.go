@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -33,6 +34,8 @@ type world struct {
 	calm    bool
 	orac    *oracle
 	acked   []string
+	era     int  // goes up when power fails everywhere
+	late    bool // disks are flushed now and then, not before each answer
 	reads   int
 	stats   map[string]int
 	log     *slog.Logger
@@ -190,6 +193,59 @@ func (w *world) crash(id string) {
 	go sn.n.Stop()
 }
 
+// powerCut ends a machine: what wasn't flushed may be gone. The state may have
+// been written out later than the end of the log.
+func (w *world) powerCut(id string) {
+	sn := w.nodes[id]
+	w.crash(id)
+	state := sn.state.powerCut()
+	if w.rnd(3) == 0 {
+		state = sn.state.copy()
+		state.Sync()
+	}
+	sn.disk, sn.state = sn.disk.powerCut(w.rnd), state
+}
+
+// blackout cuts the power everywhere. What no disk has is gone, and nothing
+// else may be.
+func (w *world) blackout() {
+	w.mu.Lock()
+	w.era++
+	w.mu.Unlock()
+	var newest Position
+	var in *memStorage // whose log that is, nil for a state
+	for _, m := range w.members {
+		w.powerCut(m)
+		if p := w.nodes[m].disk.Last(); newest.Less(p) {
+			newest, in = p, w.nodes[m].disk
+		}
+		if p := w.nodes[m].state.Applied(); newest.Less(p) {
+			newest, in = p, nil
+		}
+	}
+	w.orac.mu.Lock()
+	left := map[string]bool{}
+	for i, e := range w.orac.entries {
+		gone := i > newest.Index
+		if in != nil && i > in.Base().Index && !gone {
+			epoch, _ := in.EpochAt(i)
+			gone = epoch != e.Epoch
+		}
+		if gone {
+			delete(w.orac.entries, i)
+		} else {
+			left[string(e.Data)] = true
+		}
+	}
+	w.orac.mu.Unlock()
+	w.mu.Lock()
+	had := len(w.acked)
+	w.acked = slices.DeleteFunc(w.acked, func(id string) bool { return !left[id] })
+	w.stats["gone in blackouts"] += had - len(w.acked)
+	w.mu.Unlock()
+	w.count("blackouts")
+}
+
 func (w *world) upNodes() (up []string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -220,6 +276,23 @@ func (w *world) forgetful() int {
 func (w *world) event(ctx context.Context) {
 	id := w.members[w.rnd(len(w.members))]
 	sn := w.nodes[id]
+	if w.late && w.rnd(12) == 0 {
+		if w.rnd(6) == 0 && w.forgetful() == 0 {
+			w.log.Info("EVENT blackout")
+			w.blackout()
+			return
+		}
+		if w.forgetful() < (len(w.members)-1)/2 || sn.lost {
+			w.log.Info("EVENT power cut", "id", id)
+			w.count("power cuts")
+			w.powerCut(id)
+			sn.lost = true
+			if w.rnd(3) > 0 {
+				w.start(id)
+			}
+		}
+		return
+	}
 	switch k := w.rnd(100); {
 	case k < 35: // appointed, whoever else is
 		if sn.up {
@@ -317,12 +390,15 @@ func (w *world) client(ctx context.Context, name int) {
 		}
 		if i%4 == 0 {
 			w.mu.Lock()
-			before := slices.Clone(w.acked)
+			before, era := slices.Clone(w.acked), w.era
 			w.mu.Unlock()
 			c, cancel := context.WithTimeout(ctx, 2*time.Second)
 			err := n.ReadBarrier(c)
 			cancel()
-			if err == nil {
+			w.mu.Lock()
+			same := era == w.era
+			w.mu.Unlock()
+			if err == nil && same {
 				st := n.cfg.State.(*memState)
 				for _, id := range before {
 					if !st.has(id) {
@@ -335,12 +411,17 @@ func (w *world) client(ctx context.Context, name int) {
 			continue
 		}
 		id = fmt.Sprintf("c%d-%d", name, i)
+		w.mu.Lock()
+		era := w.era
+		w.mu.Unlock()
 		c, cancel := context.WithTimeout(ctx, 3*time.Second)
 		_, err := n.Propose(c, []byte(id))
 		cancel()
 		if err == nil {
 			w.mu.Lock()
-			w.acked = append(w.acked, id)
+			if era == w.era {
+				w.acked = append(w.acked, id)
+			}
 			w.mu.Unlock()
 		}
 	}
@@ -349,7 +430,9 @@ func (w *world) client(ctx context.Context, name int) {
 func simulate(t *testing.T, seed uint64, size int, logs bool, total map[string]int) {
 	synctest.Test(t, func(t *testing.T) {
 		w := &world{t: t, rng: rand.New(rand.NewPCG(seed, 1)), nodes: map[string]*simNode{}, cut: map[[2]string]bool{},
-			orac: &oracle{entries: map[uint64]Entry{}}, stats: map[string]int{}, log: slog.New(slog.DiscardHandler)}
+			orac: &oracle{entries: map[uint64]Entry{}}, stats: map[string]int{}}
+		var said bytes.Buffer
+		w.log = slog.New(slog.NewTextHandler(&said, nil))
 		if logs {
 			w.log = slog.New(slog.NewTextHandler(os.Stderr, nil))
 		}
@@ -363,6 +446,17 @@ func simulate(t *testing.T, seed uint64, size int, logs bool, total map[string]i
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		var wg sync.WaitGroup
+		if w.late = seed%2 == 0; w.late {
+			wg.Go(func() {
+				for ctx.Err() == nil {
+					time.Sleep(time.Duration(w.rnd(1500)) * time.Millisecond)
+					w.mu.Lock()
+					d := w.nodes[w.members[w.rng.IntN(size)]].disk
+					w.mu.Unlock()
+					d.flush()
+				}
+			})
+		}
 		for c := range 4 {
 			wg.Add(1)
 			go func() { defer wg.Done(); w.client(ctx, c) }()
@@ -419,6 +513,11 @@ func simulate(t *testing.T, seed uint64, size int, logs bool, total map[string]i
 		time.Sleep(time.Minute) // late messages
 		for _, b := range append(w.orac.bad, w.errs...) {
 			t.Errorf("seed %d: %s", seed, b)
+		}
+		if t.Failed() && !logs {
+			// A run isn't repeated exactly by its seed.
+			lines := strings.Split(said.String(), "\n")
+			t.Logf("the last of its log:\n%s", strings.Join(lines[max(0, len(lines)-60):], "\n"))
 		}
 		for k, v := range w.stats {
 			total[k] += v

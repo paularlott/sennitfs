@@ -38,7 +38,6 @@ var (
 	seed     = flag.Uint64("seed", 1, "")
 	only     = flag.String("only", "", "only faults whose name has this in it")
 	bin      = flag.String("bin", "/sennit", "")
-	kind     = flag.String("kind", "badger", "chunk storage")
 )
 
 const (
@@ -121,7 +120,7 @@ func (c *cluster) setup() {
 			conf.Master = &app.MasterConfig{ChunkSize: 64 << 10, TicketTime: d(20), UnusedTime: d(6), RemovedTime: d(4), UnfinishedTime: d(60),
 				DownWait: d(5), DeleteWait: d(2), LeftoverWait: d(30), ScanEvery: d(3), Repairs: 16}
 		} else {
-			conf.Chunks = &app.ChunksConfig{Disks: []string{n.data() + "/disk1", n.data() + "/disk2"}, MinFreeMB: 200, ScrubMBps: 200, ScrubEvery: d(5), Kind: *kind}
+			conf.Chunks = &app.ChunksConfig{Disks: []string{n.data() + "/disk1", n.data() + "/disk2"}, MinFreeMB: 200, ScrubMBps: 200, ScrubEvery: d(5)}
 		}
 		f, err := os.Create(filepath.Join(dir, n.name+".toml"))
 		must(err)

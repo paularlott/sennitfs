@@ -1,0 +1,46 @@
+#!/bin/sh
+# Times copying a real tree of small files onto Sennit over NFS, and then rsync
+# from there to another folder on it. Everything runs in one container.
+#   test/tree.sh FOLDER [3|4] [SECONDS_PER_STEP]
+# The folder is only read; .git is left out. SENNIT is a binary to use instead
+# of building one, DEV has more flags for "sennit dev", KEEP=1 profiles.
+set -eu
+if [ "${1:-}" != inside ]; then
+	src=$(cd "$1" && pwd); cd "$(dirname "$0")/.."
+	tmp=$(mktemp -d); name=sennit-tree-$$
+	trap 'docker rm -fv $name >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+	trap 'exit 1' INT TERM
+	if [ -n "${SENNIT:-}" ]; then cp "$SENNIT" "$tmp/sennit"; else
+		CGO_ENABLED=0 GOOS=linux GOARCH=$(docker version -f '{{.Server.Arch}}') go build -o "$tmp/sennit" ./cmd/sennit
+	fi
+	cp test/tree.sh "$tmp/"
+	docker run --rm --privileged --cpus 10 --memory 12g --name $name -v "$tmp:/t:ro" -v "$src:/src:ro" -v /data alpine:latest \
+		sh /t/tree.sh inside "${2:-3}" "${3:-100}" "${DEV:-}"
+	exit
+fi
+v=$2; limit=$3; dev=$4
+apk add -q nfs-utils rsync tar coreutils procps
+/t/sennit dev -dir /data/dev $dev >/data/out 2>&1 & pid=$!
+for i in $(seq 100); do grep -q "is running" /data/out && break; sleep 0.3; done
+grep -q "is running" /data/out || { cat /data/out; exit 1; }
+if [ $v = 3 ]; then o=vers=3,nolock,mountport=7795,mountproto=tcp; else o=vers=4.0; fi
+mkdir -p /mnt/s; mount -t nfs -o $o,proto=tcp,port=7795,hard,noatime,rsize=1048576,wsize=1048576 127.0.0.1:/demo /mnt/s
+# The tree in memory, so that reading it isn't what is timed.
+mkdir /mem; mount -t tmpfs -o size=6g none /mem; tar -C /src --exclude=./.git -cf - . 2>/dev/null | tar -C /mem -xf -
+total=$(find /mem -type f | wc -l); echo "$total files"
+step() { # name, folder it fills, command
+	s=$(date +%s.%N); mountstats=$(grep -c . /proc/self/mountstats)
+	nfsstat -c -$v -l >/tmp/before 2>/dev/null || true
+	code=0; timeout -s KILL $limit sh -c "$3" || code=$?
+	t=$(echo "$(date +%s.%N) - $s" | bc)
+	n=$([ $code = 0 ] && echo $total || find $2 -type f | wc -l)
+	echo "$1: $n files in $t s, $(echo "$n / $t" | bc) files/s$([ $code = 0 ] || echo " (stopped, code $code)")"
+	nfsstat -c -$v -l >/tmp/after 2>/dev/null || true
+	awk 'NR==FNR {b[$4]=$5; next} $5-b[$4] > '$n'/50 {printf " %s %.2f", $4, ($5-b[$4])/'$n'} END {print "  requests per file:"}' /tmp/before /tmp/after | tr '\n' ' '; echo
+}
+step "copied in, 8 at once" /mnt/s/a "mkdir /mnt/s/a; cd /mem; ls -A | xargs -P 8 -I{} cp -a {} /mnt/s/a/"
+echo 3 >/proc/sys/vm/drop_caches
+step "rsync -a a/ b/" /mnt/s/b "rsync -a /mnt/s/a/ /mnt/s/b/"
+[ -z "${CHECK:-1}" ] || { [ "$(find /mnt/s/b -type f | wc -l)" = $total ] && diff -r /mem /mnt/s/b >/dev/null 2>&1 && echo "the copy is right" || echo "the copy isn't complete"; }
+kill -INT $pid; wait $pid || true
+umount -l /mnt/s
