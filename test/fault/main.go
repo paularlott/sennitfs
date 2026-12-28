@@ -260,6 +260,7 @@ func (c *cluster) repaired(limit time.Duration) (bool, *meta.Status) {
 				rounds++
 			} else {
 				rounds = 0
+				c.say("not yet: %d too few, %d lost, %d servers up", s.Repair.Under, s.Repair.Lost, up)
 			}
 		}
 		if rounds >= 2 {

@@ -13,6 +13,7 @@ import (
 	"github.com/dgraph-io/badger/v4"
 	"github.com/dgraph-io/badger/v4/options"
 
+	"github.com/paularlott/sennit/internal/chunkstore"
 	"github.com/paularlott/sennit/internal/meta"
 	"github.com/paularlott/sennit/internal/mlog"
 )
@@ -59,6 +60,9 @@ func Open(dir string, o Options) (*Store, error) {
 	}
 	if o.MinFree == 0 {
 		o.MinFree = 256 << 20
+	}
+	if err := chunkstore.RemoveEmpty(dir); err != nil {
+		return nil, err
 	}
 	db, err := badger.Open(badger.DefaultOptions(dir).WithSyncWrites(o.Sync).WithLogger(meta.BadgerLogger(o.Logger)).
 		WithCompression(options.None).WithBlockCacheSize(16 << 20).WithIndexCacheSize(8 << 20).

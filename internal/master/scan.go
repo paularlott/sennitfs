@@ -91,8 +91,6 @@ func (t *term) round() error {
 	type lister struct {
 		k      diskKey
 		s      *server
-		items  []chunkstore.Info // read and not used yet
-		ended  bool
 		failed bool
 		after  meta.Hash
 	}
@@ -138,31 +136,31 @@ func (t *term) round() error {
 		var wg sync.WaitGroup
 		for _, d := range disks {
 			wg.Go(func() {
-				for !d.failed {
-					for len(d.items) > 0 && upTo(d.items[0].Hash) {
-						i := d.items[0]
-						d.items = d.items[1:]
-						mu.Lock()
-						if have[i.Hash] == nil {
-							have[i.Hash] = map[meta.Stamp]found{}
-						}
-						have[i.Hash][i.Stamp] = found{i, d.k}
-						mu.Unlock()
-					}
-					if len(d.items) > 0 || d.ended {
-						return
-					}
+				for past := false; !past && !d.failed; {
 					var l wire.ChunkList
-					if err := t.call(d.s.Addr, "/chunks/list", 20*time.Second, &wire.ListChunks{Disk: d.k.disk, After: d.after, Max: 2 * scanPage}, &l); err != nil {
+					if err := t.call(d.s.Addr, "/chunks/list", 20*time.Second, &wire.ListChunks{Disk: d.k.disk, After: d.after, Max: scanPage}, &l); err != nil {
 						d.failed = true
 						t.log.Warn("listing a disk", "server", d.k.server, "disk", d.k.disk, "error", err)
 						return
 					}
 					if len(l.Items) == 0 {
-						d.ended = true
 						return
 					}
-					d.items, d.after = l.Items, l.Items[len(l.Items)-1].Hash
+					mu.Lock()
+					for _, i := range l.Items {
+						// What is beyond this page is listed again after the
+						// next records are read. Used now, it would lack what
+						// was stored in between.
+						if past = !upTo(i.Hash); past {
+							break
+						}
+						if have[i.Hash] == nil {
+							have[i.Hash] = map[meta.Stamp]found{}
+						}
+						have[i.Hash][i.Stamp] = found{i, d.k}
+						d.after = i.Hash
+					}
+					mu.Unlock()
 				}
 			})
 		}

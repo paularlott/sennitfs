@@ -17,15 +17,17 @@ import (
 	"github.com/dgraph-io/badger/v4"
 	"github.com/dgraph-io/badger/v4/options"
 
+	"github.com/paularlott/sennit/internal/chunkstore"
 	"github.com/paularlott/sennit/internal/mlog"
 )
 
-// State is the masters' state in Badger. It implements mlog.StateMachine. Its
-// writes aren't synced: after a power loss they are made again from the log,
-// which is, and which is only shortened after Sync.
+// State is the masters' state in Badger. It implements mlog.StateMachine. What
+// it lacks when it is opened is applied again from the log, which is only
+// shortened after Sync.
 type State struct {
-	dir string
-	log *slog.Logger
+	dir  string
+	sync bool
+	log  *slog.Logger
 
 	mu sync.RWMutex // held for reading while db is used, for writing to replace it
 	db *badger.DB
@@ -36,14 +38,18 @@ var kApplied = key(kInfo, []byte("applied"))
 
 // Open opens the state in a folder. Below it is one folder for the database in
 // use, named in the file CURRENT.
-func Open(dir string, log *slog.Logger) (*State, error) {
+//
+// With sync off a power loss can do worse than lose the last writes: Badger
+// starts a new file every 64 MiB, and may be left with the new one and without
+// the end of the one before, which nothing would notice.
+func Open(dir string, sync bool, log *slog.Logger) (*State, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	s := &State{dir: dir, log: log}
+	s := &State{dir: dir, sync: sync, log: log}
 	cur, err := os.ReadFile(filepath.Join(dir, "CURRENT"))
 	if errors.Is(err, os.ErrNotExist) {
 		cur = []byte("state-1")
@@ -63,7 +69,7 @@ func Open(dir string, log *slog.Logger) (*State, error) {
 			os.RemoveAll(filepath.Join(dir, e.Name()))
 		}
 	}
-	if s.db, err = openDB(filepath.Join(dir, string(cur)), log); err != nil {
+	if s.db, err = openDB(filepath.Join(dir, string(cur)), sync, log); err != nil {
 		return nil, err
 	}
 	if s.at, err = readApplied(s.db); err != nil {
@@ -105,11 +111,14 @@ func SyncDir(dir string) error {
 	return d.Sync()
 }
 
-func openDB(dir string, log *slog.Logger) (*badger.DB, error) {
-	o := badger.DefaultOptions(dir).WithSyncWrites(false).WithLogger(badgerLog{log}).
+func openDB(dir string, sync bool, log *slog.Logger) (*badger.DB, error) {
+	o := badger.DefaultOptions(dir).WithSyncWrites(sync).WithLogger(badgerLog{log}).
 		WithCompression(options.None).WithBlockCacheSize(64 << 20).WithIndexCacheSize(32 << 20).
 		WithMemTableSize(64 << 20).WithNumMemtables(3).WithNumCompactors(2).
 		WithValueThreshold(64 << 10).WithValueLogFileSize(64 << 20).WithMetricsEnabled(false)
+	if err := chunkstore.RemoveEmpty(o.Dir); err != nil {
+		return nil, err
+	}
 	return badger.Open(o)
 }
 
@@ -299,7 +308,7 @@ func (s *State) Restore(r io.Reader) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
-	db, err := openDB(dir, s.log)
+	db, err := openDB(dir, s.sync, s.log)
 	if err != nil {
 		return err
 	}

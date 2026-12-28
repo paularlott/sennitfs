@@ -136,7 +136,7 @@ func New(cfg Config) (*Master, error) {
 			return nil, err
 		}
 	}
-	if m.state, err = meta.Open(filepath.Join(cfg.Dir, "state"), m.log); err != nil {
+	if m.state, err = meta.Open(filepath.Join(cfg.Dir, "state"), cfg.Sync, m.log); err != nil {
 		m.store.Close()
 		return nil, fmt.Errorf("opening the state: %w", err)
 	}

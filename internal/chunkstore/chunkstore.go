@@ -1,0 +1,139 @@
+// Package chunkstore keeps chunks, named by the SHA-256 of their content, in
+// one directory of one disk.
+//
+// Every stored copy has a stamp, a random number. Storing the same content
+// again adds a stamp but not the data again, and the data goes when its last
+// stamp is deleted. So an order to delete an old copy can't remove one made
+// since.
+//
+// There are two kinds, which differ only in where the content goes: "badger"
+// puts it in Badger's value log, "files" in a file for each chunk. Both keep
+// the stamps in Badger, under keys of their own, so listing never reads data.
+package chunkstore
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+)
+
+// MaxSize is the largest chunk that can be stored.
+const MaxSize = 4 << 20
+
+// The kinds of store.
+const (
+	KindBadger = "badger"
+	KindFiles  = "files"
+)
+
+var (
+	ErrNotFound = errors.New("chunkstore: chunk not found")
+	ErrCorrupt  = errors.New("chunkstore: stored chunk is damaged")
+	ErrMismatch = errors.New("chunkstore: data doesn't match its hash")
+	ErrTooLarge = errors.New("chunkstore: chunk is too large")
+	ErrFull     = errors.New("chunkstore: disk is full")
+	ErrLocked   = errors.New("chunkstore: directory is in use by another process")
+	ErrClosed   = errors.New("chunkstore: store is closed")
+)
+
+// Hash is the SHA-256 of a chunk's content, which is also its name.
+type Hash [sha256.Size]byte
+
+func (h Hash) String() string { return hex.EncodeToString(h[:]) }
+
+// Sum returns the hash of data.
+func Sum(data []byte) Hash { return sha256.Sum256(data) }
+
+// ParseHash reads what Hash.String wrote.
+func ParseHash(s string) (h Hash, err error) {
+	return h, parseHex(h[:], s, "hash")
+}
+
+// Stamp is the random id of one stored copy.
+type Stamp [16]byte
+
+func (s Stamp) String() string { return hex.EncodeToString(s[:]) }
+
+// ParseStamp reads what Stamp.String wrote.
+func ParseStamp(s string) (st Stamp, err error) {
+	return st, parseHex(st[:], s, "stamp")
+}
+
+func newStamp() (s Stamp) {
+	rand.Read(s[:]) // never fails: it ends the program instead
+	return s
+}
+
+func parseHex(dst []byte, s, what string) error {
+	if len(s) != hex.EncodedLen(len(dst)) {
+		return fmt.Errorf("chunkstore: %s has %d characters, not %d", what, len(s), hex.EncodedLen(len(dst)))
+	}
+	if _, err := hex.Decode(dst, []byte(s)); err != nil {
+		return fmt.Errorf("chunkstore: bad %s: %w", what, err)
+	}
+	return nil
+}
+
+// Info describes one stamp.
+type Info struct {
+	Hash     Hash
+	Stamp    Stamp
+	Size     uint32
+	StoredAt int64 // Unix milliseconds
+}
+
+// Usage is how full a disk is.
+type Usage struct {
+	Total, Free uint64 // of the filesystem, Free without Options.MinFree
+	Used        uint64 // bytes of live chunk data, each chunk counted once
+	Chunks      int64  // different chunks, however many stamps they have
+}
+
+// Options for Open.
+type Options struct {
+	// Sync makes Put and Delete wait until the disk has it. Without it that takes
+	// up to about 10 seconds, and when opening after a crash the chunks stored
+	// since are read, and dropped if they aren't intact.
+	Sync   bool
+	Kind   string // KindBadger (default) or KindFiles
+	Logger *slog.Logger
+
+	// MinFree is the space to leave free: Put returns ErrFull rather than go
+	// below it. 0 means 1 GiB, or 2% of the filesystem if that is less. With
+	// Badger a disk that is really full ends the process, so don't go lower.
+	MinFree uint64
+
+	valueLogFileSize int64 // for tests
+	syncEvery        time.Duration
+}
+
+// Store keeps chunks on one disk. All methods can be used concurrently.
+type Store interface {
+	// ID is a UUID written in the directory when it was first opened.
+	ID() string
+	// Put stores data, which must hash to h, and returns a new stamp for it.
+	Put(h Hash, data []byte) (Stamp, error)
+	// Get returns a chunk after checking it against h. It returns ErrNotFound,
+	// or ErrCorrupt if the chunk is there but can't be read back intact.
+	Get(h Hash) ([]byte, error)
+	// Has reports whether the copy with that stamp is there. It doesn't read
+	// the content.
+	Has(h Hash, s Stamp) (bool, error)
+	// Delete removes a stamp, and the content with the last one. Removing a
+	// stamp that isn't there is not an error.
+	Delete(h Hash, s Stamp) error
+	// List returns stamps in hash order, starting strictly after a hash. It
+	// returns about max, and more rather than split one hash's stamps. An empty
+	// result means the end.
+	List(after Hash, max int) ([]Info, error)
+	Usage() (Usage, error)
+	// Reclaim gives space from deleted chunks back to the filesystem. Other
+	// calls can go on meanwhile, more slowly.
+	Reclaim(ctx context.Context) error
+	Close() error
+}

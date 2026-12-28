@@ -595,7 +595,7 @@ func TestSameStateEverywhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	s, err := meta.Open(dir, nil)
+	s, err := meta.Open(dir, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -608,7 +608,7 @@ func TestSameStateEverywhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
-	if s, err = meta.Open(dir, nil); err != nil {
+	if s, err = meta.Open(dir, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()

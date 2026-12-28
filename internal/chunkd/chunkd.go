@@ -3,11 +3,14 @@
 package chunkd
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -344,28 +347,25 @@ func (s *Server) hello() {
 	}
 }
 
-// put stores a chunk on the disk with the most space left.
+// put stores a chunk on one of the disks. Which one follows from the chunk's
+// hash, so storing it again finds the same disk, with a chance in proportion to
+// the space left on each.
 func (s *Server) put(h meta.Hash, data []byte) (cp meta.Copy, err error) {
 	type choice struct {
-		d    *disk
-		free uint64
+		d     *disk
+		score float64
 	}
 	var l []choice
 	for _, d := range s.disks {
 		d.use(func(st chunkstore.Store) error {
 			u, err := st.Usage()
 			if err == nil {
-				l = append(l, choice{d, u.Free})
+				l = append(l, choice{d, score(h, st.ID(), u.Free)})
 			}
 			return err
 		})
 	}
-	slices.SortFunc(l, func(a, b choice) int {
-		if a.free > b.free {
-			return -1
-		}
-		return 1
-	})
+	slices.SortFunc(l, func(a, b choice) int { return cmp.Compare(b.score, a.score) })
 	err = errNoDisk
 	for _, c := range l {
 		if err = c.d.use(func(st chunkstore.Store) error {
@@ -380,6 +380,14 @@ func (s *Server) put(h meta.Hash, data []byte) (cp meta.Copy, err error) {
 		}
 	}
 	return meta.Copy{}, err
+}
+
+// score is for choosing the disk with the highest one (weighted rendezvous
+// hashing).
+func score(h meta.Hash, disk string, free uint64) float64 {
+	sum := chunkstore.Sum(append(h[:], disk...))
+	u := (float64(binary.BigEndian.Uint64(sum[:])>>11) + 0.5) / (1 << 53) // in (0, 1)
+	return float64(free) / -math.Log(u)
 }
 
 func (s *Server) get(h meta.Hash) (b []byte, err error) {
