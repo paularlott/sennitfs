@@ -69,7 +69,7 @@ func (c *Client) SetSoon(ino uint64, a *meta.Attrs) *meta.Inode {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	h := &m.holds
-	x, k, p := h.dirs[ino], m.inodes[ino], h.attrs[ino]
+	x, k, p := h.dirs[ino], m.known(ino), h.attrs[ino]
 	if x == nil || x.giving || !m.good() || k == nil || k.i.Kind != meta.Dir || p != nil && p.sending != nil || p == nil && len(h.attrs) >= attrsMost {
 		return nil
 	}

@@ -375,3 +375,52 @@ func TestRememberingNewMaster(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+// A name that another made or removed in a folder that is known as a whole is
+// asked for again, and no other name is.
+func TestRememberingOneName(t *testing.T) {
+	r := newRules(t)
+	d := r.mkdir(r.rem, "d")
+	i, err := r.rem.Make(t.Context(), &meta.Make{Parent: d, Name: "old", Kind: meta.File})
+	r.must(err)
+	if _, err := r.rem.ReadDir(t.Context(), d, "", 1000); err != nil {
+		t.Fatal(err)
+	}
+	var asked atomic.Int32
+	r.hook(func(what string) error {
+		if what == "query:lookup" {
+			asked.Add(1)
+		}
+		return nil
+	})
+	is := func(name string, want uint64, asks int32) {
+		t.Helper()
+		asked.Store(0)
+		i, err := r.rem.Lookup(t.Context(), d, name)
+		if want == 0 && meta.CodeOf(err) != meta.NoEntry || want != 0 && (err != nil || i.Ino != want) {
+			t.Errorf("%s is %v, %v", name, i, err)
+		}
+		if n := asked.Load(); n != asks {
+			t.Errorf("%s was asked for %d times, not %d", name, n, asks)
+		}
+	}
+	for n := 0; n < 200; n++ { // until it has a lease, and the folder is known
+		asked.Store(0)
+		r.rem.ReadDir(t.Context(), d, "", 1000)
+		if r.rem.Lookup(t.Context(), d, "none"); asked.Load() == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	is("none", 0, 0)
+	is("new", 0, 0)
+	n, err := r.s3.Make(t.Context(), &meta.Make{Parent: d, Name: "new", Kind: meta.File})
+	r.must(err)
+	is("none", 0, 0)
+	is("new", n.Ino, 1)
+	is("old", i.Ino, 0)
+	r.must(r.s3.Remove(t.Context(), d, "old", false))
+	is("old", 0, 1)
+	is("old", 0, 0)
+	is("none", 0, 0)
+}

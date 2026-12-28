@@ -48,6 +48,16 @@ func (c *Client) Lookup(ctx context.Context, parent uint64, name string) (*meta.
 	} else if gone {
 		return nil, &meta.Error{Code: meta.NoEntry, Text: name}
 	}
+	if c.mem.lacks(parent) { // with this all its names are known again
+		if _, err := c.Inode(ctx, parent); err != nil {
+			return nil, err
+		}
+		if i, gone := c.mem.lookup(parent, name); i != nil {
+			return i, nil
+		} else if gone {
+			return nil, &meta.Error{Code: meta.NoEntry, Text: name}
+		}
+	}
 	i := &meta.Inode{}
 	t, at, err := c.query(ctx, "lookup", &meta.QLookup{Parent: parent, Name: name}, i)
 	if meta.CodeOf(err) == meta.NoEntry {

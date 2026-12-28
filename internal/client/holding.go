@@ -36,7 +36,7 @@ type wanted struct {
 
 const (
 	holdAfter  = 3                // files made in a folder within two seconds
-	holdIdle   = 5 * time.Second  // then it is given back
+	holdIdle   = 30 * time.Second // then it is given back
 	holdAgain  = 2 * time.Second  // between attempts for one folder, as others may want it too
 	holdMost   = 5000             // folders
 	holdGive   = 10 * time.Second // the longest others are kept waiting
@@ -326,7 +326,7 @@ func (c *Client) Draft(r *meta.Make) *meta.Inode {
 	if ino == 0 {
 		return nil
 	}
-	d := m.over(m.inodes[r.Parent].i)
+	d := m.over(m.known(r.Parent).i)
 	now := time.Now().UnixNano()
 	i := &meta.Inode{Ino: ino, Bucket: d.Bucket, Kind: meta.File, Mode: r.Mode & 07777, UID: r.UID, GID: r.GID,
 		Mtime: now, Ctime: now, Parent: r.Parent, Name: r.Name}
@@ -344,7 +344,7 @@ func (m *memory) mayDraft(dir uint64, name string) bool {
 		return false
 	}
 	x.used = watch.Now()
-	d, f := m.inodes[dir], m.folders[dir]
+	d, f := m.known(dir), m.folders[dir]
 	if d == nil || f == nil || m.holds.names[dir][name] != 0 {
 		return false
 	}
@@ -394,7 +394,7 @@ func (c *Client) RenameDraft(ino, dir uint64, name string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	i := m.holds.drafts[ino]
-	if i == nil || m.holds.tried[ino] || !m.mayDraft(dir, name) || m.inodes[dir].i.Bucket != i.Bucket || !m.touchedNow(dir) || !m.touchedNow(i.Parent) {
+	if i == nil || m.holds.tried[ino] || !m.mayDraft(dir, name) || m.known(dir).i.Bucket != i.Bucket || !m.touchedNow(dir) || !m.touchedNow(i.Parent) {
 		return false
 	}
 	from := i.Parent

@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -38,7 +39,9 @@ type memory struct {
 	inodes  map[uint64]*known
 	folders map[uint64]*folder
 	names   int
-	buckets []*meta.Bucket // nil: not known
+	forgot  map[uint64]uint64 // folder: what is in it and known only up to before this entry doesn't count
+	servers map[string]string // as last heard: most files' are the same
+	buckets []*meta.Bucket    // nil: not known
 	holds   holds
 }
 
@@ -57,6 +60,10 @@ type entry struct {
 	ino uint64 // 0: there is none
 	at  uint64
 }
+
+// unknown is the ino of a name that changed in a folder that is known as a whole
+// otherwise. There is no such file.
+const unknown = ^uint64(0)
 
 // token is taken before a request, for its answer.
 type token struct{ era, gen uint64 }
@@ -78,6 +85,7 @@ func newMemory(c *Client, max int) *memory {
 func (m *memory) forget() {
 	m.era++
 	m.inodes, m.folders, m.names, m.buckets = map[uint64]*known{}, map[uint64]*folder{}, 0, nil
+	m.forgot = map[uint64]uint64{}
 	if f := m.c.cfg.OnForgot; f != nil {
 		f()
 	}
@@ -159,6 +167,18 @@ func (m *memory) putInode(i *meta.Inode, at uint64) {
 	k.i, k.at = i, at
 }
 
+// known returns what is known of a file, nil for nothing. m.mu is held.
+func (m *memory) known(ino uint64) *known {
+	k := m.inodes[ino]
+	if k != nil && m.stale(k) {
+		delete(m.inodes, ino)
+		return nil
+	}
+	return k
+}
+
+func (m *memory) stale(k *known) bool { return k.at < max(m.forgot[k.i.Parent], m.forgot[k.i.Ino]) }
+
 func (m *memory) folder(ino uint64) *folder {
 	f := m.folders[ino]
 	if f == nil {
@@ -228,7 +248,7 @@ func (m *memory) inode(ino uint64) *meta.Inode {
 		return i
 	}
 	if m.good() {
-		if k := m.inodes[ino]; k != nil {
+		if k := m.known(ino); k != nil {
 			return m.over(k.i)
 		}
 	}
@@ -252,7 +272,7 @@ func (m *memory) lookup(dir uint64, name string) (i *meta.Inode, gone bool) {
 	if !m.good() {
 		return nil, false
 	}
-	d := m.inodes[dir]
+	d := m.known(dir)
 	if d == nil {
 		return nil, false
 	}
@@ -263,7 +283,7 @@ func (m *memory) lookup(dir uint64, name string) (i *meta.Inode, gone bool) {
 		if d.i.Parent == 0 {
 			return m.over(d.i), false
 		}
-		if p := m.inodes[d.i.Parent]; p != nil {
+		if p := m.known(d.i.Parent); p != nil {
 			return m.over(p.i), false
 		}
 		return nil, false
@@ -276,10 +296,21 @@ func (m *memory) lookup(dir uint64, name string) (i *meta.Inode, gone bool) {
 	if !ok || e.ino == 0 {
 		return nil, ok || f.whole
 	}
-	if k := m.inodes[e.ino]; k != nil {
+	if k := m.known(e.ino); k != nil {
 		return m.over(k.i), false
 	}
 	return nil, false
+}
+
+// lacks says whether all names in a folder are known, but not the folder.
+func (m *memory) lacks(dir uint64) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f := m.folders[dir]
+	return f != nil && f.whole && m.good() && m.known(dir) == nil
 }
 
 // got keeps the answer to a request.
@@ -397,13 +428,18 @@ func (m *memory) dropFolder(ino uint64) {
 	}
 }
 
-// forgetFolder drops a folder and all in it, as known before an entry.
+// forgetFolder drops a folder and all in it, as known before an entry. The files
+// go when they are looked at, as looking for them here would take long.
 func (m *memory) forgetFolder(ino, at uint64) {
 	m.dropFolder(ino)
-	for n, k := range m.inodes {
-		if (n == ino || k.i.Parent == ino) && k.at < at {
-			delete(m.inodes, n)
+	m.forgot[ino] = max(m.forgot[ino], at)
+	if len(m.forgot) > 20_000 {
+		for n, k := range m.inodes {
+			if m.stale(k) {
+				delete(m.inodes, n)
+			}
 		}
+		clear(m.forgot)
 	}
 }
 
@@ -451,11 +487,15 @@ func (m *memory) heard(x *meta.Touched) {
 			}
 			if e, ok := f.names[name]; ok && e.at >= x.Index {
 				continue
+			} else if f.whole {
+				if !ok {
+					m.names++
+				}
+				f.names[name] = entry{unknown, x.Index}
 			} else if ok {
 				delete(f.names, name)
 				m.names--
 			}
-			f.whole = false
 		}
 	}
 }
@@ -470,7 +510,7 @@ func (m *memory) places(ino uint64) *meta.PiecesReply {
 	if !m.good() {
 		return nil
 	}
-	k := m.inodes[ino]
+	k := m.known(ino)
 	if k == nil || k.i.Kind != meta.File {
 		return nil
 	}
@@ -488,8 +528,13 @@ func (m *memory) places(ino uint64) *meta.PiecesReply {
 // putPlaces keeps where a file's content is, if r has all of it.
 func (m *memory) putPlaces(r *meta.PiecesReply, at uint64) {
 	m.putInode(r.Inode, at)
-	if k := m.inodes[r.Inode.Ino]; k != nil && k.i.Data == r.Inode.Data && len(r.Places) <= 4 {
-		k.places = r
+	if k := m.known(r.Inode.Ino); k != nil && k.i.Data == r.Inode.Data && len(r.Places) <= 4 {
+		if !maps.Equal(m.servers, r.Servers) {
+			m.servers = r.Servers
+		}
+		x := *r
+		x.Servers = m.servers // one for all takes much less memory
+		k.places = &x
 	}
 }
 
