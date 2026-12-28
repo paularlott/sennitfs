@@ -220,6 +220,12 @@ func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
 				rep.Index = e.Index
 			}
 			x := Touched{Index: e.Index}
+			if rep.Err == nil {
+				for _, k := range t.held {
+					rep.Changes = append(rep.Changes, Change{Key: k})
+					x.Keys = append(x.Keys, k)
+				}
+			}
 			for _, k := range t.order {
 				if watched(k) {
 					rep.Changes = append(rep.Changes, Change{[]byte(k), t.dirty[k]})

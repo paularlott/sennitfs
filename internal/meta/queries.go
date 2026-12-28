@@ -171,11 +171,22 @@ type (
 		ID    uint64 `msgpack:"i"` // 0 to begin
 		Ack   uint64 `msgpack:"a"` // changes up to this one are dealt with
 		Leave bool   `msgpack:"l,omitempty"`
+		// Release gives holds back, and Quick says that nothing else is wanted.
+		Release []uint64 `msgpack:"r,omitempty"`
+		Quick   bool     `msgpack:"q,omitempty"`
+		// Holds are what a new one had at the master before.
+		Holds []Held `msgpack:"h,omitempty"`
+	}
+	Held struct {
+		Dir uint64 `msgpack:"d"`
+		Tag uint64 `msgpack:"t"`
 	}
 	Watched struct {
 		ID      uint64    `msgpack:"i"`
 		Granted bool      `msgpack:"g"` // the lease goes on, from when this was asked
 		Touched []Touched `msgpack:"t"`
+		Recall  []uint64  `msgpack:"r,omitempty"` // holds to give back
+		Held    []uint64  `msgpack:"h,omitempty"` // of Holds, those it still has
 	}
 )
 
@@ -186,6 +197,7 @@ const (
 	KeyBucket KeyKind = iota
 	KeyInode          // ino
 	KeyEntry          // ino of the folder, and the name
+	KeyHeld           // ino of a folder: all that is in it
 )
 
 // watched says whether gateways may have what is at a key in memory.
@@ -198,11 +210,15 @@ func EntryKey(parent uint64, name string, dir bool) string {
 	return string(entryKey(parent, name, dir))
 }
 
+func HeldKey(dir uint64) string { return string(key(kHeld, be8(dir))) }
+
 // ParseKey takes apart a key of Change or Touched.
 func ParseKey(k []byte) (kind KeyKind, ino uint64, name string) {
 	switch k[0] {
 	case kInode:
 		return KeyInode, be8u(k[1:]), ""
+	case kHeld:
+		return KeyHeld, be8u(k[1:]), ""
 	case kEntry:
 		return KeyEntry, be8u(k[1:]), strings.TrimSuffix(string(k[9:]), "/")
 	}
@@ -278,12 +294,18 @@ func query[Q any](fn func(*View, *Q) (any, error)) func(*View, []byte) (any, err
 // RunQuery answers a query from the state, or returns nil for one that isn't
 // answered from it.
 func (s *State) RunQuery(name string, body []byte) (*Answer, error) {
+	return s.ReadQuery(name, body, nil)
+}
+
+// ReadQuery is RunQuery and tells saw, if it isn't nil, which folders it looked at.
+func (s *State) ReadQuery(name string, body []byte, saw func(dir uint64)) (*Answer, error) {
 	fn, known := queries[name]
 	if !known {
 		return nil, nil
 	}
 	a := &Answer{}
 	err := s.View(func(v *View) error {
+		v.t.saw = saw
 		at, err := readApplied(v.t.b)
 		if err != nil {
 			return err
@@ -301,4 +323,14 @@ func (s *State) RunQuery(name string, body []byte) (*Answer, error) {
 		a.Err, err = e, nil
 	}
 	return a, err
+}
+
+// Reads tells which folders a command would look at, or into, if it was
+// carried out now.
+func (s *State) Reads(c *Command, saw func(dir uint64)) error {
+	return s.View(func(v *View) error {
+		v.t.dirty, v.t.saw = map[string][]byte{}, saw
+		v.t.run(c)
+		return nil
+	})
 }

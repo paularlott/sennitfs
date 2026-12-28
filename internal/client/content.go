@@ -150,6 +150,9 @@ func (c *Client) read(ctx context.Context, p meta.Place, servers map[string]stri
 // pieces returns where part of a file's content is. What is remembered can be
 // wrong about that, though not about what the content is: then ask with fresh.
 func (c *Client) pieces(ctx context.Context, ino, first uint64, count int, fresh bool) (r *meta.PiecesReply, remembered bool, err error) {
+	if err := c.settle(ctx, ino); err != nil {
+		return nil, false, err
+	}
 	if !fresh {
 		if r := c.mem.places(ino); r != nil {
 			return r, true, nil
@@ -633,7 +636,7 @@ func (c *Client) writePieces(ctx context.Context, ino uint64, cs int, idxs []uin
 	}
 	i := &meta.Inode{}
 	err = c.commit(ctx, r.Inode.Bucket, blocks, func(s *stored) error {
-		t, at, err := c.do(ctx, "patch", &meta.Patch{Ino: ino, Swaps: swaps, Receipts: s.receipts, Ticket: s.ticket, Mtime: mtime, Attrs: attrs}, i, s.rely)
+		t, at, err := c.do(ctx, "patch", &meta.Patch{Ino: ino, Swaps: swaps, Receipts: s.receipts, Ticket: s.ticket, Mtime: mtime, Attrs: attrs}, i, &extra{rely: s.rely})
 		if err == nil && remembered {
 			c.mem.got(t, at, func() { c.mem.putPlaces(rewritten(r, i, blocks, s), at) })
 		}
@@ -715,7 +718,7 @@ func (c *Client) Truncate(ctx context.Context, ino uint64, size int64, mtime int
 		err = c.commit(ctx, r.Inode.Bucket, blocks, func(s *stored) (err error) {
 			req.Receipts, req.Ticket = s.receipts, s.ticket
 			t = &meta.Truncated{}
-			_, _, err = c.do(ctx, "truncate", req, t, s.rely)
+			_, _, err = c.do(ctx, "truncate", req, t, &extra{rely: s.rely})
 			return err
 		})
 		if meta.CodeOf(err) == meta.Changed && try < 200 || err == nil && t.More {
@@ -821,7 +824,7 @@ func (c *Client) Build(ctx context.Context, b *meta.Bucket, r io.Reader, asFile 
 					for _, b := range blocks {
 						p.Swaps = append(p.Swaps, meta.Swap{Idx: b.idx, New: b.hash, Size: uint32(len(b.data))})
 					}
-					_, _, err := c.do(ctx, "patch", p, nil, s.rely)
+					_, _, err := c.do(ctx, "patch", p, nil, &extra{rely: s.rely})
 					return err
 				})
 				if err != nil {
@@ -872,7 +875,7 @@ func (c *Client) Put(ctx context.Context, r *meta.PutObject, b *Built) (*meta.In
 	err := c.commit(ctx, b.bucket, b.blocks, func(s *stored) (err error) {
 		r.Receipts, r.Ticket = s.receipts, s.ticket
 		i = &meta.Inode{}
-		_, _, err = c.do(ctx, "put-object", r, i, s.rely)
+		_, _, err = c.do(ctx, "put-object", r, i, &extra{rely: s.rely})
 		return err
 	})
 	return i, err

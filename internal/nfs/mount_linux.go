@@ -23,9 +23,12 @@ import (
 // Mount is the cluster mounted on this machine through FUSE. It does what an
 // NFS server and the kernel's NFS client do together, in fewer steps.
 //
-// Making, renaming, removing and closing a file return once the cluster has it.
-// What is written waits here for close, fsync or two seconds, and the owner,
-// mode and time given to a file made just now for its next save or rename.
+// Making, renaming, removing and closing a file return once the cluster has it,
+// except for new files in a folder that this mount holds: those are made here
+// and saved complete, some milliseconds after they are closed. fsync saves at
+// once, and so does anybody else looking (see client.Draft). To other files,
+// what is written waits for close, fsync or two seconds, and the owner, mode and
+// time given to a file made just now for its next save or rename.
 //
 // The kernel checks who may do what. It keeps names and attributes for
 // kernelKeeps, so a change made on another machine can be seen that much later;
@@ -138,6 +141,7 @@ func NewMount(c *client.Client, o MountOptions) (*Mount, error) {
 		return nil, err
 	}
 	m.wg.Go(func() { m.data.run(ctx) })
+	m.wg.Go(func() { m.data.saveDrafts(ctx) })
 	m.wg.Go(m.notify)
 	m.wg.Go(func() {
 		t := time.NewTicker(10 * time.Second)
@@ -412,6 +416,9 @@ func (m *Mount) remove(cancel <-chan struct{}, h *fuse.InHeader, name string, ki
 
 func (m *Mount) Unlink(cancel <-chan struct{}, h *fuse.InHeader, name string) fuse.Status {
 	defer tUnlink.Since(time.Now())
+	if i, err := m.c.Lookup(m.ctx, m.ino(h.NodeId), name); err == nil && m.c.IsDraft(i.Ino) && m.data.removeDraft(m.ctx, i.Ino) {
+		return fuse.OK
+	}
 	return m.remove(cancel, h, name, gonfs.RemoveFile)
 }
 
@@ -436,6 +443,9 @@ func (m *Mount) Rename(cancel <-chan struct{}, in *fuse.RenameIn, from, to strin
 		i, err := m.c.Lookup(m.ctx, a, from)
 		if err != nil {
 			return status(err, true)
+		}
+		if m.data.renameDraft(m.ctx, i.Ino, b, to) {
+			return nil
 		}
 		_, err = m.data.rename(m.ctx, &meta.Rename{FromParent: a, FromName: from, ToParent: b, ToName: to}, i.Ino)
 		return err
@@ -521,6 +531,9 @@ func (m *Mount) StatFs(cancel <-chan struct{}, in *fuse.InHeader, out *fuse.Stat
 
 func (m *Mount) open(ino uint64, out *fuse.OpenOut) {
 	h := &handle{ino: ino, f: m.data.use(ino)}
+	m.data.mu.Lock()
+	h.f.opens++
+	m.data.mu.Unlock()
 	out.Fh = m.next.Add(1)
 	m.handles.Store(out.Fh, h)
 }
@@ -562,6 +575,15 @@ func (m *Mount) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut)
 
 func (m *Mount) Create(cancel <-chan struct{}, in *fuse.CreateIn, name string, out *fuse.CreateOut) fuse.Status {
 	defer tCreate.Since(time.Now())
+	if d := m.ino(in.NodeId); d != rootIno && !m.data.full() {
+		if i := m.c.Draft(&meta.Make{Parent: d, Name: name, Kind: meta.File, Mode: in.Mode & 07777, UID: in.Uid, GID: in.Gid}); i != nil {
+			f := m.data.newDraft(i.Ino)
+			m.entry(m.data.attr(i, true), &out.EntryOut)
+			m.open(i.Ino, &out.OpenOut)
+			m.data.unuse(f)
+			return fuse.OK
+		}
+	}
 	for {
 		st := m.make(cancel, &in.InHeader, &meta.Make{Name: name, Kind: meta.File, Mode: in.Mode & 07777}, &out.EntryOut)
 		if st == fuse.OK {
@@ -628,6 +650,13 @@ func (m *Mount) Write(cancel <-chan struct{}, in *fuse.WriteIn, data []byte) (ui
 	return uint32(len(data)), st
 }
 
+// Settle is to be called to save a draft: see client.Config.
+func (m *Mount) Settle(ctx context.Context, ino uint64) error {
+	f := m.data.use(ino)
+	defer m.data.unuse(f)
+	return m.data.save(ctx, f)
+}
+
 // save saves a file and says if anything written to it was lost before.
 func (m *Mount) save(cancel <-chan struct{}, f *file) fuse.Status {
 	st := m.do(cancel, func() error { return m.data.save(m.ctx, f) })
@@ -648,7 +677,7 @@ func (m *Mount) Flush(cancel <-chan struct{}, in *fuse.FlushIn) fuse.Status {
 		return fuse.OK
 	}
 	m.data.mu.Lock()
-	todo := h.f.dirty() || h.f.lost
+	todo := h.f.dirty() && !h.f.draft || h.f.lost
 	m.data.mu.Unlock()
 	st := fuse.OK
 	if todo {
@@ -680,6 +709,10 @@ func (m *Mount) Release(_ <-chan struct{}, in *fuse.ReleaseIn) {
 	for o := range l {
 		m.drop(h.ino, o)
 	}
+	m.data.mu.Lock()
+	h.f.opens--
+	m.data.mu.Unlock()
+	m.data.closing(h.f)
 	m.data.unuse(h.f)
 }
 

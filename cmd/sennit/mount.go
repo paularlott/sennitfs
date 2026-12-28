@@ -25,6 +25,7 @@ func mount(ctx context.Context, args []string) error {
 	path := fs.String("config", os.Getenv("SENNIT_CONFIG"), "configuration `file`; its masters and cluster key are used")
 	what := fs.String("path", "", "a `bucket`, or a folder in one (all buckets)")
 	remember := fs.Int("remember", 500_000, "how many files' and names' metadata to keep in memory")
+	sync := fs.Bool("sync", false, "making and closing a new file always waits until the cluster has it")
 	fs.Parse(args)
 	if fs.NArg() != 1 {
 		return errors.New("which folder to mount at?")
@@ -44,7 +45,7 @@ func mount(ctx context.Context, args []string) error {
 	host, _ := os.Hostname()
 	log := logger(os.Stderr, c.LogLevel).With("mount", at)
 	var m atomic.Pointer[nfs.Mount]
-	cl := client.New(client.Config{Cluster: remote, Gateway: host + ":" + at, Kind: "mount", Logger: log, Remember: *remember,
+	conf := client.Config{Cluster: remote, Gateway: host + ":" + at, Kind: "mount", Logger: log, Remember: *remember,
 		OnSessionLost: func() {
 			if m := m.Load(); m != nil {
 				m.SessionLost()
@@ -59,7 +60,16 @@ func mount(ctx context.Context, args []string) error {
 			if m := m.Load(); m != nil {
 				m.Forgot()
 			}
-		}})
+		}}
+	if !*sync {
+		conf.Settle = func(ctx context.Context, ino uint64) error {
+			if m := m.Load(); m != nil {
+				return m.Settle(ctx, ino)
+			}
+			return nil
+		}
+	}
+	cl := client.New(conf)
 	defer cl.Close()
 	x, err := nfs.NewMount(cl, nfs.MountOptions{At: at, Path: strings.Trim(*what, "/"), Logger: log})
 	if err != nil {

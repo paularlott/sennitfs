@@ -29,6 +29,8 @@ var ops = map[string]struct {
 	"bucket-update":     {op(updateBucket), false},
 	"bucket-delete":     {op(deleteBucket), false},
 	"make":              {op(makeEntry), false},
+	"inos":              {op(inos), false},
+	"hold":              {op(hold), false},
 	"setattr":           {op(setAttr), false},
 	"patch":             {op(patch), false},
 	"truncate":          {op(truncate), false},
@@ -325,13 +327,27 @@ func makeEntry(t *tx, r *Make) (any, *Error) {
 	if len(r.Verf) > 64 {
 		return nil, errf(Invalid, "verifier")
 	}
+	if len(r.Swaps) > MaxPieces || r.Kind != File && len(r.Swaps) > 0 {
+		return nil, errf(TooBig, "%d pieces", len(r.Swaps))
+	}
+	if r.Ino != 0 {
+		if old, ok := t.inode(r.Ino); ok && old.Unlinked == 0 {
+			return old, nil // the same request again
+		} else if ok || r.Ino > t.info.NextIno {
+			return nil, errf(Stale, "%d", r.Ino)
+		}
+	}
 	if old, ok := t.lookup(p.Ino, r.Name); ok {
 		if r.Verf != "" && old.Verf == r.Verf && old.Kind == r.Kind {
 			return old, nil // the same request again
 		}
 		return nil, errf(Exists, "%s", r.Name)
 	}
-	i := &Inode{Ino: t.newIno(), Bucket: p.Bucket, Verf: r.Verf, Kind: r.Kind, Mode: r.Mode & 07777, UID: r.UID, GID: r.GID,
+	ino := r.Ino
+	if ino == 0 {
+		ino = t.newIno()
+	}
+	i := &Inode{Ino: ino, Bucket: p.Bucket, Verf: r.Verf, Kind: r.Kind, Mode: r.Mode & 07777, UID: r.UID, GID: r.GID,
 		Target: r.Target, Mtime: t.now}
 	if r.Kind == Symlink {
 		i.Mode, i.Size = 0777, uint64(len(r.Target))
@@ -343,9 +359,36 @@ func makeEntry(t *tx, r *Make) (any, *Error) {
 		}
 	}
 	p.Implicit = false
+	if r.Mtime != nil {
+		i.Mtime = *r.Mtime
+	}
 	t.link(p, r.Name, i)
+	if len(r.Swaps) > 0 {
+		size := uint64(0)
+		if err := t.swap(t.newUses(i.Bucket, r.Receipts, r.Ticket), i, r.Swaps, &size); err != nil {
+			return nil, err
+		}
+		t.resize(i, size, i.Mtime)
+	}
 	t.changed(i)
 	return i, nil
+}
+
+func inos(t *tx, r *Inos) (any, *Error) {
+	if r.Count == 0 || r.Count > 1<<20 {
+		return nil, errf(Invalid, "%d numbers", r.Count)
+	}
+	first := t.info.NextIno + 1
+	t.info.NextIno += r.Count
+	return &FirstIno{first}, nil
+}
+
+func hold(t *tx, r *Hold) (any, *Error) {
+	i, err := t.dir(r.Dir)
+	if err == nil {
+		t.held = append(t.held, key(kHeld, be8(i.Ino)))
+	}
+	return i, err
 }
 
 func (a *Attrs) apply(i *Inode) {

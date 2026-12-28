@@ -52,6 +52,7 @@ const (
 	kUpload    = 'p' // id -> Upload
 	kPart      = 'P' // upload id 0 n8 -> Part
 	kCount     = 'n' // bucket id8 -> files8 bytes8
+	kHeld      = 'h' // ino8: never stored, only told to gateways
 )
 
 // tx is one entry's changes. They are kept aside until it has succeeded, so an
@@ -65,7 +66,9 @@ type tx struct {
 	info  Info
 	time  Timing
 	sess  uint64
-	again bool // it was answered before
+	again bool         // it was answered before
+	held  [][]byte     // keys to tell of although nothing changed
+	saw   func(uint64) // if set, is told of each folder that is looked at, or into
 }
 
 // get reads what this entry has written, or what was there.
@@ -195,8 +198,18 @@ func after(prefix []byte) []byte {
 	return nil
 }
 
-func (t *tx) inode(ino uint64) (*Inode, bool) { return load[Inode](t, key(kInode, be8(ino))) }
-func (t *tx) saveInode(i *Inode)              { t.save(key(kInode, be8(i.Ino)), i) }
+func (t *tx) inode(ino uint64) (*Inode, bool) {
+	i, ok := load[Inode](t, key(kInode, be8(ino)))
+	if t.saw != nil && ok {
+		if i.Kind == Dir {
+			t.saw(ino)
+		} else if i.Parent != 0 {
+			t.saw(i.Parent)
+		}
+	}
+	return i, ok
+}
+func (t *tx) saveInode(i *Inode) { t.save(key(kInode, be8(i.Ino)), i) }
 
 // changed notes that the inode is changed by this entry.
 func (t *tx) changed(i *Inode) {
@@ -224,6 +237,9 @@ func entryKey(parent uint64, name string, dir bool) []byte {
 
 // lookup finds a name in a folder.
 func (t *tx) lookup(parent uint64, name string) (*Inode, bool) {
+	if t.saw != nil {
+		t.saw(parent)
+	}
 	for _, dir := range []bool{false, true} {
 		if v, ok := t.get(entryKey(parent, name, dir)); ok {
 			i, found := t.inode(binary.BigEndian.Uint64(v))
@@ -237,6 +253,9 @@ func (t *tx) lookup(parent uint64, name string) (*Inode, bool) {
 }
 
 func (t *tx) emptyDir(ino uint64) bool {
+	if t.saw != nil {
+		t.saw(ino)
+	}
 	empty := true
 	prefix := key(kEntry, be8(ino))
 	t.scan(prefix, nil, false, func(k, _ []byte) bool {

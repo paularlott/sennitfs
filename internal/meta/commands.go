@@ -13,7 +13,11 @@ type Command struct {
 	Watcher uint64 `msgpack:"w,omitempty"` // who asks, if it is one; not in the log
 	// Rely are chunks the change uses without having uploaded them now. The
 	// active master sees first that enough copies are there. Not in the log.
-	Rely *Rely              `msgpack:"y,omitempty"`
+	Rely *Rely `msgpack:"y,omitempty"`
+	// Hold asks to hold the folder that this makes, or that "hold" names, and
+	// is the number by which the watcher knows it: see package watch. Not in
+	// the log.
+	Hold uint64             `msgpack:"h,omitempty"`
 	Body msgpack.RawMessage `msgpack:"b"`
 }
 
@@ -30,6 +34,7 @@ type Reply struct {
 	// attempt. Changes is what it changed of what gateways keep in memory.
 	Index   uint64   `msgpack:"n,omitempty"`
 	Changes []Change `msgpack:"w,omitempty"`
+	Held    bool     `msgpack:"h,omitempty"` // as asked for
 }
 
 // Change is a new value, or none for what was removed.
@@ -94,6 +99,25 @@ type (
 		GID    uint32 `msgpack:"g"`
 		Target string `msgpack:"t,omitempty"`
 		Verf   string `msgpack:"v,omitempty"`
+		// Ino is its number, one of those had by "inos". Asked for again, what
+		// has it already is returned.
+		Ino uint64 `msgpack:"i,omitempty"`
+		// The rest is for a file made with its content.
+		Mtime    *int64    `msgpack:"mt,omitempty"`
+		Swaps    []Swap    `msgpack:"w,omitempty"`
+		Receipts []Receipt `msgpack:"r,omitempty"`
+		Ticket   int64     `msgpack:"tk,omitempty"`
+	} // Inode
+	// Inos sets numbers aside for files to be made: Count from First on.
+	Inos struct {
+		Count uint64 `msgpack:"n"`
+	} // FirstIno
+	FirstIno struct {
+		First uint64 `msgpack:"f"`
+	}
+	// Hold makes everybody forget what is in a folder.
+	Hold struct {
+		Dir uint64 `msgpack:"d"`
 	} // Inode
 
 	SetAttr struct {

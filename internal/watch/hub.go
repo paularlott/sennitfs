@@ -12,6 +12,8 @@
 // answers only after a majority has confirmed that it is still the active one.
 // Another that takes over got its majority later than that, and answers nobody
 // until all leases given before are over.
+//
+// A watcher can also hold a folder: see hold.go.
 package watch
 
 import (
@@ -29,8 +31,8 @@ const (
 	// Over is when the master takes a lease to be over: later, as clocks don't
 	// run at quite the same speed.
 	Over = Lease + Lease/8
-	// hold is how long a request waits for something to report.
-	hold = 200 * time.Millisecond
+	// linger is how long a request waits for something to report.
+	linger = 200 * time.Millisecond
 	// most is how many changes are kept for one watcher. Beyond it is told to
 	// forget everything.
 	most = 100_000
@@ -42,6 +44,11 @@ type Hub struct {
 	m     map[uint64]*watcher
 	last  uint64        // the newest change
 	moved chan struct{} // closed when a watcher got further, or went
+
+	began   time.Duration
+	holds   map[uint64]*hold  // by folder
+	tickets map[uint64]uint64 // changes being made: number, by whom
+	ticket  uint64
 }
 
 type watcher struct {
@@ -50,9 +57,23 @@ type watcher struct {
 	pending []meta.Touched // not known to be dealt with, oldest first
 	keys    int
 	wake    chan struct{}
+	holds   map[uint64]*hold // by tag
 }
 
-func NewHub() *Hub { return &Hub{m: map[uint64]*watcher{}, moved: make(chan struct{})} }
+func NewHub() *Hub {
+	return &Hub{m: map[uint64]*watcher{}, moved: make(chan struct{}), began: Now(), holds: map[uint64]*hold{}, tickets: map[uint64]uint64{}}
+}
+
+// gone drops a watcher and what it holds. h.mu is held.
+func (h *Hub) gone(id uint64) {
+	if w := h.m[id]; w != nil {
+		for _, x := range w.holds {
+			delete(h.holds, x.dir)
+		}
+		delete(h.m, id)
+		h.step()
+	}
+}
 
 // Publish notes changes. It is to be called before anybody can see them.
 func (h *Hub) Publish(l []meta.Touched) {
@@ -96,8 +117,7 @@ func (h *Hub) Wait(ctx context.Context, index, but uint64) error {
 				continue
 			}
 			if now >= w.expires {
-				delete(h.m, id)
-				h.step()
+				h.gone(id)
 				continue
 			}
 			if next == 0 || w.expires < next {
@@ -132,10 +152,7 @@ func (h *Hub) Poll(ctx context.Context, r *meta.Watch, confirm func(context.Cont
 	h.mu.Lock()
 	w := h.m[r.ID]
 	if r.Leave {
-		if w != nil {
-			delete(h.m, r.ID)
-			h.step()
-		}
+		h.gone(r.ID)
 		h.mu.Unlock()
 		return &meta.Watched{}, nil
 	}
@@ -144,6 +161,13 @@ func (h *Hub) Poll(ctx context.Context, r *meta.Watch, confirm func(context.Cont
 		return nil, &meta.Error{Code: meta.NoWatcher}
 	}
 	if w != nil {
+		for _, tag := range r.Release {
+			h.release(w, tag)
+		}
+		if r.Quick {
+			h.mu.Unlock()
+			return &meta.Watched{ID: r.ID}, nil
+		}
 		n := 0
 		for n < len(w.pending) && w.pending[n].Index <= r.Ack {
 			w.keys -= len(w.pending[n].Keys)
@@ -167,8 +191,14 @@ func (h *Hub) Poll(ctx context.Context, r *meta.Watch, confirm func(context.Cont
 			for id == 0 || h.m[id] != nil {
 				id = rand.Uint64()
 			}
-			w = &watcher{wake: make(chan struct{}, 1)}
+			w = &watcher{wake: make(chan struct{}, 1), holds: map[uint64]*hold{}}
 			h.m[id] = w
+			// Until Over nobody was answered here: they can go on.
+			for _, x := range r.Holds {
+				if came < h.began+Over && h.add(w, id, x.Dir, x.Tag) {
+					out.Held = append(out.Held, x.Tag)
+				}
+			}
 		} else if h.m[id] != w { // given up meanwhile
 			h.mu.Unlock()
 			return nil, &meta.Error{Code: meta.NoWatcher}
@@ -179,7 +209,7 @@ func (h *Hub) Poll(ctx context.Context, r *meta.Watch, confirm func(context.Cont
 	}
 	out.ID = id
 	if r.ID != 0 { // a new one wants to know at once
-		t := time.NewTimer(hold)
+		t := time.NewTimer(linger)
 		select {
 		case <-w.wake:
 		case <-t.C:
@@ -195,6 +225,11 @@ func (h *Hub) Poll(ctx context.Context, r *meta.Watch, confirm func(context.Cont
 		return nil, &meta.Error{Code: meta.NoWatcher}
 	}
 	out.Touched = w.pending[:len(w.pending):len(w.pending)]
+	for tag, x := range w.holds {
+		if x.recalled {
+			out.Recall = append(out.Recall, tag)
+		}
+	}
 	return out, nil
 }
 
@@ -210,5 +245,7 @@ func (h *Hub) Forget() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	clear(h.m)
+	clear(h.holds)
+	h.began = Now()
 	h.step()
 }

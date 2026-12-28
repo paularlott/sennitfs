@@ -420,7 +420,7 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (*meta.Reply, err
 			return nil, err
 		}
 	}
-	r, err := m.do(ctx, c)
+	r, err := t.hub.Command(ctx, who, c, m.state, func() (*meta.Reply, error) { return m.do(ctx, c) })
 	if err == nil {
 		at := r.Index
 		if at == 0 {
@@ -499,7 +499,7 @@ func (m *Master) query(ctx context.Context, q *meta.Query) (*meta.Answer, error)
 		}
 		return &meta.Answer{Body: meta.Encode(s)}, nil
 	}
-	a, err := m.state.RunQuery(q.Name, q.Body)
+	a, err := t.hub.Query(ctx, q.Watcher, func(saw func(uint64)) (*meta.Answer, error) { return m.state.ReadQuery(q.Name, q.Body, saw) })
 	if err != nil {
 		return nil, err
 	}

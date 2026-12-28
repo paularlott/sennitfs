@@ -108,6 +108,10 @@ func (c *Cluster) Command(ctx context.Context, cmd *meta.Command) (*meta.Reply, 
 	c.over.RLock()
 	defer c.over.RUnlock()
 	who := cmd.Watcher
+	if cmd.Hold != 0 {
+		x := *cmd // this one may be sent again
+		cmd = &x
+	}
 	if cmd.Op == "user-new" {
 		var n meta.NewUser
 		if err := meta.Decode(cmd.Body, &n); err != nil {
@@ -146,7 +150,7 @@ func (c *Cluster) Command(ctx context.Context, cmd *meta.Command) (*meta.Reply, 
 			return nil, &meta.Error{Code: meta.NeedChunks, Chunks: missing}
 		}
 	}
-	r, err := c.Apply(cmd)
+	r, err := c.hub.Command(ctx, who, cmd, c.State, func() (*meta.Reply, error) { return c.Apply(cmd) })
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +213,7 @@ func (c *Cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 		})
 		return &meta.Answer{Body: meta.Encode(st)}, err
 	}
-	a, err := c.State.RunQuery(name, body)
+	a, err := c.hub.Query(ctx, q.Watcher, func(saw func(uint64)) (*meta.Answer, error) { return c.State.ReadQuery(name, body, saw) })
 	if err != nil {
 		return nil, err
 	}
@@ -223,8 +227,6 @@ func (c *Cluster) Watch(ctx context.Context, w *meta.Watch) (*meta.Watched, erro
 	if err := c.check("watch"); err != nil {
 		return nil, err
 	}
-	c.over.RLock()
-	defer c.over.RUnlock()
 	return c.hub.Poll(ctx, w, func(context.Context) error { return nil })
 }
 
@@ -233,8 +235,8 @@ func (c *Cluster) Watch(ctx context.Context, w *meta.Watch) (*meta.Watched, erro
 func (c *Cluster) NewMaster() {
 	c.over.Lock()
 	defer c.over.Unlock()
-	time.Sleep(watch.Over)
 	c.hub.Forget()
+	time.Sleep(watch.Over)
 }
 
 func (c *Cluster) allocate(q *meta.QAllocate) ([]byte, error) {

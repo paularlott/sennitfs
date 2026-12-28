@@ -55,6 +55,9 @@ type Config struct {
 	// Remember. They must not wait for anything.
 	OnTouched func(kind meta.KeyKind, ino uint64, name string)
 	OnForgot  func()
+	// Settle, if set, lets files be made here first in folders this client
+	// holds: see Draft. It has to save a draft, by SaveDraft.
+	Settle func(ctx context.Context, ino uint64) error
 }
 
 type Client struct {
@@ -203,9 +206,10 @@ func (c *Client) Do(ctx context.Context, op string, body, out any) error {
 }
 
 // do is Do, and says which entry of the log it was, 0 if that isn't known.
-// rely names chunks the change uses that weren't uploaded for it: the answer is
-// NeedChunks if they aren't stored well enough now.
-func (c *Client) do(ctx context.Context, op string, body, out any, rely *meta.Rely) (token, uint64, error) {
+func (c *Client) do(ctx context.Context, op string, body, out any, x *extra) (token, uint64, error) {
+	if x == nil {
+		x = &extra{}
+	}
 	defer timing.Of("command " + op).Since(time.Now())
 	for try := 0; ; try++ {
 		s, err := c.session(ctx)
@@ -213,9 +217,10 @@ func (c *Client) do(ctx context.Context, op string, body, out any, rely *meta.Re
 			return token{}, 0, err
 		}
 		cmd := meta.NewCommand(op, body)
-		cmd.Rely = rely
+		cmd.Rely, cmd.Hold = x.rely, x.hold
 		var t token
 		t, cmd.Watcher, _ = c.mem.begin()
+		x.who = cmd.Watcher
 		c.mu.Lock()
 		s.next++
 		seq := s.next
@@ -245,6 +250,7 @@ func (c *Client) do(ctx context.Context, op string, body, out any, rely *meta.Re
 		if r == nil {
 			return t, 0, err
 		}
+		x.held = r.Held
 		return t, r.Index, err
 	}
 }

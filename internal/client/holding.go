@@ -1,0 +1,520 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/paularlott/sennit/internal/chunkstore"
+	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/watch"
+)
+
+// While this client holds a folder (see package watch), a file made in it is
+// first a draft: it has its number and its name, and everybody here sees it, but
+// the cluster hears of it only by SaveDraft, once, with its content and
+// attributes. The user of this package keeps the content until then. It gives
+// Config.Settle, by which a draft is saved when it is needed for anything else:
+// another client asking for the folder, or a request here that isn't about
+// drafts.
+
+type held struct {
+	tag    uint64
+	giving bool // back: no more drafts
+	used   time.Duration
+}
+
+type wanted struct {
+	n     int
+	since time.Duration
+	not   time.Duration // before then
+}
+
+const (
+	holdAfter  = 3                // files made in a folder within two seconds
+	holdIdle   = 5 * time.Second  // then it is given back
+	holdMost   = 5000             // folders
+	holdGive   = 10 * time.Second // the longest others are kept waiting
+	inosAtOnce = 4096
+)
+
+// holds is part of memory, and under its mutex. What isn't there after forget
+// is only the right to make more drafts: those there are stay.
+type holds struct {
+	dirs    map[uint64]*held
+	tags    map[uint64]uint64 // tag: folder
+	asked   map[uint64]bool   // tags not answered yet: true once called back
+	drafts  map[uint64]*meta.Inode
+	names   map[uint64]map[string]uint64 // by folder; of drafts
+	touched map[uint64]int64             // when the last draft was made in it
+	wants   map[uint64]*wanted
+	tag     uint64
+	ino     uint64 // the next to use
+	end     uint64
+	next    [][2]uint64 // more of them
+	asking  bool
+}
+
+func newHolds() holds {
+	return holds{dirs: map[uint64]*held{}, tags: map[uint64]uint64{}, asked: map[uint64]bool{}, drafts: map[uint64]*meta.Inode{},
+		names: map[uint64]map[string]uint64{}, touched: map[uint64]int64{}, wants: map[uint64]*wanted{}}
+}
+
+// number returns the number for a new file, 0 when none is at hand. m.mu is held.
+func (m *memory) number() uint64 {
+	h := &m.holds
+	if h.end-h.ino < inosAtOnce/2 && len(h.next) == 0 && !h.asking {
+		h.asking = true
+		go func() {
+			r, err := do[meta.FirstIno](m.c, m.c.ctx, "inos", &meta.Inos{Count: inosAtOnce})
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			h.asking = false
+			if err == nil {
+				h.next = append(h.next, [2]uint64{r.First, r.First + inosAtOnce})
+			}
+		}()
+	}
+	if h.ino == h.end && len(h.next) > 0 {
+		h.ino, h.end, h.next = h.next[0][0], h.next[0][1], h.next[1:]
+	}
+	if h.ino == h.end {
+		return 0
+	}
+	h.ino++
+	return h.ino - 1
+}
+
+func (m *memory) newTag() uint64 {
+	m.holds.tag++
+	m.holds.asked[m.holds.tag] = false
+	return m.holds.tag
+}
+
+// granted notes a hold, or that it was called back already.
+func (m *memory) granted(id, dir, tag uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h := &m.holds
+	early := h.asked[tag]
+	delete(h.asked, tag)
+	if m.id != id {
+		return // it was given to who this was before
+	}
+	h.dirs[dir] = &held{tag: tag, used: watch.Now()}
+	h.tags[tag] = dir
+	if early {
+		h.dirs[dir].giving = true
+		go m.giveBack(id, tag)
+	}
+}
+
+// want is called for every file made the usual way, and holds the folder when
+// there are many.
+func (m *memory) want(dir uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h, now := &m.holds, watch.Now()
+	x, f := h.dirs[dir], m.folders[dir]
+	if !m.good() || x == nil && len(h.dirs) >= holdMost || x != nil && (x.giving || f != nil && f.whole) {
+		return
+	}
+	w := h.wants[dir]
+	if w == nil || now-w.since > 2*time.Second && now >= w.not {
+		if len(h.wants) > 10_000 {
+			clear(h.wants)
+		}
+		w = &wanted{since: now}
+		h.wants[dir] = w
+	}
+	if w.n++; w.n != holdAfter || now < w.not {
+		return
+	}
+	w.not = now + 5*time.Second
+	if x != nil { // what is in it was forgotten
+		go m.c.ReadDir(m.c.ctx, dir, "", 2000)
+		return
+	}
+	tag := m.newTag()
+	go func() {
+		ctx, cancel := m.c.patience(m.c.ctx)
+		defer cancel()
+		x := extra{hold: tag}
+		_, _, err := m.c.do(ctx, "hold", &meta.Hold{Dir: dir}, nil, &x)
+		if err != nil || !x.held {
+			m.release(x.who, tag) // it may have been given all the same
+			return
+		}
+		m.granted(x.who, dir, tag)
+		m.mu.Lock()
+		f := m.folders[dir]
+		whole := f != nil && f.whole
+		m.mu.Unlock()
+		if !whole {
+			m.c.ReadDir(ctx, dir, "", 2000)
+		}
+	}()
+}
+
+// giveBack saves the drafts in a folder and lets others have it.
+func (m *memory) giveBack(id, tag uint64) {
+	m.mu.Lock()
+	dir := m.holds.tags[tag]
+	m.mu.Unlock()
+	end := time.Now().Add(holdGive)
+	for try := 0; m.settleDir(m.c.ctx, dir) != nil; try++ {
+		if time.Now().After(end) || wait(m.c.ctx, try) != nil {
+			m.c.log.Warn("others can see a folder before all files made here are in it", "folder", dir)
+			break
+		}
+	}
+	m.mu.Lock()
+	if x := m.holds.dirs[dir]; x != nil && x.tag == tag {
+		delete(m.holds.dirs, dir)
+	}
+	delete(m.holds.tags, tag)
+	m.mu.Unlock()
+	m.release(id, tag)
+}
+
+func (m *memory) release(id, tag uint64) {
+	for try := 0; try < 5; try++ { // it is over with the lease anyway
+		m.mu.Lock()
+		delete(m.holds.asked, tag)
+		same := m.id == id
+		m.mu.Unlock()
+		if !same {
+			return
+		}
+		ctx, cancel := context.WithTimeout(m.c.ctx, time.Second)
+		_, err := m.c.cfg.Cluster.Watch(ctx, &meta.Watch{ID: id, Release: []uint64{tag}, Quick: true})
+		cancel()
+		if err == nil {
+			return
+		}
+	}
+}
+
+// recalled deals with what the master wants back. m.mu is held.
+func (m *memory) recalled(l []uint64) {
+	h := &m.holds
+	for _, tag := range l {
+		dir, ok := h.tags[tag]
+		if !ok {
+			if _, asked := h.asked[tag]; asked {
+				h.asked[tag] = true
+			} else {
+				go m.release(m.id, tag)
+			}
+			continue
+		}
+		if x := h.dirs[dir]; !x.giving {
+			x.giving = true
+			go m.giveBack(m.id, tag)
+		}
+	}
+}
+
+// idle gives back what isn't used any more. m.mu is held.
+func (m *memory) idle() {
+	now := watch.Now()
+	for dir, x := range m.holds.dirs {
+		if !x.giving && now-x.used > holdIdle && len(m.holds.names[dir]) == 0 {
+			x.giving = true
+			go m.giveBack(m.id, x.tag)
+		}
+	}
+	if len(m.holds.touched) > 10_000 {
+		clear(m.holds.touched)
+	}
+}
+
+// draft returns one, nil for another file. m.mu is held.
+func (m *memory) draft(ino uint64) *meta.Inode {
+	i := m.holds.drafts[ino]
+	return i
+}
+
+func (m *memory) noDrafts() bool { return m == nil || m.c.cfg.Settle == nil }
+
+// settle saves a draft, if it is one.
+func (c *Client) settle(ctx context.Context, ino uint64) error {
+	m := c.mem
+	if m.noDrafts() {
+		return nil
+	}
+	m.mu.Lock()
+	i := m.holds.drafts[ino]
+	m.mu.Unlock()
+	if i == nil {
+		return nil
+	}
+	return c.cfg.Settle(ctx, ino)
+}
+
+func (c *Client) settleName(ctx context.Context, dir uint64, name string) error {
+	m := c.mem
+	if m.noDrafts() {
+		return nil
+	}
+	m.mu.Lock()
+	ino := m.holds.names[dir][name]
+	m.mu.Unlock()
+	if ino == 0 {
+		return nil
+	}
+	return c.cfg.Settle(ctx, ino)
+}
+
+// settleDir saves all drafts in a folder.
+func (m *memory) settleDir(ctx context.Context, dir uint64) error {
+	if m.noDrafts() {
+		return nil
+	}
+	m.mu.Lock()
+	l := slices.Collect(maps.Values(m.holds.names[dir]))
+	m.mu.Unlock()
+	if len(l) == 0 {
+		return nil
+	}
+	slots := make(chan struct{}, 64)
+	errs := make([]error, len(l))
+	var wg sync.WaitGroup
+	for n, ino := range l {
+		slots <- struct{}{}
+		wg.Go(func() {
+			errs[n] = m.c.cfg.Settle(ctx, ino)
+			<-slots
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// Draft makes a file here only. It returns nil when that can't be done, and the
+// file is to be made the usual way.
+func (c *Client) Draft(r *meta.Make) *meta.Inode {
+	m := c.mem
+	if m.noDrafts() || !meta.ValidName(r.Name) {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.mayDraft(r.Parent, r.Name) {
+		return nil
+	}
+	ino := m.number()
+	if ino == 0 {
+		return nil
+	}
+	d := m.inodes[r.Parent].i
+	now := time.Now().UnixNano()
+	i := &meta.Inode{Ino: ino, Bucket: d.Bucket, Kind: meta.File, Mode: r.Mode & 07777, UID: r.UID, GID: r.GID,
+		Mtime: now, Ctime: now, Parent: r.Parent, Name: r.Name}
+	if d.Mode&02000 != 0 {
+		i.GID = d.GID
+	}
+	m.putDraft(i)
+	return i
+}
+
+// mayDraft says whether a name in a folder is this client's to give. m.mu is held.
+func (m *memory) mayDraft(dir uint64, name string) bool {
+	x := m.holds.dirs[dir]
+	if x == nil || x.giving || !m.good() {
+		return false
+	}
+	x.used = watch.Now()
+	d, f := m.inodes[dir], m.folders[dir]
+	if d == nil || f == nil || !f.whole || m.holds.names[dir][name] != 0 {
+		return false
+	}
+	e, ok := f.names[name]
+	return !ok || e.ino == 0
+}
+
+func (m *memory) putDraft(i *meta.Inode) {
+	h := &m.holds
+	h.drafts[i.Ino] = i
+	if h.names[i.Parent] == nil {
+		h.names[i.Parent] = map[string]uint64{}
+	}
+	h.names[i.Parent][i.Name] = i.Ino
+	h.touched[i.Parent] = time.Now().UnixNano()
+}
+
+func (m *memory) dropDraft(i *meta.Inode) {
+	h := &m.holds
+	delete(h.drafts, i.Ino)
+	delete(h.names[i.Parent], i.Name)
+	if len(h.names[i.Parent]) == 0 {
+		delete(h.names, i.Parent)
+	}
+}
+
+// IsDraft says whether a file is one.
+func (c *Client) IsDraft(ino uint64) bool {
+	m := c.mem
+	if m.noDrafts() {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.holds.drafts[ino] != nil
+}
+
+// RenameDraft gives a draft another name, that is free. It says no when that has
+// to be done the usual way. It must not be called while the draft is saved.
+func (c *Client) RenameDraft(ino, dir uint64, name string) bool {
+	m := c.mem
+	if m.noDrafts() || !meta.ValidName(name) {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	i := m.holds.drafts[ino]
+	if i == nil || !m.mayDraft(dir, name) || m.inodes[dir].i.Bucket != i.Bucket {
+		return false
+	}
+	from := i.Parent
+	m.dropDraft(i)
+	x := *i
+	x.Parent, x.Name, x.Ctime = dir, name, time.Now().UnixNano()
+	m.putDraft(&x)
+	m.holds.touched[from] = x.Ctime
+	return true
+}
+
+// DropDraft removes a draft as if it had never been.
+func (c *Client) DropDraft(ino uint64) {
+	m := c.mem
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if i := m.holds.drafts[ino]; i != nil {
+		m.dropDraft(i)
+		m.holds.touched[i.Parent] = time.Now().UnixNano()
+	}
+}
+
+// extra is what goes with a change, and comes back.
+type extra struct {
+	rely *meta.Rely // chunks it uses that weren't uploaded for it: NeedChunks if they aren't stored well enough now
+	hold uint64     // a tag, to hold the folder it is about
+	held bool       // it was given
+	who  uint64     // to this watcher
+}
+
+// SaveDraft makes a draft a file in the cluster, with this content and these
+// attributes. If it fails, whether or not it is known to have, it is a draft
+// still. One that can never be saved is none afterwards.
+func (c *Client) SaveDraft(ctx context.Context, ino uint64, spans []Span, mtime int64, attrs *meta.Attrs) (*meta.Inode, error) {
+	m := c.mem
+	m.mu.Lock()
+	d := m.holds.drafts[ino]
+	m.mu.Unlock()
+	if d == nil {
+		return c.WriteAttrs(ctx, ino, spans, mtime, attrs)
+	}
+	cs, err := c.ChunkSize(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pieces := map[uint64][]byte{}
+	end := int64(0)
+	for _, s := range spans {
+		end = max(end, s.Off+int64(len(s.Data)))
+	}
+	r := &meta.Make{Ino: ino, Parent: d.Parent, Name: d.Name, Kind: meta.File, Mode: d.Mode, UID: d.UID, GID: d.GID}
+	rest := end > 32*int64(cs)
+	if !rest {
+		for _, s := range spans {
+			for off, data := s.Off, s.Data; len(data) > 0; {
+				idx, in := uint64(off/int64(cs)), int(off%int64(cs))
+				n := min(len(data), cs-in)
+				p := pieces[idx]
+				if len(p) == 0 && in == 0 {
+					p = data[:n:n] // most often all there is
+				} else {
+					if len(p) < in+n {
+						q := make([]byte, in+n)
+						copy(q, p)
+						p = q
+					} else {
+						p = slices.Clone(p)
+					}
+					copy(p[in:], data[:n])
+				}
+				pieces[idx] = p
+				off, data = off+int64(n), data[n:]
+			}
+		}
+		if len(spans) > 0 {
+			r.Mtime = &mtime
+		}
+		if attrs != nil {
+			set(&r.Mode, attrs.Mode)
+			set(&r.UID, attrs.UID)
+			set(&r.GID, attrs.GID)
+			if attrs.Mtime != nil {
+				r.Mtime = attrs.Mtime
+			}
+		}
+	}
+	if r.Mtime == nil {
+		r.Mtime = &d.Mtime
+	}
+	var blocks []block
+	for _, idx := range slices.Sorted(maps.Keys(pieces)) {
+		b := block{idx, chunkstore.Sum(pieces[idx]), pieces[idx]}
+		blocks = append(blocks, b)
+		r.Swaps = append(r.Swaps, meta.Swap{Idx: idx, New: b.hash, Size: uint32(len(b.data))})
+	}
+	i := &meta.Inode{}
+	for {
+		err = c.commit(ctx, d.Bucket, blocks, func(s *stored) error {
+			r.Receipts, r.Ticket = s.receipts, s.ticket
+			t, at, err := c.do(ctx, "make", r, i, &extra{rely: s.rely})
+			if err == nil && len(blocks) > 0 {
+				c.mem.got(t, at, func() {
+					c.mem.putPlaces(rewritten(&meta.PiecesReply{ChunkSize: uint32(cs)}, i, blocks, s), at)
+				})
+			}
+			return err
+		})
+		if meta.CodeOf(err) != meta.Exists || r.Name != d.Name {
+			break
+		}
+		// Only after the hold was lost without being called back, as this
+		// machine was cut off: another made one of this name meanwhile. Both stay.
+		r.Name = fmt.Sprintf("%.200s.conflict-%d", d.Name, ino)
+		c.log.Error("another machine made a file of the same name while this one was cut off: this one's is kept under another",
+			"folder", d.Parent, "name", d.Name, "kept as", r.Name)
+	}
+	switch meta.CodeOf(err) {
+	case meta.OK:
+	case meta.Stale, meta.NoBucket, meta.Invalid, meta.NotDir, meta.TooBig, meta.Exists:
+		c.DropDraft(ino)
+		return nil, err
+	default:
+		return nil, err
+	}
+	m.mu.Lock()
+	if x := m.holds.drafts[ino]; x != nil {
+		m.dropDraft(x)
+	}
+	m.mu.Unlock()
+	if rest {
+		return c.WriteAttrs(ctx, ino, spans, mtime, attrs)
+	}
+	return i, nil
+}
+
+func set[T any](to *T, v *T) {
+	if v != nil {
+		*to = *v
+	}
+}

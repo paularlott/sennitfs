@@ -34,12 +34,17 @@ type store struct {
 	kick  chan struct{}
 	slots chan struct{} // for saving in the background
 
+	draftKick chan struct{}
+
 	mu    sync.Mutex
 	files map[uint64]*file
 	total int64
 	room  chan struct{} // closed when there is more
 	verf  [8]byte
 	epoch uint64 // goes up when data is dropped
+
+	drafts int
+	closed []*file // drafts, in the order they were closed
 }
 
 const (
@@ -78,6 +83,8 @@ type file struct {
 
 	// Only for files used through a mount here: see mount_linux.go.
 	made        time.Time
+	draft       bool // the cluster doesn't have it: see client.Draft
+	opens       int
 	attrs       *meta.Attrs // set, and not saved yet
 	savingAttrs *meta.Attrs // being saved, older than attrs
 	attrsAt     time.Time   // when they were set
@@ -86,7 +93,7 @@ type file struct {
 
 func newStore(ctx context.Context, c *client.Client, log *slog.Logger, max int64, locked func(uint64) bool) *store {
 	s := &store{ctx: ctx, c: c, log: log, max: max, locked: locked, kick: make(chan struct{}, 1),
-		slots: make(chan struct{}, 8), files: map[uint64]*file{}, room: make(chan struct{})}
+		slots: make(chan struct{}, 8), files: map[uint64]*file{}, room: make(chan struct{}), draftKick: make(chan struct{}, 1)}
 	rand.Read(s.verf[:])
 	return s
 }
@@ -115,7 +122,7 @@ func (s *store) unuse(f *file) {
 func (f *file) dirty() bool { return len(f.spans)+len(f.saving) > 0 }
 
 // waiting is dirty, or has attributes to save.
-func (f *file) waiting() bool { return f.dirty() || f.attrs != nil || f.savingAttrs != nil }
+func (f *file) waiting() bool { return f.dirty() || f.draft || f.attrs != nil || f.savingAttrs != nil }
 
 // over is what a set and then b on top of it come to. Neither is changed.
 func over(a, b *meta.Attrs) *meta.Attrs {
@@ -333,7 +340,8 @@ func (s *store) saveHeld(f *file) error {
 	f.spans, f.bytes = nil, 0
 	f.savingAttrs, f.attrs = over(f.savingAttrs, f.attrs), nil
 	attrs := f.savingAttrs
-	if len(f.saving) == 0 && attrs == nil {
+	draft := f.draft
+	if len(f.saving) == 0 && attrs == nil && !draft {
 		s.mu.Unlock()
 		return nil
 	}
@@ -348,7 +356,13 @@ func (s *store) saveHeld(f *file) error {
 	if s.saved != nil && len(spans) > 0 {
 		before = s.c.Remembered(f.ino)
 	}
-	i, err := s.c.WriteAttrs(ctx, f.ino, spans, mtime.UnixNano(), attrs)
+	var i *meta.Inode
+	var err error
+	if draft {
+		i, err = s.c.SaveDraft(ctx, f.ino, spans, mtime.UnixNano(), attrs)
+	} else {
+		i, err = s.c.WriteAttrs(ctx, f.ino, spans, mtime.UnixNano(), attrs)
+	}
 	if err == nil && before != nil {
 		s.saved(before, i)
 	}
@@ -367,6 +381,10 @@ func (s *store) saveHeld(f *file) error {
 		f.attrs = over(f.savingAttrs, f.attrs)
 	}
 	f.savingAttrs = nil
+	if draft && !s.c.IsDraft(f.ino) {
+		f.draft = false
+		s.drafts--
+	}
 	if f.void {
 		return fail(gonfs.NFSStatusJukebox, errAgain)
 	}
@@ -569,7 +587,9 @@ func (s *store) run(ctx context.Context) {
 				continue
 			}
 			due := now.Sub(f.since) >= saveAfter || f.bytes >= saveSize || s.total > s.max/2
-			if len(f.spans) == 0 {
+			if f.draft {
+				due = due && len(f.spans) > 0 || now.Sub(f.made) >= saveAfter
+			} else if len(f.spans) == 0 {
 				due = f.attrs != nil && now.Sub(f.attrsAt) >= attrsAfter
 			}
 			if f.queued || !due || now.Before(f.retry) {
@@ -631,8 +651,12 @@ func (s *store) setSoon(i *meta.Inode, set *meta.Attrs) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f := s.files[i.Ino]
-	if f == nil || i.Kind != meta.File || i.Unlinked != 0 || time.Since(f.made) > 10*time.Second {
+	if f == nil || i.Kind != meta.File || i.Unlinked != 0 || !f.draft && time.Since(f.made) > 10*time.Second {
 		return false
+	}
+	if f.draft && f.savingAttrs == nil && len(f.busy) == 0 { // nobody else sees it
+		f.attrs, f.attrsAt = over(f.attrs, set), time.Now()
+		return true
 	}
 	mode := i.Mode
 	if x := over(f.savingAttrs, f.attrs); x != nil && x.Mode != nil {
@@ -682,4 +706,124 @@ func (s *store) rename(ctx context.Context, r *meta.Rename, ino uint64) (*meta.I
 		i, err = s.c.Rename(ctx, r)
 	}
 	return i, status(err, false)
+}
+
+const (
+	draftWait = 10 * time.Millisecond // after closing it, for what a program does next to it
+	draftMost = 20_000
+)
+
+// newDraft notes that a file was made that the cluster doesn't have.
+func (s *store) newDraft(ino uint64) *file {
+	f := s.use(ino)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f.draft, f.made = true, time.Now()
+	s.drafts++
+	return f
+}
+
+// full says whether there is too much here for more drafts.
+func (s *store) full() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.drafts >= draftMost || s.total > s.max*3/4
+}
+
+// closing is to be called when a file was closed. Drafts are saved soon then.
+func (s *store) closing(f *file) {
+	s.mu.Lock()
+	f.touched = time.Now()
+	if f.draft {
+		if s.closed = append(s.closed, f); len(s.closed) == 1 {
+			select {
+			case s.draftKick <- struct{}{}:
+			default:
+			}
+		}
+	}
+	s.mu.Unlock()
+}
+
+// saveDrafts saves drafts after they were closed, many at once, until ctx ends.
+func (s *store) saveDrafts(ctx context.Context) {
+	slots := make(chan struct{}, 64)
+	for {
+		s.mu.Lock()
+		var f *file
+		wait := time.Duration(0)
+		if len(s.closed) > 0 {
+			f = s.closed[0]
+			if wait = draftWait - time.Since(f.touched); s.drafts > draftMost/2 {
+				wait = 0
+			}
+			if wait <= 0 {
+				if s.closed = s.closed[1:]; len(s.closed) == 0 {
+					s.closed = nil
+				}
+				f.users++
+			}
+		}
+		s.mu.Unlock()
+		if f == nil {
+			select {
+			case <-s.draftKick:
+			case <-ctx.Done():
+				return
+			}
+			continue
+		}
+		if wait > 0 {
+			select {
+			case <-time.After(wait):
+			case <-ctx.Done():
+				return
+			}
+			continue
+		}
+		slots <- struct{}{}
+		go func() {
+			defer func() { <-slots; s.unuse(f) }()
+			s.save(ctx, f) // what fails is tried again by run
+		}()
+	}
+}
+
+// removeDraft drops a file the cluster never had. It says no if it has it.
+func (s *store) removeDraft(ctx context.Context, ino uint64) bool {
+	f := s.use(ino)
+	defer s.unuse(f)
+	if s.hold(ctx, f) != nil {
+		return false
+	}
+	defer func() { <-f.busy }()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !f.draft || f.opens > 0 {
+		return false
+	}
+	s.c.DropDraft(ino)
+	lost := f.lost
+	s.drop(f)
+	f.lost, f.draft, f.attrs = lost, false, nil
+	s.drafts--
+	return true
+}
+
+// renameDraft renames one, if nothing else is to be done for that.
+func (s *store) renameDraft(ctx context.Context, ino, dir uint64, name string) bool {
+	if !s.c.IsDraft(ino) {
+		return false
+	}
+	f := s.use(ino)
+	defer s.unuse(f)
+	if s.hold(ctx, f) != nil {
+		return false
+	}
+	defer func() { <-f.busy }()
+	s.mu.Lock()
+	draft := f.draft
+	f.touched = time.Now()
+	s.mu.Unlock()
+	return draft && s.c.RenameDraft(ino, dir, name)
 }

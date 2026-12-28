@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -38,6 +39,7 @@ type memory struct {
 	folders map[uint64]*folder
 	names   int
 	buckets []*meta.Bucket // nil: not known
+	holds   holds
 }
 
 type known struct {
@@ -65,7 +67,7 @@ const (
 )
 
 func newMemory(c *Client, max int) *memory {
-	m := &memory{c: c, max: max, kick: make(chan struct{}, 1)}
+	m := &memory{c: c, max: max, kick: make(chan struct{}, 1), holds: newHolds()}
 	m.forget()
 	m.seen, m.older = map[string]uint64{}, map[string]uint64{}
 	go m.run()
@@ -79,6 +81,16 @@ func (m *memory) forget() {
 	if f := m.c.cfg.OnForgot; f != nil {
 		f()
 	}
+}
+
+// is says who this is as a watcher from now on, 0 for none. m.mu is held.
+func (m *memory) is(id uint64) {
+	m.id, m.ack = id, 0
+	if id == 0 {
+		m.until = 0
+	}
+	m.holds.dirs, m.holds.tags = map[uint64]*held{}, map[uint64]uint64{}
+	m.forget()
 }
 
 // good says whether what is here can be used. m.mu is held.
@@ -130,7 +142,7 @@ func (m *memory) note(k string, at uint64) bool {
 func (m *memory) changedAfter(k string, at uint64) bool { return max(m.seen[k], m.older[k]) > at }
 
 func (m *memory) putInode(i *meta.Inode, at uint64) {
-	if m.changedAfter(meta.InodeKey(i.Ino), at) {
+	if m.changedAfter(meta.InodeKey(i.Ino), at) || m.changedAfter(meta.HeldKey(i.Parent), at) || m.changedAfter(meta.HeldKey(i.Ino), at) {
 		return
 	}
 	k := m.inodes[i.Ino]
@@ -157,7 +169,7 @@ func (m *memory) folder(ino uint64) *folder {
 
 func (m *memory) putEntry(dir uint64, name string, ino, at uint64) {
 	// The same name is under two keys: a folder's and anything else's.
-	if m.changedAfter(meta.EntryKey(dir, name, false), at) || m.changedAfter(meta.EntryKey(dir, name, true), at) {
+	if m.changedAfter(meta.HeldKey(dir), at) || m.changedAfter(meta.EntryKey(dir, name, false), at) || m.changedAfter(meta.EntryKey(dir, name, true), at) {
 		return
 	}
 	f := m.folder(dir)
@@ -211,8 +223,16 @@ func (m *memory) inode(ino uint64) *meta.Inode {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if i := m.holds.drafts[ino]; i != nil {
+		return i
+	}
 	if m.good() {
 		if k := m.inodes[ino]; k != nil {
+			if t := m.holds.touched[ino]; len(m.holds.names[ino]) > 0 && t > k.i.Mtime {
+				i := *k.i // as it will be
+				i.Mtime, i.Ctime = t, t
+				return &i
+			}
 			return k.i
 		}
 	}
@@ -230,6 +250,9 @@ func (m *memory) lookup(dir uint64, name string) (i *meta.Inode, gone bool) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if ino := m.holds.names[dir][name]; ino != 0 {
+		return m.holds.drafts[ino], false
+	}
 	if !m.good() {
 		return nil, false
 	}
@@ -338,6 +361,8 @@ func (m *memory) changed(t token, r *meta.Reply) {
 			switch kind {
 			case meta.KeyBucket:
 				m.buckets = nil
+			case meta.KeyHeld:
+				m.forgetFolder(ino, r.Index)
 			case meta.KeyInode:
 				if !made {
 					if k := m.inodes[ino]; k != nil && k.at <= r.Index {
@@ -376,6 +401,16 @@ func (m *memory) dropFolder(ino uint64) {
 	}
 }
 
+// forgetFolder drops a folder and all in it, as known before an entry.
+func (m *memory) forgetFolder(ino, at uint64) {
+	m.dropFolder(ino)
+	for n, k := range m.inodes {
+		if (n == ino || k.i.Parent == ino) && k.at < at {
+			delete(m.inodes, n)
+		}
+	}
+}
+
 // madeFolder notes that a folder just made is empty.
 func (m *memory) madeFolder(t token, i *meta.Inode, at uint64) {
 	m.got(t, at, func() {
@@ -407,6 +442,8 @@ func (m *memory) heard(x *meta.Touched) {
 		switch kind {
 		case meta.KeyBucket:
 			m.buckets = nil
+		case meta.KeyHeld:
+			m.forgetFolder(ino, x.Index)
 		case meta.KeyInode:
 			if k := m.inodes[ino]; k != nil && k.at < x.Index {
 				delete(m.inodes, ino)
@@ -466,8 +503,7 @@ func (m *memory) run() {
 	leave := func() {
 		m.mu.Lock()
 		id := m.id
-		m.id, m.ack, m.until = 0, 0, 0
-		m.forget()
+		m.is(0)
 		m.mu.Unlock()
 		if id != 0 {
 			lctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -475,12 +511,17 @@ func (m *memory) run() {
 			m.c.cfg.Cluster.Watch(lctx, &meta.Watch{ID: id, Leave: true})
 		}
 	}
+	var claims []meta.Held // what was held when the master didn't know this one any more
 	for try := 0; ; {
 		m.mu.Lock()
 		if watch.Now()-m.used > idleStop {
 			m.on = false
 		}
-		on, r := m.on, &meta.Watch{ID: m.id, Ack: m.ack}
+		m.idle()
+		on, r := m.on || len(m.holds.drafts) > 0, &meta.Watch{ID: m.id, Ack: m.ack}
+		if m.id == 0 {
+			r.Holds = claims
+		}
 		m.mu.Unlock()
 		if !on {
 			leave()
@@ -503,8 +544,13 @@ func (m *memory) run() {
 			var e *meta.Error
 			if errors.As(err, &e) && e.Code == meta.NoWatcher {
 				m.mu.Lock()
-				m.id, m.ack, m.until = 0, 0, 0
-				m.forget()
+				claims = nil
+				for tag, dir := range m.holds.tags {
+					if !m.holds.dirs[dir].giving {
+						claims = append(claims, meta.Held{Dir: dir, Tag: tag})
+					}
+				}
+				m.is(0)
 				m.mu.Unlock()
 				continue
 			}
@@ -518,8 +564,13 @@ func (m *memory) run() {
 		try = 0
 		m.mu.Lock()
 		if w.ID != m.id {
-			m.id, m.ack = w.ID, 0
-			m.forget()
+			m.is(w.ID)
+			for _, x := range claims {
+				if slices.Contains(w.Held, x.Tag) {
+					m.holds.dirs[x.Dir], m.holds.tags[x.Tag] = &held{tag: x.Tag, used: watch.Now()}, x.Dir
+				}
+			}
+			claims = nil
 		}
 		for i := range w.Touched {
 			m.heard(&w.Touched[i])
@@ -527,6 +578,7 @@ func (m *memory) run() {
 		if w.Granted {
 			m.until = asked + watch.Lease
 		}
+		m.recalled(w.Recall)
 		if now := watch.Now(); now-m.genAt > seenFor {
 			m.gen, m.genAt = m.gen+1, now
 			m.older, m.seen = m.seen, map[string]uint64{}

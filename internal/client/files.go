@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"strings"
 
 	"github.com/paularlott/sennit/internal/meta"
@@ -71,6 +72,9 @@ func (c *Client) Path(ctx context.Context, bucket, path string) (*meta.Inode, er
 
 // ReadDir lists a folder a page at a time; after is the EntryKey of the last one had.
 func (c *Client) ReadDir(ctx context.Context, ino uint64, after string, max int) (*meta.DirPage, error) {
+	if err := c.mem.settleDir(ctx, ino); err != nil {
+		return nil, err
+	}
 	p := &meta.DirPage{}
 	t, at, err := c.query(ctx, "readdir", &meta.QReadDir{Ino: ino, After: after, Max: max}, p)
 	if err != nil {
@@ -117,23 +121,52 @@ func (c *Client) DeleteBucket(ctx context.Context, name string) error {
 }
 
 func (c *Client) Make(ctx context.Context, r *meta.Make) (*meta.Inode, error) {
+	if err := c.settleName(ctx, r.Parent, r.Name); err != nil {
+		return nil, err
+	}
 	i := &meta.Inode{}
-	t, at, err := c.do(ctx, "make", r, i, nil)
+	var x extra
+	if r.Kind == meta.Dir && !c.mem.noDrafts() {
+		// Files will be made in it.
+		y := *r
+		c.mem.mu.Lock()
+		if y.Ino = c.mem.number(); y.Ino != 0 && c.mem.good() && len(c.mem.holds.dirs) < holdMost {
+			x.hold = c.mem.newTag()
+		}
+		c.mem.mu.Unlock()
+		r = &y
+	}
+	t, at, err := c.do(ctx, "make", r, i, &x)
+	if x.hold != 0 && (err != nil || !x.held || i.Ino != r.Ino) {
+		go c.mem.release(x.who, x.hold)
+		x.hold = 0
+	}
 	if err != nil {
 		return nil, err
 	}
 	if i.Kind == meta.Dir {
 		c.mem.madeFolder(t, i, at)
+		if x.hold != 0 {
+			c.mem.granted(x.who, i.Ino, x.hold)
+		}
+	} else if i.Kind == meta.File && !c.mem.noDrafts() {
+		c.mem.want(r.Parent)
 	}
 	return i, nil
 }
 
 func (c *Client) SetAttr(ctx context.Context, r *meta.SetAttr) (*meta.Inode, error) {
+	if err := errors.Join(c.settle(ctx, r.Ino), c.mem.settleDir(ctx, r.Ino)); err != nil {
+		return nil, err
+	}
 	return do[meta.Inode](c, ctx, "setattr", r)
 }
 
 // Remove removes a name from a folder: a folder with dir, anything else without.
 func (c *Client) Remove(ctx context.Context, parent uint64, name string, dir bool) error {
+	if err := c.settleEntry(ctx, parent, name); err != nil {
+		return err
+	}
 	return c.Do(ctx, "remove", &meta.Remove{Parent: parent, Name: name, Dir: dir}, nil)
 }
 
@@ -142,11 +175,35 @@ func (c *Client) RemoveObject(ctx context.Context, r *meta.RemoveObject) error {
 }
 
 func (c *Client) Rename(ctx context.Context, r *meta.Rename) (*meta.Inode, error) {
+	if err := errors.Join(c.settleEntry(ctx, r.FromParent, r.FromName), c.settleEntry(ctx, r.ToParent, r.ToName)); err != nil {
+		return nil, err
+	}
 	return do[meta.Inode](c, ctx, "rename", r)
+}
+
+// settleEntry saves what is a draft at a name, or in the folder of that name.
+func (c *Client) settleEntry(ctx context.Context, dir uint64, name string) error {
+	if c.mem.noDrafts() {
+		return nil
+	}
+	if err := c.settleName(ctx, dir, name); err != nil {
+		return err
+	}
+	i, err := c.Lookup(ctx, dir, name)
+	if err != nil {
+		if meta.CodeOf(err) == meta.NoEntry {
+			return nil // for the change to find
+		}
+		return err
+	}
+	return c.mem.settleDir(ctx, i.Ino)
 }
 
 // Lock takes a byte range lock, or fails with meta.Locked and the lock in the way.
 func (c *Client) Lock(ctx context.Context, ino uint64, l meta.Lock) error {
+	if err := c.settle(ctx, ino); err != nil {
+		return err
+	}
 	return c.Do(ctx, "lock", &meta.TakeLock{Ino: ino, Lock: l}, nil)
 }
 
