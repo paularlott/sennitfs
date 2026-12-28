@@ -1,12 +1,12 @@
 # Sennit: design
 
-Sennit is LAN shared storage: files kept in fixed-size chunks on several machines, reached over S3 and NFS. One Go binary, no other services. A sennit is braided cordage, which holds when one strand parts.
+Sennit is LAN shared storage: files kept in fixed-size chunks on several machines, reached over S3, NFS, or a mount of its own on Linux. One Go binary, no other services. A sennit is braided cordage, which holds when one strand parts.
 
 This is a proof of concept. What was checked, and how, is in [testing.md](testing.md). This file says how it is meant to work and why.
 
 ## What it promises
 
-1. **A metadata write is acknowledged only once a majority of the configured masters has it on disk.** With 3 masters, one can be lost at any moment, in any way, without losing an acknowledged write.
+1. **A metadata write is acknowledged only once a majority of the configured masters has it.** With 3 masters, one can be lost at any moment, in any way, without losing an acknowledged write. By default "has it" means in memory, and on disk within about a second: see [Writing to disk](#writing-to-disk).
 2. **Metadata never refers to a chunk that isn't recorded on the bucket's number of disks, each on a different machine.**
 3. **An old active master can't change anything.** Not because its lease ended or its clock says so, but because a majority has promised, on disk, to refuse it.
 4. **When it can't keep those promises it stops accepting writes** rather than accept ones it may lose.
@@ -17,13 +17,14 @@ What can still be lost is listed under [What can be lost](#what-can-be-lost).
 
 | Role | Does | Keeps |
 | --- | --- | --- |
-| Master | Buckets, folders, files, S3 users, where chunks are, repair. One is active, the others follow | The log and the state, each in Badger |
-| Chunk server | Stores chunks on one or more disks | One Badger database for each disk |
+| Master | Buckets, folders, files, S3 users, where chunks are, repair. One is active, the others follow | The log, in files of its own, and the state, in Pebble |
+| Chunk server | Stores chunks on one or more disks | Large files that chunks are added to, and an index of them, on each disk |
 | S3 server | Serves S3. Any number | Nothing |
 | NFS server | Serves NFSv3 and v4.0. Any number | Nothing |
+| Mount | `sennit mount`: the files on a Linux machine through FUSE, without NFS between | Nothing |
 | UI | The web pages and their API | Nothing |
 
-One process can run any mix of roles. S3 and NFS servers ask the active master about files and move chunks to and from chunk servers directly, so file data never passes through a master.
+One process can run any mix of roles; a mount is a process of its own. S3 and NFS servers and mounts, called gateways below, ask the active master about files and move chunks to and from chunk servers directly, so file data never passes through a master.
 
 Paul's `gossip` library is used by all of them to find each other, and its `leader` package, among the masters, chooses which one should be active.
 
@@ -41,9 +42,9 @@ What makes it safe is a log on the masters, `internal/mlog`:
 
 ### The log
 
-Every change is a numbered entry. Each master keeps on disk:
+Every change is a numbered entry. Each master keeps:
 
-- `promised`: the highest epoch it has agreed to follow. It refuses anything from a lower one.
+- `promised`: the highest epoch it has agreed to follow. It refuses anything from a lower one. This is always flushed to disk before it is used.
 - the entries, each with its index and the epoch it was written in.
 - the state made by applying committed entries in order.
 
@@ -55,11 +56,11 @@ An epoch is `round × 64 + the master's position in the configured list`, so two
 2. asks all masters to promise it. Each saves the promise **before** answering, and answers with the epoch and index of its last entry;
 3. needs promises from a majority, itself included;
 4. finds the newest log among those answers: highest last epoch, then highest last index. If that isn't its own, it copies what it lacks from that master first;
-5. adds an empty entry in its own epoch. Once a majority has that entry, everything before it is committed too, and only now is it active and answers requests.
+5. adds an empty entry in its own epoch. Once a majority has that entry, everything before it is committed too, and only now is it active and answers requests, after waiting until all leases an earlier one gave are over ([below](#keeping-metadata-in-memory)).
 
 Any acknowledged write is on a majority, two majorities always share a master, so step 4 always finds it.
 
-**Writing.** The active master saves the entry and then sends it to the others. The order matters for recovery, below. When a majority has saved it, it is committed, applied, and the client gets its answer. An entry is accepted only if the one before it matches (same index and epoch), so logs can't have gaps or diverge unseen. Entries on a follower that conflict with the active master's are replaced in one transaction.
+**Writing.** The active master writes the entry to its log and then sends it to the others. The order matters for recovery, below. When a majority has saved it, it is committed, applied, and the client gets its answer. An entry is accepted only if the one before it matches (same index and epoch), so logs can't have gaps or diverge unseen. Entries on a follower that conflict with the active master's are replaced in one transaction.
 
 An entry from an earlier epoch is never counted as committed by its copies alone, only through a later entry in the current epoch (step 5). Without that rule an entry that a majority holds can still be replaced (Raft paper, figure 8).
 
@@ -75,6 +76,7 @@ A majority only protects a write if masters don't forget what they acknowledged.
 - When it starts, it asks the others what they last heard. It takes part only after at least `majority - 1` of them answered, which it would need anyway.
 - If a witness remembers more than it has, or its disk is empty, it is **recovering**: it doesn't promise, doesn't count towards a majority and can't be active. It needs an answer from **all** the other masters. The active master saves an entry before it asks anybody to acknowledge it, so whatever this one acknowledged and forgot is known to whoever asked. Then it takes the highest promise among the answers, and follows the active master until it has at least the newest log position among them.
 - If another master turns out to be recovering too, everybody is asked again, and it goes on only if no more have forgotten than may fail (with 3 masters, one).
+- **After a power cut** a master may lack the last second of its log, and knows it, as it wasn't stopped properly and the machine has been restarted. It recovers in the same way, but as its promises are all there it doesn't count against that limit. So a cluster whose machines all lost power starts by itself once **every** master is back, with the newest log any of them has. If one never comes back, `-trust-master-data` starts it without.
 - When every other master answers with an empty log, no write was ever acknowledged, and it starts as a member of a new cluster.
 
 A recovering master counts as a failed one. With 3 masters, a restored one plus another failure stops writes until that other one is back.
@@ -128,16 +130,47 @@ Large files are built out of sight in batches and then given their name in one e
 
 ### Locks across NFS servers
 
-NFSv4 byte-range locks are kept by the masters, in the log, by file number and session. All NFS servers see the same ones and they survive a failover. When an NFS server dies its session ends within a minute and its locks go. Writes from it are refused afterwards, so it can't write on under a lock it has lost. NFSv3 locks (NLM) aren't supported: mount with v4.0, or `nolock`.
+Byte-range locks, of NFSv4 and mounts, are kept by the masters, in the log, by file number and session. All NFS servers see the same ones and they survive a failover. When an NFS server dies its session ends within a minute and its locks go. Writes from it are refused afterwards, so it can't write on under a lock it has lost. NFSv3 locks (NLM) aren't supported: mount with v4.0, or `nolock`.
+
+## Keeping metadata in memory
+
+Asking the master for every name and attribute made small files slow. So gateways keep them in memory, and it is still never wrong:
+
+- A gateway has a **lease** of a second from the active master, renewed all the time.
+- The master tells it of every change to what it may have, and **acknowledges a change only once every gateway has forgotten the old state**, or that gateway's lease is over.
+- A new active master answers nobody until all leases given before are over (1.1 s).
+
+So a gateway that hangs holds up changes for about a second, and then its lease is over and it uses nothing from memory. The kernel of a machine with a mount also keeps names and attributes, for at most a second: another machine's change can take that long to be seen there.
+
+## The mount
+
+`sennit mount` talks to masters and chunk servers directly. The kernel checks permissions. `flock` and `fcntl` locks work between machines.
+
+**Making many small files** is what it is best at, and for that it does what CephFS does. A mount that fills a folder **holds** it: nobody else has anything of it in memory then. It makes new files there in its own memory, with their writes, renames and attributes, and saves each complete and in one change about 10 ms after it is closed. If anybody else, over S3, NFS or another mount, asks for anything in that folder, the master first has the mount hand over all it made. So all others see files as soon as they are closed, and never half of one.
+
+What that means for files not saved yet:
+
+- `fsync` of a file, or of its folder, returns only once it is saved.
+- **If the machine with the mount dies, new files closed in about the last 10 ms may be missing**, as with a local disk, where it is up to 30 seconds. If a master or chunk server dies, nothing is.
+- With `-sync`, closing a file always waits until the cluster has it. That is slower.
+- If the machine is cut off for over a second, it can't be asked. Others then go on without it. If somebody makes a file of the same name in that time, both are kept, one as `NAME.conflict-NUMBER`, and it is logged.
+
+A machine with a mount has the cluster key, and so can do anything. Give others NFS or S3.
 
 ## Chunks: placing, keeping, deleting
 
+### On the disk
+
+Chunks are added to the end of **packs**, files of up to 512 MiB. All that arrives at about the same time is written together. Each record has the chunk's name, stamps and checksums, so **the index can be made again from the packs alone**, and is, if it is missing or damaged. A damaged place costs the chunks it is in and no others.
+
+Deleting only makes a note. When enough of a pack is garbage, what is left is copied to the current pack, flushed, and then the old one is deleted. That goes on by itself.
+
 ### Writing
 
-1. The S3 or NFS server asks the active master about a batch of chunks. For each the answer is "already stored" or a list of chunk servers on different machines, plus a dated **ticket**.
+1. The gateway chooses chunk servers on different machines for each chunk, by advice that the active master gave with a dated **ticket**. For small files that saves asking each time. For chunks it thinks are stored already it says so.
 2. It sends each chunk to all of them. Each stores it, and answers with a receipt: its disk, and a **stamp**, a random number for this one copy.
 3. If one fails it asks for another. With fewer machines than the bucket's target the write **fails**.
-4. It sends the metadata change with the receipts. In the log, in order with everything else, it is checked: enough copies on different machines, none being deleted, ticket not expired. Otherwise it is refused, and the chunk is uploaded again.
+4. It sends the metadata change with the receipts. In the log, in order with everything else, it is checked: enough copies on different machines, none being deleted, ticket not expired. Otherwise, also when a chunk said to be stored isn't, it is refused, and the chunk is uploaded again.
 
 Chunks are never changed in place.
 
@@ -215,37 +248,33 @@ They would earn their place if each half of a split had to go on accepting write
 
 **So file metadata is in the log, all of it.** Splitting it, with uid and mode as CRDTs and the rest in the log, would add a second set of rules for no gain. Merging data is still used where it fits: gossip's membership, which only says who is around.
 
-## Syncing to disk
+## Writing to disk
 
-Paul said "probably don't need sync", but wanted it as an option. Sennit reads that as **fsync**, making the disk store a write before it is acknowledged, not as syncing buckets or files between places.
+Paul wants few writes and flushes, as consumer SSDs are slow at flushing (fsync) and wear, **and no lost files**. So what protects a write is that it is on several machines, and disks are told to store it in the background:
 
-There are two settings, because the risks differ:
+`flush_every`, for `[master]` and `[chunks]` each, is **"1s"** by default. Everything written in that time is flushed at once. `"0s"` flushes before each answer.
 
-| Setting | Default | Why |
+| | "1s" (default) | "0s" |
 | --- | --- | --- |
-| `meta_sync` | **on** | Small writes, many share one sync. Off, a master that loses power can forget what it acknowledged, and the majority rule relies on it not doing so. It covers the log and the state |
-| `chunk_sync` | **off** | As Paul asked. Another machine has a copy, and a missing one is noticed at restart and repaired |
+| A process is killed or crashes, anywhere | Nothing lost | Nothing lost |
+| **One machine** loses power, crashes or is destroyed | **Nothing lost** | Nothing lost |
+| One disk is lost | Nothing lost | Nothing lost |
+| **Most or all machines lose power at the same moment** | **Up to about the last second of changes can be gone.** Older files are untouched | Nothing lost, if the disks are honest about flushing |
+| As many machines as copies are lost for good at once | Chunks that were only on those | The same |
 
-With sync off, data is still safe when a *process* is killed or crashes: it is already with the operating system. Only power loss or a kernel crash matters.
+What is saved first doesn't matter for the last second: after such a cut the masters go back to the newest log any of them has. Chunks that this log refers to and that didn't reach a disk are found by the check after every start, and reported.
 
-## What can be lost
+**A UPS that shuts the machines down closes this gap**, as a proper stop flushes everything. The other way is `"0s"`. What it costs is in [benchmarks.md](benchmarks.md).
 
-| Event | `chunk_sync` off (default) | `chunk_sync` on |
-| --- | --- | --- |
-| One machine lost, any kind | Nothing | Nothing |
-| As many machines as copies lost for good at once | Chunks that were only on those | The same |
-| All machines lose power together | File data of about the last 30 seconds may be damaged: names and sizes are there, content isn't. It is found and reported, not hidden | Nothing, if the disks are honest about fsync |
-| The same with `meta_sync` off | Also recent changes to names and attributes, and in bad cases older ones | |
+Whether a disk honours a flush can't be checked. The SSDs meant for this have no power-loss protection.
 
-The SSDs intended for this have no power-loss protection. They should honour fsync, but slowly, and Sennit can't check that they do.
+## Pebble and packs, and not Badger
 
-Also lost by design: NFS writes the client hasn't been told are saved. The client keeps them and sends them again, as with any NFS server.
+Paul left the choice between Badger and files to what is faster, simpler, scales to 100 million files and is easier to recover. Both of the first two were measured, and wrote about 35 bytes for each byte of a small file with flushing on, with one or two flushes for each file. So:
 
-## Badger
-
-Used for the log, the state, and chunks. For chunks its value log keeps large values outside the sorted tree. [benchmarks.md](benchmarks.md) compares it with plain files plus a Badger index (`kind = "files"`), which did clearly better. Badger stays the default, as Paul asked.
-
-Two things about Badger 4.9.6 had to be worked around everywhere: killed at the wrong moment it leaves an empty file and never opens again, and on a full disk it takes the process down. Sennit removes such files, and stops writing before the disk is full.
+- **Chunks are in packs**, which write 1.0 to 1.2 bytes for each.
+- **Metadata is in Pebble**, the storage engine of CockroachDB: changes collect in memory and are written in batches. It isn't all kept in memory with snapshots, as Paul also suggested, because 100 million files would take tens of gigabytes on each master, and a snapshot would write all of it each time. Pebble writes what changed.
+- **The log is Sennit's own**, files that are only added to. The state can be behind it on disk: after a crash the log is applied again.
 
 ## Not in this proof of concept
 
@@ -253,5 +282,5 @@ Two things about Badger 4.9.6 had to be worked around everywhere: killed at the 
 - Quotas, versioned objects, lifecycle rules, S3 ACLs and policies beyond read or write for each bucket.
 - NFS with Kerberos. A client's word is taken for who its users are.
 - NFS locks being reclaimed after a server restarts. They are lost, and the client is told.
-- Hard links and extended attributes. Zones: it is for one LAN.
+- **Hard links**, also not through the mount: `cp -a` and `tar` fail on them. Extended attributes. Zones: it is for one LAN.
 - The `knot` plugin.

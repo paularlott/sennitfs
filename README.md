@@ -1,6 +1,6 @@
 # Sennit
 
-LAN shared storage over **S3** and **NFS**, on several machines that each have a disk or more to spare. One Go binary, nothing else to run.
+LAN shared storage over **S3**, **NFS** and a **mount for Linux**, on several machines that each have a disk or more to spare. One Go binary, nothing else to run.
 
 A *sennit* is braided cordage: several strands, so it holds when one parts.
 
@@ -8,7 +8,7 @@ A *sennit* is braided cordage: several strands, so it holds when one parts.
 
 - **Masters** (3 or 5) keep buckets, folders, files, S3 users and where chunks are. A write is acknowledged once a majority has it. If the active one goes, another takes over in about 5 seconds.
 - **Chunk servers** store 1 MiB chunks on any number of disks. Equal chunks are stored once. Each is on as many machines as its bucket asks for, and that is kept up by itself.
-- **S3 and NFS servers**, as many as you like, move data directly to and from the chunk servers. The same files are seen through both, with uid, gid and mode.
+- **S3 and NFS servers**, as many as you like, and **mounts** on Linux move data directly to and from the chunk servers. The same files are seen through all, with uid, gid and mode.
 
 [docs/design.md](docs/design.md) says how it works, what can be lost, and whether CRDTs would do for the metadata.
 
@@ -48,6 +48,14 @@ mount -t nfs -o vers=4.0,proto=tcp,port=7795 127.0.0.1:/demo /mnt
 
 For NFSv3 use `vers=3,nolock,proto=tcp,mountproto=tcp,port=7795,mountport=7795`. A Mac as NFS client hasn't been tried.
 
+**Mount**, on Linux, as root. Much faster than NFS for many small files:
+
+```bash
+bin/sennit mount -config .dev/m1.toml -path demo /mnt
+```
+
+It runs until it is stopped or `/mnt` is unmounted. The configuration only has to have the masters and the cluster key. If the machine itself dies, new files closed in the last 10 ms or so may be missing; `-sync` prevents that, and is slower. There are no hard links.
+
 To see a failover, find the active master with `status`, pause its process with `kill -STOP`, and go on using the files. (`dev` stops everything if one of its processes ends, so pause it rather than kill it.)
 
 ## Run it on several machines
@@ -65,8 +73,8 @@ listen = "10.0.0.1:7700"             # TCP for Sennit, UDP and TCP for gossip
 
 [chunks]
 disks = ["/mnt/ssd1", "/mnt/ssd2"]
-# kind = "files"                     # faster than "badger", the default: see docs/benchmarks.md
-# chunk_sync = true                  # fsync before acknowledging
+# flush_every = "0s"                 # flush to disk before each answer, not once a second.
+                                     # Also in [master]. See "Writing to disk" in docs/design.md
 
 [s3]
 listen = "10.0.0.1:9000"
@@ -85,23 +93,27 @@ password_file = "/etc/sennit/ui-password"
 sennit run -config /etc/sennit/node1.toml
 ```
 
-Leave out the sections a machine shouldn't do. All settings are in [internal/app/config.go](internal/app/config.go). With Badger for chunks, allow about 4,000 open files for each TB.
+Leave out the sections a machine shouldn't do. All settings are in [internal/app/config.go](internal/app/config.go).
 
 - **A master restored from a backup:** start it once with `-recover-master`.
+- **All machines lost power:** the cluster starts by itself once every master is back. If one never will be, start the others once with `-trust-master-data`.
 - **A disk that was replaced:** start its chunk server once with `-accept-new-disks`.
 - **A new bucket's top folder** belongs to root with mode 0755 unless you say otherwise, so ordinary NFS users can't write there until you `chown` it.
 
 ## Tests
 
-The last three need Docker. They use containers of their own and remove them.
+All but the first three need Docker. They use containers of their own and remove them.
 
 | Command | What it does |
 | --- | --- |
 | `go test -race ./...` | Unit tests, a simulation of the masters' log, S3 with rclone if it is installed |
 | `test/mutate-mlog.sh` | Breaks each safety rule of the log in turn, to see that a test notices |
+| `test/mutate-holds.sh` | The same for the rules by which a mount makes files in its own memory |
 | `test/fault/run.sh 8 4 -chunks 4` | **The failure test:** 8 runs, 4 at once. Real processes are killed, paused, cut off and brought back with old data during writes |
 | `test/nfs.sh 4` | A whole cluster in a container, mounted over NFSv4.0 (or `3`) and used over S3 as well, also during a failover |
-| `internal/nfs/linuxtest/run.sh` | The NFS server in detail, with Linux's client |
+| `internal/nfs/linuxtest/run.sh` | The NFS server and the mount in detail, with Linux's kernel |
+| `test/mount.sh` | Two mounts of a whole cluster: one killed, one stopped in use, and a failover |
+| `test/tree.sh FOLDER fuse` | Times copying a folder in, and rsync from there to another |
 
 ## Licence
 

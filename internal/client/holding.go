@@ -36,9 +36,11 @@ type wanted struct {
 
 const (
 	holdAfter  = 3                // files made in a folder within two seconds
-	holdIdle   = 30 * time.Second // then it is given back
+	holdIdle   = 30 * time.Second // then it is given back,
+	holdBusy   = 5 * time.Second  // or then when there are more than
+	holdMany   = 2000
 	holdAgain  = 2 * time.Second  // between attempts for one folder, as others may want it too
-	holdMost   = 5000             // folders
+	holdMost   = 50_000           // folders
 	holdGive   = 10 * time.Second // the longest others are kept waiting
 	inosAtOnce = 4096
 )
@@ -238,9 +240,12 @@ func (m *memory) recalled(l []uint64) {
 
 // idle gives back what isn't used any more. m.mu is held.
 func (m *memory) idle() {
-	now := watch.Now()
+	now, most := watch.Now(), holdIdle
+	if len(m.holds.dirs) > holdMany {
+		most = holdBusy
+	}
 	for dir, x := range m.holds.dirs {
-		if !x.giving && now-x.used > holdIdle && len(m.holds.names[dir]) == 0 && m.holds.attrs[dir] == nil {
+		if !x.giving && now-x.used > most && len(m.holds.names[dir]) == 0 && m.holds.attrs[dir] == nil {
 			x.giving = true
 			go m.giveBack(m.id, x.tag)
 		}
