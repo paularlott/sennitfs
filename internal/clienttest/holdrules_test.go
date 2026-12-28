@@ -176,6 +176,11 @@ func TestHoldForgotten(t *testing.T) {
 		r.must(err)
 	}
 	eventually(t, "a draft", func() bool { return r.draft(d, "new") })
+	at := int64(1_000_000_000)
+	if r.a.SetSoon(d, &meta.Attrs{Mtime: &at}) == nil {
+		t.Fatal("not taken")
+	}
+	r.dirIs(r.rem, d, 0755, at) // not what it knew
 	r.seen(r.rem, d, "new")
 }
 

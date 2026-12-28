@@ -34,7 +34,6 @@ wait
 one draft-while-giving client/holding.go 'x == nil || x.giving || !m.good()' 'x == nil || !m.good()' &
 # Others go on with what they knew of the folder.
 one hold-not-told meta/apply.go 't.held = append(t.held, key(kHeld, be8(i.Ino)))' '_ = t.held' &
-one late-answers-kept client/remember.go 'm.changedAfter(meta.HeldKey(' '(false && 0 == at) || false && m.changedAfter(meta.HeldKey(' &
 one no-wait-for-changes watch/hold.go 'n <= before && by != who' 'false && n <= before && by != who' &
 wait
 one claims-any-time watch/hub.go 'came < h.began+Over && h.add' 'h.add' &
@@ -47,4 +46,7 @@ wait
 one large-seen-early client/holding.go 'if err == nil && rest && (' 'if m.mu.Lock(); err == nil && rest { m.dropDraft(d) }; m.mu.Unlock()
 	if err == nil && rest && (' &
 one retry-forgets client/holding.go 'm.holds.tried[ino] = true' '_ = m.holds.tried[ino]' &
+# (That late answers aren't kept is checked twice in the code, so breaking one
+# check shows nothing.)
+one held-files-kept client/remember.go 'return k.at < max(' 'return false && k.at < max(' &
 wait
