@@ -192,11 +192,11 @@ func (m *Mount) Close() error {
 			// Somebody is using it. They keep what they have open until they
 			// end, but it won't work any more.
 			m.log.Warn("still in use", "error", err)
-			m.err = m.data.flushAll()
+			m.err = errors.Join(m.data.flushAll(), m.c.SettleAll(m.ctx))
 			m.cancel()
 			return
 		}
-		m.err = m.data.flushAll()
+		m.err = errors.Join(m.data.flushAll(), m.c.SettleAll(m.ctx))
 		m.cancel()
 		m.wg.Wait()
 	})
@@ -515,6 +515,13 @@ func (m *Mount) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.At
 				return err
 			}
 		}
+		if i.Kind == meta.Dir {
+			if x := m.c.SetSoon(ino, &set); x != nil {
+				out.SetTimeout(kernelKeeps)
+				m.attr(m.data.attr(x, true), &out.Attr)
+				return nil
+			}
+		}
 		if (set.Mode != nil || set.UID != nil || set.GID != nil || set.Mtime != nil) && !m.data.setSoon(i, &set) {
 			i, err = m.data.change(m.ctx, ino, func() (*meta.Inode, error) {
 				i, err := m.c.Inode(m.ctx, ino)
@@ -681,9 +688,7 @@ func (m *Mount) Write(cancel <-chan struct{}, in *fuse.WriteIn, data []byte) (ui
 
 // Settle is to be called to save a draft: see client.Config.
 func (m *Mount) Settle(ctx context.Context, ino uint64) error {
-	f := m.data.draft(ino)
-	defer m.data.unuse(f)
-	return m.data.save(ctx, f)
+	return m.data.saveDraft(ctx, ino)
 }
 
 // save saves a file and says if anything written to it was lost before.

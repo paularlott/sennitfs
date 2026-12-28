@@ -229,12 +229,7 @@ func (m *memory) inode(ino uint64) *meta.Inode {
 	}
 	if m.good() {
 		if k := m.inodes[ino]; k != nil {
-			if t := m.holds.touched[ino]; len(m.holds.names[ino]) > 0 && t > k.i.Mtime {
-				i := *k.i // as it will be
-				i.Mtime, i.Ctime = t, t
-				return &i
-			}
-			return k.i
+			return m.over(k.i)
 		}
 	}
 	return nil
@@ -266,10 +261,10 @@ func (m *memory) lookup(dir uint64, name string) (i *meta.Inode, gone bool) {
 			return nil, false
 		}
 		if d.i.Parent == 0 {
-			return d.i, false
+			return m.over(d.i), false
 		}
 		if p := m.inodes[d.i.Parent]; p != nil {
-			return p.i, false
+			return m.over(p.i), false
 		}
 		return nil, false
 	}
@@ -282,7 +277,7 @@ func (m *memory) lookup(dir uint64, name string) (i *meta.Inode, gone bool) {
 		return nil, ok || f.whole
 	}
 	if k := m.inodes[e.ino]; k != nil {
-		return k.i, false
+		return m.over(k.i), false
 	}
 	return nil, false
 }
@@ -519,7 +514,7 @@ func (m *memory) run() {
 			m.on = false
 		}
 		m.idle()
-		on, r := m.on || len(m.holds.drafts) > 0, &meta.Watch{ID: m.id, Ack: m.ack}
+		on, r := m.on || len(m.holds.drafts)+len(m.holds.attrs) > 0, &meta.Watch{ID: m.id, Ack: m.ack}
 		if m.id == 0 {
 			r.Holds = claims
 		}

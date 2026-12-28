@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/paularlott/sennit/internal/chunkstore"
@@ -52,6 +51,8 @@ type holds struct {
 	drafts  map[uint64]*meta.Inode
 	names   map[uint64]map[string]uint64 // by folder; of drafts
 	touched map[uint64]int64             // when the last draft was made in it
+	attrs   map[uint64]*dirAttrs         // of folders, to be saved
+	saving  bool                         // somebody sees to those
 	wants   map[uint64]*wanted
 	tag     uint64
 	ino     uint64 // the next to use
@@ -62,7 +63,7 @@ type holds struct {
 
 func newHolds() holds {
 	return holds{dirs: map[uint64]*held{}, tags: map[uint64]uint64{}, asked: map[uint64]bool{}, drafts: map[uint64]*meta.Inode{},
-		names: map[uint64]map[string]uint64{}, touched: map[uint64]int64{}, wants: map[uint64]*wanted{}}
+		names: map[uint64]map[string]uint64{}, touched: map[uint64]int64{}, attrs: map[uint64]*dirAttrs{}, wants: map[uint64]*wanted{}}
 }
 
 // number returns the number for a new file, 0 when none is at hand. m.mu is held.
@@ -237,7 +238,7 @@ func (m *memory) recalled(l []uint64) {
 func (m *memory) idle() {
 	now := watch.Now()
 	for dir, x := range m.holds.dirs {
-		if !x.giving && now-x.used > holdIdle && len(m.holds.names[dir]) == 0 {
+		if !x.giving && now-x.used > holdIdle && len(m.holds.names[dir]) == 0 && m.holds.attrs[dir] == nil {
 			x.giving = true
 			go m.giveBack(m.id, x.tag)
 		}
@@ -284,32 +285,25 @@ func (c *Client) settleName(ctx context.Context, dir uint64, name string) error 
 	return c.cfg.Settle(ctx, ino)
 }
 
-// SettleDir saves all drafts in a folder.
+// SettleDir saves all drafts in a folder, and its attributes.
 func (c *Client) SettleDir(ctx context.Context, dir uint64) error { return c.mem.settleDir(ctx, dir) }
 
-// settleDir saves all drafts in a folder.
+// settleDir saves all drafts in a folder, and its attributes.
 func (m *memory) settleDir(ctx context.Context, dir uint64) error {
 	if m.noDrafts() {
 		return nil
 	}
+	return errors.Join(m.settleDrafts(ctx, dir), m.settleAttrs(ctx, dir))
+}
+
+func (m *memory) settleDrafts(ctx context.Context, dir uint64) error {
 	m.mu.Lock()
 	l := slices.Collect(maps.Values(m.holds.names[dir]))
 	m.mu.Unlock()
 	if len(l) == 0 {
 		return nil
 	}
-	slots := make(chan struct{}, 64)
-	errs := make([]error, len(l))
-	var wg sync.WaitGroup
-	for n, ino := range l {
-		slots <- struct{}{}
-		wg.Go(func() {
-			errs[n] = m.c.cfg.Settle(ctx, ino)
-			<-slots
-		})
-	}
-	wg.Wait()
-	return errors.Join(errs...)
+	return each(l, func(ino uint64) error { return m.c.cfg.Settle(ctx, ino) })
 }
 
 // Draft makes a file here only. It returns nil when that can't be done, and the
@@ -321,14 +315,14 @@ func (c *Client) Draft(r *meta.Make) *meta.Inode {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.mayDraft(r.Parent, r.Name) {
+	if !m.mayDraft(r.Parent, r.Name) || !m.touchedNow(r.Parent) {
 		return nil
 	}
 	ino := m.number()
 	if ino == 0 {
 		return nil
 	}
-	d := m.inodes[r.Parent].i
+	d := m.over(m.inodes[r.Parent].i)
 	now := time.Now().UnixNano()
 	i := &meta.Inode{Ino: ino, Bucket: d.Bucket, Kind: meta.File, Mode: r.Mode & 07777, UID: r.UID, GID: r.GID,
 		Mtime: now, Ctime: now, Parent: r.Parent, Name: r.Name}
@@ -394,7 +388,7 @@ func (c *Client) RenameDraft(ino, dir uint64, name string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	i := m.holds.drafts[ino]
-	if i == nil || !m.mayDraft(dir, name) || m.inodes[dir].i.Bucket != i.Bucket {
+	if i == nil || !m.mayDraft(dir, name) || m.inodes[dir].i.Bucket != i.Bucket || !m.touchedNow(dir) || !m.touchedNow(i.Parent) {
 		return false
 	}
 	from := i.Parent
@@ -413,6 +407,7 @@ func (c *Client) DropDraft(ino uint64) {
 	defer m.mu.Unlock()
 	if i := m.holds.drafts[ino]; i != nil {
 		m.dropDraft(i)
+		m.touchedNow(i.Parent)
 		m.holds.touched[i.Parent] = time.Now().UnixNano()
 	}
 }

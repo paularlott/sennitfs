@@ -39,7 +39,7 @@ func (c *Client) Inode(ctx context.Context, ino uint64) (*meta.Inode, error) {
 		return nil, err
 	}
 	c.mem.got(t, at, func() { c.mem.putInode(i, at) })
-	return i, nil
+	return c.asHere(i), nil
 }
 
 func (c *Client) Lookup(ctx context.Context, parent uint64, name string) (*meta.Inode, error) {
@@ -62,7 +62,7 @@ func (c *Client) Lookup(ctx context.Context, parent uint64, name string) (*meta.
 			c.mem.putEntry(parent, name, i.Ino, at)
 		}
 	})
-	return i, nil
+	return c.asHere(i), nil
 }
 
 // Path finds what an S3 key names.
@@ -90,6 +90,9 @@ func (c *Client) ReadDir(ctx context.Context, ino uint64, after string, max int)
 				c.mem.putEntry(ino, i.Name, i.Ino, at)
 			}
 		})
+	}
+	for n, i := range p.List {
+		p.List[n] = c.asHere(i)
 	}
 	return p, nil
 }
@@ -121,7 +124,7 @@ func (c *Client) DeleteBucket(ctx context.Context, name string) error {
 }
 
 func (c *Client) Make(ctx context.Context, r *meta.Make) (*meta.Inode, error) {
-	if err := c.settleName(ctx, r.Parent, r.Name); err != nil {
+	if err := errors.Join(c.settleName(ctx, r.Parent, r.Name), c.mem.touching(ctx, r.Parent)); err != nil {
 		return nil, err
 	}
 	i := &meta.Inode{}
@@ -167,6 +170,9 @@ func (c *Client) Remove(ctx context.Context, parent uint64, name string, dir boo
 	if err := c.settleEntry(ctx, parent, name); err != nil {
 		return err
 	}
+	if err := c.mem.touching(ctx, parent); err != nil {
+		return err
+	}
 	return c.Do(ctx, "remove", &meta.Remove{Parent: parent, Name: name, Dir: dir}, nil)
 }
 
@@ -175,7 +181,7 @@ func (c *Client) RemoveObject(ctx context.Context, r *meta.RemoveObject) error {
 }
 
 func (c *Client) Rename(ctx context.Context, r *meta.Rename) (*meta.Inode, error) {
-	if err := errors.Join(c.settleEntry(ctx, r.FromParent, r.FromName), c.settleEntry(ctx, r.ToParent, r.ToName)); err != nil {
+	if err := errors.Join(c.settleEntry(ctx, r.FromParent, r.FromName), c.settleEntry(ctx, r.ToParent, r.ToName), c.mem.touching(ctx, r.FromParent, r.ToParent)); err != nil {
 		return nil, err
 	}
 	return do[meta.Inode](c, ctx, "rename", r)

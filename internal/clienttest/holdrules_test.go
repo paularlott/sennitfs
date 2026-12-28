@@ -403,6 +403,74 @@ func TestHoldNotClaimedLate(t *testing.T) {
 	r.seen(r.rem, d, "new")
 }
 
+func (r *rules) dirIs(c *client.Client, dir uint64, mode uint32, mtime int64) {
+	r.Helper()
+	if i, err := c.Inode(r.Context(), dir); err != nil || i.Mode != mode || i.Mtime != mtime {
+		r.Errorf("the folder is %+v, not %o %d: %v", i, mode, mtime, err)
+	}
+}
+
+// What is set of a held folder waits here, and everybody sees it. A time set is
+// the folder's until something is made in it.
+func TestHoldFolderAttributes(t *testing.T) {
+	r := newRules(t)
+	d := r.mkdir(r.a.Client, "d")
+	r.fill(d, "w")
+	r.a.Lookup(t.Context(), d, "x")
+	ptr := func(m uint32) *uint32 { return &m }
+	for n, c := range []*client.Client{r.a.Client, r.s3, r.rem} {
+		name := fmt.Sprint("x", n)
+		e := r.mkdir(r.a.Client, name)
+		if !r.draft(e, "before") {
+			t.Fatal("no draft")
+		}
+		at := int64(1000 + n)
+		if r.a.SetSoon(e, &meta.Attrs{UID: ptr(12), GID: ptr(34)}) == nil || r.a.SetSoon(e, &meta.Attrs{Mode: ptr(0775), Mtime: &at}) == nil {
+			t.Fatal("not taken")
+		}
+		if r.a.SetSoon(e, &meta.Attrs{Mode: ptr(0700)}) != nil {
+			t.Error("taking a permission away waited")
+		}
+		r.dirIs(c, e, 0775, at)
+		if i, _ := c.Lookup(t.Context(), r.root, name); i.Mode != 0775 || i.UID != 12 || i.GID != 34 {
+			t.Errorf("looked up as %+v", i)
+		}
+		r.seen(c, e, "before")
+		r.dirIs(c, e, 0775, at)
+
+		// Made after the time was set.
+		f := r.mkdir(r.a.Client, name+"f")
+		if r.a.SetSoon(f, &meta.Attrs{Mode: ptr(0777), Mtime: &at}) == nil || !r.draft(f, "after") {
+			t.Fatal("not taken")
+		}
+		if i, err := c.Inode(t.Context(), f); err != nil || i.Mtime == at || i.Mode != 0777 {
+			t.Errorf("the time is from before a file was made: %+v %v", i, err)
+		}
+		g := r.mkdir(r.a.Client, name+"g")
+		if r.a.SetSoon(g, &meta.Attrs{Mtime: &at}) == nil {
+			t.Fatal("not taken")
+		}
+		_, err := r.a.Make(t.Context(), &meta.Make{Parent: g, Name: "sub", Kind: meta.Dir, Mode: 0755})
+		r.must(err)
+		if i, err := c.Inode(t.Context(), g); err != nil || i.Mtime == at {
+			t.Errorf("the time is from before a folder was made: %+v %v", i, err)
+		}
+		// And by themselves, without anybody asking.
+		h := r.mkdir(r.a.Client, name+"h")
+		if r.a.SetSoon(h, &meta.Attrs{Mtime: &at}) == nil {
+			t.Fatal("not taken")
+		}
+		eventually(t, "saved by itself", func() (ok bool) {
+			r.must(r.c.State.View(func(v *meta.View) error {
+				i, err := v.Inode(h)
+				ok = err == nil && i.Mtime == at
+				return nil
+			}))
+			return
+		})
+	}
+}
+
 // In a folder too long to be listed at once, names that were looked up and not
 // found can be given to drafts, and no others.
 func TestHoldLongFolder(t *testing.T) {

@@ -219,6 +219,24 @@ func TestHolding(t *testing.T) {
 					}
 					own = i.Ino
 				}
+				if n%25 == 20 { // as rsync does at the end
+					at, mode := int64(n)<<20+int64(w), uint32(0775)
+					set := &meta.Attrs{Mode: &mode, Mtime: &at}
+					if h.SetSoon(own, set) == nil {
+						if _, err := h.SetAttr(ctx, &meta.SetAttr{Ino: own, Attrs: *set}); err != nil {
+							t.Errorf("setattr: %v", err)
+							return
+						}
+					}
+					if rand.IntN(2) == 0 {
+						time.Sleep(time.Duration(rand.IntN(300)) * time.Millisecond)
+					}
+					for _, who := range []*client.Client{plain, h.Client, rem} {
+						if i, err := who.Inode(ctx, own); err != nil || i.Mode != 0775 || i.Mtime != at {
+							t.Errorf("the folder is %+v, not of %d: %v", i, at, err)
+						}
+					}
+				}
 				dir, in := own, path
 				if rand.IntN(10) == 0 {
 					dn := rand.IntN(len(dirs))

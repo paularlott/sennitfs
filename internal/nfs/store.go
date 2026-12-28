@@ -745,6 +745,27 @@ func (s *store) draft(ino uint64) *file {
 	return f
 }
 
+// saveDraft saves one if it still is one. Who holds the file saves it before
+// anything else, and may then wait for who asks for this: so it isn't waited for
+// any longer than that.
+func (s *store) saveDraft(ctx context.Context, ino uint64) error {
+	f := s.draft(ino)
+	defer s.unuse(f)
+	t := time.NewTicker(2 * time.Millisecond)
+	defer t.Stop()
+	for s.c.IsDraft(ino) {
+		select {
+		case f.busy <- struct{}{}:
+			defer func() { <-f.busy }()
+			return s.saveHeld(f)
+		case <-t.C:
+		case <-ctx.Done():
+			return fail(gonfs.NFSStatusJukebox, ctx.Err())
+		}
+	}
+	return nil
+}
+
 // full says whether there is too much here for more drafts.
 func (s *store) full() bool {
 	s.mu.Lock()
