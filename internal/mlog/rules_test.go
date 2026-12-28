@@ -58,12 +58,13 @@ func TestRecoveringAsksAgainAfterFindingAnother(t *testing.T) {
 		a["m2"] = &AskResp{Self: at(i), Ready: !m2, Recovering: m2}
 		return a
 	}
-	for round, a := range []map[string]*AskResp{answers(5, false), answers(5, true), answers(9, true)} {
-		if round == 0 {
-			delete(a, "m3")
-		}
+	starting := answers(5, false)
+	starting["m2"].Ready = false
+	missing := answers(5, false)
+	delete(missing, "m3")
+	for round, a := range []map[string]*AskResp{missing, starting, answers(5, true), answers(9, true)} {
 		done, err := n.joinLocked(a)
-		if err != nil || done != (round == 2) {
+		if err != nil || done != (round == 3) {
 			t.Fatalf("round %d: done %v, %v", round, done, err)
 		}
 	}
