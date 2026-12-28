@@ -1,0 +1,562 @@
+package nfs
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"log/slog"
+	"runtime/debug"
+	"sync"
+	"time"
+
+	gonfs "github.com/willscott/go-nfs"
+
+	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennit/internal/meta"
+)
+
+// store holds what clients wrote and the cluster doesn't have yet.
+//
+// Clients keep their copy until a COMMIT succeeds with the write verifier the
+// writes were answered with. So whatever is dropped here without having been
+// saved changes the verifier, and they send it again.
+type store struct {
+	ctx    context.Context
+	c      *client.Client
+	log    *slog.Logger
+	max    int64
+	locked func(ino uint64) bool
+	kick   chan struct{}
+	slots  chan struct{} // for saving in the background
+
+	mu    sync.Mutex
+	files map[uint64]*file
+	total int64
+	room  chan struct{} // closed when there is more
+	verf  [8]byte
+	epoch uint64 // goes up when data is dropped
+}
+
+const (
+	saveAfter = 2 * time.Second
+	saveSize  = 32 << 20 // of one file, saved without waiting
+	remember  = 5 * time.Second
+)
+
+type file struct {
+	ino  uint64
+	busy chan struct{} // held to save the file, cut it, or set its times
+
+	// The rest is under store.mu.
+	users  int
+	spans  []client.Span // in the order they came: later ones win
+	bytes  int64
+	saving []client.Span // before spans
+	saveN  int64
+	cancel context.CancelFunc // of saving
+	void   bool               // what is being saved was dropped
+	queued bool
+	since  time.Time // the oldest of spans came
+	retry  time.Time // not saved in the background before
+	mtime  time.Time // of the last write
+	writes uint64    // goes up with each
+	locked bool      // when some of it was written
+	// last is the file as the last change made here left it. It counts only
+	// where it is newer than what the cluster was asked for before.
+	last    *meta.Inode
+	seen    time.Time   // the file was known to exist
+	known   *meta.Inode // as it was then
+	setID   bool        // somebody who isn't root wrote some of it
+	touched time.Time
+}
+
+func newStore(ctx context.Context, c *client.Client, log *slog.Logger, max int64, locked func(uint64) bool) *store {
+	s := &store{ctx: ctx, c: c, log: log, max: max, locked: locked, kick: make(chan struct{}, 1),
+		slots: make(chan struct{}, 8), files: map[uint64]*file{}, room: make(chan struct{})}
+	rand.Read(s.verf[:])
+	return s
+}
+
+func (s *store) use(ino uint64) *file {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f := s.files[ino]
+	if f == nil {
+		// The start of writes is another after data was dropped, so the
+		// change attribute doesn't come back to a value it had.
+		f = &file{ino: ino, busy: make(chan struct{}, 1), writes: s.epoch % 1024 << 10}
+		s.files[ino] = f
+	}
+	f.users++
+	f.touched = time.Now()
+	return f
+}
+
+func (s *store) unuse(f *file) {
+	s.mu.Lock()
+	f.users--
+	s.mu.Unlock()
+}
+
+func (f *file) dirty() bool { return len(f.spans)+len(f.saving) > 0 }
+
+// end is where the data held ends.
+func (f *file) end() uint64 {
+	var e int64
+	for _, l := range [][]client.Span{f.saving, f.spans} {
+		for _, x := range l {
+			e = max(e, x.Off+int64(len(x.Data)))
+		}
+	}
+	return uint64(e)
+}
+
+func (s *store) currentEpoch() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.epoch
+}
+
+func (s *store) verifier() [8]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.verf
+}
+
+// freed takes n bytes off the total. s.mu is held.
+func (s *store) freed(n int64) {
+	if s.total -= n; n > 0 {
+		close(s.room)
+		s.room = make(chan struct{})
+	}
+}
+
+// dropped is to be called when data was. s.mu is held.
+func (s *store) dropped() {
+	s.epoch++
+	rand.Read(s.verf[:])
+}
+
+func (s *store) wake() {
+	select {
+	case s.kick <- struct{}{}:
+	default:
+	}
+}
+
+var errAgain = errors.New("data was dropped before it was saved")
+
+// write takes data in. The inode returned is nil when the file wasn't looked at.
+func (s *store) write(ctx context.Context, r *gonfs.WriteRequest) (*meta.Inode, [8]byte, error) {
+	const most = 1 << 52 // see go-nfs, which tells clients
+	if r.Off > most || r.Off+uint64(len(r.Data)) > most {
+		return nil, [8]byte{}, fail(gonfs.NFSStatusFBig, nil)
+	}
+	f := s.use(r.Ino)
+	defer s.unuse(f)
+
+	// While writes go on the file isn't looked at for each of them, but every
+	// 2 s. If it is removed meanwhile, COMMIT says so. If another server took
+	// the right to write away, that counts from then on.
+	s.mu.Lock()
+	known := f.known
+	if !f.dirty() || time.Since(f.seen) >= saveAfter || known != nil && !permsOf(known).MayIO(r.Cred, gonfs.MayWrite) {
+		known = nil
+	} else if f.last != nil && f.last.Version > known.Version {
+		known = f.last
+	}
+	s.mu.Unlock()
+	var i *meta.Inode
+	if known == nil || !r.Cred.Root() && withoutSetID(known.Mode) != known.Mode || !permsOf(known).MayIO(r.Cred, gonfs.MayWrite) {
+		var err error
+		if i, err = s.c.Inode(ctx, r.Ino); err != nil {
+			return nil, [8]byte{}, status(err, true)
+		}
+		switch {
+		case i.Unlinked != 0:
+			return nil, [8]byte{}, fail(gonfs.NFSStatusStale, nil)
+		case i.Kind == meta.Dir:
+			return nil, [8]byte{}, fail(gonfs.NFSStatusIsDir, nil)
+		case i.Kind != meta.File:
+			return nil, [8]byte{}, fail(gonfs.NFSStatusInval, nil)
+		case !permsOf(i).MayIO(r.Cred, gonfs.MayWrite):
+			return nil, [8]byte{}, errAccess
+		}
+		if !r.Cred.Root() {
+			if i, err = s.dropSetID(ctx, i); err != nil {
+				return nil, [8]byte{}, status(err, true)
+			}
+		}
+	}
+	n := int64(len(r.Data))
+	var timeout <-chan time.Time
+	for {
+		s.mu.Lock()
+		if r.Epoch != s.epoch {
+			s.mu.Unlock()
+			return nil, [8]byte{}, fail(gonfs.NFSStatusJukebox, errAgain)
+		}
+		if n == 0 || s.total == 0 || s.total+n <= s.max {
+			break
+		}
+		room := s.room
+		s.mu.Unlock()
+		s.wake()
+		if timeout == nil {
+			t := time.NewTimer(20 * time.Second)
+			defer t.Stop()
+			timeout = t.C
+		}
+		select {
+		case <-room:
+		case <-timeout:
+			return nil, [8]byte{}, fail(gonfs.NFSStatusJukebox, errors.New("too much data waits to be saved"))
+		case <-ctx.Done():
+			return nil, [8]byte{}, fail(gonfs.NFSStatusJukebox, ctx.Err())
+		}
+	}
+	// s.mu is held.
+	now := time.Now()
+	if n > 0 {
+		if !f.dirty() {
+			f.locked = false
+		}
+		if len(f.spans) == 0 {
+			f.since = now
+		}
+		f.locked = f.locked || s.locked(f.ino)
+		f.spans = append(f.spans, client.Span{Off: int64(r.Off), Data: r.Data})
+		f.bytes += n
+		s.total += n
+		f.mtime = now
+		f.writes++
+		f.setID = f.setID || !r.Cred.Root()
+	}
+	if i != nil {
+		f.seen, f.known = now, i
+	}
+	verf := s.verf
+	wake := f.bytes >= saveSize || s.total > s.max/2
+	s.mu.Unlock()
+	if r.Stable {
+		if err := s.save(ctx, f); err != nil {
+			return nil, [8]byte{}, err
+		}
+		if s.currentEpoch() != r.Epoch { // maybe this was in what was dropped
+			return nil, [8]byte{}, fail(gonfs.NFSStatusJukebox, errAgain)
+		}
+	} else if wake {
+		s.wake()
+	}
+	return i, verf, nil
+}
+
+// dropSetID takes setuid and setgid off a file that somebody who isn't root
+// writes to. It returns the file as it is then.
+func (s *store) dropSetID(ctx context.Context, i *meta.Inode) (*meta.Inode, error) {
+	for range 20 {
+		m := withoutSetID(i.Mode)
+		if m == i.Mode {
+			return i, nil
+		}
+		n, err := s.c.SetAttr(ctx, &meta.SetAttr{Ino: i.Ino, Attrs: meta.Attrs{Mode: &m}, IfVersion: i.Version})
+		if err == nil {
+			return n, nil
+		}
+		if meta.CodeOf(err) != meta.Changed {
+			return nil, err
+		}
+		if i, err = s.c.Inode(ctx, i.Ino); err != nil {
+			return nil, err
+		}
+	}
+	return nil, fail(gonfs.NFSStatusJukebox, nil)
+}
+
+func (s *store) hold(ctx context.Context, f *file) error {
+	select {
+	case f.busy <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return fail(gonfs.NFSStatusJukebox, ctx.Err())
+	}
+}
+
+// save gives the cluster all that was written before the call. If it fails the
+// data is still here, to be saved another time, unless the file is gone.
+func (s *store) save(ctx context.Context, f *file) error {
+	if err := s.hold(ctx, f); err != nil {
+		return err
+	}
+	defer func() { <-f.busy }()
+	return s.saveHeld(f)
+}
+
+// saveHeld is save for one who holds f.busy. A client that goes away doesn't
+// stop it.
+func (s *store) saveHeld(f *file) error {
+	s.mu.Lock()
+	// Anything in saving is there because the last time ended in a panic.
+	f.saving, f.saveN = append(f.saving, f.spans...), f.saveN+f.bytes
+	f.spans, f.bytes = nil, 0
+	if len(f.saving) == 0 {
+		s.mu.Unlock()
+		return nil
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	f.cancel, f.void = cancel, false
+	spans, mtime, since, setID := f.saving, f.mtime, f.since, f.setID
+	f.setID = false
+	s.mu.Unlock()
+
+	i, err := s.c.WriteAt(ctx, f.ino, spans, mtime.UnixNano())
+	if err == nil && setID { // it may have got setuid since it was written to
+		if n, err := s.dropSetID(ctx, i); err == nil {
+			i = n
+		} else {
+			s.log.Error("a file that was written to may still be setuid", "file", f.ino, "error", err)
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f.cancel = nil
+	if f.void {
+		return fail(gonfs.NFSStatusJukebox, errAgain)
+	}
+	if err == nil {
+		s.freed(f.saveN)
+		f.saving, f.saveN, f.retry = nil, 0, time.Time{}
+		f.saw(i)
+		return nil
+	}
+	switch meta.CodeOf(err) {
+	case meta.Stale, meta.NoBucket, meta.Invalid, meta.IsDir, meta.TooBig:
+		// It will never work.
+		s.log.Warn("written data can't be saved and is dropped", "file", f.ino, "bytes", f.saveN+f.bytes, "error", err)
+		s.drop(f)
+		s.dropped()
+		return status(err, true)
+	}
+	s.log.Warn("saving a file failed and will be tried again", "file", f.ino, "bytes", f.saveN+f.bytes, "error", err)
+	f.spans, f.bytes = append(f.saving, f.spans...), f.saveN+f.bytes
+	f.saving, f.saveN = nil, 0
+	f.setID = f.setID || setID
+	f.since, f.retry = since, time.Now().Add(3*time.Second)
+	return status(err, true)
+}
+
+// saw notes the file as a change left it. store.mu is held.
+func (f *file) saw(i *meta.Inode) {
+	if i != nil && (f.last == nil || i.Version > f.last.Version) {
+		f.last = i
+	}
+	f.touched = time.Now()
+}
+
+// changed is saw for a change made elsewhere in this server.
+func (s *store) changed(i *meta.Inode) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if f := s.files[i.Ino]; f != nil {
+		f.saw(i)
+	}
+}
+
+// drop forgets a file's data. s.mu is held.
+func (s *store) drop(f *file) {
+	n := f.bytes + f.saveN
+	f.spans, f.bytes, f.saving, f.saveN = nil, 0, nil, 0
+	s.freed(n)
+}
+
+// commit saves a file, and returns the verifier that goes with it.
+func (s *store) commit(ctx context.Context, ino uint64) ([8]byte, error) {
+	f := s.use(ino)
+	defer s.unuse(f)
+	if err := s.save(ctx, f); err != nil {
+		return [8]byte{}, err
+	}
+	// Asked for only now: had the data been dropped before, it is another.
+	return s.verifier(), nil
+}
+
+func (s *store) flushFile(ino uint64) error {
+	s.mu.Lock()
+	f := s.files[ino]
+	dirty := f != nil && f.dirty()
+	s.mu.Unlock()
+	if !dirty {
+		return nil
+	}
+	_, err := s.commit(s.ctx, ino)
+	return err
+}
+
+// change makes a change that has to come after all that was written.
+func (s *store) change(ctx context.Context, ino uint64, fn func() (*meta.Inode, error)) (*meta.Inode, error) {
+	f := s.use(ino)
+	defer s.unuse(f)
+	if err := s.hold(ctx, f); err != nil {
+		return nil, err
+	}
+	defer func() { <-f.busy }()
+	if err := s.saveHeld(f); err != nil {
+		return nil, err
+	}
+	i, err := fn()
+	if err != nil {
+		return nil, status(err, true)
+	}
+	s.mu.Lock()
+	f.saw(i)
+	s.mu.Unlock()
+	return i, nil
+}
+
+// overlaps says whether data held is in a part of a file, and where all of it ends.
+func (s *store) overlaps(ino, off, n uint64) (bool, uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f := s.files[ino]
+	if f == nil {
+		return false, 0
+	}
+	for _, l := range [][]client.Span{f.saving, f.spans} {
+		for _, x := range l {
+			if uint64(x.Off) < off+n && off < uint64(x.Off)+uint64(len(x.Data)) {
+				return true, f.end()
+			}
+		}
+	}
+	return false, f.end()
+}
+
+// changeStep is how far apart the change attributes of two versions are. In
+// between are those of a file with data that isn't saved.
+const changeStep = 1 << 20
+
+// attr is a file's attributes, with what isn't saved yet. newest allows for
+// the inode being from before the last change made here.
+func (s *store) attr(i *meta.Inode, newest bool) *gonfs.Attr {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f := s.files[i.Ino]
+	if f != nil && newest && f.last != nil && f.last.Version > i.Version {
+		i = f.last
+	}
+	a := &gonfs.Attr{Ino: i.Ino, Parent: i.Parent, Mode: i.Mode, UID: i.UID, GID: i.GID, Size: i.Size, Target: i.Target,
+		Mtime: time.Unix(0, i.Mtime), Ctime: time.Unix(0, i.Ctime), Change: i.Version * changeStep}
+	switch i.Kind {
+	case meta.File:
+		a.Type = gonfs.FileTypeRegular
+	case meta.Dir:
+		a.Type = gonfs.FileTypeDirectory
+		if i.Parent == 0 {
+			a.Parent = rootIno
+		}
+	case meta.Symlink:
+		a.Type = gonfs.FileTypeLink
+	}
+	if f != nil && f.dirty() {
+		a.Size = max(a.Size, f.end())
+		a.Mtime = f.mtime
+		if f.mtime.After(a.Ctime) {
+			a.Ctime = f.mtime
+		}
+		a.Change += min(f.writes, changeStep-1)
+	}
+	return a
+}
+
+// lost drops the data of files that were locked.
+func (s *store) lost(was func(ino uint64) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, f := range s.files {
+		if !f.dirty() || !f.locked && !was(f.ino) && !s.locked(f.ino) {
+			continue
+		}
+		s.log.Warn("written data is dropped with the lock it was written under", "file", f.ino, "bytes", f.bytes+f.saveN)
+		if f.cancel != nil {
+			f.void = true
+			f.cancel()
+		}
+		s.drop(f)
+	}
+	s.dropped()
+}
+
+// run saves in the background, until ctx ends.
+func (s *store) run(ctx context.Context) {
+	t := time.NewTicker(250 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+		case <-s.kick:
+		case <-ctx.Done():
+			return
+		}
+		now := time.Now()
+		s.mu.Lock()
+		for ino, f := range s.files {
+			if !f.dirty() {
+				if f.users == 0 && now.Sub(f.touched) > remember {
+					delete(s.files, ino)
+				}
+				continue
+			}
+			due := now.Sub(f.since) >= saveAfter || f.bytes >= saveSize || s.total > s.max/2
+			if f.queued || len(f.spans) == 0 || !due || now.Before(f.retry) {
+				continue
+			}
+			f.queued = true
+			f.users++
+			go s.background(f)
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (s *store) background(f *file) {
+	defer func() {
+		if p := recover(); p != nil {
+			s.log.Error("saving a file failed badly", "file", f.ino, "panic", p, "stack", string(debug.Stack()))
+		}
+		s.mu.Lock()
+		f.queued = false
+		f.users--
+		s.mu.Unlock()
+	}()
+	s.slots <- struct{}{}
+	defer func() { <-s.slots }()
+	s.save(s.ctx, f) // it logs what goes wrong
+}
+
+// flushAll saves everything.
+func (s *store) flushAll() error {
+	s.mu.Lock()
+	var todo []*file
+	for _, f := range s.files {
+		if f.dirty() {
+			todo = append(todo, f)
+		}
+	}
+	s.mu.Unlock()
+	errs := make([]error, len(todo))
+	var wg sync.WaitGroup
+	for n, f := range todo {
+		wg.Go(func() {
+			s.slots <- struct{}{}
+			defer func() { <-s.slots }()
+			if err := s.save(s.ctx, f); err != nil {
+				errs[n] = fmt.Errorf("file %d wasn't saved: %w", f.ino, err)
+			}
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}

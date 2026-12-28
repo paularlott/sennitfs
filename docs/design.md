@@ -59,7 +59,7 @@ An epoch is `round × 64 + the master's position in the configured list`, so two
 
 Any acknowledged write is on a majority, two majorities always share a master, so step 4 always finds it.
 
-**Writing.** The active master saves the entry and sends it to the others at once. When a majority has saved it, it is committed, applied, and the client gets its answer. An entry is accepted only if the one before it matches (same index and epoch), so logs can't have gaps or diverge unseen. Entries on a follower that conflict with the active master's are replaced in one transaction.
+**Writing.** The active master saves the entry and then sends it to the others. The order matters for recovery, below. When a majority has saved it, it is committed, applied, and the client gets its answer. An entry is accepted only if the one before it matches (same index and epoch), so logs can't have gaps or diverge unseen. Entries on a follower that conflict with the active master's are replaced in one transaction.
 
 An entry from an earlier epoch is never counted as committed by its copies alone, only through a later entry in the current epoch (step 5). Without that rule an entry that a majority holds can still be replaced (Raft paper, figure 8).
 
@@ -73,12 +73,19 @@ A majority only protects a write if masters don't forget what they acknowledged.
 
 - Every second each master tells the others its `(promised, last epoch, last index)`. They save it: they are its *witnesses*.
 - When it starts, it asks the others what they last heard. It takes part only after at least `majority - 1` of them answered, which it would need anyway.
-- If a witness remembers more than it has, or its disk is empty, it is **recovering**: it doesn't promise, doesn't count towards a majority and can't be active. It asks the others until `n - majority + 1` that aren't recovering themselves have answered (with 3 masters, both), takes the highest promise among them, notes the newest log position among them, and follows the active master until it has at least that. Any majority it was part of includes one of those that answered, so nothing it acknowledged can be missed.
+- If a witness remembers more than it has, or its disk is empty, it is **recovering**: it doesn't promise, doesn't count towards a majority and can't be active. It needs an answer from **all** the other masters. The active master saves an entry before it asks anybody to acknowledge it, so whatever this one acknowledged and forgot is known to whoever asked. Then it takes the highest promise among the answers, and follows the active master until it has at least the newest log position among them.
+- If another master turns out to be recovering too, everybody is asked again, and it goes on only if no more have forgotten than may fail (with 3 masters, one).
 - When every other master answers with an empty log, no write was ever acknowledged, and it starts as a member of a new cluster.
 
-A recovering master counts as a failed one. With 3 masters that means a restored one plus another failure stops writes.
+A recovering master counts as a failed one. With 3 masters, a restored one plus another failure stops writes until that other one is back.
 
-**The gap that remains:** a rollback by less than about a second that no witness had yet heard of, on a master whose only partner in that write is also cut off when it starts. With 3 masters that is two failures at once, which is beyond what 3 can promise.
+**The gap that remains.** Sennit notices old data only if a master it can reach remembers more. If one is restored from a copy while the only other master that saw its last writes is cut off, nobody can tell, and those writes can be lost. With 3 masters that is two failures at once. So **start a master restored from a backup with `-recover-master`**, which has it catch up whatever the others say.
+
+If more masters lost their data than may fail, none can be trusted and the cluster stays stopped. `-trust-master-data` starts one all the same, and says that acknowledged writes may be lost.
+
+### A fixed set of masters
+
+The majority rule holds only while all agree on who the masters are. The list is in the configuration, and each master writes it down and refuses to start with another one. Masters also refuse each other's messages if their lists differ, order included. Changing the set isn't possible yet.
 
 ### If the chosen master can't work
 
@@ -108,7 +115,7 @@ Renaming between buckets is refused on NFS (`EXDEV`), and `mv` then copies.
 
 Each has uid, gid, mode, size, mtime, ctime, a version, S3 user metadata and content type. The version is the index of the log entry that last changed it, so it only goes up, and never repeats.
 
-- **NFS:** all are real. New files belong to the user making them, as the client says (AUTH_SYS).
+- **NFS:** all are real. New files belong to the user making them, as the client says (AUTH_SYS). The **server** checks permissions. A Linux client doesn't do it all by itself: tried without, any user could `chmod` another's file.
 - **S3:** new files get the S3 user's uid and gid, and the bucket's default modes. `x-amz-meta-uid`, `-gid`, `-mode` and `-mtime`, the names `rclone` and `s3fs` use, set and show the real attributes.
 
 ### Chunks
@@ -138,7 +145,11 @@ Chunks are never changed in place.
 
 In the log, not only in the chunk servers' reports. A new active master then knows at once where everything is, and "are there enough copies left?" is decided in one order rather than from what one master believes. The cost is a log entry for each batch of repairs. Reports are used to correct it: when a chunk server starts it lists what it has. Copies it should have but doesn't are asked about again by stamp, then struck off and repaired. Ones nobody knows are leftovers.
 
-A disk is known by a number written on it, so a replaced disk is a new one, and its old copies are missing.
+A disk is known by a number written on it, so a replaced disk is a new one, and its old copies are missing. A chunk server remembers which disk was where. If it finds an empty folder instead, it doesn't use it, as most likely the disk isn't mounted. `-accept-new-disks` says it was replaced.
+
+After every start of a chunk server its copies are compared with the records once. Until then they don't count as "already stored", as a power loss may have taken some. If a chunk is stored again on a machine that has it, the record takes the new copy and the old one is condemned, because only the new one is known to be there.
+
+On a chunk server the disk follows from the chunk's hash, with a chance in proportion to free space, so the same chunk goes to the same disk.
 
 ### Repair
 
@@ -185,7 +196,7 @@ NFS clients aren't authenticated. NFS servers accept only listed addresses, loop
 
 Paul's question. A CRDT is data that several machines change without asking each other, and that always merges to the same result.
 
-**For uid, gid, mode and times: yes, they would work.** Keep each with its own timestamp, newest wins, and a `chmod` on one master and a `chown` on another both survive. A set of S3 metadata or a counter of bytes used works as well.
+**For uid, gid, mode and S3 metadata: mostly yes.** Keep each with its own timestamp, newest wins, and a `chmod` on one master and a `chown` on another both survive, with no leader to wait for. That is a real gain, with limits: of two `chmod`s at once one is dropped silently, "newest" is only as good as the clocks, and `chown` clearing the setuid bit ties two attributes together. Size and mtime don't stand alone either, as they follow from the content.
 
 **For the rest, merging gives *an* answer but not the *right* one:**
 
@@ -212,7 +223,7 @@ There are two settings, because the risks differ:
 
 | Setting | Default | Why |
 | --- | --- | --- |
-| `meta_sync` | **on** | Small writes, many share one sync. Off, a master that loses power can forget what it acknowledged, and the majority rule relies on it not doing so |
+| `meta_sync` | **on** | Small writes, many share one sync. Off, a master that loses power can forget what it acknowledged, and the majority rule relies on it not doing so. It covers the log and the state |
 | `chunk_sync` | **off** | As Paul asked. Another machine has a copy, and a missing one is noticed at restart and repaired |
 
 With sync off, data is still safe when a *process* is killed or crashes: it is already with the operating system. Only power loss or a kernel crash matters.
@@ -232,12 +243,15 @@ Also lost by design: NFS writes the client hasn't been told are saved. The clien
 
 ## Badger
 
-Used for the log, the state, and chunks. For chunks its value log keeps large values outside the sorted tree. `docs/benchmarks.md` compares it with plain files plus a Badger index.
+Used for the log, the state, and chunks. For chunks its value log keeps large values outside the sorted tree. [benchmarks.md](benchmarks.md) compares it with plain files plus a Badger index (`kind = "files"`), which did clearly better. Badger stays the default, as Paul asked.
+
+Two things about Badger 4.9.6 had to be worked around everywhere: killed at the wrong moment it leaves an empty file and never opens again, and on a full disk it takes the process down. Sennit removes such files, and stops writing before the disk is full.
 
 ## Not in this proof of concept
 
 - Changing the set of masters while running. It is fixed in the configuration.
 - Quotas, versioned objects, lifecycle rules, S3 ACLs and policies beyond read or write for each bucket.
-- NFS permission checks by the server. The client's kernel makes them.
+- NFS with Kerberos. A client's word is taken for who its users are.
+- NFS locks being reclaimed after a server restarts. They are lost, and the client is told.
 - Hard links and extended attributes. Zones: it is for one LAN.
 - The `knot` plugin.

@@ -106,6 +106,8 @@ type NFSConfig struct {
 	Listen string `toml:"listen"`
 	// Allow lists who may connect, as addresses or networks (this machine only).
 	Allow []string `toml:"allow,omitempty"`
+	// RootSquash treats a client's root as nobody.
+	RootSquash bool `toml:"root_squash,omitempty"`
 }
 
 type UIConfig struct {

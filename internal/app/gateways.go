@@ -30,7 +30,7 @@ func gateways(c *Config, log *slog.Logger, gateway func(kind string, lost func()
 				s.SessionLost()
 			}
 		})
-		s, err := nfs.Start(cl, nfs.Options{Listen: x.Listen, Allow: allow, Logger: log})
+		s, err := nfs.Start(cl, nfs.Options{Listen: x.Listen, Allow: allow, Logger: log, RootSquash: x.RootSquash})
 		if err != nil {
 			return err
 		}

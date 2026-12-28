@@ -12,7 +12,7 @@ for r in A=$2 B=$3; do
 		"RCLONE_CONFIG_${n}_ACCESS_KEY_ID=$AWS_ACCESS_KEY_ID" "RCLONE_CONFIG_${n}_SECRET_ACCESS_KEY=$AWS_SECRET_ACCESS_KEY"
 done
 tmp=$(mktemp -d); b=test-$$
-trap 'rclone purge A:$b 2>/dev/null; rm -rf "$tmp"' EXIT
+trap 'rclone purge A:$b 2>/dev/null || true; rm -rf "$tmp"' EXIT
 step() { echo "ok $1"; }
 mkdir -p "$tmp/src/small" "$tmp/src/deep/er"
 i=0; while [ $i -lt 300 ]; do echo "file $i" >"$tmp/src/small/$i"; i=$((i + 1)); done
