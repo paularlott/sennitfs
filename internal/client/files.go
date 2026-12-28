@@ -58,6 +58,15 @@ func (c *Client) Lookup(ctx context.Context, parent uint64, name string) (*meta.
 			return nil, &meta.Error{Code: meta.NoEntry, Text: name}
 		}
 	}
+	if c.mem.missed(parent) { // more will be asked for
+		if _, err := c.readDir(ctx, parent, "", listAhead); err == nil {
+			if i, gone := c.mem.lookup(parent, name); i != nil {
+				return i, nil
+			} else if gone {
+				return nil, &meta.Error{Code: meta.NoEntry, Text: name}
+			}
+		}
+	}
 	i := &meta.Inode{}
 	t, at, err := c.query(ctx, "lookup", &meta.QLookup{Parent: parent, Name: name}, i)
 	if meta.CodeOf(err) == meta.NoEntry {
@@ -85,12 +94,30 @@ func (c *Client) ReadDir(ctx context.Context, ino uint64, after string, max int)
 	if err := c.mem.settleDir(ctx, ino); err != nil {
 		return nil, err
 	}
+	if after == "" {
+		c.ahead.wait(ctx, ino)
+	}
+	p := c.mem.list(ino, after, max)
+	if p == nil {
+		var err error
+		if p, err = c.readDir(ctx, ino, after, max); err != nil {
+			return nil, err
+		}
+	}
+	c.ahead.listed(ino, after != "", p.List)
+	if after == "" {
+		c.ahead.walked(ino, p.List)
+	}
+	return p, nil
+}
+
+// readDir asks the master.
+func (c *Client) readDir(ctx context.Context, ino uint64, after string, max int) (*meta.DirPage, error) {
 	p := &meta.DirPage{}
 	t, at, err := c.query(ctx, "readdir", &meta.QReadDir{Ino: ino, After: after, Max: max}, p)
 	if err != nil {
 		return nil, err
 	}
-	c.ahead.listed(ino, after != "", p.List)
 	if after == "" && !p.More {
 		c.mem.listed(t, at, ino, p.List)
 	} else {

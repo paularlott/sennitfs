@@ -27,7 +27,7 @@ For comparison, one rsync of either tree takes about 4 s within the memory of th
 
 ## On three small servers
 
-Measured by another session on Paul's own machines in December 2026, with commit `9bd83f3`, before the change to large files below. The client was one of them, a Ryzen 5 5500U, over 2.5 Gbps with a ping of 0.45 ms.
+Measured by another session on Paul's own machines in December 2026, the first with commit `9bd83f3`. The client was one of them, a Ryzen 5 5500U, over 2.5 Gbps with a ping of 0.45 ms.
 
 | Through the Linux mount | Time |
 | --- | --- |
@@ -37,9 +37,20 @@ Measured by another session on Paul's own machines in December 2026, with commit
 | **The same without `.git`** | **150 s**, or 213 s just after mounting |
 | One file of 4 GB, written and read | 22.7 s, 40.4 s |
 
-CephFS takes about 180 s for the real project without `.git`, by Paul's account. So Sennit is faster when the mount already knows the files, and slower when it was only just mounted.
+**Commit `3743ff0`**, a fresh cluster, no difference in content:
 
-With `flush_every = "0s"` for masters and chunk servers, the real project without `.git`, one run each, and no difference in content:
+| Through the Linux mount | `9bd83f3` | `3743ff0` |
+| --- | --- | --- |
+| One file of 4 GB, written | 22.7 s | 22.0 s |
+| The same, read | 40.4 s | **10.9 s** |
+| `.git` alone, one rsync just after mounting | 78.6 s, with timing on | **20.6 s** |
+| **The real project without `.git`**, just after mounting | 213 s, with timing on | **150 s and 152 s** |
+| The same, warm | 150 s | 148 s and 150 s |
+| The same, nothing to copy | 61 s, with `.git` | 120 to 122 s |
+
+**CephFS takes about 180 s for the real project without `.git`**, by Paul's account. The last line is what the part on [nothing to copy](#nothing-to-copy) below is about.
+
+With `flush_every = "0s"` for masters and chunk servers and commit `9bd83f3`, the real project without `.git`, one run each, and no difference in content:
 
 | | Time | Flushes per SSD | Written per SSD |
 | --- | --- | --- | --- |
@@ -58,7 +69,18 @@ One file of 1,000 MB read through a mount on the Mac, everything in one containe
 | Before | 8.5 s | 2,000 |
 | Now | 0.64 s | 10 |
 
-The mount asked the master for every 128 KiB where they are, and fetched little at once. Now it asks for 256 pieces at once, keeps the answer until the file changes, and fetches up to 8 chunks ahead when a file is read in order. **Not measured yet on the servers.**
+The mount asked the master for every 128 KiB where they are, and fetched little at once. Now it asks for 256 pieces at once, keeps the answer until the file changes, and fetches up to 8 chunks ahead when a file is read in order. On the servers it made reading 4 GB about 3.7 times as fast.
+
+## Nothing to copy
+
+`rsync -a` of 20,000 files in some 2,900 folders to a copy that is there already, on the Mac in one container with 0.2 ms added to each packet. One run each:
+
+| | `9bd83f3` | `3743ff0` | Now |
+| --- | --- | --- | --- |
+| Warm | 11.2 s | 11.3 s | **0.25 s** |
+| Just after mounting | 112 s | not measured | **10.1 s** |
+
+The mount asked the master for each folder it listed, also when it knew all of it, and for each file of the copy by itself. Now it lists from memory what it knows, asks for a whole folder when a second name in it is looked for, and lists folders ahead for a program that goes through a tree. **Not measured yet on the servers.**
 
 ## What it writes to the disk
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,6 +45,12 @@ type memory struct {
 	buckets []*meta.Bucket    // nil: not known
 	holds   holds
 
+	// The folder where a name wasn't known last, how many were found there since,
+	// and how many folders before it had that go well.
+	miss    uint64
+	found   int
+	missRun int
+
 	// attempts is cancelled, and made anew, when this client holds folders under
 	// another number.
 	attempts context.Context
@@ -59,6 +66,7 @@ type known struct {
 type folder struct {
 	names map[string]entry
 	whole bool // a name that isn't here isn't in the folder
+	asked int  // names that weren't known
 }
 
 type entry struct {
@@ -76,6 +84,8 @@ type token struct{ era, gen uint64 }
 const (
 	seenFor  = 3 * time.Second
 	idleStop = 10 * time.Second
+	missRuns = 8
+	listMost = 5000 // names in a folder that is listed from memory
 )
 
 func newMemory(c *Client, max int) *memory {
@@ -318,9 +328,81 @@ func (m *memory) lookup(dir uint64, name string) (i *meta.Inode, gone bool) {
 		return nil, ok || f.whole
 	}
 	if k := m.known(e.ino); k != nil {
+		if dir == m.miss {
+			m.found++
+		}
 		return m.over(k.i), false
 	}
 	return nil, false
+}
+
+// list returns part of a folder, as Client.ReadDir does, nil when not all of it
+// is known. Large folders are left to the master, as all of it is sorted here.
+func (m *memory) list(dir uint64, after string, most int) *meta.DirPage {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f := m.folders[dir]
+	if f == nil || !f.whole || len(f.names) > listMost || len(m.holds.names[dir]) > 0 || !m.good() || m.known(dir) == nil {
+		return nil
+	}
+	l := make([]*meta.Inode, 0, len(f.names))
+	for _, e := range f.names {
+		if e.ino == 0 {
+			continue
+		}
+		k := m.known(e.ino)
+		if k == nil {
+			return nil
+		}
+		if k.i.EntryKey() > after {
+			l = append(l, m.over(k.i))
+		}
+	}
+	slices.SortFunc(l, func(a, b *meta.Inode) int { return strings.Compare(a.EntryKey(), b.EntryKey()) })
+	p := &meta.DirPage{List: l}
+	if len(l) > most {
+		p.List, p.More = l[:most], true
+	}
+	return p
+}
+
+// missed notes that a name in a folder wasn't known, and says whether to ask for
+// the whole folder, once: at the second one, or at the first when more were
+// looked for in each of the last folders, as by a program that goes through all.
+func (m *memory) missed(dir uint64) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.good() {
+		return false
+	}
+	f := m.folder(dir)
+	f.asked++
+	if f.asked == 1 && dir != m.miss {
+		if m.found >= 2 { // the first is the one that was asked for
+			m.missRun++
+		} else {
+			m.missRun = 0
+		}
+		m.miss, m.found = dir, 0
+		if m.missRun >= missRuns {
+			f.asked++
+		}
+	}
+	return !f.whole && f.asked == 2
+}
+
+// has says whether all names in a folder are known.
+func (m *memory) has(dir uint64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f := m.folders[dir]
+	return f != nil && f.whole && m.good()
 }
 
 // lacks says whether all names in a folder are known, but not the folder.

@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"sync"
 
 	"github.com/paularlott/sennit/internal/meta"
@@ -21,6 +22,8 @@ type ahead struct {
 	files  map[uint64]spot
 	at     spot // read last
 	streak int  // how many were read in order
+
+	walk walk
 }
 
 type listing struct {
@@ -44,7 +47,7 @@ const (
 )
 
 func newAhead(c *Client) *ahead {
-	return &ahead{c: c, slots: make(chan struct{}, 16), dirs: map[uint64]*listing{}, files: map[uint64]spot{}}
+	return &ahead{c: c, walk: walk{below: map[uint64]bool{}, busy: map[uint64]chan struct{}{}}, slots: make(chan struct{}, 16), dirs: map[uint64]*listing{}, files: map[uint64]spot{}}
 }
 
 func (a *ahead) drop(l *listing) {
@@ -159,5 +162,100 @@ func (a *ahead) fetch(ino uint64) {
 	}
 	for _, p := range r.Places {
 		c.read(ctx, p, r.Servers)
+	}
+}
+
+// walk is for programs that list whole trees: the folders in one that they list
+// are listed ahead, as they come next.
+type walk struct {
+	mu     sync.Mutex
+	below  map[uint64]bool // folders seen in listings, and not listed yet
+	streak int             // how many of those were listed one after another
+	todo   []uint64        // the last one is next
+	busy   map[uint64]chan struct{}
+}
+
+const (
+	walkStreak = 4
+	walkAtOnce = 16
+	walkMost   = 100_000
+	listAhead  = 500 // names to ask for when a second one in a folder is looked for
+)
+
+// walked notes that a program listed a folder.
+func (a *ahead) walked(dir uint64, list []*meta.Inode) {
+	if a == nil {
+		return
+	}
+	w := &a.walk
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.below[dir] {
+		w.streak = min(w.streak+1, walkStreak)
+	} else {
+		w.streak = 0
+	}
+	delete(w.below, dir)
+	if len(w.below) > walkMost || len(w.todo) > walkMost {
+		clear(w.below)
+		w.todo = nil
+	}
+	for n := len(list) - 1; n >= 0; n-- {
+		if i := list[n]; i.Kind == meta.Dir {
+			w.below[i.Ino] = true
+			if w.streak >= walkStreak {
+				w.todo = append(w.todo, i.Ino)
+			}
+		}
+	}
+	for len(w.todo) > 0 && len(w.busy) < walkAtOnce {
+		if !a.next() {
+			break
+		}
+	}
+}
+
+// next lists one more folder ahead. w.mu is held.
+func (a *ahead) next() bool {
+	w := &a.walk
+	for len(w.todo) > 0 {
+		dir := w.todo[len(w.todo)-1]
+		w.todo = w.todo[:len(w.todo)-1]
+		if !w.below[dir] || w.busy[dir] != nil || a.c.mem.has(dir) {
+			continue // listed meanwhile
+		}
+		done := make(chan struct{})
+		w.busy[dir] = done
+		go func() {
+			ctx, cancel := a.c.patience(a.c.ctx)
+			defer cancel()
+			_, err := a.c.readDir(ctx, dir, "", 2000)
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			delete(w.busy, dir)
+			close(done)
+			if err != nil {
+				w.todo = nil // whoever needs them asks
+			}
+			a.next()
+		}()
+		return true
+	}
+	return false
+}
+
+// wait waits for a folder that is just being listed ahead.
+func (a *ahead) wait(ctx context.Context, dir uint64) {
+	if a == nil {
+		return
+	}
+	a.walk.mu.Lock()
+	done := a.walk.busy[dir]
+	a.walk.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
 	}
 }

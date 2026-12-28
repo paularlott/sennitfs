@@ -46,6 +46,9 @@ wait
 one large-seen-early client/holding.go 'if err == nil && rest && (' 'if m.mu.Lock(); err == nil && rest { m.dropDraft(d) }; m.mu.Unlock()
 	if err == nil && rest && (' &
 one retry-forgets client/holding.go 'm.holds.tried[ino] = true' '_ = m.holds.tried[ino]' &
+# Listing from memory.
+one list-without-lease client/remember.go '|| len(m.holds.names[dir]) > 0 || !m.good() ||' '|| len(m.holds.names[dir]) > 0 ||' &
+one list-of-part client/remember.go 'f == nil || !f.whole || len(f.names) > listMost' 'f == nil || len(f.names) > listMost' &
 # Requests that are on their way when another master takes over.
 one old-number-kept client/client.go 'cmd.Watcher, cmd.Hold = who, 0' 'cmd.Hold = 0' &
 one attempt-goes-on client/remember.go 'stop := context.AfterFunc(all, cancel)' 'stop := context.AfterFunc(all, func() {})' &

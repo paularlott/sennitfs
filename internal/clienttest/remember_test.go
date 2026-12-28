@@ -424,3 +424,104 @@ func TestRememberingOneName(t *testing.T) {
 	is("old", 0, 0)
 	is("none", 0, 0)
 }
+
+// Folders that are known are listed from memory, in the master's order and with
+// its pages, and what others change in them is seen.
+func TestRememberingList(t *testing.T) {
+	r := newRules(t)
+	var dirs []uint64
+	for d := range 60 {
+		dir := r.mkdir(r.s3, fmt.Sprint("d", d))
+		dirs = append(dirs, dir)
+		for n := range 7 { // "a-" is before the folder "a/", and that before "a0"
+			kind := meta.File
+			if n%3 == 0 {
+				kind = meta.Dir
+			}
+			_, err := r.s3.Make(t.Context(), &meta.Make{Parent: dir, Name: []string{"a", "a-", "a0", "b", "B", "c.php", "é"}[n], Kind: kind, Mode: 0755})
+			r.must(err)
+		}
+	}
+	var lists, lookups atomic.Int32
+	r.hook(func(what string) error {
+		switch what {
+		case "query:readdir":
+			lists.Add(1)
+		case "query:lookup":
+			lookups.Add(1)
+		}
+		return nil
+	})
+	same := func(dir uint64, page int) {
+		t.Helper()
+		after := ""
+		for {
+			got, err := r.rem.ReadDir(t.Context(), dir, after, page)
+			r.must(err)
+			want, err := r.s3.ReadDir(t.Context(), dir, after, page)
+			r.must(err)
+			if got.More != want.More || len(got.List) != len(want.List) {
+				t.Fatalf("%d and %v, not %d and %v", len(got.List), got.More, len(want.List), want.More)
+			}
+			for n, i := range want.List {
+				if got.List[n].Name != i.Name || got.List[n].Version != i.Version {
+					t.Fatalf("%s, not %s", got.List[n].Name, i.Name)
+				}
+				after = i.EntryKey()
+			}
+			if !want.More {
+				return
+			}
+		}
+	}
+	eventually(t, "that it remembers", func() bool {
+		r.rem.Inode(t.Context(), r.root)
+		r.list(r.rem, r.root)
+		return r.rem.Remembered(r.root) != nil
+	})
+	for _, d := range dirs[:30] {
+		r.list(r.rem, d)
+	}
+	for n := int32(-1); n != lists.Load(); { // the folders in them are listed ahead
+		n = lists.Load()
+		time.Sleep(200 * time.Millisecond)
+	}
+	lists.Store(0)
+	for _, d := range dirs[:30] {
+		r.list(r.rem, d)
+	}
+	if n := lists.Load(); n != 0 {
+		t.Errorf("%d questions to list what is known", n)
+	}
+	for _, d := range dirs[:30] {
+		same(d, 1000)
+		same(d, 3)
+	}
+	r.must(r.s3.Remove(t.Context(), dirs[0], "b", true))
+	_, err := r.s3.Make(t.Context(), &meta.Make{Parent: dirs[1], Name: "new", Kind: meta.File})
+	r.must(err)
+	same(dirs[0], 1000)
+	same(dirs[1], 1000)
+
+	// Names looked up one after another, in folders nobody listed.
+	x := r.c.remembering("x", 1000)
+	defer x.Close()
+	eventually(t, "that it remembers", func() bool {
+		x.Inode(t.Context(), r.root)
+		r.list(x, r.root)
+		return x.Remembered(r.root) != nil
+	})
+	lookups.Store(0)
+	for _, d := range dirs[30:] {
+		for _, name := range []string{"a", "a-", "a0", "c.php", "é"} {
+			_, err := x.Lookup(t.Context(), d, name)
+			r.must(err)
+		}
+		if _, err := x.Lookup(t.Context(), d, "none"); meta.CodeOf(err) != meta.NoEntry {
+			t.Error("found what isn't there:", err)
+		}
+	}
+	if n := lookups.Load(); n > 12 {
+		t.Errorf("%d single questions for 180 names in 30 folders", n)
+	}
+}
