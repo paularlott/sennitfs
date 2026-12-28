@@ -1,5 +1,5 @@
 #!/bin/sh
-# Breaks one rule of the metadata cache and of held folders at a time, in a
+# Takes about three minutes. Breaks one rule of the metadata cache and of held folders at a time, in a
 # copy, and expects the tests of package clienttest to notice. A line saying
 # MISSED means they are blind to it.
 #   test/mutate-holds.sh [NAME]
@@ -40,7 +40,7 @@ wait
 one claims-any-time watch/hub.go 'came < h.began+Over && h.add' 'h.add' &
 # A folder's attributes that wait.
 one old-time-kept client/dirattrs.go 'p.a.Mtime = nil' '_ = p.a.Mtime' &
-one attributes-not-given client/holding.go 'errors.Join(m.settleDrafts(ctx, dir), m.settleAttrs(ctx, dir))' 'm.settleDrafts(ctx, dir)' &
+one attributes-not-given client/holding.go 'm.settleDir(m.c.ctx, dir) != nil; try++' 'm.settleDrafts(m.c.ctx, dir) != nil; try++' &
 one time-before-files client/dirattrs.go 'if a.Mtime != nil { // what' 'if false { // what' &
 wait
 # Files that are saved in steps, or may have been.

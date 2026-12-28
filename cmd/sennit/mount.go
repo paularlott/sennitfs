@@ -22,7 +22,7 @@ func mount(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("mount", flag.ExitOnError)
 	path := fs.String("config", os.Getenv("SENNIT_CONFIG"), "configuration `file`; its masters and cluster key are used")
 	what := fs.String("path", "", "a `bucket`, or a folder in one (all buckets)")
-	remember := fs.Int("remember", 500_000, "how many files' and names' metadata to keep in memory")
+	remember := fs.Int("remember", 2_000_000, "how many files' and names' metadata to keep in memory at most")
 	sync := fs.Bool("sync", false, "making and closing a new file always waits until the cluster has it")
 	fs.Parse(args)
 	if fs.NArg() != 1 {

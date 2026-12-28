@@ -456,6 +456,14 @@ func TestHoldFolderAttributes(t *testing.T) {
 		if i, err := c.Inode(t.Context(), g); err != nil || i.Mtime == at {
 			t.Errorf("the time is from before a folder was made: %+v %v", i, err)
 		}
+		// The time is saved by itself, and a file made before it isn't later.
+		k := r.mkdir(r.a.Client, name+"k")
+		if !r.draft(k, "before") || r.a.SetSoon(k, &meta.Attrs{Mtime: &at}) == nil {
+			t.Fatal("not taken")
+		}
+		time.Sleep(400 * time.Millisecond)
+		r.must(r.a.saveAll(t.Context()))
+		r.dirIs(c, k, 0755, at)
 		// And by themselves, without anybody asking.
 		h := r.mkdir(r.a.Client, name+"h")
 		if r.a.SetSoon(h, &meta.Attrs{Mtime: &at}) == nil {

@@ -5,6 +5,8 @@
 #   test/tree.sh FOLDER [3|4|fuse] [SECONDS_PER_STEP]
 # The folder is only read; .git is left out. SENNIT is a binary to use instead
 # of building one, FILES copies only so many files, RSYNCS repeats the second step,
+# PARALLEL=8 also runs so many rsyncs at once, each on some of the folders, FLOOR=1
+# the same rsync in memory, without Sennit,
 # MADE uses so many made up files of 1 to 4 KiB, 100 in a folder, instead of FOLDER,
 # DEV has more flags for "sennit dev", KEEP=1 profiles.
 set -eu
@@ -18,10 +20,10 @@ if [ "${1:-}" != inside ]; then
 	fi
 	cp test/tree.sh "$tmp/"
 	docker run --rm --privileged --cpus 10 --memory 12g --name $name -v "$tmp:/t:ro" -v "$src:/src:ro" -v /data alpine:latest \
-		sh /t/tree.sh inside "${2:-3}" "${3:-100}" "${DEV:-}" "${FILES:-0}" "${RSYNCS:-1}" "${MADE:-0}" "${CHECK:-1}"
+		sh /t/tree.sh inside "${2:-3}" "${3:-100}" "${DEV:-}" "${FILES:-0}" "${RSYNCS:-1}" "${MADE:-0}" "${CHECK:-1}" "${PARALLEL:-0}" "${FLOOR:-}"
 	exit
 fi
-v=$2; limit=$3; dev=$4; files=$5; rsyncs=$6; made=$7; CHECK=$8
+v=$2; limit=$3; dev=$4; files=$5; rsyncs=$6; made=$7; CHECK=$8; parallel=$9; shift; floor=$9
 apk add -q nfs-utils rsync tar coreutils procps python3 diffutils
 /t/sennit dev -dir /data/dev $dev >/data/out 2>&1 & pid=$!
 for i in $(seq 100); do grep -q "is running" /data/out && break; sleep 0.3; done
@@ -71,6 +73,9 @@ if [ -n "$CHECK" ]; then # content, names, and with rsync owner, mode and time
 	if [ -s /data/diff ]; then echo "the copy isn't right, $(wc -l </data/diff) differences:"; head -5 /data/diff | cut -c1-200; else echo "the copy is right"; fi
 fi
 grep -h TRACE /data/dev/*.log 2>/dev/null | awk '{k=$2; for (i=3; i<NF-1; i++) k=k" "$i; v=$NF; sub("us","",v); n[k]+=$(NF-1); t[k]+=v*$(NF-1)} END {for (k in n) printf "  %-26s %8d %7.0f us\n", k, n[k], t[k]/n[k]}' | sort # by a binary made to
+[ $parallel = 0 ] || step "$parallel rsyncs at once" /mnt/s/p "mkdir /mnt/s/p; cd /mnt/s/a; find . -mindepth 1 -maxdepth 1 | xargs -P $parallel -I{} rsync -a {} /mnt/s/p/"
+[ $v != fuse ] || grep -E "VmHWM" /proc/$mnt/status
+[ -z "$floor" ] || { s=$(date +%s.%N); mkdir /mem2; mount -t tmpfs -o size=6g none /mem2; rsync -a /mem/ /mem2/; echo "the same in memory, without Sennit: $(echo "$(date +%s.%N) - $s" | bc) s"; }
 [ $v != fuse ] || { grep -v INFO /data/mount.log | tail -5; kill -INT $mnt; wait $mnt || echo "the mount ended badly"; }
 kill -INT $pid; wait $pid || true
 umount -l /mnt/s 2>/dev/null || true
