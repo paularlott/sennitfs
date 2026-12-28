@@ -1,0 +1,280 @@
+package meta
+
+import "github.com/vmihailenco/msgpack/v5"
+
+// Command is one entry of the log. Requests from S3, NFS and UI servers have a
+// session and a number, by which asking again returns the first answer.
+type Command struct {
+	Op      string             `msgpack:"o"`
+	Session uint64             `msgpack:"s,omitempty"`
+	Seq     uint64             `msgpack:"q,omitempty"`
+	Done    uint64             `msgpack:"d,omitempty"` // answers up to this one have arrived
+	Now     int64              `msgpack:"t"`           // set by the active master
+	Body    msgpack.RawMessage `msgpack:"b"`
+}
+
+// Reply is what applying a command returned.
+type Reply struct {
+	Err  *Error             `msgpack:"e,omitempty"`
+	Body msgpack.RawMessage `msgpack:"b,omitempty"`
+}
+
+// Receipt proves that a chunk server stored a copy.
+type Receipt struct {
+	Hash Hash `msgpack:"h"`
+	Copy Copy `msgpack:"c"`
+}
+
+// Attrs are changes to a file's attributes; nil leaves one as it is.
+type Attrs struct {
+	Mode  *uint32           `msgpack:"m,omitempty"`
+	UID   *uint32           `msgpack:"u,omitempty"`
+	GID   *uint32           `msgpack:"g,omitempty"`
+	Mtime *int64            `msgpack:"t,omitempty"`
+	Type  *string           `msgpack:"y,omitempty"`
+	Meta  map[string]string `msgpack:"x,omitempty"` // replaces all, when not nil
+}
+
+type (
+	Init struct { // makes the cluster, once
+		ChunkSize uint32 `msgpack:"c"`
+		Timing    Timing `msgpack:"t"`
+	}
+	CreateBucket struct {
+		Name     string `msgpack:"n"`
+		Copies   int    `msgpack:"c"`
+		FileMode uint32 `msgpack:"fm"`
+		DirMode  uint32 `msgpack:"dm"`
+		UID      uint32 `msgpack:"u"`
+		GID      uint32 `msgpack:"g"`
+	} // Bucket
+	UpdateBucket struct {
+		Name   string `msgpack:"n"`
+		Copies int    `msgpack:"c"`
+	} // Bucket
+	DeleteBucket struct {
+		Name string `msgpack:"n"`
+	}
+
+	// Make makes a file, folder or link in a folder. It fails with Exists when
+	// the name is taken.
+	Make struct {
+		Parent uint64 `msgpack:"p"`
+		Name   string `msgpack:"n"`
+		Kind   Kind   `msgpack:"k"`
+		Mode   uint32 `msgpack:"m"`
+		UID    uint32 `msgpack:"u"`
+		GID    uint32 `msgpack:"g"`
+		Target string `msgpack:"t,omitempty"`
+	} // Inode
+
+	SetAttr struct {
+		Ino   uint64 `msgpack:"i"`
+		Attrs Attrs  `msgpack:"a"`
+		// IfVersion, when not 0, refuses with Changed if the file has another.
+		IfVersion uint64 `msgpack:"v,omitempty"`
+	} // Inode
+
+	// Swap replaces one piece of a file if it still is the one expected.
+	Swap struct {
+		Idx uint64 `msgpack:"i"`
+		// Old is the chunk the new one was made from, zero for none.
+		Old Hash `msgpack:"o"`
+		// New is the chunk to put there; Size 0 makes a hole.
+		New  Hash   `msgpack:"n"`
+		Size uint32 `msgpack:"s"`
+	}
+	// Patch changes parts of a file, all or nothing. At most MaxPieces swaps.
+	Patch struct {
+		Ino      uint64    `msgpack:"i"`
+		Swaps    []Swap    `msgpack:"w"`
+		Receipts []Receipt `msgpack:"r"`
+		Ticket   int64     `msgpack:"k"` // when the receipts' uploads were allowed
+		// GrowTo makes the file at least this long.
+		GrowTo uint64 `msgpack:"g,omitempty"`
+		Mtime  int64  `msgpack:"t,omitempty"`
+	} // Inode
+	// Truncate sets a file's size. Pieces wholly beyond it go. When there are
+	// more than fit in one entry the size becomes something in between and
+	// More is returned: ask again. The caller has replaced the last piece first
+	// if the new size is inside it (Last does so in the same entry).
+	Truncate struct {
+		Ino      uint64    `msgpack:"i"`
+		Size     uint64    `msgpack:"s"`
+		Last     *Swap     `msgpack:"l,omitempty"`
+		Receipts []Receipt `msgpack:"r"`
+		Ticket   int64     `msgpack:"k"`
+		Mtime    int64     `msgpack:"t,omitempty"`
+	} // Truncated
+
+	// Build makes a file with no name yet, to be filled by Patch.
+	Build struct {
+		Bucket string `msgpack:"b"`
+	} // Inode
+	Discard struct { // a file from Build
+		Ino uint64 `msgpack:"i"`
+	}
+
+	// PutObject gives a path a new file, making the folders above it, and
+	// replaces what file is there. Either Ino, from Build, or Pieces.
+	PutObject struct {
+		Bucket   string    `msgpack:"b"`
+		Path     string    `msgpack:"p"` // ends in "/" for a folder
+		Ino      uint64    `msgpack:"i,omitempty"`
+		Pieces   []Piece   `msgpack:"c,omitempty"`
+		Size     uint64    `msgpack:"s"`
+		Receipts []Receipt `msgpack:"r,omitempty"`
+		Ticket   int64     `msgpack:"k,omitempty"`
+		ETag     string    `msgpack:"e"`
+		Attrs    Attrs     `msgpack:"a"`
+		// UID and GID own it when Attrs doesn't say and it is new.
+		UID uint32 `msgpack:"u"`
+		GID uint32 `msgpack:"g"`
+
+		IfAbsent bool   `msgpack:"ia,omitempty"`
+		IfMatch  string `msgpack:"im,omitempty"` // its Tag
+		Upload   string `msgpack:"up,omitempty"` // multipart upload this ends
+	} // Inode
+
+	Remove struct { // by name, as NFS does
+		Parent uint64 `msgpack:"p"`
+		Name   string `msgpack:"n"`
+		Dir    bool   `msgpack:"d"` // rmdir: NotDir for anything else, and the other way around
+	}
+	RemoveObject struct { // by path, as S3 does. No error when it isn't there
+		Bucket  string `msgpack:"b"`
+		Path    string `msgpack:"p"`
+		IfMatch string `msgpack:"im,omitempty"`
+	}
+	Rename struct {
+		FromParent uint64 `msgpack:"fp"`
+		FromName   string `msgpack:"fn"`
+		ToParent   uint64 `msgpack:"tp"`
+		ToName     string `msgpack:"tn"`
+	} // Inode
+
+	// CopyPieces makes To, being built, share pieces of From.
+	CopyPieces struct {
+		From        uint64 `msgpack:"f"`
+		FromVersion uint64 `msgpack:"fv"` // Changed if it has another
+		FromIdx     uint64 `msgpack:"fi"`
+		To          uint64 `msgpack:"t"`
+		ToIdx       uint64 `msgpack:"ti"`
+		Count       uint64 `msgpack:"n"` // of indexes, at most MaxPieces
+	}
+
+	StartUpload struct {
+		ID     string            `msgpack:"i"`
+		Bucket string            `msgpack:"b"`
+		Path   string            `msgpack:"p"`
+		Type   string            `msgpack:"y,omitempty"`
+		Meta   map[string]string `msgpack:"x,omitempty"`
+		User   string            `msgpack:"u,omitempty"`
+	}
+	PutPart struct { // replaces an earlier part of that number
+		Upload string `msgpack:"u"`
+		Part   Part   `msgpack:"p"` // Ino is from Build
+	}
+	EndUpload struct { // abort
+		ID string `msgpack:"i"`
+	}
+
+	OpenSession struct { // ends an earlier one of the same Gateway
+		Gateway string `msgpack:"g"`
+		Kind    string `msgpack:"k"`
+	} // Session
+	RenewSession struct {
+		ID uint64 `msgpack:"i"`
+	}
+	EndSession struct {
+		ID uint64 `msgpack:"i"`
+		// Renewed, when not 0, ends it only if it wasn't renewed since.
+		Renewed int64 `msgpack:"r,omitempty"`
+	}
+
+	TakeLock struct {
+		Ino  uint64 `msgpack:"i"`
+		Lock Lock   `msgpack:"l"` // its session is the request's
+	}
+	DropLock struct {
+		Ino  uint64 `msgpack:"i"`
+		Lock Lock   `msgpack:"l"`
+	}
+	// DropLocks drops every lock of a client, or of one of its owners.
+	DropLocks struct {
+		Client string `msgpack:"c"`
+		Owner  string `msgpack:"o"`
+		All    bool   `msgpack:"a"` // of all its owners
+	}
+
+	PutUser struct {
+		User User `msgpack:"u"`
+	}
+	DeleteUser struct {
+		Key string `msgpack:"k"`
+	}
+
+	// The rest come from the active master itself.
+	PutServer struct {
+		Server Server `msgpack:"s"`
+	}
+	DrainServer struct {
+		ID    string `msgpack:"i"`
+		Drain bool   `msgpack:"d"`
+	}
+	ForgetServer struct { // only one with no copies left
+		ID string `msgpack:"i"`
+	}
+	AddCopies struct {
+		Copies []Receipt `msgpack:"c"`
+	}
+	// LoseCopies strikes off copies found to be gone.
+	LoseCopies struct {
+		Copies []Receipt `msgpack:"c"`
+	}
+	// Condemn marks copies of chunks for deletion if enough others stay.
+	Condemn struct {
+		Items []CondemnItem `msgpack:"c"`
+	} // Condemned count
+	CondemnItem struct {
+		Hash  Hash    `msgpack:"h"`
+		Drop  Stamp   `msgpack:"d"`
+		Keep  []Stamp `msgpack:"k"` // just read and found good
+		Bad   bool    `msgpack:"b"` // Drop is damaged: one good copy to keep is enough
+		Extra bool    `msgpack:"x"`
+	}
+	CondemnUnused struct { // chunks nothing uses, with all their copies
+		Hashes []Hash `msgpack:"h"`
+	}
+	// CondemnLeftovers marks copies no chunk's record has.
+	CondemnLeftovers struct {
+		Copies []Receipt `msgpack:"c"`
+	}
+	Deleted struct { // copies that were condemned and are gone
+		Copies []Receipt `msgpack:"c"`
+	}
+	Purge struct { // drops some of a removed file's pieces, and at last the file
+		Ino uint64 `msgpack:"i"`
+	}
+)
+
+type Truncated struct {
+	Inode Inode `msgpack:"i"`
+	More  bool  `msgpack:"m"`
+}
+
+// MaxPieces is the most pieces of a file one entry changes.
+const MaxPieces = 1000
+
+func Encode(v any) []byte {
+	b, err := marshal(v)
+	if err != nil {
+		panic(err) // only for types that can't be encoded at all
+	}
+	return b
+}
+
+func Decode(b []byte, v any) error { return msgpack.Unmarshal(b, v) }
+
+// NewCommand makes a command of a body, whose type names the operation.
+func NewCommand(op string, body any) *Command { return &Command{Op: op, Body: Encode(body)} }

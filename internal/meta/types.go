@@ -1,0 +1,272 @@
+// Package meta is what the masters agree on: buckets, folders, files, where
+// each chunk is, users, sessions and locks. It changes only by applying the
+// log's entries in order, so everything here has to come out the same on every
+// master: no clocks, no randomness, no maps walked in Go's order.
+package meta
+
+import (
+	"fmt"
+
+	"github.com/paularlott/sennit/internal/chunkstore"
+)
+
+type (
+	Hash  = chunkstore.Hash
+	Stamp = chunkstore.Stamp
+)
+
+// Code says what went wrong, in a way that survives the network.
+type Code string
+
+const (
+	OK          Code = ""
+	NoEntry     Code = "no-entry"
+	Exists      Code = "exists"
+	NotDir      Code = "not-dir"
+	IsDir       Code = "is-dir"
+	NotEmpty    Code = "not-empty"
+	Invalid     Code = "invalid"
+	CrossBucket Code = "cross-bucket"
+	Stale       Code = "stale"       // the file is gone
+	Changed     Code = "changed"     // a condition on its version, tag or content isn't met
+	NeedChunks  Code = "need-chunks" // Error.Chunks have to be uploaded (again)
+	NoSession   Code = "no-session"  // ended; whether earlier requests were made is unknown
+	Locked      Code = "locked"      // Error.Lock is in the way
+	NoBucket    Code = "no-bucket"   //
+	Denied      Code = "denied"      //
+	NotActive   Code = "not-active"  // ask another master
+	Unavailable Code = "unavailable" // not enough masters or chunk servers now
+	TooBig      Code = "too-big"     //
+	Internal    Code = "internal"    //
+)
+
+// Error is the failure of a request. It is part of the state's answer, so the
+// same on every master.
+type Error struct {
+	Code   Code   `msgpack:"c"`
+	Text   string `msgpack:"t,omitempty"`
+	Chunks []Hash `msgpack:"h,omitempty"`
+	Lock   *Lock  `msgpack:"l,omitempty"`
+}
+
+func (e *Error) Error() string {
+	if e.Text == "" {
+		return string(e.Code)
+	}
+	return string(e.Code) + ": " + e.Text
+}
+
+// Is makes errors.Is(err, &Error{Code: X}) match by code.
+func (e *Error) Is(o error) bool {
+	x, ok := o.(*Error)
+	return ok && x.Code == e.Code
+}
+
+func errf(c Code, f string, a ...any) *Error { return &Error{Code: c, Text: fmt.Sprintf(f, a...)} }
+
+// Err is a value to compare with: errors.Is(err, meta.Err(meta.NoEntry)).
+func Err(c Code) error { return &Error{Code: c} }
+
+type Kind uint8
+
+const (
+	File Kind = iota + 1
+	Dir
+	Symlink
+)
+
+// Inode is a file, folder or symbolic link. Times are Unix nanoseconds.
+type Inode struct {
+	Ino     uint64            `msgpack:"i"`
+	Bucket  uint32            `msgpack:"b"`
+	Kind    Kind              `msgpack:"k"`
+	Mode    uint32            `msgpack:"m"` // permission bits, with setuid, setgid and sticky as on disk (07777)
+	UID     uint32            `msgpack:"u"`
+	GID     uint32            `msgpack:"g"`
+	Size    uint64            `msgpack:"s"`
+	Mtime   int64             `msgpack:"mt"`
+	Ctime   int64             `msgpack:"ct"`
+	Version uint64            `msgpack:"v"` // index of the log entry that last changed it
+	Parent  uint64            `msgpack:"p"` // 0 for a bucket's root and what is in no folder
+	Name    string            `msgpack:"n"`
+	Target  string            `msgpack:"t,omitempty"` // of a symbolic link
+	ETag    string            `msgpack:"e,omitempty"` // as S3 stored it, "" once changed another way
+	Type    string            `msgpack:"y,omitempty"` // content type
+	Meta    map[string]string `msgpack:"x,omitempty"` // S3 user metadata
+	// Implicit marks a folder made only to hold an S3 object. It goes when the
+	// last thing in it is deleted over S3.
+	Implicit bool `msgpack:"im,omitempty"`
+	// Unlinked marks one that has no name: 1 for a file being built, 2 for one
+	// that was removed. A removed one can still be read until it is purged.
+	Unlinked uint8 `msgpack:"ul,omitempty"`
+}
+
+const (
+	Building uint8 = 1
+	Removed  uint8 = 2
+)
+
+// Tag is the file's ETag: the one S3 stored, or one made from its version,
+// which has a dash as S3's own do when they aren't an MD5.
+func (i *Inode) Tag() string {
+	if i.ETag != "" {
+		return i.ETag
+	}
+	return fmt.Sprintf("%016x%016x-0", i.Ino, i.Version)
+}
+
+type Bucket struct {
+	ID       uint32 `msgpack:"i"`
+	Name     string `msgpack:"n"`
+	Root     uint64 `msgpack:"r"`
+	Copies   int    `msgpack:"c"` // each chunk is on this many machines
+	Created  int64  `msgpack:"t"`
+	FileMode uint32 `msgpack:"fm"` // of files and folders made over S3
+	DirMode  uint32 `msgpack:"dm"`
+	UID      uint32 `msgpack:"u"` // of the root folder
+	GID      uint32 `msgpack:"g"`
+
+	// Filled when read.
+	Files int64 `msgpack:"f,omitempty"`
+	Bytes int64 `msgpack:"b,omitempty"`
+}
+
+// Copy is one stored copy of a chunk.
+type Copy struct {
+	Server string `msgpack:"s"`
+	Disk   string `msgpack:"d"`
+	Stamp  Stamp  `msgpack:"t"`
+}
+
+type Use struct {
+	Bucket uint32 `msgpack:"b"`
+	N      uint64 `msgpack:"n"`
+}
+
+// Chunk is what is known of one chunk. A chunk with no record isn't stored, as
+// far as anybody may rely on.
+type Chunk struct {
+	Hash   Hash   `msgpack:"-"`
+	Size   uint32 `msgpack:"s"`
+	Uses   []Use  `msgpack:"u"` // by bucket, in order of its number
+	Copies []Copy `msgpack:"c"`
+	Unused int64  `msgpack:"z,omitempty"` // since when nothing uses it, 0 while something does
+}
+
+func (c *Chunk) Used() bool { return len(c.Uses) > 0 }
+
+// Condemned is a copy that is to be deleted. No request can rely on it again.
+type Condemned struct {
+	Server string `msgpack:"-"`
+	Stamp  Stamp  `msgpack:"-"`
+	Hash   Hash   `msgpack:"h"`
+	Disk   string `msgpack:"d"`
+	At     int64  `msgpack:"t"`
+}
+
+type Disk struct {
+	ID   string `msgpack:"i"`
+	Path string `msgpack:"p"`
+}
+
+// Server is a chunk server as it last registered.
+type Server struct {
+	ID      string `msgpack:"i"`
+	Machine string `msgpack:"m"` // copies are kept on different ones
+	Addr    string `msgpack:"a"`
+	Disks   []Disk `msgpack:"d"`
+	// Draining: its copies are to be made elsewhere, and none put on it.
+	Draining bool `msgpack:"dr,omitempty"`
+}
+
+type Grant struct {
+	Bucket string `msgpack:"b" json:"bucket"` // a name, or "*" for all
+	Write  bool   `msgpack:"w" json:"write"`
+}
+
+type User struct {
+	Name   string  `msgpack:"n"`
+	Key    string  `msgpack:"k"` // access key
+	Secret []byte  `msgpack:"s"` // encrypted
+	Admin  bool    `msgpack:"a"` // may do anything, and make and delete buckets
+	UID    uint32  `msgpack:"u"` // owner of files made over S3
+	GID    uint32  `msgpack:"g"`
+	Grants []Grant `msgpack:"r"`
+}
+
+// May says whether the user can read or write a bucket.
+func (u *User) May(bucket string, write bool) bool {
+	if u.Admin {
+		return true
+	}
+	for _, g := range u.Grants {
+		if (g.Bucket == bucket || g.Bucket == "*") && (g.Write || !write) {
+			return true
+		}
+	}
+	return false
+}
+
+// Session is one run of an S3, NFS or UI server.
+type Session struct {
+	ID      uint64 `msgpack:"i"`
+	Gateway string `msgpack:"g"` // stays the same when that server restarts
+	Kind    string `msgpack:"k"`
+	Renewed int64  `msgpack:"r"`
+	Done    uint64 `msgpack:"d"` // every answer up to this one has arrived
+}
+
+// Lock is a byte range lock. End is the first byte after it.
+type Lock struct {
+	Session   uint64 `msgpack:"s"`
+	Client    string `msgpack:"c"`
+	Owner     string `msgpack:"o"`
+	Start     uint64 `msgpack:"a"`
+	End       uint64 `msgpack:"b"`
+	Exclusive bool   `msgpack:"x"`
+}
+
+type Part struct {
+	N    int    `msgpack:"n"`
+	Ino  uint64 `msgpack:"i"`
+	Size uint64 `msgpack:"s"`
+	ETag string `msgpack:"e"`
+	At   int64  `msgpack:"t"`
+}
+
+// Upload is an S3 multipart upload.
+type Upload struct {
+	ID     string            `msgpack:"i"`
+	Bucket uint32            `msgpack:"b"`
+	Path   string            `msgpack:"p"`
+	Type   string            `msgpack:"y,omitempty"`
+	Meta   map[string]string `msgpack:"x,omitempty"`
+	At     int64             `msgpack:"t"`
+	User   string            `msgpack:"u,omitempty"`
+}
+
+// Piece is a chunk at its place in a file. A piece missing from a file reads as
+// zeros, and so do bytes after a chunk's end that are within the file.
+type Piece struct {
+	Idx  uint64 `msgpack:"i"`
+	Hash Hash   `msgpack:"h"`
+	Size uint32 `msgpack:"s"`
+}
+
+// Info is about the cluster as a whole.
+type Info struct {
+	ChunkSize uint32 `msgpack:"c"`
+	NextIno   uint64 `msgpack:"n"`
+	NextID    uint64 `msgpack:"b"` // buckets and sessions
+	Now       int64  `msgpack:"t"` // the log's own time, which only goes forward
+}
+
+// Timing is how long things take to be given up. It is fixed when the cluster
+// is made and kept in the state, so all masters judge alike.
+type Timing struct {
+	Ticket  int64 `msgpack:"t"` // an upload has to be used within
+	Unused  int64 `msgpack:"u"` // an unused chunk is kept for
+	Session int64 `msgpack:"s"` // a session lasts without renewal
+	Removed int64 `msgpack:"r"` // a removed file can still be read for
+	Build   int64 `msgpack:"b"` // a file being built is kept without progress
+}

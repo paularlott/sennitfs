@@ -1,0 +1,200 @@
+package client
+
+import (
+	"context"
+	"crypto/rand"
+	"strings"
+
+	"github.com/paularlott/sennit/internal/meta"
+)
+
+// One method for each request; see the types in package meta for what they
+// mean and which errors they give (meta.CodeOf).
+
+func do[T any](c *Client, ctx context.Context, op string, body any) (*T, error) {
+	out := new(T)
+	if err := c.Do(ctx, op, body, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func ask[T any](c *Client, ctx context.Context, name string, q any) (*T, error) {
+	out := new(T)
+	if err := c.Query(ctx, name, q, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *Client) Inode(ctx context.Context, ino uint64) (*meta.Inode, error) {
+	return ask[meta.Inode](c, ctx, "inode", &meta.QInode{Ino: ino})
+}
+
+func (c *Client) Lookup(ctx context.Context, parent uint64, name string) (*meta.Inode, error) {
+	return ask[meta.Inode](c, ctx, "lookup", &meta.QLookup{Parent: parent, Name: name})
+}
+
+// Path finds what an S3 key names.
+func (c *Client) Path(ctx context.Context, bucket, path string) (*meta.Inode, error) {
+	return ask[meta.Inode](c, ctx, "path", &meta.QPath{Bucket: bucket, Path: path})
+}
+
+// ReadDir lists a folder a page at a time; after is the EntryKey of the last one had.
+func (c *Client) ReadDir(ctx context.Context, ino uint64, after string, max int) (*meta.DirPage, error) {
+	return ask[meta.DirPage](c, ctx, "readdir", &meta.QReadDir{Ino: ino, After: after, Max: max})
+}
+
+func (c *Client) List(ctx context.Context, q *meta.QList) (*meta.Listing, error) {
+	return ask[meta.Listing](c, ctx, "list", q)
+}
+
+func (c *Client) Bucket(ctx context.Context, name string) (*meta.Bucket, error) {
+	return ask[meta.Bucket](c, ctx, "bucket", &meta.QBucket{Name: name})
+}
+
+func (c *Client) Buckets(ctx context.Context) ([]*meta.Bucket, error) {
+	l, err := ask[[]*meta.Bucket](c, ctx, "buckets", &meta.QBuckets{})
+	if err != nil {
+		return nil, err
+	}
+	return *l, nil
+}
+
+func (c *Client) CreateBucket(ctx context.Context, r *meta.CreateBucket) (*meta.Bucket, error) {
+	return do[meta.Bucket](c, ctx, "bucket-create", r)
+}
+
+func (c *Client) UpdateBucket(ctx context.Context, r *meta.UpdateBucket) (*meta.Bucket, error) {
+	return do[meta.Bucket](c, ctx, "bucket-update", r)
+}
+
+func (c *Client) DeleteBucket(ctx context.Context, name string) error {
+	return c.Do(ctx, "bucket-delete", &meta.DeleteBucket{Name: name}, nil)
+}
+
+func (c *Client) Make(ctx context.Context, r *meta.Make) (*meta.Inode, error) {
+	return do[meta.Inode](c, ctx, "make", r)
+}
+
+func (c *Client) SetAttr(ctx context.Context, r *meta.SetAttr) (*meta.Inode, error) {
+	return do[meta.Inode](c, ctx, "setattr", r)
+}
+
+// Remove removes a name from a folder: a folder with dir, anything else without.
+func (c *Client) Remove(ctx context.Context, parent uint64, name string, dir bool) error {
+	return c.Do(ctx, "remove", &meta.Remove{Parent: parent, Name: name, Dir: dir}, nil)
+}
+
+func (c *Client) RemoveObject(ctx context.Context, r *meta.RemoveObject) error {
+	return c.Do(ctx, "remove-object", r, nil)
+}
+
+func (c *Client) Rename(ctx context.Context, r *meta.Rename) (*meta.Inode, error) {
+	return do[meta.Inode](c, ctx, "rename", r)
+}
+
+// Lock takes a byte range lock, or fails with meta.Locked and the lock in the way.
+func (c *Client) Lock(ctx context.Context, ino uint64, l meta.Lock) error {
+	return c.Do(ctx, "lock", &meta.TakeLock{Ino: ino, Lock: l}, nil)
+}
+
+func (c *Client) Unlock(ctx context.Context, ino uint64, l meta.Lock) error {
+	return c.Do(ctx, "unlock", &meta.DropLock{Ino: ino, Lock: l}, nil)
+}
+
+func (c *Client) UnlockAll(ctx context.Context, r *meta.DropLocks) error {
+	return c.Do(ctx, "unlock-all", r, nil)
+}
+
+// TestLock returns the lock of another owner that is in the way of l, nil for none.
+func (c *Client) TestLock(ctx context.Context, ino uint64, l meta.Lock) (*meta.Lock, error) {
+	s, err := c.session(ctx)
+	if err != nil {
+		return nil, err
+	}
+	l.Session = s.id
+	r, err := ask[meta.LockReply](c, ctx, "test-lock", &meta.QTestLock{Ino: ino, Lock: l})
+	if err != nil {
+		return nil, err
+	}
+	return r.Lock, nil
+}
+
+func (c *Client) SigningKey(ctx context.Context, q *meta.QSigningKey) (*meta.SigningKey, error) {
+	return ask[meta.SigningKey](c, ctx, "signing-key", q)
+}
+
+func (c *Client) Status(ctx context.Context) (*meta.Status, error) {
+	return ask[meta.Status](c, ctx, "status", &meta.QStatus{})
+}
+
+func (c *Client) Users(ctx context.Context) ([]*meta.User, error) {
+	l, err := ask[[]*meta.User](c, ctx, "users", &meta.QUsers{})
+	if err != nil {
+		return nil, err
+	}
+	return *l, nil
+}
+
+// PutUser makes or changes a user. With no Key it gets a new one. With no
+// secret given, a user that exists keeps the one it has, and a new one gets one
+// made up here, which is returned: the masters keep it encrypted and never give
+// it out again.
+func (c *Client) PutUser(ctx context.Context, u meta.User, secret string) (*meta.NewUser, error) {
+	if u.Key == "" {
+		u.Key = "SN" + strings.ToUpper(random(18))
+		if secret == "" {
+			secret = random(40)
+		}
+	}
+	r := &meta.NewUser{User: u, Secret: secret}
+	if err := c.Do(ctx, "user-new", r, nil); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func random(n int) string {
+	const letters = "abcdefghijklmnopqrstuvwxyz234567"
+	b := make([]byte, n)
+	rand.Read(b)
+	for i := range b {
+		b[i] = letters[b[i]%32]
+	}
+	return string(b)
+}
+
+func (c *Client) DeleteUser(ctx context.Context, key string) error {
+	return c.Do(ctx, "user-delete", &meta.DeleteUser{Key: key}, nil)
+}
+
+func (c *Client) DrainServer(ctx context.Context, id string, drain bool) error {
+	return c.Do(ctx, "server-drain", &meta.DrainServer{ID: id, Drain: drain}, nil)
+}
+
+// ---- multipart uploads
+
+func (c *Client) StartUpload(ctx context.Context, r *meta.StartUpload) error {
+	return c.Do(ctx, "upload-start", r, nil)
+}
+
+func (c *Client) PutPart(ctx context.Context, upload string, p meta.Part) error {
+	return c.Do(ctx, "upload-part", &meta.PutPart{Upload: upload, Part: p}, nil)
+}
+
+func (c *Client) EndUpload(ctx context.Context, id string) error {
+	return c.Do(ctx, "upload-end", &meta.EndUpload{ID: id}, nil)
+}
+
+func (c *Client) Upload(ctx context.Context, id string) (*meta.UploadReply, error) {
+	return ask[meta.UploadReply](c, ctx, "upload", &meta.QUpload{ID: id})
+}
+
+func (c *Client) Uploads(ctx context.Context, bucket string) ([]*meta.Upload, error) {
+	l, err := ask[[]*meta.Upload](c, ctx, "uploads", &meta.QUploads{Bucket: bucket})
+	if err != nil {
+		return nil, err
+	}
+	return *l, nil
+}

@@ -1,0 +1,271 @@
+// Package clienttest is a whole cluster in memory, behind the client's
+// interface: the real state, without a log, and chunk servers that are maps.
+// It is for testing what is built on the client.
+package clienttest
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/paularlott/sennit/internal/chunkstore"
+	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/mlog"
+)
+
+type Cluster struct {
+	State *meta.State
+
+	mu      sync.Mutex
+	index   uint64
+	chunks  map[string]map[meta.Hash][]byte // by server
+	secrets map[string]string
+	// Fail, when set, is asked before each request ("command:patch",
+	// "query:pieces", "put:s1", "get:s1") and again after it ("after:command:patch"),
+	// when the request has been carried out but its answer can still be lost.
+	Fail func(what string) error
+	// Now is the clock.
+	Now func() time.Time
+	Bad []meta.Copy // reported
+}
+
+// Timing used unless Init is given another.
+var Timing = meta.Timing{Ticket: int64(time.Hour), Unused: int64(24 * time.Hour), Session: int64(time.Minute),
+	Removed: int64(time.Hour), Build: int64(24 * time.Hour)}
+
+// New makes a cluster in dir with servers s1, s2... each on its own machine.
+func New(dir string, servers int, chunkSize uint32) (*Cluster, error) {
+	s, err := meta.Open(dir, nil)
+	if err != nil {
+		return nil, err
+	}
+	c := &Cluster{State: s, chunks: map[string]map[meta.Hash][]byte{}, secrets: map[string]string{}, Now: time.Now}
+	cmds := []*meta.Command{meta.NewCommand("init", &meta.Init{ChunkSize: chunkSize, Timing: Timing})}
+	for n := range servers {
+		id := fmt.Sprintf("s%d", n+1)
+		c.chunks[id] = map[meta.Hash][]byte{}
+		cmds = append(cmds, meta.NewCommand("server-put", &meta.PutServer{Server: meta.Server{ID: id, Machine: "machine-" + id, Addr: id,
+			Disks: []meta.Disk{{ID: "disk-" + id}}}}))
+	}
+	for _, cmd := range cmds {
+		if r, err := c.Apply(cmd); err != nil || r.Err != nil {
+			return nil, errors.Join(err, fail(r))
+		}
+	}
+	return c, nil
+}
+
+func fail(r *meta.Reply) error {
+	if r == nil || r.Err == nil {
+		return nil
+	}
+	return r.Err
+}
+
+// Client returns a client of the cluster, as one gateway.
+func (c *Cluster) Client(gateway string) *client.Client {
+	return client.New(client.Config{Cluster: c, Gateway: gateway, Kind: "test", Patience: 5 * time.Second})
+}
+
+// Apply makes a change directly, as the active master would.
+func (c *Cluster) Apply(cmd *meta.Command) (*meta.Reply, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	x := *cmd
+	x.Now = c.Now().UnixNano()
+	res, err := c.State.Apply([]mlog.Entry{{Index: c.index + 1, Epoch: 1, Data: meta.Encode(&x)}})
+	if err != nil {
+		return nil, err
+	}
+	c.index++
+	return res[0].(*meta.Reply), nil
+}
+
+func (c *Cluster) check(what string) error {
+	if c.Fail != nil {
+		return c.Fail(what)
+	}
+	return nil
+}
+
+func (c *Cluster) Command(ctx context.Context, cmd *meta.Command) (*meta.Reply, error) {
+	if err := c.check("command:" + cmd.Op); err != nil {
+		return nil, err
+	}
+	if cmd.Op == "user-new" {
+		var n meta.NewUser
+		if err := meta.Decode(cmd.Body, &n); err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		if n.Secret == "" {
+			n.Secret = c.secrets[n.User.Key]
+		}
+		c.secrets[n.User.Key] = n.Secret
+		c.mu.Unlock()
+		n.User.Secret = []byte("encrypted")
+		x := *cmd
+		x.Op, x.Body = "user-put", meta.Encode(&meta.PutUser{User: n.User})
+		cmd = &x
+	} else if !meta.FromClients(cmd.Op) {
+		return nil, &meta.Error{Code: meta.Denied, Text: cmd.Op}
+	}
+	r, err := c.Apply(cmd)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.check("after:command:" + cmd.Op); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func (c *Cluster) Query(ctx context.Context, name string, body []byte) ([]byte, error) {
+	if err := c.check("query:" + name); err != nil {
+		return nil, err
+	}
+	switch name {
+	case "allocate":
+		var q meta.QAllocate
+		if err := meta.Decode(body, &q); err != nil {
+			return nil, err
+		}
+		return c.allocate(&q)
+	case "signing-key":
+		var q meta.QSigningKey
+		if err := meta.Decode(body, &q); err != nil {
+			return nil, err
+		}
+		var u *meta.User
+		var ok bool
+		if err := c.State.View(func(v *meta.View) error { u, ok = v.User(q.AccessKey); return nil }); err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, &meta.Error{Code: meta.NoEntry, Text: "user"}
+		}
+		c.mu.Lock()
+		k := []byte("AWS4" + c.secrets[q.AccessKey])
+		c.mu.Unlock()
+		for _, s := range []string{q.Date, q.Region, q.Service, "aws4_request"} {
+			h := hmac.New(sha256.New, k)
+			io.WriteString(h, s)
+			k = h.Sum(nil)
+		}
+		u.Secret = nil
+		return meta.Encode(&meta.SigningKey{Key: k, User: *u}), nil
+	case "status":
+		st := &meta.Status{Masters: []meta.MasterStatus{{ID: "m1", Mode: "active", Epoch: 1, Reachable: true}}}
+		err := c.State.View(func(v *meta.View) error {
+			st.Info = v.Info()
+			for _, s := range v.Servers() {
+				st.Servers = append(st.Servers, meta.ServerStatus{Server: *s, Up: true,
+					DiskStats: []meta.DiskStatus{{ID: s.Disks[0].ID, Path: "/data", Total: 500e9, Free: 400e9, Used: 100e9, Chunks: 1000, Up: true}}})
+			}
+			return nil
+		})
+		return meta.Encode(st), err
+	}
+	b, known, err := c.State.RunQuery(name, body)
+	if !known {
+		return nil, &meta.Error{Code: meta.Invalid, Text: "unknown query " + name}
+	}
+	return b, err
+}
+
+func (c *Cluster) allocate(q *meta.QAllocate) ([]byte, error) {
+	a := &meta.Allocation{Ticket: c.Now().UnixNano()}
+	err := c.State.View(func(v *meta.View) error {
+		b, ok := v.BucketByID(q.Bucket)
+		if !ok {
+			return &meta.Error{Code: meta.NoBucket}
+		}
+		for _, w := range q.Chunks {
+			have := slices.Clone(w.Have)
+			if ch, ok := v.Chunk(w.Hash); ok && !w.Force {
+				for _, x := range ch.Copies {
+					if !slices.Contains(have, x.Server) {
+						have = append(have, x.Server)
+					}
+				}
+			}
+			var p meta.Placing
+			for _, s := range v.Servers() {
+				if len(have)+len(p.Servers) >= b.Copies {
+					break
+				}
+				if !slices.Contains(have, s.ID) && !slices.Contains(w.Avoid, s.ID) {
+					p.Servers = append(p.Servers, meta.Address{ID: s.ID, Addr: s.Addr})
+				}
+			}
+			if len(have)+len(p.Servers) < b.Copies {
+				return &meta.Error{Code: meta.Unavailable, Text: "not enough servers"}
+			}
+			a.Items = append(a.Items, p)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return meta.Encode(a), nil
+}
+
+func (c *Cluster) Elsewhere() {}
+
+func (c *Cluster) PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data []byte) (meta.Copy, error) {
+	if err := c.check("put:" + to.ID); err != nil {
+		return meta.Copy{}, err
+	}
+	if chunkstore.Sum(data) != h {
+		return meta.Copy{}, errors.New("content doesn't match its hash")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.chunks[to.ID][h] = slices.Clone(data)
+	cp := meta.Copy{Server: to.ID, Disk: "disk-" + to.ID}
+	rand.Read(cp.Stamp[:])
+	return cp, nil
+}
+
+func (c *Cluster) GetChunk(ctx context.Context, from meta.Address, h meta.Hash) ([]byte, error) {
+	if err := c.check("get:" + from.ID); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	b, ok := c.chunks[from.ID][h]
+	if !ok {
+		return nil, chunkstore.ErrNotFound
+	}
+	return slices.Clone(b), nil
+}
+
+func (c *Cluster) ReportBad(h meta.Hash, cp meta.Copy) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Bad = append(c.Bad, cp)
+}
+
+// Stored is how many chunks a server holds.
+func (c *Cluster) Stored(server string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.chunks[server])
+}
+
+// Check returns the contradictions in the state, none if all is well.
+func (c *Cluster) Check() (problems []string) {
+	if err := c.State.View(func(v *meta.View) error { problems = v.Check(); return nil }); err != nil {
+		problems = append(problems, err.Error())
+	}
+	return problems
+}

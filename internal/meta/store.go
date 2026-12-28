@@ -1,0 +1,263 @@
+package meta
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+
+	"github.com/dgraph-io/badger/v4"
+	"github.com/vmihailenco/msgpack/v5"
+)
+
+func marshal(v any) ([]byte, error) {
+	var b bytes.Buffer
+	e := msgpack.NewEncoder(&b)
+	e.SetSortMapKeys(true) // the same bytes on every master
+	e.UseCompactInts(true)
+	if err := e.Encode(v); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
+}
+
+// The keys. Each kind of record has a letter; numbers are big endian so they
+// sort. Folder entries sort as S3 lists them, a folder's name ending in "/".
+func be8(n uint64) []byte { return binary.BigEndian.AppendUint64(nil, n) }
+
+func key(letter byte, parts ...[]byte) []byte {
+	k := []byte{letter}
+	for _, p := range parts {
+		k = append(k, p...)
+	}
+	return k
+}
+
+const (
+	kInfo      = 'm' // m -> Info, m+"applied", m+"timing"
+	kBucket    = 'b' // name -> Bucket
+	kBucketID  = 'B' // id8 -> name
+	kInode     = 'i' // ino8 -> Inode
+	kEntry     = 'd' // parent8 name ["/"] -> ino8
+	kPiece     = 'f' // ino8 idx8 -> size4 hash
+	kChunk     = 'c' // hash -> Chunk
+	kCondemned = 'x' // server 0 stamp -> Condemned
+	kServer    = 's' // id -> Server
+	kUser      = 'u' // access key -> User
+	kSession   = 'S' // id8 -> Session
+	kGateway   = 'g' // name -> session id8
+	kAnswer    = 'q' // session8 seq8 -> Reply
+	kLock      = 'l' // ino8 -> []Lock
+	kSessLock  = 'L' // session8 ino8 -> nothing: files a session has locks on
+	kRemoved   = 't' // ino8 -> time8: files removed or being built
+	kUpload    = 'p' // id -> Upload
+	kPart      = 'P' // upload id 0 n8 -> Part
+	kCount     = 'n' // bucket id8 -> files8 bytes8
+)
+
+// tx is one entry's changes. They are kept aside until it has succeeded, so an
+// entry that is refused changes nothing.
+type tx struct {
+	b     *badger.Txn
+	dirty map[string][]byte // nil value: deleted
+	order []string
+	index uint64
+	now   int64
+	info  Info
+	time  Timing
+	sess  uint64
+}
+
+// get reads what this entry has written, or what was there.
+func (t *tx) get(k []byte) ([]byte, bool) {
+	if t.dirty != nil {
+		if v, ok := t.dirty[string(k)]; ok {
+			return v, v != nil
+		}
+	}
+	it, err := t.b.Get(k)
+	if errors.Is(err, badger.ErrKeyNotFound) {
+		return nil, false
+	}
+	if err != nil {
+		panic(storeError{err})
+	}
+	v, err := it.ValueCopy(nil)
+	if err != nil {
+		panic(storeError{err})
+	}
+	return v, true
+}
+
+func (t *tx) put(k, v []byte) {
+	if _, ok := t.dirty[string(k)]; !ok {
+		t.order = append(t.order, string(k))
+	}
+	if v == nil {
+		v = []byte{}
+	}
+	t.dirty[string(k)] = v
+}
+
+func (t *tx) del(k []byte) {
+	if _, ok := t.dirty[string(k)]; !ok {
+		t.order = append(t.order, string(k))
+	}
+	t.dirty[string(k)] = nil
+}
+
+func (t *tx) flush() error {
+	for _, k := range t.order {
+		v := t.dirty[k]
+		var err error
+		if v == nil {
+			err = t.b.Delete([]byte(k))
+		} else {
+			err = t.b.Set([]byte(k), v)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// storeError is a failure of the disk, which ends this master's part. It is
+// passed up by panic so that it can't be taken for a refusal, which has to be
+// the same on every master.
+type storeError struct{ err error }
+
+func load[T any](t *tx, k []byte) (*T, bool) {
+	b, ok := t.get(k)
+	if !ok {
+		return nil, false
+	}
+	v := new(T)
+	if err := msgpack.Unmarshal(b, v); err != nil {
+		panic(storeError{err})
+	}
+	return v, true
+}
+
+func (t *tx) save(k []byte, v any) {
+	b, err := marshal(v)
+	if err != nil {
+		panic(storeError{err})
+	}
+	t.put(k, b)
+}
+
+// scan walks the keys with a prefix from after start on, as they were before
+// this entry, until fn returns false. Values are only valid during fn.
+func (t *tx) scan(prefix, start []byte, values bool, fn func(k, v []byte) bool) {
+	o := badger.DefaultIteratorOptions
+	o.Prefix, o.PrefetchValues = prefix, values
+	it := t.b.NewIterator(o)
+	defer it.Close()
+	if start == nil {
+		start = prefix
+	}
+	for it.Seek(start); it.ValidForPrefix(prefix); it.Next() {
+		item := it.Item()
+		var v []byte
+		if values {
+			var err error
+			if v, err = item.ValueCopy(nil); err != nil {
+				panic(storeError{err})
+			}
+		}
+		if !fn(item.KeyCopy(nil), v) {
+			return
+		}
+	}
+}
+
+func (t *tx) inode(ino uint64) (*Inode, bool) { return load[Inode](t, key(kInode, be8(ino))) }
+func (t *tx) saveInode(i *Inode)              { t.save(key(kInode, be8(i.Ino)), i) }
+
+// changed notes that the inode is changed by this entry.
+func (t *tx) changed(i *Inode) {
+	i.Version, i.Ctime = t.index, t.now
+	t.saveInode(i)
+}
+
+func (t *tx) bucket(name string) (*Bucket, bool) { return load[Bucket](t, key(kBucket, []byte(name))) }
+
+func (t *tx) bucketByID(id uint32) (*Bucket, bool) {
+	n, ok := t.get(key(kBucketID, be8(uint64(id))))
+	if !ok {
+		return nil, false
+	}
+	return t.bucket(string(n))
+}
+
+func entryKey(parent uint64, name string, dir bool) []byte {
+	k := key(kEntry, be8(parent), []byte(name))
+	if dir {
+		k = append(k, '/')
+	}
+	return k
+}
+
+// lookup finds a name in a folder.
+func (t *tx) lookup(parent uint64, name string) (*Inode, bool) {
+	for _, dir := range []bool{false, true} {
+		if v, ok := t.get(entryKey(parent, name, dir)); ok {
+			i, found := t.inode(binary.BigEndian.Uint64(v))
+			if !found {
+				panic(storeError{errf(Internal, "entry %q of folder %d names a missing file", name, parent)})
+			}
+			return i, true
+		}
+	}
+	return nil, false
+}
+
+func (t *tx) emptyDir(ino uint64) bool {
+	empty := true
+	prefix := key(kEntry, be8(ino))
+	t.scan(prefix, nil, false, func(k, _ []byte) bool {
+		if v, ok := t.dirty[string(k)]; ok && v == nil {
+			return true // removed by this entry
+		}
+		empty = false
+		return false
+	})
+	for k, v := range t.dirty { // any order: only whether there is one matters
+		if v != nil && bytes.HasPrefix([]byte(k), prefix) {
+			empty = false
+		}
+	}
+	return empty
+}
+
+func (t *tx) count(bucket uint32, files, bytes int64) {
+	k := key(kCount, be8(uint64(bucket)))
+	v, _ := t.get(k)
+	if len(v) != 16 {
+		v = make([]byte, 16)
+	}
+	t.put(k, append(be8(uint64(int64(binary.BigEndian.Uint64(v))+files)), be8(uint64(int64(binary.BigEndian.Uint64(v[8:]))+bytes))...))
+}
+
+func pieceKey(ino, idx uint64) []byte { return key(kPiece, be8(ino), be8(idx)) }
+
+func (t *tx) piece(ino, idx uint64) (Piece, bool) {
+	v, ok := t.get(pieceKey(ino, idx))
+	if !ok {
+		return Piece{Idx: idx}, false
+	}
+	return decodePiece(idx, v), true
+}
+
+func decodePiece(idx uint64, v []byte) Piece {
+	p := Piece{Idx: idx, Size: binary.BigEndian.Uint32(v)}
+	copy(p.Hash[:], v[4:])
+	return p
+}
+
+func condemnedKey(server string, s Stamp) []byte {
+	return key(kCondemned, []byte(server), []byte{0}, s[:])
+}
+func partKey(upload string, n int) []byte {
+	return key(kPart, []byte(upload), []byte{0}, be8(uint64(n)))
+}

@@ -1,0 +1,340 @@
+package meta
+
+import (
+	"encoding/binary"
+	"slices"
+
+	"github.com/dgraph-io/badger/v4"
+)
+
+func be8u(b []byte) uint64 { return binary.BigEndian.Uint64(b) }
+
+func chunkKey(h Hash) []byte { return key(kChunk, h[:]) }
+
+func (t *tx) chunk(h Hash) (*Chunk, bool) {
+	c, ok := load[Chunk](t, chunkKey(h))
+	if ok {
+		c.Hash = h
+	}
+	return c, ok
+}
+
+// lastPieces returns up to max pieces from index first on, the last one first.
+func (t *tx) lastPieces(ino, first uint64, max int) []Piece {
+	o := badger.DefaultIteratorOptions
+	o.Prefix, o.Reverse = key(kPiece, be8(ino)), true
+	it := t.b.NewIterator(o)
+	defer it.Close()
+	var out []Piece
+	for it.Seek(append(key(kPiece, be8(ino)), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff)); it.Valid() && len(out) < max; it.Next() {
+		k := it.Item().Key()
+		idx := be8u(k[9:])
+		if idx < first {
+			break
+		}
+		v, err := it.Item().ValueCopy(nil)
+		if err != nil {
+			panic(storeError{err})
+		}
+		out = append(out, decodePiece(idx, v))
+	}
+	return out
+}
+
+// uses keeps the count of what uses each chunk while an entry changes files.
+type uses struct {
+	t        *tx
+	bucket   uint32
+	copies   int // the bucket's target
+	receipts map[Hash][]Copy
+	late     bool
+	chunks   map[Hash]*Chunk
+	order    []Hash // in the order touched, for the same writes on every master
+	added    map[Hash]bool
+	missing  []Hash
+	bad      *Error
+	machines map[string]string
+}
+
+func (t *tx) newUses(bucket uint32, receipts []Receipt, ticket int64) *uses {
+	u := &uses{t: t, bucket: bucket, receipts: map[Hash][]Copy{}, chunks: map[Hash]*Chunk{}, added: map[Hash]bool{}}
+	if b, ok := t.bucketByID(bucket); ok {
+		u.copies = b.Copies
+	}
+	u.late = len(receipts) > 0 && t.now-ticket > t.time.Ticket
+	for _, r := range receipts {
+		u.receipts[r.Hash] = append(u.receipts[r.Hash], r.Copy)
+	}
+	return u
+}
+
+func (u *uses) chunk(h Hash) *Chunk {
+	if c, ok := u.chunks[h]; ok {
+		return c
+	}
+	c, ok := u.t.chunk(h)
+	if !ok {
+		c = &Chunk{Hash: h}
+	}
+	u.chunks[h] = c
+	u.order = append(u.order, h)
+	return c
+}
+
+func (u *uses) add(h Hash, size uint32) {
+	c := u.chunk(h)
+	if c.Size == 0 {
+		c.Size = size
+	} else if c.Size != size {
+		u.bad = errf(Invalid, "chunk %s has %d bytes, not %d", h, c.Size, size)
+		return
+	}
+	if !u.added[h] {
+		u.added[h] = true
+		if !u.late {
+			for _, cp := range u.receipts[h] {
+				u.t.addCopy(c, cp)
+			}
+		}
+		// Only what is recorded counts, and enough of it for this bucket,
+		// whatever others that use the chunk ask for.
+		if u.t.machines(c.Copies) < u.copies {
+			u.missing = append(u.missing, h)
+		}
+	}
+	at, found := slices.BinarySearchFunc(c.Uses, u.bucket, func(x Use, b uint32) int { return int(x.Bucket) - int(b) })
+	if !found {
+		c.Uses = slices.Insert(c.Uses, at, Use{Bucket: u.bucket})
+	}
+	c.Uses[at].N++
+	c.Unused = 0
+}
+
+func (u *uses) drop(p Piece) {
+	c := u.chunk(p.Hash)
+	for i := range c.Uses {
+		if c.Uses[i].Bucket == u.bucket {
+			if c.Uses[i].N--; c.Uses[i].N == 0 {
+				c.Uses = slices.Delete(c.Uses, i, i+1)
+				if len(c.Uses) == 0 {
+					c.Unused = max(u.t.now, 1)
+				}
+			}
+			return
+		}
+	}
+	panic(storeError{errf(Internal, "chunk %s isn't used by bucket %d, but a file has it", p.Hash, u.bucket)})
+}
+
+func (u *uses) finish() *Error {
+	if u.bad != nil {
+		return u.bad
+	}
+	if len(u.missing) > 0 {
+		return &Error{Code: NeedChunks, Text: "not stored on enough machines", Chunks: u.missing}
+	}
+	for _, h := range u.order {
+		u.t.save(chunkKey(h), u.chunks[h])
+	}
+	return nil
+}
+
+// machines counts the different machines copies are on.
+func (t *tx) machines(copies []Copy) int {
+	var seen []string
+	for _, c := range copies {
+		if m := t.machine(c.Server); m != "" && !slices.Contains(seen, m) {
+			seen = append(seen, m)
+		}
+	}
+	return len(seen)
+}
+
+func (t *tx) machine(server string) string {
+	if s, ok := load[Server](t, key(kServer, []byte(server))); ok {
+		return s.Machine
+	}
+	return ""
+}
+
+func (t *tx) condemned(c Copy) bool {
+	_, ok := t.get(condemnedKey(c.Server, c.Stamp))
+	return ok
+}
+
+func (t *tx) condemn(h Hash, c Copy) {
+	t.save(condemnedKey(c.Server, c.Stamp), &Condemned{Hash: h, Disk: c.Disk, At: t.now})
+}
+
+// addCopy records a copy. A second one on a machine is condemned at once, and
+// one that is condemned already is never taken back.
+func (t *tx) addCopy(c *Chunk, n Copy) {
+	m := t.machine(n.Server)
+	if m == "" || t.condemned(n) {
+		return
+	}
+	for _, have := range c.Copies {
+		if have.Stamp == n.Stamp {
+			return
+		}
+		if t.machine(have.Server) == m {
+			t.condemn(c.Hash, n)
+			return
+		}
+	}
+	c.Copies = append(c.Copies, n)
+}
+
+// need is how many machines a chunk is to be on: the most any bucket using it
+// asks for.
+func (t *tx) need(c *Chunk) int {
+	n := 0
+	for _, u := range c.Uses {
+		if b, ok := t.bucketByID(u.Bucket); ok {
+			n = max(n, b.Copies)
+		} else {
+			n = max(n, 1) // of a deleted bucket, not purged yet
+		}
+	}
+	return n
+}
+
+func addCopies(t *tx, r *AddCopies) (any, *Error) {
+	for _, x := range r.Copies {
+		c, ok := t.chunk(x.Hash)
+		if !ok {
+			if t.machine(x.Copy.Server) != "" && !t.condemned(x.Copy) {
+				t.condemn(x.Hash, x.Copy)
+			}
+			continue
+		}
+		t.addCopy(c, x.Copy)
+		t.save(chunkKey(x.Hash), c)
+	}
+	return nil, nil
+}
+
+func loseCopies(t *tx, r *LoseCopies) (any, *Error) {
+	for _, x := range r.Copies {
+		c, ok := t.chunk(x.Hash)
+		if !ok {
+			continue
+		}
+		c.Copies = slices.DeleteFunc(c.Copies, func(h Copy) bool { return h.Stamp == x.Copy.Stamp && h.Server == x.Copy.Server })
+		if len(c.Copies) == 0 && !c.Used() {
+			t.del(chunkKey(x.Hash))
+			continue
+		}
+		t.save(chunkKey(x.Hash), c)
+	}
+	return nil, nil
+}
+
+func condemn(t *tx, r *Condemn) (any, *Error) {
+	done := 0
+	for _, x := range r.Items {
+		c, ok := t.chunk(x.Hash)
+		if !ok || !c.Used() || slices.Contains(x.Keep, x.Drop) {
+			continue
+		}
+		var keep []Copy
+		at := -1
+		for i, h := range c.Copies {
+			if h.Stamp == x.Drop {
+				at = i
+			} else if slices.Contains(x.Keep, h.Stamp) {
+				keep = append(keep, h)
+			}
+		}
+		enough := t.need(c)
+		if x.Bad {
+			enough = 1
+		}
+		if at < 0 || t.machines(keep) < max(enough, 1) {
+			continue
+		}
+		t.condemn(x.Hash, c.Copies[at])
+		c.Copies = slices.Delete(c.Copies, at, at+1)
+		t.save(chunkKey(x.Hash), c)
+		done++
+	}
+	return done, nil
+}
+
+func condemnUnused(t *tx, r *CondemnUnused) (any, *Error) {
+	for _, h := range r.Hashes {
+		c, ok := t.chunk(h)
+		if !ok || c.Used() || t.now-c.Unused < t.time.Unused {
+			continue
+		}
+		for _, x := range c.Copies {
+			t.condemn(h, x)
+		}
+		t.del(chunkKey(h))
+	}
+	return nil, nil
+}
+
+func condemnLeftovers(t *tx, r *CondemnLeftovers) (any, *Error) {
+	for _, x := range r.Copies {
+		if c, ok := t.chunk(x.Hash); ok && slices.ContainsFunc(c.Copies, func(h Copy) bool { return h.Stamp == x.Copy.Stamp }) {
+			continue
+		}
+		if !t.condemned(x.Copy) {
+			t.condemn(x.Hash, x.Copy)
+		}
+	}
+	return nil, nil
+}
+
+func deleted(t *tx, r *Deleted) (any, *Error) {
+	for _, x := range r.Copies {
+		t.del(condemnedKey(x.Copy.Server, x.Copy.Stamp))
+	}
+	return nil, nil
+}
+
+func putServer(t *tx, r *PutServer) (any, *Error) {
+	if r.Server.ID == "" || r.Server.Machine == "" {
+		return nil, errf(Invalid, "server")
+	}
+	k := key(kServer, []byte(r.Server.ID))
+	if old, ok := load[Server](t, k); ok {
+		r.Server.Draining = old.Draining
+	}
+	t.save(k, &r.Server)
+	return nil, nil
+}
+
+func drainServer(t *tx, r *DrainServer) (any, *Error) {
+	k := key(kServer, []byte(r.ID))
+	s, ok := load[Server](t, k)
+	if !ok {
+		return nil, errf(NoEntry, "server %s", r.ID)
+	}
+	s.Draining = r.Drain
+	t.save(k, s)
+	return nil, nil
+}
+
+func forgetServer(t *tx, r *ForgetServer) (any, *Error) {
+	used := false
+	t.scan(key(kChunk), nil, true, func(_, v []byte) bool {
+		var c Chunk
+		if err := Decode(v, &c); err != nil {
+			panic(storeError{err})
+		}
+		used = slices.ContainsFunc(c.Copies, func(x Copy) bool { return x.Server == r.ID })
+		return !used
+	})
+	if used {
+		return nil, errf(NotEmpty, "server %s still has copies", r.ID)
+	}
+	var keys [][]byte
+	t.scan(key(kCondemned, []byte(r.ID), []byte{0}), nil, false, func(k, _ []byte) bool { keys = append(keys, k); return true })
+	for _, k := range keys {
+		t.del(k)
+	}
+	t.del(key(kServer, []byte(r.ID)))
+	return nil, nil
+}

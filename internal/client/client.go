@@ -1,0 +1,326 @@
+// Package client is how S3, NFS and UI servers and the command line use the
+// cluster: requests go to the active master, wherever that is, and chunks go
+// straight to and from chunk servers.
+package client
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/paularlott/sennit/internal/meta"
+)
+
+// Cluster is the network below: one attempt at one request.
+type Cluster interface {
+	// Command and Query ask the master that seems to be active. An error that
+	// isn't a *meta.Error says nothing about whether it was done.
+	Command(ctx context.Context, c *meta.Command) (*meta.Reply, error)
+	Query(ctx context.Context, name string, body []byte) ([]byte, error)
+	// Elsewhere tells it that the last answer was no good, so the next attempt
+	// looks for another master.
+	Elsewhere()
+	PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data []byte) (meta.Copy, error)
+	// GetChunk returns a chunk that has been checked against its hash.
+	GetChunk(ctx context.Context, from meta.Address, h meta.Hash) ([]byte, error)
+	// ReportBad tells the active master that a copy couldn't be read.
+	ReportBad(h meta.Hash, c meta.Copy)
+}
+
+type Config struct {
+	Cluster Cluster
+	Gateway string // this server's own name, the same after a restart
+	Kind    string // "s3", "nfs", "ui", "cli"
+	Logger  *slog.Logger
+	// Patience is how long a request is repeated while no master or not enough
+	// chunk servers answer (30s). A context can end it sooner.
+	Patience   time.Duration
+	CacheBytes int64 // chunks kept in memory (128 MiB)
+	Uploads    int   // chunks uploaded at once (16)
+	// OnSessionLost is called when the session ended without Close, and with it
+	// every lock.
+	OnSessionLost func()
+}
+
+type Client struct {
+	cfg   Config
+	log   *slog.Logger
+	cache *chunkCache
+	slots chan struct{} // for uploads
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu      sync.Mutex
+	sess    *session
+	opening chan struct{}
+	info    *meta.Info
+}
+
+type session struct {
+	id   uint64
+	next uint64
+	open map[uint64]bool // requests with no answer yet
+	stop context.CancelFunc
+}
+
+func New(cfg Config) *Client {
+	if cfg.Patience <= 0 {
+		cfg.Patience = 30 * time.Second
+	}
+	if cfg.CacheBytes <= 0 {
+		cfg.CacheBytes = 128 << 20
+	}
+	if cfg.Uploads <= 0 {
+		cfg.Uploads = 16
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.DiscardHandler)
+	}
+	c := &Client{cfg: cfg, log: cfg.Logger, cache: newChunkCache(cfg.CacheBytes), slots: make(chan struct{}, cfg.Uploads)}
+	c.ctx, c.cancel = context.WithCancel(context.Background())
+	return c
+}
+
+// Close ends the session, which drops its locks.
+func (c *Client) Close() error {
+	c.mu.Lock()
+	s := c.sess
+	c.sess = nil
+	c.mu.Unlock()
+	defer c.cancel()
+	if s == nil {
+		return nil
+	}
+	s.stop()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return c.command(ctx, meta.NewCommand("session-end", &meta.EndSession{ID: s.id}), nil)
+}
+
+// again says whether an error is of a kind that passes.
+func again(err error) bool {
+	var e *meta.Error
+	if errors.As(err, &e) {
+		return e.Code == meta.NotActive || e.Code == meta.Unavailable
+	}
+	return true // the network
+}
+
+func (c *Client) patience(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, c.cfg.Patience)
+}
+
+// wait pauses between attempts, longer each time.
+func wait(ctx context.Context, try int) error {
+	d := min(time.Duration(20<<min(try, 5))*time.Millisecond, 500*time.Millisecond)
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// command repeats one command, unchanged, until it is answered. unknown is set
+// when it gave up after an attempt that may have been made.
+func (c *Client) command(ctx context.Context, cmd *meta.Command, out any) error {
+	ctx, cancel := c.patience(ctx)
+	defer cancel()
+	maybe := false
+	for try := 0; ; try++ {
+		// One attempt is short, so a master that went silent costs little.
+		one, stop := context.WithTimeout(ctx, 5*time.Second)
+		r, err := c.cfg.Cluster.Command(one, cmd)
+		stop()
+		if err == nil {
+			if r.Err != nil {
+				if r.Err.Code == meta.NoSession && maybe {
+					return &Unknown{r.Err}
+				}
+				return r.Err
+			}
+			if out != nil {
+				return meta.Decode(r.Body, out)
+			}
+			return nil
+		}
+		if !again(err) {
+			return err
+		}
+		if code := meta.CodeOf(err); code != meta.NotActive {
+			maybe = true
+		}
+		c.cfg.Cluster.Elsewhere()
+		if wait(ctx, try) != nil {
+			if maybe {
+				return &Unknown{err}
+			}
+			return &meta.Error{Code: meta.Unavailable, Text: err.Error()}
+		}
+	}
+}
+
+// Unknown means a change may or may not have been made.
+type Unknown struct{ Err error }
+
+func (u *Unknown) Error() string { return "it isn't known whether this was done: " + u.Err.Error() }
+func (u *Unknown) Unwrap() error { return u.Err }
+
+// Do makes a change exactly once, however often it has to be asked for.
+func (c *Client) Do(ctx context.Context, op string, body, out any) error {
+	for try := 0; ; try++ {
+		s, err := c.session(ctx)
+		if err != nil {
+			return err
+		}
+		cmd := meta.NewCommand(op, body)
+		c.mu.Lock()
+		s.next++
+		seq := s.next
+		s.open[seq] = true
+		done := seq
+		for q := range s.open {
+			done = min(done, q)
+		}
+		cmd.Session, cmd.Seq, cmd.Done = s.id, seq, done-1
+		c.mu.Unlock()
+
+		err = c.command(ctx, cmd, out)
+		c.mu.Lock()
+		delete(s.open, seq)
+		c.mu.Unlock()
+		if meta.CodeOf(err) == meta.NoSession {
+			c.lost(s)
+			var u *Unknown
+			// Refused at the first attempt, it can't have been made before.
+			if !errors.As(err, &u) && try < 3 {
+				continue
+			}
+		}
+		return err
+	}
+}
+
+func (c *Client) lost(s *session) {
+	c.mu.Lock()
+	was := c.sess == s
+	if was {
+		c.sess = nil
+	}
+	c.mu.Unlock()
+	if was {
+		s.stop()
+		c.log.Warn("the session ended", "session", s.id)
+		if c.cfg.OnSessionLost != nil {
+			c.cfg.OnSessionLost()
+		}
+	}
+}
+
+// session returns the session, opening one if there is none.
+func (c *Client) session(ctx context.Context) (*session, error) {
+	for {
+		c.mu.Lock()
+		if c.sess != nil {
+			defer c.mu.Unlock()
+			return c.sess, nil
+		}
+		if ch := c.opening; ch != nil {
+			c.mu.Unlock()
+			select {
+			case <-ch:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		ch := make(chan struct{})
+		c.opening = ch
+		c.mu.Unlock()
+
+		var ms meta.Session
+		// Opening twice is harmless: the later one ends the earlier.
+		err := c.command(ctx, meta.NewCommand("session-open", &meta.OpenSession{Gateway: c.cfg.Gateway, Kind: c.cfg.Kind}), &ms)
+		c.mu.Lock()
+		c.opening = nil
+		close(ch)
+		if err != nil {
+			c.mu.Unlock()
+			return nil, fmt.Errorf("opening a session: %w", err)
+		}
+		sctx, stop := context.WithCancel(c.ctx)
+		s := &session{id: ms.ID, open: map[uint64]bool{}, stop: stop}
+		c.sess = s
+		c.mu.Unlock()
+		go c.renew(sctx, s)
+		return s, nil
+	}
+}
+
+// RenewEvery is how often a session is renewed, well within how long it lasts.
+const RenewEvery = 15 * time.Second
+
+func (c *Client) renew(ctx context.Context, s *session) {
+	t := time.NewTicker(RenewEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			return
+		}
+		err := c.command(ctx, meta.NewCommand("session-renew", &meta.RenewSession{ID: s.id}), nil)
+		if meta.CodeOf(err) == meta.NoSession {
+			c.lost(s)
+			return
+		}
+	}
+}
+
+// Query reads, from a master that has every change acknowledged before the call.
+func (c *Client) Query(ctx context.Context, name string, q, out any) error {
+	ctx, cancel := c.patience(ctx)
+	defer cancel()
+	body := meta.Encode(q)
+	for try := 0; ; try++ {
+		one, stop := context.WithTimeout(ctx, 5*time.Second)
+		b, err := c.cfg.Cluster.Query(one, name, body)
+		stop()
+		if err == nil {
+			return meta.Decode(b, out)
+		}
+		if !again(err) {
+			return err
+		}
+		c.cfg.Cluster.Elsewhere()
+		if wait(ctx, try) != nil {
+			return &meta.Error{Code: meta.Unavailable, Text: err.Error()}
+		}
+	}
+}
+
+// ChunkSize is the size files are cut in.
+func (c *Client) ChunkSize(ctx context.Context) (int, error) {
+	c.mu.Lock()
+	i := c.info
+	c.mu.Unlock()
+	if i == nil {
+		i = new(meta.Info)
+		if err := c.Query(ctx, "info", &meta.QInfo{}, i); err != nil {
+			return 0, err
+		}
+		if i.ChunkSize == 0 {
+			return 0, &meta.Error{Code: meta.Unavailable, Text: "the cluster isn't set up yet"}
+		}
+		c.mu.Lock()
+		c.info = i
+		c.mu.Unlock()
+	}
+	return int(i.ChunkSize), nil
+}

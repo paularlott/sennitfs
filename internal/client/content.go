@@ -1,0 +1,699 @@
+package client
+
+import (
+	"container/list"
+	"context"
+	"crypto/md5"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"slices"
+	"sync"
+
+	"github.com/paularlott/sennit/internal/chunkstore"
+	"github.com/paularlott/sennit/internal/meta"
+)
+
+// chunkCache keeps the chunks used last. A chunk never changes, so what is here
+// is never out of date.
+type chunkCache struct {
+	mu   sync.Mutex
+	max  int64
+	size int64
+	lru  *list.List
+	m    map[meta.Hash]*list.Element
+}
+
+type cached struct {
+	h meta.Hash
+	b []byte
+}
+
+func newChunkCache(max int64) *chunkCache {
+	return &chunkCache{max: max, lru: list.New(), m: map[meta.Hash]*list.Element{}}
+}
+
+func (c *chunkCache) get(h meta.Hash) []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.m[h]; ok {
+		c.lru.MoveToFront(e)
+		return e.Value.(*cached).b
+	}
+	return nil
+}
+
+func (c *chunkCache) put(h meta.Hash, b []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.m[h]; ok || int64(len(b)) > c.max {
+		return
+	}
+	c.m[h] = c.lru.PushFront(&cached{h, b})
+	c.size += int64(len(b))
+	for c.size > c.max {
+		e := c.lru.Back()
+		x := c.lru.Remove(e).(*cached)
+		delete(c.m, x.h)
+		c.size -= int64(len(x.b))
+	}
+}
+
+// read returns a chunk's content. It must not be changed.
+func (c *Client) read(ctx context.Context, p meta.Place, servers map[string]string) ([]byte, error) {
+	if b := c.cache.get(p.Piece.Hash); b != nil {
+		return b, nil
+	}
+	copies := slices.Clone(p.Copies)
+	rand.Shuffle(len(copies), func(i, j int) { copies[i], copies[j] = copies[j], copies[i] })
+	var errs []error
+	for _, cp := range copies {
+		addr := servers[cp.Server]
+		if addr == "" {
+			continue
+		}
+		b, err := c.cfg.Cluster.GetChunk(ctx, meta.Address{ID: cp.Server, Addr: addr}, p.Piece.Hash)
+		if err == nil && chunkstore.Sum(b) == p.Piece.Hash {
+			c.cache.put(p.Piece.Hash, b)
+			return b, nil
+		}
+		if err == nil {
+			err = errors.New("content doesn't match its hash")
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		errs = append(errs, fmt.Errorf("%s: %w", cp.Server, err))
+		c.cfg.Cluster.ReportBad(p.Piece.Hash, cp)
+	}
+	return nil, &meta.Error{Code: meta.Unavailable, Text: fmt.Sprintf("chunk %s can't be read from any of %d copies: %v", p.Piece.Hash, len(p.Copies), errors.Join(errs...))}
+}
+
+func (c *Client) pieces(ctx context.Context, ino, first uint64, count int) (*meta.PiecesReply, error) {
+	return ask[meta.PiecesReply](c, ctx, "pieces", &meta.QPieces{Ino: ino, First: first, Count: count})
+}
+
+// ReadAt reads part of a file, and returns the file as it was when read. It
+// returns io.EOF when it reaches the end.
+func (c *Client) ReadAt(ctx context.Context, ino uint64, p []byte, off int64) (int, *meta.Inode, error) {
+	cs, err := c.ChunkSize(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	first := uint64(off) / uint64(cs)
+	last := (uint64(off) + uint64(max(len(p), 1)) - 1) / uint64(cs)
+	var r *meta.PiecesReply
+	for try := 0; ; try++ {
+		if r, err = c.pieces(ctx, ino, first, int(last-first+1)); err != nil {
+			return 0, nil, err
+		}
+		n, err := c.fill(ctx, r, p, off, cs)
+		if err == nil {
+			if off+int64(n) >= int64(r.Inode.Size) {
+				return n, r.Inode, io.EOF
+			}
+			return n, r.Inode, nil
+		}
+		// The copies may have moved since, or a server just gone.
+		if try >= 5 || ctx.Err() != nil {
+			return 0, r.Inode, err
+		}
+		if wait(ctx, try+2) != nil {
+			return 0, r.Inode, err
+		}
+	}
+}
+
+func (c *Client) fill(ctx context.Context, r *meta.PiecesReply, p []byte, off int64, cs int) (int, error) {
+	n := int(min(int64(len(p)), max(int64(r.Inode.Size)-off, 0)))
+	clear(p[:n])
+	errs := make(chan error, len(r.Places))
+	for _, pl := range r.Places {
+		go func() {
+			b, err := c.read(ctx, pl, r.Servers)
+			if err == nil {
+				start := int64(pl.Piece.Idx)*int64(cs) - off // of this piece in p
+				if start < 0 {
+					b, start = b[min(-start, int64(len(b))):], 0
+				}
+				if start < int64(n) {
+					copy(p[start:n], b)
+				}
+			}
+			errs <- err
+		}()
+	}
+	var err error
+	for range r.Places {
+		if e := <-errs; e != nil {
+			err = e
+		}
+	}
+	return n, err
+}
+
+// Reader reads length bytes of a file from off on, some chunks ahead. It fails
+// with meta.Changed rather than mix two versions of the file.
+func (c *Client) Reader(ctx context.Context, i *meta.Inode, off, length int64) io.ReadCloser {
+	ctx, cancel := context.WithCancel(ctx)
+	pr, pw := io.Pipe()
+	go func() { pw.CloseWithError(c.stream(ctx, i, off, length, pw)) }()
+	return &reader{pr, cancel}
+}
+
+type reader struct {
+	*io.PipeReader
+	cancel context.CancelFunc
+}
+
+func (r *reader) Close() error { r.cancel(); return r.PipeReader.Close() }
+
+func (c *Client) stream(ctx context.Context, i *meta.Inode, off, length int64, w io.Writer) error {
+	cs, err := c.ChunkSize(ctx)
+	if err != nil {
+		return err
+	}
+	type block struct {
+		b   []byte
+		err error
+	}
+	const ahead = 6
+	blocks := make(chan chan block, ahead)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	end := off + length
+	go func() {
+		defer close(blocks)
+		for at := off - off%int64(cs); at < end; at += int64(cs) {
+			ch := make(chan block, 1)
+			select {
+			case blocks <- ch:
+			case <-ctx.Done():
+				return
+			}
+			go func() {
+				b := make([]byte, min(int64(cs), int64(i.Size)-at))
+				n, now, err := c.ReadAt(ctx, i.Ino, b, at)
+				if err == io.EOF {
+					err = nil
+				}
+				if err == nil && now.Version != i.Version && (now.Unlinked == 0 || now.Size != i.Size) {
+					err = &meta.Error{Code: meta.Changed, Text: "the file changed while it was read"}
+				}
+				ch <- block{b[:n], err}
+			}()
+		}
+	}()
+	at := off - off%int64(cs)
+	for ch := range blocks {
+		b := <-ch
+		if b.err != nil {
+			return b.err
+		}
+		from, to := max(off-at, 0), min(int64(len(b.b)), end-at)
+		if _, err := w.Write(b.b[from:to]); err != nil {
+			return err
+		}
+		at += int64(cs)
+	}
+	return ctx.Err()
+}
+
+// block is one chunk to store.
+type block struct {
+	idx  uint64
+	hash meta.Hash
+	data []byte
+}
+
+// stored is what a change to the metadata needs to refer to uploaded chunks.
+type stored struct {
+	receipts []meta.Receipt
+	ticket   int64
+}
+
+// store puts blocks on as many machines as the bucket asks for. force holds the
+// hashes that have to be uploaded even if they seem to be there.
+func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force map[meta.Hash]bool) (*stored, error) {
+	ctx, cancel := c.patience(ctx)
+	defer cancel()
+	type job struct {
+		want meta.Want
+		data []byte
+	}
+	var jobs []*job
+	seen := map[meta.Hash]bool{}
+	for _, b := range blocks {
+		if len(b.data) > 0 && !seen[b.hash] {
+			seen[b.hash] = true
+			jobs = append(jobs, &job{want: meta.Want{Hash: b.hash, Size: uint32(len(b.data)), Force: force[b.hash]}, data: b.data})
+		}
+	}
+	out := &stored{}
+	var mu sync.Mutex
+	for try := 0; len(jobs) > 0; try++ {
+		q := &meta.QAllocate{Bucket: bucket}
+		for _, j := range jobs {
+			q.Chunks = append(q.Chunks, j.want)
+		}
+		a, err := ask[meta.Allocation](c, ctx, "allocate", q)
+		if err != nil {
+			return nil, err
+		}
+		if len(a.Items) != len(jobs) {
+			return nil, errors.New("the master answered for other chunks")
+		}
+		if out.ticket == 0 {
+			out.ticket = a.Ticket // the oldest one counts
+		}
+		var wg sync.WaitGroup
+		failed := map[*job]bool{}
+		for n, j := range jobs {
+			for _, to := range a.Items[n].Servers {
+				select {
+				case c.slots <- struct{}{}:
+				case <-ctx.Done():
+					wg.Wait()
+					return nil, ctx.Err()
+				}
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					defer func() { <-c.slots }()
+					cp, err := c.cfg.Cluster.PutChunk(ctx, to, j.want.Hash, j.data)
+					mu.Lock()
+					defer mu.Unlock()
+					if err != nil {
+						c.log.Warn("storing a chunk failed", "server", to.ID, "error", err)
+						failed[j] = true
+						j.want.Avoid = append(j.want.Avoid, to.ID)
+						return
+					}
+					j.want.Have = append(j.want.Have, to.ID)
+					out.receipts = append(out.receipts, meta.Receipt{Hash: j.want.Hash, Copy: cp})
+				}()
+			}
+		}
+		wg.Wait()
+		jobs = slices.DeleteFunc(jobs, func(j *job) bool { return !failed[j] })
+		if len(jobs) > 0 {
+			if try > 3 { // a server that failed may be back
+				for _, j := range jobs {
+					j.want.Avoid = nil
+				}
+			}
+			if err := wait(ctx, try); err != nil {
+				return nil, &meta.Error{Code: meta.Unavailable, Text: "chunks couldn't be stored on enough servers"}
+			}
+		}
+	}
+	for _, b := range blocks {
+		if len(b.data) > 0 {
+			c.cache.put(b.hash, b.data)
+		}
+	}
+	return out, nil
+}
+
+// commit stores blocks and makes the change that refers to them, again if the
+// master says some don't count.
+func (c *Client) commit(ctx context.Context, bucket uint32, blocks []block, change func(*stored) error) error {
+	force := map[meta.Hash]bool{}
+	for try := 0; ; try++ {
+		s, err := c.store(ctx, bucket, blocks, force)
+		if err != nil {
+			return err
+		}
+		err = change(s)
+		var e *meta.Error
+		if !errors.As(err, &e) || e.Code != meta.NeedChunks || try >= 5 {
+			return err
+		}
+		for _, h := range e.Chunks {
+			force[h] = true
+		}
+	}
+}
+
+// Span is data for one place in a file.
+type Span struct {
+	Off  int64
+	Data []byte
+}
+
+// WriteAt writes parts of a file, together if they are within 1000 chunks. When
+// it returns, the change is on enough machines, and readers anywhere see it.
+// Others may be writing other parts of the same chunks.
+func (c *Client) WriteAt(ctx context.Context, ino uint64, spans []Span, mtime int64) (*meta.Inode, error) {
+	cs, err := c.ChunkSize(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byPiece := map[uint64][]Span{} // offsets within the piece, in the order given
+	for _, s := range spans {
+		for off, data := s.Off, s.Data; len(data) > 0; {
+			idx := uint64(off) / uint64(cs)
+			in := off % int64(cs)
+			n := min(int64(len(data)), int64(cs)-in)
+			byPiece[idx] = append(byPiece[idx], Span{in, data[:n]})
+			off, data = off+n, data[n:]
+		}
+	}
+	idxs := make([]uint64, 0, len(byPiece))
+	for i := range byPiece {
+		idxs = append(idxs, i)
+	}
+	slices.Sort(idxs)
+	if len(idxs) == 0 {
+		return c.Inode(ctx, ino)
+	}
+	var last *meta.Inode
+	for part := range slices.Chunk(idxs, 64) {
+		for try := 0; ; try++ {
+			last, err = c.writePieces(ctx, ino, cs, part, byPiece, mtime)
+			if meta.CodeOf(err) == meta.Changed && try < 200 {
+				continue // another changed a piece first: make ours on top of it
+			}
+			if err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
+	return last, nil
+}
+
+func (c *Client) writePieces(ctx context.Context, ino uint64, cs int, idxs []uint64, spans map[uint64][]Span, mtime int64) (*meta.Inode, error) {
+	r, err := c.pieces(ctx, ino, idxs[0], int(min(idxs[len(idxs)-1]-idxs[0]+1, meta.MaxPieces)))
+	if err != nil {
+		return nil, err
+	}
+	have := map[uint64]meta.Place{}
+	for _, p := range r.Places {
+		have[p.Piece.Idx] = p
+	}
+	blocks := make([]block, len(idxs))
+	swaps := make([]meta.Swap, len(idxs))
+	errs := make(chan error, len(idxs))
+	sem := make(chan struct{}, 8)
+	for n, idx := range idxs {
+		go func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			old, ok := have[idx]
+			if !ok && idx-idxs[0] >= meta.MaxPieces { // far apart: not in the first answer
+				r2, err := c.pieces(ctx, ino, idx, 1)
+				if err != nil {
+					errs <- err
+					return
+				}
+				for _, p := range r2.Places {
+					old, ok = p, true
+				}
+			}
+			end := int64(0)
+			for _, s := range spans[idx] {
+				end = max(end, s.Off+int64(len(s.Data)))
+			}
+			data := make([]byte, max(end, int64(old.Piece.Size)))
+			if ok && !covers(spans[idx], int64(old.Piece.Size)) {
+				b, err := c.read(ctx, old, r.Servers)
+				if err != nil {
+					errs <- err
+					return
+				}
+				copy(data, b)
+			}
+			for _, s := range spans[idx] {
+				copy(data[s.Off:], s.Data)
+			}
+			blocks[n] = block{idx, chunkstore.Sum(data), data}
+			swaps[n] = meta.Swap{Idx: idx, Old: old.Piece.Hash, New: blocks[n].hash, Size: uint32(len(data))}
+			errs <- nil
+		}()
+	}
+	for range idxs {
+		if e := <-errs; e != nil {
+			err = e
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	var i *meta.Inode
+	err = c.commit(ctx, r.Inode.Bucket, blocks, func(s *stored) (err error) {
+		i, err = do[meta.Inode](c, ctx, "patch", &meta.Patch{Ino: ino, Swaps: swaps, Receipts: s.receipts, Ticket: s.ticket, Mtime: mtime})
+		return err
+	})
+	return i, err
+}
+
+// covers says whether spans leave nothing of the first size bytes.
+func covers(spans []Span, size int64) bool {
+	s := slices.Clone(spans)
+	slices.SortFunc(s, func(a, b Span) int { return int(a.Off - b.Off) })
+	at := int64(0)
+	for _, x := range s {
+		if x.Off > at {
+			break
+		}
+		at = max(at, x.Off+int64(len(x.Data)))
+	}
+	return at >= size
+}
+
+// Truncate makes a file shorter or longer.
+func (c *Client) Truncate(ctx context.Context, ino uint64, size int64, mtime int64) (*meta.Inode, error) {
+	cs, err := c.ChunkSize(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for try := 0; ; try++ {
+		req := &meta.Truncate{Ino: ino, Size: uint64(size), Mtime: mtime}
+		var blocks []block
+		r, err := c.pieces(ctx, ino, uint64(size)/uint64(cs), 1)
+		if err != nil {
+			return nil, err
+		}
+		if in := size % int64(cs); in > 0 && len(r.Places) > 0 && int64(r.Places[0].Piece.Size) > in {
+			b, err := c.read(ctx, r.Places[0], r.Servers)
+			if err != nil {
+				return nil, err
+			}
+			b = slices.Clone(b[:in])
+			blocks = []block{{uint64(size) / uint64(cs), chunkstore.Sum(b), b}}
+			req.Last = &meta.Swap{Idx: blocks[0].idx, Old: r.Places[0].Piece.Hash, New: blocks[0].hash, Size: uint32(in)}
+		}
+		var t *meta.Truncated
+		err = c.commit(ctx, r.Inode.Bucket, blocks, func(s *stored) (err error) {
+			req.Receipts, req.Ticket = s.receipts, s.ticket
+			t, err = do[meta.Truncated](c, ctx, "truncate", req)
+			return err
+		})
+		if meta.CodeOf(err) == meta.Changed && try < 200 || err == nil && t.More {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &t.Inode, nil
+	}
+}
+
+// Built is content that is stored but has no name yet.
+type Built struct {
+	Ino    uint64 // of a file being built, 0 when the pieces are here instead
+	Pieces []meta.Piece
+	Size   int64
+	MD5    [md5.Size]byte
+	blocks []block
+	bucket uint32
+}
+
+func (b *Built) ETag() string { return hex.EncodeToString(b.MD5[:]) }
+
+// batch is how many chunks are stored and recorded together.
+const batch = 16
+
+// Build stores all of r for a bucket. A small file is only held until it is
+// named, unless asFile asks for one being built all the same. Use Discard for
+// one that isn't wanted after all.
+func (c *Client) Build(ctx context.Context, b *meta.Bucket, r io.Reader, asFile bool) (_ *Built, err error) {
+	cs, err := c.ChunkSize(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := &Built{bucket: b.ID}
+	sum := md5.New()
+	var idx uint64
+	next := func() (blocks []block, end bool, err error) {
+		for len(blocks) < batch {
+			data := make([]byte, cs)
+			n, err := io.ReadFull(r, data)
+			if n > 0 {
+				data = data[:n]
+				sum.Write(data)
+				blocks = append(blocks, block{idx, chunkstore.Sum(data), data})
+				idx++
+				out.Size += int64(n)
+			}
+			if err == io.EOF || err == io.ErrUnexpectedEOF {
+				return blocks, true, nil
+			}
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		return blocks, false, nil
+	}
+	blocks, end, err := next()
+	if err != nil {
+		return nil, err
+	}
+	if end && !asFile {
+		out.blocks = blocks
+		for _, b := range blocks {
+			out.Pieces = append(out.Pieces, meta.Piece{Idx: b.idx, Hash: b.hash, Size: uint32(len(b.data))})
+		}
+		sum.Sum(out.MD5[:0])
+		return out, nil
+	}
+	i, err := do[meta.Inode](c, ctx, "build", &meta.Build{Bucket: b.Name})
+	if err != nil {
+		return nil, err
+	}
+	out.Ino = i.Ino
+	defer func() {
+		if err != nil {
+			c.Discard(out)
+		}
+	}()
+	// Two batches are on their way while a third is read.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sem, errs := make(chan struct{}, 2), make(chan error, 1)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for {
+		if len(blocks) > 0 {
+			sem <- struct{}{}
+			wg.Add(1)
+			go func(blocks []block) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				err := c.commit(ctx, b.ID, blocks, func(s *stored) error {
+					p := &meta.Patch{Ino: out.Ino, Receipts: s.receipts, Ticket: s.ticket}
+					for _, b := range blocks {
+						p.Swaps = append(p.Swaps, meta.Swap{Idx: b.idx, New: b.hash, Size: uint32(len(b.data))})
+					}
+					return c.Do(ctx, "patch", p, nil)
+				})
+				if err != nil {
+					select {
+					case errs <- err:
+					default:
+					}
+					cancel()
+				}
+			}(blocks)
+		}
+		if end {
+			break
+		}
+		if blocks, end, err = next(); err != nil {
+			return nil, err
+		}
+		select {
+		case err := <-errs:
+			return nil, err
+		default:
+		}
+	}
+	wg.Wait()
+	select {
+	case err := <-errs:
+		return nil, err
+	default:
+	}
+	sum.Sum(out.MD5[:0])
+	return out, nil
+}
+
+// Discard drops what Build made.
+func (c *Client) Discard(b *Built) {
+	if b != nil && b.Ino != 0 {
+		ctx, cancel := context.WithTimeout(c.ctx, c.cfg.Patience)
+		defer cancel()
+		c.Do(ctx, "discard", &meta.Discard{Ino: b.Ino}, nil)
+	}
+}
+
+// Put gives a path what Build made. Set in r all but the content: Bucket, Path,
+// ETag, Attrs, UID, GID and the conditions.
+func (c *Client) Put(ctx context.Context, r *meta.PutObject, b *Built) (*meta.Inode, error) {
+	r.Ino, r.Pieces, r.Size = b.Ino, b.Pieces, uint64(b.Size)
+	var i *meta.Inode
+	err := c.commit(ctx, b.bucket, b.blocks, func(s *stored) (err error) {
+		r.Receipts, r.Ticket = s.receipts, s.ticket
+		i, err = do[meta.Inode](c, ctx, "put-object", r)
+		return err
+	})
+	return i, err
+}
+
+// Join makes one file being built of several, in order. Where all but the last
+// are whole numbers of chunks nothing is read or stored again.
+func (c *Client) Join(ctx context.Context, b *meta.Bucket, inos []uint64) (*Built, error) {
+	cs, err := c.ChunkSize(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var files []*meta.Inode
+	aligned := true
+	for n, ino := range inos {
+		i, err := c.Inode(ctx, ino)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, i)
+		aligned = aligned && (n == len(inos)-1 || i.Size%uint64(cs) == 0)
+	}
+	if aligned {
+		out, err := c.share(ctx, b, files, uint64(cs))
+		if meta.CodeOf(err) != meta.NeedChunks {
+			return out, err
+		}
+		// This bucket wants more copies than there are: store them.
+	}
+	var rs []io.Reader
+	for _, i := range files {
+		r := c.Reader(ctx, i, 0, int64(i.Size))
+		defer r.Close()
+		rs = append(rs, r)
+	}
+	return c.Build(ctx, b, io.MultiReader(rs...), true)
+}
+
+func (c *Client) share(ctx context.Context, b *meta.Bucket, files []*meta.Inode, cs uint64) (*Built, error) {
+	i, err := do[meta.Inode](c, ctx, "build", &meta.Build{Bucket: b.Name})
+	if err != nil {
+		return nil, err
+	}
+	out := &Built{Ino: i.Ino, bucket: b.ID}
+	at := uint64(0)
+	for _, f := range files {
+		n := (f.Size + cs - 1) / cs
+		for done := uint64(0); done < n; done += meta.MaxPieces {
+			if err := c.Do(ctx, "copy-pieces", &meta.CopyPieces{From: f.Ino, FromVersion: f.Version, FromIdx: done,
+				To: i.Ino, ToIdx: at + done, Count: min(n-done, meta.MaxPieces)}, nil); err != nil {
+				c.Discard(out)
+				return nil, err
+			}
+		}
+		at += n
+		out.Size += int64(f.Size)
+	}
+	return out, nil
+}
