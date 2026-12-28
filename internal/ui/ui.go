@@ -1,0 +1,278 @@
+// Package ui is the web pages of a Sennit cluster and the JSON API behind them.
+// Everything it serves is built into the binary; a page it serves asks nothing
+// of any other host. web/build.sh makes the files in assets.
+package ui
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"embed"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennit/internal/meta"
+)
+
+//go:embed assets/index.html assets/nopassword.html assets/app.js assets/app.css assets/alpine.min.js
+var assets embed.FS
+
+// Options is how the UI is set up.
+type Options struct {
+	Logger *slog.Logger
+	// Password is what is needed to get in. With none, only a page saying that
+	// one has to be set is served.
+	Password string
+	// SessionKey signs the login cookies. With the same key and password on
+	// several servers, or after a restart, a login stays good. Random if empty.
+	SessionKey []byte
+}
+
+const (
+	maxBody = 64 << 10         // of a request
+	wait    = 15 * time.Second // for a change or a read
+	// statusWait is short, so that a cluster not answering shows soon.
+	statusWait = 4 * time.Second
+)
+
+type server struct {
+	c    *client.Client
+	log  *slog.Logger
+	auth *auth
+}
+
+// csp allows only what this server itself sends: no inline script or style,
+// no eval (Alpine's CSP build is used), nothing from elsewhere.
+const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
+	"base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+// New serves the pages and, under /api/, the API.
+func New(c *client.Client, o Options) http.Handler {
+	if o.Logger == nil {
+		o.Logger = slog.New(slog.DiscardHandler)
+	}
+	if o.Password == "" {
+		page := asset("assets/nopassword.html")
+		return secured(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write(page)
+		}))
+	}
+	key := o.SessionKey
+	if len(key) == 0 {
+		key = make([]byte, 32)
+		rand.Read(key)
+	}
+	// A changed password ends every login.
+	h := hmac.New(sha256.New, key)
+	io.WriteString(h, "sennit ui login\x00"+o.Password)
+	s := &server{c: c, log: o.Logger, auth: newAuth(o.Password, h.Sum(nil))}
+	return s.handler()
+}
+
+func (s *server) handler() http.Handler {
+	mux := http.NewServeMux()
+	static := func(pattern, file, kind string) {
+		b := asset("assets/" + file)
+		tag := etag(b)
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", kind)
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("ETag", tag)
+			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(b))
+		})
+	}
+	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	static("GET /{$}", "index.html", "text/html; charset=utf-8")
+	static("GET /app.js", "app.js", "text/javascript; charset=utf-8")
+	static("GET /app.css", "app.css", "text/css; charset=utf-8")
+	static("GET /alpine.min.js", "alpine.min.js", "text/javascript; charset=utf-8")
+
+	mux.HandleFunc("GET /api/session", s.getSession)
+	mux.HandleFunc("POST /api/login", s.login)
+	mux.HandleFunc("POST /api/logout", s.logout)
+
+	api := func(pattern string, fn func(http.ResponseWriter, *http.Request) error) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if !s.auth.loggedIn(r) {
+				reply(w, http.StatusUnauthorized, problem{"Sign in first."})
+				return
+			}
+			if err := fn(w, r); err != nil {
+				s.fail(w, r, err)
+			}
+		})
+	}
+	api("GET /api/overview", s.overview)
+	api("GET /api/buckets", s.buckets)
+	api("POST /api/buckets", s.createBucket)
+	api("PATCH /api/buckets/{bucket}", s.updateBucket)
+	api("DELETE /api/buckets/{bucket}", s.deleteBucket)
+	api("GET /api/buckets/{bucket}/files", s.files)
+	api("DELETE /api/buckets/{bucket}/files", s.deleteFile)
+	api("GET /api/buckets/{bucket}/download", s.download)
+	api("GET /api/users", s.users)
+	api("POST /api/users", s.createUser)
+	api("PATCH /api/users/{key}", s.updateUser)
+	api("DELETE /api/users/{key}", s.deleteUser)
+	api("POST /api/servers/{id}/drain", s.drain)
+
+	return secured(csrf(mux))
+}
+
+func asset(name string) []byte {
+	b, err := assets.ReadFile(name)
+	if err != nil {
+		panic(err) // it is built in
+	}
+	return b
+}
+
+func etag(b []byte) string {
+	h := sha256.Sum256(b)
+	const hex = "0123456789abcdef"
+	out := []byte{'"'}
+	for _, c := range h[:12] {
+		out = append(out, hex[c>>4], hex[c&15])
+	}
+	return string(append(out, '"'))
+}
+
+// secured sets the headers every answer has.
+func secured(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", csp)
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Header is what a request that changes something has to carry. Another site
+// can't make a browser send it without asking first, which is never allowed.
+const Header = "X-Sennit"
+
+func csrf(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			site := r.Header.Get("Sec-Fetch-Site")
+			if r.Header.Get(Header) != "1" || site != "" && site != "same-origin" && site != "none" {
+				reply(w, http.StatusForbidden, problem{"Request refused: it didn't come from this page."})
+				return
+			}
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		next.ServeHTTP(w, r)
+	})
+}
+
+type problem struct {
+	Error string `json:"error"`
+}
+
+func reply(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+// input reads a request's JSON body.
+func input(r *http.Request, v any) error {
+	if t, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); t != "application/json" {
+		return bad("The request has to be JSON.")
+	}
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err != nil {
+		var big *http.MaxBytesError
+		if errors.As(err, &big) {
+			return &meta.Error{Code: meta.TooBig}
+		}
+		return bad("The request can't be read: " + err.Error())
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return bad("The request has more than one value.")
+	}
+	return nil
+}
+
+// refusal is an error whose text is shown as it is.
+type refusal struct {
+	status int
+	text   string
+}
+
+func (e *refusal) Error() string { return e.text }
+
+func bad(text string) error      { return &refusal{http.StatusBadRequest, text} }
+func notFound(text string) error { return &refusal{http.StatusNotFound, text} }
+
+// fail answers with what went wrong.
+func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
+	var (
+		ref     *refusal
+		unknown *client.Unknown
+		e       *meta.Error
+	)
+	status, text := http.StatusInternalServerError, "Something went wrong. The server's log says what."
+	switch {
+	case errors.As(err, &ref):
+		status, text = ref.status, ref.text
+	case errors.As(err, &unknown):
+		status, text = http.StatusServiceUnavailable, "It isn't known whether this was done. Check before trying again."
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		status, text = http.StatusServiceUnavailable, "The cluster didn't answer in time."
+	case errors.As(err, &e):
+		switch e.Code {
+		case meta.NoEntry, meta.NoBucket, meta.Stale:
+			status = http.StatusNotFound
+		case meta.Exists, meta.NotEmpty, meta.Changed, meta.Locked:
+			status = http.StatusConflict
+		case meta.Invalid, meta.NotDir, meta.IsDir:
+			status = http.StatusBadRequest
+		case meta.Denied:
+			status = http.StatusForbidden
+		case meta.TooBig:
+			status = http.StatusRequestEntityTooLarge
+		case meta.NotActive, meta.Unavailable, meta.NoSession:
+			status = http.StatusServiceUnavailable
+		}
+		switch {
+		case e.Code == meta.Unavailable || e.Code == meta.NotActive:
+			// The client wraps what the cluster said, which names the code too.
+			why := e.Text
+			for {
+				rest, ok := strings.CutPrefix(why, string(e.Code)+": ")
+				if !ok {
+					break
+				}
+				why = rest
+			}
+			text = "The cluster can't do that now."
+			if why != "" {
+				text = "The cluster says: " + why + "."
+			}
+		case status != http.StatusInternalServerError:
+			text = e.Error()
+		}
+	}
+	if status >= 500 {
+		s.log.Warn("ui request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+	}
+	reply(w, status, problem{text})
+}

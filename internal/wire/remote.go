@@ -1,0 +1,145 @@
+package wire
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/paularlott/sennit/internal/chunkstore"
+	"github.com/paularlott/sennit/internal/meta"
+)
+
+// Peer is a master as configured.
+type Peer struct{ ID, Addr string }
+
+// Bad is a report of a copy that couldn't be read.
+type Bad struct {
+	Hash meta.Hash
+	Copy meta.Copy
+}
+
+// Query is a read, answered by the active master.
+type Query struct {
+	Name string
+	Body []byte
+}
+
+// Remote reaches the cluster over the network. It implements client.Cluster.
+type Remote struct {
+	Caller  *Caller
+	masters []Peer
+
+	mu  sync.Mutex
+	cur int // the one to ask
+
+	bad chan Bad
+}
+
+func NewRemote(c *Caller, masters []Peer) *Remote {
+	r := &Remote{Caller: c, masters: masters, bad: make(chan Bad, 64)}
+	go func() {
+		for b := range r.bad {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			r.Ask(ctx, "/master/bad", &b, nil)
+			cancel()
+		}
+	}()
+	return r
+}
+
+func (r *Remote) master() (Peer, int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.masters[r.cur], r.cur
+}
+
+func (r *Remote) Elsewhere() {
+	r.mu.Lock()
+	r.cur = (r.cur + 1) % len(r.masters)
+	r.mu.Unlock()
+}
+
+// follow remembers which master another one said is active. Elsewhere, which
+// the caller makes after a failure, would step past it, so it steps back one.
+func (r *Remote) follow(err error, from int) {
+	e, ok := err.(*meta.Error)
+	if !ok || e.Code != meta.NotActive {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.cur != from {
+		return
+	}
+	for i, m := range r.masters {
+		if m.ID == e.Text && i != from {
+			r.cur = (i + len(r.masters) - 1) % len(r.masters)
+		}
+	}
+}
+
+// Ask makes one attempt at a request to the active master.
+func (r *Remote) Ask(ctx context.Context, path string, in, out any) error {
+	m, at := r.master()
+	err := r.Caller.Call(ctx, m.Addr, path, in, out)
+	if err != nil {
+		r.follow(err, at)
+	}
+	return err
+}
+
+func (r *Remote) Command(ctx context.Context, c *meta.Command) (*meta.Reply, error) {
+	rep := &meta.Reply{}
+	if err := r.Ask(ctx, "/master/command", c, rep); err != nil {
+		return nil, err
+	}
+	return rep, nil
+}
+
+func (r *Remote) Query(ctx context.Context, name string, body []byte) ([]byte, error) {
+	m, at := r.master()
+	b, err := r.Caller.Bytes(ctx, http.MethodPost, m.Addr, "/master/query", meta.Encode(&Query{name, body}))
+	if err != nil {
+		r.follow(err, at)
+	}
+	return b, err
+}
+
+func (r *Remote) PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data []byte) (cp meta.Copy, err error) {
+	b, err := r.Caller.Bytes(ctx, http.MethodPut, to.Addr, "/chunk/"+h.String(), data)
+	if err != nil {
+		return cp, err
+	}
+	if err := meta.Decode(b, &cp); err != nil {
+		return cp, err
+	}
+	if cp.Server != to.ID {
+		return cp, fmt.Errorf("%s is chunk server %q, not %q", to.Addr, cp.Server, to.ID)
+	}
+	return cp, nil
+}
+
+func (r *Remote) GetChunk(ctx context.Context, from meta.Address, h meta.Hash) ([]byte, error) {
+	return FetchChunk(ctx, r.Caller, from.Addr, h)
+}
+
+// FetchChunk gets a chunk and checks it.
+func FetchChunk(ctx context.Context, c *Caller, addr string, h meta.Hash) ([]byte, error) {
+	b, err := c.Bytes(ctx, http.MethodGet, addr, "/chunk/"+h.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if chunkstore.Sum(b) != h {
+		return nil, chunkstore.ErrCorrupt
+	}
+	return b, nil
+}
+
+func (r *Remote) ReportBad(h meta.Hash, c meta.Copy) {
+	select {
+	case r.bad <- Bad{h, c}:
+	default: // scrubbing finds it too
+	}
+}

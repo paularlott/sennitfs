@@ -1,0 +1,713 @@
+package master
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/paularlott/sennit/internal/chunkstore"
+	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/wire"
+)
+
+func (t *term) scanSoon() {
+	select {
+	case t.scan <- struct{}{}:
+	default:
+	}
+}
+
+// scanning goes through all chunks: now and then, and at once when something
+// changed that matters to them.
+func (t *term) scanning() {
+	// Chunk servers get a moment to report first.
+	if !sleep(t.ctx, 3*time.Second) {
+		return
+	}
+	last := ""
+	for {
+		sig := t.signature()
+		if err := t.round(); err != nil {
+			t.log.Warn("looking through the chunks", "error", err)
+			if !sleep(t.ctx, time.Second) {
+				return
+			}
+			continue
+		}
+		last = sig
+		due := time.Now().Add(t.m.cfg.Timing.ScanEvery)
+		for time.Now().Before(due) && t.signature() == last {
+			select {
+			case <-t.scan:
+				due = time.Now()
+			case <-time.After(time.Second):
+			case <-t.ctx.Done():
+				return
+			}
+		}
+		if t.ctx.Err() != nil {
+			return
+		}
+	}
+}
+
+// signature changes when a chunk server or disk comes or goes, or one's
+// purpose changes.
+func (t *term) signature() string {
+	p, err := t.places()
+	if err != nil {
+		return ""
+	}
+	var l []string
+	for id, s := range p.servers {
+		var disks []string
+		for d := range s.disks {
+			disks = append(disks, d)
+		}
+		slices.Sort(disks)
+		l = append(l, fmt.Sprint(id, s.where, s.instance, s.Draining, disks))
+	}
+	slices.Sort(l)
+	return strings.Join(l, "|")
+}
+
+type diskKey struct{ server, disk string }
+
+const scanPage = 1000
+
+// round compares the records of all chunks with what is on the disks, and sees
+// that each has the copies it should.
+func (t *term) round() error {
+	p, err := t.places()
+	if err != nil {
+		return err
+	}
+	// Disks to list. One that fails is left out for the rest of the round, and
+	// its server isn't counted as checked.
+	type lister struct {
+		k      diskKey
+		s      *server
+		items  []chunkstore.Info // read and not used yet
+		ended  bool
+		failed bool
+		after  meta.Hash
+	}
+	var disks []*lister
+	for _, s := range p.servers {
+		if s.where != up {
+			continue
+		}
+		for d := range s.disks {
+			disks = append(disks, &lister{k: diskKey{s.ID, d}, s: s})
+		}
+	}
+	var st meta.RepairStatus
+	var after *meta.Hash
+	last := false
+	for !last {
+		var chunks []*meta.Chunk
+		needs := map[meta.Hash]int{}
+		var timing meta.Timing
+		var now int64
+		// The records first: what they had then must still be listed after.
+		if err := t.view(func(v *meta.View) error {
+			chunks = v.Chunks(after, scanPage)
+			timing, now = v.Timing(), logNow(v)
+			for _, c := range chunks {
+				needs[c.Hash] = v.Need(c)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		last = len(chunks) < scanPage
+		var to meta.Hash
+		if !last {
+			to = chunks[len(chunks)-1].Hash
+			after = &to
+		}
+		upTo := func(h meta.Hash) bool { return last || bytes.Compare(h[:], to[:]) <= 0 }
+
+		// have is what the disks list in this range.
+		var mu sync.Mutex
+		have := map[meta.Hash]map[meta.Stamp]found{}
+		var wg sync.WaitGroup
+		for _, d := range disks {
+			wg.Go(func() {
+				for !d.failed {
+					for len(d.items) > 0 && upTo(d.items[0].Hash) {
+						i := d.items[0]
+						d.items = d.items[1:]
+						mu.Lock()
+						if have[i.Hash] == nil {
+							have[i.Hash] = map[meta.Stamp]found{}
+						}
+						have[i.Hash][i.Stamp] = found{i, d.k}
+						mu.Unlock()
+					}
+					if len(d.items) > 0 || d.ended {
+						return
+					}
+					var l wire.ChunkList
+					if err := t.call(d.s.Addr, "/chunks/list", 20*time.Second, &wire.ListChunks{Disk: d.k.disk, After: d.after, Max: 2 * scanPage}, &l); err != nil {
+						d.failed = true
+						t.log.Warn("listing a disk", "server", d.k.server, "disk", d.k.disk, "error", err)
+						return
+					}
+					if len(l.Items) == 0 {
+						d.ended = true
+						return
+					}
+					d.items, d.after = l.Items, l.Items[len(l.Items)-1].Hash
+				}
+			})
+		}
+		wg.Wait()
+		if err := t.ctx.Err(); err != nil {
+			return err
+		}
+		listed := map[diskKey]bool{}
+		for _, d := range disks {
+			listed[d.k] = !d.failed
+		}
+
+		var lost, leftovers []meta.Receipt
+		var unused []meta.Hash
+		for _, c := range chunks {
+			st.Scanned++
+			on := have[c.Hash]
+			keep := c.Copies[:0:0]
+			for _, x := range c.Copies {
+				at, s := p.of(x)
+				_, there := on[x.Stamp]
+				switch {
+				case at == up && listed[diskKey{x.Server, x.Disk}] && !there:
+					lost = append(lost, meta.Receipt{Hash: c.Hash, Copy: x})
+					continue
+				case at == away && s != nil && s.where == up && !s.unnamed && !named(s, x.Disk):
+					// The server is here and has all its disks, and that isn't one.
+					lost = append(lost, meta.Receipt{Hash: c.Hash, Copy: x})
+					continue
+				}
+				delete(on, x.Stamp)
+				keep = append(keep, x)
+			}
+			c.Copies = keep
+			if !c.Used() {
+				st.Unused++
+				if now-c.Unused >= timing.Unused {
+					unused = append(unused, c.Hash)
+				}
+				continue
+			}
+			t.judge(p, c, needs[c.Hash], on, &st)
+		}
+		// Whatever is still in have is in no record, or was added since.
+		for h, on := range have {
+			for s, i := range on {
+				if time.Since(time.UnixMilli(i.StoredAt)) > t.m.cfg.Timing.LeftoverWait {
+					leftovers = append(leftovers, meta.Receipt{Hash: h, Copy: meta.Copy{Server: i.at.server, Disk: i.at.disk, Stamp: s}})
+				}
+			}
+		}
+		t.strike(p, lost)
+		if len(unused) > 0 {
+			if err := t.m.own(t.ctx, "condemn-unused", &meta.CondemnUnused{Hashes: unused}, nil); err != nil {
+				return err
+			}
+		}
+		if err := t.leftovers(leftovers); err != nil {
+			return err
+		}
+	}
+
+	st.LastRound = time.Now().UnixNano()
+	t.statMu.Lock()
+	st.Repairing, st.CopiesMade, st.CopiesCut = t.stat.Repairing, t.stat.CopiesMade, t.stat.CopiesCut
+	t.stat = st
+	t.statMu.Unlock()
+
+	// A server all of whose disks were compared from start to end is checked.
+	for _, s := range p.servers {
+		whole := s.where == up && !s.checked && len(s.disks) > 0
+		for _, d := range disks {
+			whole = whole && !(d.k.server == s.ID && d.failed)
+		}
+		if whole {
+			t.checked(s)
+		}
+	}
+	return nil
+}
+
+type found struct {
+	chunkstore.Info
+	at diskKey
+}
+
+func named(s *server, disk string) bool {
+	return slices.ContainsFunc(s.Disks, func(d meta.Disk) bool { return d.ID == disk })
+}
+
+func (t *term) checked(s *server) {
+	t.mu.Lock()
+	l := t.live[s.ID]
+	same := l != nil && l.hello.Instance == s.instance
+	t.mu.Unlock()
+	if !same {
+		return
+	}
+	rec := s.Server
+	rec.Instance = s.instance
+	if err := t.m.own(t.ctx, "server-put", &meta.PutServer{Server: rec}, nil); err != nil {
+		return
+	}
+	t.mu.Lock()
+	if l := t.live[s.ID]; l != nil && l.hello.Instance == s.instance {
+		l.checked = true
+	}
+	t.mu.Unlock()
+}
+
+// strike takes copies off the records that their disk doesn't have. Each is
+// looked for once more by itself.
+func (t *term) strike(p *place, lost []meta.Receipt) {
+	by := map[string][]meta.Receipt{}
+	for _, r := range lost {
+		by[r.Copy.Server] = append(by[r.Copy.Server], r)
+	}
+	for id, l := range by {
+		s := p.servers[id]
+		for part := range slices.Chunk(l, 500) {
+			req := &wire.Verify{Look: true}
+			for _, r := range part {
+				req.Items = append(req.Items, wire.Item{Hash: r.Hash, Copy: r.Copy})
+			}
+			var v wire.Verified
+			if err := t.call(s.Addr, "/chunks/verify", 30*time.Second, req, &v); err != nil || len(v.States) != len(part) {
+				continue
+			}
+			var gone []meta.Receipt
+			for i, r := range part {
+				if v.States[i] == wire.Missing || !named(s, r.Copy.Disk) {
+					gone = append(gone, r)
+				}
+			}
+			if len(gone) == 0 {
+				continue
+			}
+			t.log.Warn("copies are missing from a chunk server", "server", id, "copies", len(gone))
+			if err := t.m.own(t.ctx, "copies-lose", &meta.LoseCopies{Copies: gone}, nil); err != nil {
+				return
+			}
+			t.scanSoon()
+		}
+	}
+}
+
+func (t *term) leftovers(l []meta.Receipt) error {
+	// Those condemned already are only waiting to be deleted.
+	if err := t.view(func(v *meta.View) error {
+		l = slices.DeleteFunc(l, func(r meta.Receipt) bool { return v.IsCondemned(r.Copy) })
+		return nil
+	}); err != nil {
+		return err
+	}
+	for part := range slices.Chunk(l, 1000) {
+		if err := t.m.own(t.ctx, "condemn-leftovers", &meta.CondemnLeftovers{Copies: part}, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// judge decides what a chunk in use needs. extra are copies of it that no
+// record has.
+func (t *term) judge(p *place, c *meta.Chunk, need int, extra map[meta.Stamp]found, st *meta.RepairStatus) {
+	healthy, waiting := map[string]bool{}, map[string]bool{}
+	var good []meta.Copy
+	for _, x := range c.Copies {
+		at, s := p.of(x)
+		if at == up {
+			good = append(good, x)
+		}
+		if s == nil || s.Draining {
+			continue
+		}
+		switch at {
+		case up:
+			healthy[s.Machine] = true
+		case away:
+			// Its server may be up with that disk missing: the wait is counted
+			// from when this was first seen.
+			if s.where == away || !t.diskGone(x, s) {
+				waiting[s.Machine] = true
+			}
+		}
+	}
+	for m := range healthy {
+		delete(waiting, m)
+	}
+	if len(healthy) < need {
+		st.Under++
+		if len(c.Copies) == 0 && len(extra) == 0 {
+			st.Lost++
+			if len(st.LostExamples) < 10 {
+				st.LostExamples = append(st.LostExamples, c.Hash.String())
+			}
+			return
+		}
+	}
+	switch {
+	case len(healthy)+len(waiting) < need:
+		// Adopting a copy that is there already costs less than making one.
+		var maybe []meta.Copy
+		for s, i := range extra {
+			if srv := p.servers[i.at.server]; srv != nil && !healthy[srv.Machine] && !waiting[srv.Machine] && !srv.Draining {
+				maybe = append(maybe, meta.Copy{Server: i.at.server, Disk: i.at.disk, Stamp: s})
+			}
+		}
+		if len(good) > 0 || len(maybe) > 0 {
+			t.job(c.Hash, func() {
+				if !t.adopt(p, c.Hash, maybe) {
+					t.repair(c.Hash)
+				}
+			})
+		}
+	case len(healthy) >= need && len(good) > need:
+		st.Over++
+		t.job(c.Hash, func() { t.cut(c.Hash) })
+	}
+}
+
+var (
+	diskMu    sync.Mutex
+	diskSince = map[diskKey]time.Time{}
+)
+
+// diskGone says whether a disk of a server that is up has been missing for
+// longer than the wait.
+func (t *term) diskGone(c meta.Copy, s *server) bool {
+	k := diskKey{c.Server, c.Disk}
+	diskMu.Lock()
+	defer diskMu.Unlock()
+	since, ok := diskSince[k]
+	if !ok || since.Before(t.begun) {
+		since = time.Now()
+		diskSince[k] = since
+	}
+	return time.Since(since) > t.m.cfg.Timing.DownWait
+}
+
+// job runs fn with a chunk to itself, when there is a free slot.
+func (t *term) job(h meta.Hash, fn func()) {
+	t.jobsMu.Lock()
+	busy := t.jobs[h]
+	t.jobs[h] = true
+	t.jobsMu.Unlock()
+	if busy {
+		return
+	}
+	done := func() {
+		t.jobsMu.Lock()
+		delete(t.jobs, h)
+		t.jobsMu.Unlock()
+	}
+	select {
+	case t.repairs <- struct{}{}:
+	case <-t.ctx.Done():
+		done()
+		return
+	}
+	t.count(func(s *meta.RepairStatus) { s.Repairing++ })
+	t.wg.Go(func() {
+		defer func() {
+			<-t.repairs
+			done()
+			t.count(func(s *meta.RepairStatus) { s.Repairing-- })
+		}()
+		fn()
+	})
+}
+
+func (t *term) count(fn func(*meta.RepairStatus)) {
+	t.statMu.Lock()
+	fn(&t.stat)
+	t.statMu.Unlock()
+}
+
+// chunk reads a chunk's record as it is now.
+func (t *term) chunk(h meta.Hash) (c *meta.Chunk, need int) {
+	t.view(func(v *meta.View) error {
+		if x, ok := v.Chunk(h); ok && x.Used() {
+			c, need = x, v.Need(x)
+		}
+		return nil
+	})
+	return c, need
+}
+
+// adopt records a copy that a disk has and no record knows, if it is intact.
+func (t *term) adopt(p *place, h meta.Hash, l []meta.Copy) bool {
+	t.view(func(v *meta.View) error {
+		l = slices.DeleteFunc(l, v.IsCondemned)
+		return nil
+	})
+	for _, c := range l {
+		if t.verify(p.servers[c.Server], h, c) != wire.Good {
+			continue
+		}
+		t.log.Info("recording a copy that was found", "chunk", h, "server", c.Server)
+		if t.m.own(t.ctx, "copies-add", &meta.AddCopies{Copies: []meta.Receipt{{Hash: h, Copy: c}}}, nil) == nil {
+			t.scanSoon() // it may need more
+			return true
+		}
+	}
+	return false
+}
+
+// verify has a chunk server read a copy.
+func (t *term) verify(s *server, h meta.Hash, c meta.Copy) wire.CopyState {
+	var v wire.Verified
+	if err := t.call(s.Addr, "/chunks/verify", 30*time.Second, &wire.Verify{Items: []wire.Item{{Hash: h, Copy: c}}}, &v); err != nil || len(v.States) != 1 {
+		return wire.Unsure
+	}
+	return v.States[0]
+}
+
+// repair makes the copies a chunk lacks.
+func (t *term) repair(h meta.Hash) {
+	p, err := t.places()
+	if err != nil {
+		return
+	}
+	c, need := t.chunk(h)
+	if c == nil {
+		return
+	}
+	not := map[string]bool{}
+	counted := map[string]bool{}
+	var from []meta.Address
+	for _, x := range c.Copies {
+		at, s := p.of(x)
+		if s == nil || at == gone {
+			continue
+		}
+		if at == up {
+			from = append(from, meta.Address{ID: s.ID, Addr: s.Addr})
+		}
+		if at == up || s.where == away || !t.diskGone(x, s) {
+			not[s.Machine] = true
+			if !s.Draining {
+				counted[s.Machine] = true
+			}
+		}
+	}
+	if len(from) == 0 || len(counted) >= need {
+		return
+	}
+	for _, s := range p.choose(need-len(counted), not, nil) {
+		if !t.pace.take(t.ctx, int(c.Size)) {
+			return
+		}
+		var cp meta.Copy
+		if err := t.call(s.Addr, "/chunks/pull", time.Minute, &wire.Pull{Epoch: t.epoch, Hash: h, From: from}, &cp); err != nil {
+			t.log.Warn("making a copy", "chunk", h, "to", s.ID, "error", err)
+			for _, x := range c.Copies {
+				t.reportBad(&wire.Bad{Hash: h, Copy: x}) // perhaps it is the source
+			}
+			return
+		}
+		if t.m.own(t.ctx, "copies-add", &meta.AddCopies{Copies: []meta.Receipt{{Hash: h, Copy: cp}}}, nil) == nil {
+			t.count(func(s *meta.RepairStatus) { s.CopiesMade++ })
+		}
+	}
+}
+
+// cut removes copies beyond those needed, after reading the ones that stay.
+func (t *term) cut(h meta.Hash) {
+	p, err := t.places()
+	if err != nil {
+		return
+	}
+	c, need := t.chunk(h)
+	if c == nil {
+		return
+	}
+	type held struct {
+		c meta.Copy
+		s *server
+	}
+	var good []held
+	for _, x := range c.Copies {
+		if at, s := p.of(x); at == up {
+			good = append(good, held{x, s})
+		}
+	}
+	// Those to go come last: on servers being emptied, then on the fullest.
+	slices.SortStableFunc(good, func(a, b held) int {
+		if a.s.Draining != b.s.Draining {
+			if b.s.Draining {
+				return -1
+			}
+			return 1
+		}
+		if a.s.free > b.s.free {
+			return -1
+		}
+		return 1
+	})
+	var keep []meta.Stamp
+	machines := map[string]bool{}
+	var drop []meta.Copy
+	for _, x := range good {
+		if len(machines) >= need || x.s.Draining || machines[x.s.Machine] {
+			drop = append(drop, x.c)
+			continue
+		}
+		if !t.pace.take(t.ctx, int(c.Size)) {
+			return
+		}
+		switch t.verify(x.s, h, x.c) {
+		case wire.Good:
+			machines[x.s.Machine] = true
+			keep = append(keep, x.c.Stamp)
+		case wire.Corrupt, wire.Missing:
+			t.reportBad(&wire.Bad{Hash: h, Copy: x.c})
+		}
+	}
+	if len(machines) < need {
+		return
+	}
+	r := &meta.Condemn{}
+	for _, x := range drop {
+		r.Items = append(r.Items, meta.CondemnItem{Hash: h, Drop: x.Stamp, Keep: keep, Extra: true})
+	}
+	var n int
+	if err := t.m.own(t.ctx, "condemn", r, &n); err == nil {
+		t.count(func(s *meta.RepairStatus) { s.CopiesCut += uint64(n) })
+	}
+}
+
+func (t *term) reportBad(b *wire.Bad) {
+	select {
+	case t.bad <- *b:
+	default:
+	}
+}
+
+// checkBad looks into reports of bad copies. A report alone changes nothing.
+func (t *term) checkBad() {
+	for {
+		var b wire.Bad
+		select {
+		case b = <-t.bad:
+		case <-t.ctx.Done():
+			return
+		}
+		if t.pace.take(t.ctx, 1<<20) {
+			t.checkOne(b)
+		}
+	}
+}
+
+func (t *term) checkOne(b wire.Bad) {
+	p, err := t.places()
+	if err != nil {
+		return
+	}
+	c, _ := t.chunk(b.Hash)
+	if c == nil || !slices.ContainsFunc(c.Copies, func(x meta.Copy) bool { return x.Stamp == b.Copy.Stamp }) {
+		return
+	}
+	at, s := p.of(b.Copy)
+	if at != up {
+		return
+	}
+	switch t.verify(s, b.Hash, b.Copy) {
+	case wire.Missing:
+		t.log.Warn("a copy is missing", "chunk", b.Hash, "server", s.ID)
+		t.m.own(t.ctx, "copies-lose", &meta.LoseCopies{Copies: []meta.Receipt{{Hash: b.Hash, Copy: b.Copy}}}, nil)
+	case wire.Corrupt:
+		// It is given up only for one that was just read and is good.
+		var keep []meta.Stamp
+		for _, x := range c.Copies {
+			if at, o := p.of(x); x.Stamp != b.Copy.Stamp && at == up && t.verify(o, b.Hash, x) == wire.Good {
+				keep = append(keep, x.Stamp)
+			}
+		}
+		if len(keep) == 0 {
+			t.log.Error("a damaged copy is the only one within reach, and is kept", "chunk", b.Hash, "server", s.ID)
+			return
+		}
+		t.log.Warn("a copy is damaged and will be replaced", "chunk", b.Hash, "server", s.ID)
+		t.m.own(t.ctx, "condemn", &meta.Condemn{Items: []meta.CondemnItem{{Hash: b.Hash, Drop: b.Copy.Stamp, Keep: keep, Bad: true}}}, nil)
+	default:
+		return
+	}
+	t.job(b.Hash, func() { t.repair(b.Hash) })
+}
+
+// forget takes a chunk server that is gone for good off the records, if every
+// chunk on it has enough copies elsewhere.
+func (t *term) forget(ctx context.Context, id string) error {
+	p, err := t.places()
+	if err != nil {
+		return err
+	}
+	s := p.servers[id]
+	if s == nil {
+		return &meta.Error{Code: meta.NoEntry, Text: "chunk server " + id}
+	}
+	if s.where == up {
+		return &meta.Error{Code: meta.Invalid, Text: "chunk server " + id + " is up: stop it first"}
+	}
+	var after *meta.Hash
+	var on []meta.Receipt
+	short := 0
+	for {
+		var l []*meta.Chunk
+		if err := t.view(func(v *meta.View) error {
+			l = v.Chunks(after, 2000)
+			for _, c := range l {
+				at := slices.IndexFunc(c.Copies, func(x meta.Copy) bool { return x.Server == id })
+				if at < 0 {
+					continue
+				}
+				on = append(on, meta.Receipt{Hash: c.Hash, Copy: c.Copies[at]})
+				others := map[string]bool{}
+				for _, x := range c.Copies {
+					if w, o := p.of(x); w == up && x.Server != id {
+						others[o.Machine] = true
+					}
+				}
+				if len(others) < v.Need(c) {
+					short++
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if len(l) == 0 {
+			break
+		}
+		after = &l[len(l)-1].Hash
+	}
+	if short > 0 {
+		return &meta.Error{Code: meta.NotEmpty, Text: fmt.Sprintf("%d chunks on %s don't have enough copies elsewhere yet", short, id)}
+	}
+	for part := range slices.Chunk(on, 1000) {
+		if err := t.m.own(ctx, "copies-lose", &meta.LoseCopies{Copies: part}, nil); err != nil {
+			return err
+		}
+	}
+	t.mu.Lock()
+	delete(t.live, id)
+	t.mu.Unlock()
+	return nil
+}

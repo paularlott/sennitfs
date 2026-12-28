@@ -1,0 +1,360 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/paularlott/sennit/internal/meta"
+)
+
+type bucket struct {
+	Name     string `json:"name"`
+	Copies   int    `json:"copies"`
+	Items    int64  `json:"items"` // files, folders and links
+	Bytes    int64  `json:"bytes"`
+	UID      uint32 `json:"uid"`
+	GID      uint32 `json:"gid"`
+	FileMode string `json:"fileMode"`
+	DirMode  string `json:"dirMode"`
+	Created  int64  `json:"created"` // Unix ms
+}
+
+func toBucket(b *meta.Bucket) bucket {
+	return bucket{Name: b.Name, Copies: b.Copies, Items: b.Files, Bytes: b.Bytes, UID: b.UID, GID: b.GID,
+		FileMode: fmt.Sprintf("%04o", b.FileMode), DirMode: fmt.Sprintf("%04o", b.DirMode), Created: b.Created / 1e6}
+}
+
+func (s *server) buckets(w http.ResponseWriter, r *http.Request) error {
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
+	l, err := s.c.Buckets(ctx)
+	if err != nil {
+		return err
+	}
+	out := []bucket{}
+	for _, b := range l {
+		out = append(out, toBucket(b))
+	}
+	reply(w, http.StatusOK, out)
+	return nil
+}
+
+func mode(s string) (uint32, error) {
+	if s == "" {
+		return 0, nil // the cluster's default
+	}
+	m, err := strconv.ParseUint(s, 8, 32)
+	if err != nil || m == 0 || m > 07777 {
+		return 0, bad("A mode is an octal number from 0001 to 7777, such as 0644.")
+	}
+	return uint32(m), nil
+}
+
+func copies(n int) error {
+	if n < 1 || n > 9 {
+		return bad("Copies has to be from 1 to 9.")
+	}
+	return nil
+}
+
+func (s *server) createBucket(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Name     string `json:"name"`
+		Copies   int    `json:"copies"`
+		UID      uint32 `json:"uid"`
+		GID      uint32 `json:"gid"`
+		FileMode string `json:"fileMode"`
+		DirMode  string `json:"dirMode"`
+	}
+	if err := input(r, &in); err != nil {
+		return err
+	}
+	if err := copies(in.Copies); err != nil {
+		return err
+	}
+	fm, err := mode(in.FileMode)
+	if err != nil {
+		return err
+	}
+	dm, err := mode(in.DirMode)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
+	b, err := s.c.CreateBucket(ctx, &meta.CreateBucket{Name: in.Name, Copies: in.Copies, UID: in.UID, GID: in.GID,
+		FileMode: fm, DirMode: dm})
+	if err != nil {
+		return err
+	}
+	s.log.Info("ui: bucket created", "bucket", b.Name, "copies", b.Copies)
+	reply(w, http.StatusCreated, toBucket(b))
+	return nil
+}
+
+func (s *server) updateBucket(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Copies int `json:"copies"`
+	}
+	if err := input(r, &in); err != nil {
+		return err
+	}
+	if err := copies(in.Copies); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
+	b, err := s.c.UpdateBucket(ctx, &meta.UpdateBucket{Name: r.PathValue("bucket"), Copies: in.Copies})
+	if err != nil {
+		return err
+	}
+	s.log.Info("ui: bucket copies changed", "bucket", b.Name, "copies", b.Copies)
+	reply(w, http.StatusOK, toBucket(b))
+	return nil
+}
+
+func (s *server) deleteBucket(w http.ResponseWriter, r *http.Request) error {
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
+	name := r.PathValue("bucket")
+	if err := s.c.DeleteBucket(ctx, name); err != nil {
+		if errors.Is(err, meta.Err(meta.NotEmpty)) {
+			return &refusal{http.StatusConflict, "Only an empty bucket can be deleted. Delete its files first."}
+		}
+		return err
+	}
+	s.log.Info("ui: bucket deleted", "bucket", name)
+	reply(w, http.StatusOK, struct{}{})
+	return nil
+}
+
+// ---- files
+//
+// A name in a folder is any bytes but "/" and NUL, which need not be text. The
+// page is given each as a key, the name escaped for a query, and a path is keys
+// joined by "/". The name beside it is only for showing.
+
+type entry struct {
+	Key    string `json:"key"`
+	Name   string `json:"name"`
+	Kind   string `json:"kind"` // "file", "dir" or "link"
+	Size   uint64 `json:"size"`
+	Mtime  int64  `json:"mtime"` // Unix ms
+	Mode   string `json:"mode"`
+	UID    uint32 `json:"uid"`
+	GID    uint32 `json:"gid"`
+	Target string `json:"target,omitempty"`
+}
+
+type crumb struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+type folder struct {
+	Crumbs  []crumb `json:"crumbs"`
+	Entries []entry `json:"entries"`
+	// Next, when set, is what to pass as after for the rest.
+	Next string `json:"next"`
+}
+
+// shown is a name with what can't be seen, or would reorder the text around it,
+// written out.
+func shown(name string) string {
+	var b strings.Builder
+	for i := 0; i < len(name); {
+		c, n := utf8.DecodeRuneInString(name[i:])
+		switch {
+		case c == utf8.RuneError && n == 1:
+			fmt.Fprintf(&b, `\x%02x`, name[i])
+		case !unicode.IsGraphic(c):
+			fmt.Fprintf(&b, `\u%04x`, c)
+		default:
+			b.WriteRune(c)
+		}
+		i += n
+	}
+	return b.String()
+}
+
+func modeString(i *meta.Inode) string {
+	b := []byte("rwxrwxrwx")
+	for n := range b {
+		if i.Mode&(0400>>n) == 0 {
+			b[n] = '-'
+		}
+	}
+	for _, s := range []struct {
+		bit     uint32
+		at      int
+		on, off byte
+	}{{04000, 2, 's', 'S'}, {02000, 5, 's', 'S'}, {01000, 8, 't', 'T'}} {
+		if i.Mode&s.bit != 0 {
+			if b[s.at] == 'x' {
+				b[s.at] = s.on
+			} else {
+				b[s.at] = s.off
+			}
+		}
+	}
+	return string(b)
+}
+
+// walk finds what a path in a bucket names, "" for the bucket's root, and the
+// folder it is in.
+func (s *server) walk(ctx context.Context, name, path string) (b *meta.Bucket, parent, at *meta.Inode, names []string, err error) {
+	if b, err = s.c.Bucket(ctx, name); err != nil {
+		return
+	}
+	if at, err = s.c.Inode(ctx, b.Root); err != nil || path == "" {
+		return
+	}
+	names = strings.Split(path, "/")
+	if len(names) > 128 {
+		err = bad("The path is too deep.")
+		return
+	}
+	for _, n := range names {
+		if !meta.ValidName(n) {
+			err = notFound("There is no such file or folder.")
+			return
+		}
+		parent = at
+		if at, err = s.c.Lookup(ctx, parent.Ino, n); err != nil {
+			return
+		}
+	}
+	return
+}
+
+func (s *server) files(w http.ResponseWriter, r *http.Request) error {
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
+	q := r.URL.Query()
+	_, _, at, names, err := s.walk(ctx, r.PathValue("bucket"), q.Get("path"))
+	if err != nil {
+		return err
+	}
+	if at.Kind != meta.Dir {
+		return bad("That isn't a folder.")
+	}
+	page, err := s.c.ReadDir(ctx, at.Ino, q.Get("after"), 500)
+	if err != nil {
+		return err
+	}
+	out := folder{Crumbs: []crumb{}, Entries: []entry{}}
+	path := ""
+	for _, n := range names {
+		if path != "" {
+			path += "/"
+		}
+		path += url.QueryEscape(n)
+		out.Crumbs = append(out.Crumbs, crumb{shown(n), path})
+	}
+	for _, i := range page.List {
+		e := entry{Key: url.QueryEscape(i.Name), Name: shown(i.Name), Kind: "file", Size: i.Size, Mtime: i.Mtime / 1e6,
+			Mode: modeString(i), UID: i.UID, GID: i.GID}
+		switch i.Kind {
+		case meta.Dir:
+			e.Kind, e.Size = "dir", 0
+		case meta.Symlink:
+			e.Kind, e.Target = "link", shown(i.Target)
+		}
+		out.Entries = append(out.Entries, e)
+	}
+	if page.More && len(page.List) > 0 {
+		out.Next = url.QueryEscape(page.List[len(page.List)-1].EntryKey())
+	}
+	reply(w, http.StatusOK, out)
+	return nil
+}
+
+func (s *server) deleteFile(w http.ResponseWriter, r *http.Request) error {
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
+	path := r.URL.Query().Get("path")
+	b, parent, at, names, err := s.walk(ctx, r.PathValue("bucket"), path)
+	if err != nil {
+		return err
+	}
+	if parent == nil || at.Kind == meta.Dir {
+		return bad("Only files and links can be deleted here.")
+	}
+	name := names[len(names)-1]
+	// By path, as S3 does, folders that were only there for this file go too.
+	// Such a path has a limit that a folder made over NFS doesn't.
+	if len(path) <= 1024 && len(strings.Join(names, "/")) <= 1024 {
+		err = s.c.RemoveObject(ctx, &meta.RemoveObject{Bucket: b.Name, Path: strings.Join(names, "/")})
+	} else {
+		err = s.c.Remove(ctx, parent.Ino, name, false)
+	}
+	if err != nil {
+		return err
+	}
+	s.log.Info("ui: file deleted", "bucket", b.Name, "path", strings.Join(names, "/"))
+	reply(w, http.StatusOK, struct{}{})
+	return nil
+}
+
+// download sends a file, always as something to save and never to show.
+func (s *server) download(w http.ResponseWriter, r *http.Request) error {
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
+	_, parent, at, names, err := s.walk(ctx, r.PathValue("bucket"), r.URL.Query().Get("path"))
+	if err != nil {
+		return err
+	}
+	if parent == nil || at.Kind != meta.File {
+		return bad("Only a file can be downloaded.")
+	}
+	// The whole file may take far longer than wait; it ends with the request.
+	body := s.c.Reader(r.Context(), at, 0, int64(at.Size))
+	defer body.Close()
+	// The first part is read before anything is sent, so that a file that
+	// can't be read gets an error and not an empty download.
+	first := make([]byte, 32<<10)
+	n, err := io.ReadFull(body, first)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return err
+	}
+
+	h := w.Header()
+	h.Set("Content-Type", "application/octet-stream")
+	h.Set("Content-Disposition", disposition(names[len(names)-1]))
+	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	h.Set("Content-Length", strconv.FormatUint(at.Size, 10))
+	if r.Method == http.MethodHead {
+		return nil
+	}
+	_, err = w.Write(first[:n])
+	if err == nil {
+		_, err = io.Copy(w, body)
+	}
+	if err != nil {
+		s.log.Warn("ui: download broke off", "error", err)
+		panic(http.ErrAbortHandler) // so it is seen to be incomplete
+	}
+	return nil
+}
+
+func disposition(name string) string {
+	name = strings.Map(func(c rune) rune {
+		if !unicode.IsGraphic(c) || c == '\\' {
+			return '_'
+		}
+		return c
+	}, strings.ToValidUTF8(name, "_"))
+	if d := mime.FormatMediaType("attachment", map[string]string{"filename": name}); d != "" {
+		return d
+	}
+	return "attachment"
+}

@@ -1,0 +1,495 @@
+// Package master is the service around the metadata log: it takes requests,
+// becomes active when chosen, and while active looks after chunk servers,
+// repair, deletion and sessions.
+package master
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/paularlott/sennit/internal/logstore"
+	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/mlog"
+	"github.com/paularlott/sennit/internal/wire"
+)
+
+type Config struct {
+	ID      string
+	Masters []wire.Peer // all of them, in the same order everywhere
+	Dir     string
+	Sync    bool
+	Key     wire.ClusterKey
+	Caller  *wire.Caller
+	Logger  *slog.Logger
+	// Recover starts this master as one whose data may be old, whatever it
+	// looks like: for a disk restored from a copy.
+	Recover bool
+	// TrustData is the opposite: see mlog.Config.
+	TrustData bool
+
+	Init   meta.Init // for a new cluster
+	Timing Timing
+}
+
+// Timing of what the active master does by itself.
+type Timing struct {
+	Up           time.Duration // a chunk server heard from within this is up (8s)
+	DownWait     time.Duration // before repairing for one that is missing (5m)
+	DeleteWait   time.Duration // between condemning a copy and deleting it (1h)
+	LeftoverWait time.Duration // before condemning a copy nobody knows of (24h)
+	ScanEvery    time.Duration // looking through all chunks, when nothing happened (10m)
+	RepairRate   int64         // bytes a second in all (100 MB/s)
+	Repairs      int           // at once (8)
+	Withdraw     time.Duration // not standing for election after failing (15s)
+}
+
+func (t *Timing) defaults() {
+	def := func(d *time.Duration, v time.Duration) {
+		if *d <= 0 {
+			*d = v
+		}
+	}
+	def(&t.Up, 8*time.Second)
+	def(&t.DownWait, 5*time.Minute)
+	def(&t.DeleteWait, time.Hour)
+	def(&t.LeftoverWait, 24*time.Hour)
+	def(&t.ScanEvery, 10*time.Minute)
+	def(&t.Withdraw, 15*time.Second)
+	if t.RepairRate <= 0 {
+		t.RepairRate = 100e6
+	}
+	if t.Repairs <= 0 {
+		t.Repairs = 8
+	}
+}
+
+// Election is gossip's part: see package members.
+type Election interface {
+	Stand(yes bool)
+	Chosen() bool
+	Leader() string
+	OnChange(func())
+	List() []meta.MemberStatus
+}
+
+type Master struct {
+	cfg   Config
+	log   *slog.Logger
+	store *logstore.Store
+	state *meta.State
+	node  *mlog.Node
+	elect Election
+	gcm   cipher.AEAD
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+	poke   chan struct{}
+
+	term  atomic.Pointer[term] // while active
+	peers peers
+}
+
+// New opens the data. The master takes part once Start is called, and answers
+// others from when Register was.
+func New(cfg Config) (*Master, error) {
+	cfg.Timing.defaults()
+	if err := os.MkdirAll(cfg.Dir, 0700); err != nil {
+		return nil, err
+	}
+	if err := sameMasters(cfg.Dir, cfg.Masters); err != nil {
+		return nil, err
+	}
+	m := &Master{cfg: cfg, log: cfg.Logger.With("master", cfg.ID), poke: make(chan struct{}, 1)}
+	block, err := aes.NewCipher(cfg.Key.Derive("s3 secrets"))
+	if err != nil {
+		return nil, err
+	}
+	if m.gcm, err = cipher.NewGCM(block); err != nil {
+		return nil, err
+	}
+	if m.store, err = logstore.Open(filepath.Join(cfg.Dir, "log"), logstore.Options{Sync: cfg.Sync, Logger: m.log}); err != nil {
+		return nil, fmt.Errorf("opening the log: %w", err)
+	}
+	if cfg.Recover {
+		hs, exists, err := m.store.Load()
+		if err == nil && exists && !hs.Recovering {
+			hs.Recovering = true
+			err = m.store.SaveHard(hs)
+		}
+		if err != nil {
+			m.store.Close()
+			return nil, err
+		}
+	}
+	if m.state, err = meta.Open(filepath.Join(cfg.Dir, "state"), m.log); err != nil {
+		m.store.Close()
+		return nil, fmt.Errorf("opening the state: %w", err)
+	}
+	var ids []string
+	for _, p := range cfg.Masters {
+		ids = append(ids, p.ID)
+	}
+	m.node, err = mlog.New(mlog.Config{ID: cfg.ID, Members: ids, Storage: m.store, State: m.state,
+		Transport: wire.NewLogTransport(cfg.Caller, cfg.Masters), Logger: m.log, TrustData: cfg.TrustData})
+	if err != nil {
+		m.state.Close()
+		m.store.Close()
+		return nil, err
+	}
+	m.ctx, m.cancel = context.WithCancel(context.Background())
+	return m, nil
+}
+
+// sameMasters refuses data that belongs to another list of masters: a majority
+// of a new list needn't have anybody who knows the newest changes.
+func sameMasters(dir string, masters []wire.Peer) error {
+	var ids []string
+	for _, p := range masters {
+		ids = append(ids, p.ID)
+	}
+	now := strings.Join(ids, "\n") + "\n"
+	path := filepath.Join(dir, "masters")
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return os.WriteFile(path, []byte(now), 0600)
+	}
+	if err != nil {
+		return err
+	}
+	if string(b) != now {
+		return fmt.Errorf("the data in %s is of a cluster with masters %q, but %q are configured: changing the masters isn't supported",
+			dir, strings.Fields(string(b)), ids)
+	}
+	return nil
+}
+
+func (m *Master) Start(e Election) {
+	m.elect = e
+	e.OnChange(func() {
+		select {
+		case m.poke <- struct{}{}:
+		default:
+		}
+	})
+	m.node.Start()
+	m.wg.Go(m.lead)
+	m.wg.Go(m.watchPeers)
+}
+
+func (m *Master) Close() {
+	m.cancel()
+	m.wg.Wait()
+	m.node.Stop()
+	m.state.Close()
+	m.store.Close()
+}
+
+// Node is for tests and status.
+func (m *Master) Node() *mlog.Node { return m.node }
+
+// State is for tests.
+func (m *Master) State() *meta.State { return m.state }
+
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// giveUp is how long a chosen master may fail to work before it lets another
+// be chosen.
+const giveUp = 10 * time.Second
+
+// lead follows the election's advice. Nothing here is needed for safety.
+func (m *Master) lead() {
+	var chosen, away time.Time // since when chosen without managing; until when not standing
+	for {
+		select {
+		case <-m.poke:
+		case <-time.After(200 * time.Millisecond):
+		case <-m.ctx.Done():
+			m.stopTerm()
+			return
+		}
+		now := time.Now()
+		m.elect.Stand(m.node.Ready() && now.After(away))
+		epoch, active := m.node.Active()
+		if t := m.term.Load(); t != nil && (!active || t.epoch != epoch) {
+			m.stopTerm()
+		}
+		switch {
+		case active && m.node.Stalled() > giveUp:
+			m.log.Warn("no majority of masters answers, giving way", "epoch", epoch)
+			m.node.Deactivate()
+			m.stopTerm()
+			away, chosen = now.Add(m.cfg.Timing.Withdraw), time.Time{}
+		case active:
+			// Also when no longer chosen: it goes on until another takes over.
+			chosen = time.Time{}
+			if m.term.Load() == nil {
+				m.startTerm(epoch)
+			}
+		case !m.elect.Chosen():
+			chosen = time.Time{}
+		default:
+			if chosen.IsZero() {
+				chosen = now
+			}
+			err := m.node.Activate(m.ctx)
+			if err == nil {
+				select {
+				case m.poke <- struct{}{}:
+				default:
+				}
+				continue
+			}
+			if time.Since(chosen) > giveUp {
+				m.log.Warn("chosen but can't take over, giving way", "error", err)
+				away, chosen = time.Now().Add(m.cfg.Timing.Withdraw), time.Time{}
+			}
+			sleep(m.ctx, 100*time.Millisecond)
+		}
+	}
+}
+
+func (m *Master) notActive() error {
+	l := m.node.Leader()
+	if l == "" || l == m.cfg.ID {
+		l = m.elect.Leader()
+	}
+	return &meta.Error{Code: meta.NotActive, Text: l}
+}
+
+// fails turns the log's errors into ones for clients. Only NotActive says that
+// nothing was done.
+func (m *Master) fails(err error) error {
+	if errors.Is(err, mlog.ErrNotActive) {
+		return m.notActive()
+	}
+	return &meta.Error{Code: meta.Unavailable, Text: err.Error()}
+}
+
+// do adds a command to the log and returns its result.
+func (m *Master) do(ctx context.Context, c *meta.Command) (*meta.Reply, error) {
+	c.Now = time.Now().UnixNano()
+	r, err := m.node.Propose(ctx, meta.Encode(c))
+	if err != nil {
+		return nil, m.fails(err)
+	}
+	return r.(*meta.Reply), nil
+}
+
+// own is do for the master's own commands.
+func (m *Master) own(ctx context.Context, op string, body, out any) error {
+	r, err := m.do(ctx, meta.NewCommand(op, body))
+	if err != nil {
+		return err
+	}
+	if r.Err != nil {
+		return r.Err
+	}
+	if out != nil {
+		return meta.Decode(r.Body, out)
+	}
+	return nil
+}
+
+// Register adds the requests masters answer to mux.
+func (m *Master) Register(mux *http.ServeMux) {
+	wire.ServeLog(mux, m.cfg.Masters, func() *mlog.Node { return m.node }, m.state)
+	wire.Handle(mux, "/master/command", func(ctx context.Context, c *meta.Command) (any, error) { return m.command(ctx, c) })
+	mux.HandleFunc("POST /master/query", func(w http.ResponseWriter, r *http.Request) {
+		var q wire.Query
+		b, err := wire.ReadBody(w, r, 4<<20)
+		if err == nil {
+			err = meta.Decode(b, &q)
+		}
+		if err == nil {
+			b, err = m.query(r.Context(), &q)
+		}
+		if err != nil {
+			wire.Fail(w, err)
+			return
+		}
+		wire.Answer(w, b)
+	})
+	wire.Handle(mux, "/master/ping", func(context.Context, *struct{}) (any, error) { return m.node.Status(), nil })
+	wire.Handle(mux, "/master/hello", func(ctx context.Context, h *wire.Hello) (any, error) {
+		t := m.term.Load()
+		if t == nil {
+			return nil, m.notActive()
+		}
+		if err := t.hello(ctx, h); err != nil {
+			return nil, err
+		}
+		return &wire.Welcome{Epoch: t.epoch}, nil
+	})
+	wire.Handle(mux, "/master/bad", func(ctx context.Context, b *wire.Bad) (any, error) {
+		t := m.term.Load()
+		if t == nil {
+			return nil, m.notActive()
+		}
+		t.reportBad(b)
+		return nil, nil
+	})
+}
+
+// willing fails at once when this master can't do anything now, rather than
+// keep a client waiting.
+func (m *Master) willing() (*term, error) {
+	t := m.term.Load()
+	if t == nil || m.node.Stalled() > 3*time.Second {
+		return nil, m.notActive()
+	}
+	return t, nil
+}
+
+func (m *Master) command(ctx context.Context, c *meta.Command) (*meta.Reply, error) {
+	t, err := m.willing()
+	if err != nil {
+		return nil, err
+	}
+	switch c.Op {
+	case "user-new":
+		if c, err = m.newUser(c); err != nil {
+			return nil, err
+		}
+	case "user-put":
+		return nil, &meta.Error{Code: meta.Denied, Text: "use user-new"}
+	case "server-forget":
+		var f meta.ForgetServer
+		if err := meta.Decode(c.Body, &f); err != nil {
+			return nil, &meta.Error{Code: meta.Invalid, Text: err.Error()}
+		}
+		if err := t.forget(ctx, f.ID); err != nil {
+			return nil, err
+		}
+	default:
+		if !meta.FromClients(c.Op) {
+			return nil, &meta.Error{Code: meta.Denied, Text: c.Op}
+		}
+	}
+	r, err := m.do(ctx, c)
+	if err == nil && r.Err == nil && (c.Op == "server-drain" || c.Op == "bucket-update") {
+		t.scanSoon()
+	}
+	return r, err
+}
+
+// newUser encrypts the secret, so that neither the log nor the state has it.
+func (m *Master) newUser(c *meta.Command) (*meta.Command, error) {
+	var n meta.NewUser
+	if err := meta.Decode(c.Body, &n); err != nil {
+		return nil, &meta.Error{Code: meta.Invalid, Text: err.Error()}
+	}
+	if n.Secret == "" {
+		if err := m.state.View(func(v *meta.View) error {
+			if u, ok := v.User(n.User.Key); ok {
+				n.User.Secret = u.Secret
+				return nil
+			}
+			return &meta.Error{Code: meta.Invalid, Text: "a new user needs a secret"}
+		}); err != nil {
+			return nil, err
+		}
+	} else {
+		nonce := make([]byte, m.gcm.NonceSize())
+		rand.Read(nonce)
+		n.User.Secret = m.gcm.Seal(nonce, nonce, []byte(n.Secret), []byte(n.User.Key))
+	}
+	x := *c
+	x.Op, x.Body = "user-put", meta.Encode(&meta.PutUser{User: n.User})
+	return &x, nil
+}
+
+func (m *Master) query(ctx context.Context, q *wire.Query) ([]byte, error) {
+	t, err := m.willing()
+	if err != nil {
+		return nil, err
+	}
+	if err := m.node.ReadBarrier(ctx); err != nil {
+		return nil, m.fails(err)
+	}
+	switch q.Name {
+	case "allocate":
+		var a meta.QAllocate
+		if err := meta.Decode(q.Body, &a); err != nil {
+			return nil, &meta.Error{Code: meta.Invalid, Text: err.Error()}
+		}
+		r, err := t.allocate(&a)
+		if err != nil {
+			return nil, err
+		}
+		return meta.Encode(r), nil
+	case "signing-key":
+		var k meta.QSigningKey
+		if err := meta.Decode(q.Body, &k); err != nil {
+			return nil, &meta.Error{Code: meta.Invalid, Text: err.Error()}
+		}
+		return m.signingKey(&k)
+	case "status":
+		s, err := t.status()
+		if err != nil {
+			return nil, err
+		}
+		return meta.Encode(s), nil
+	}
+	b, known, err := m.state.RunQuery(q.Name, q.Body)
+	if err == nil && q.Name == "pieces" {
+		return t.reachable(b)
+	}
+	if !known {
+		return nil, &meta.Error{Code: meta.Invalid, Text: "unknown query " + q.Name}
+	}
+	return b, err
+}
+
+func (m *Master) signingKey(q *meta.QSigningKey) ([]byte, error) {
+	var u *meta.User
+	if err := m.state.View(func(v *meta.View) error {
+		x, ok := v.User(q.AccessKey)
+		if !ok {
+			return &meta.Error{Code: meta.NoEntry, Text: "user"}
+		}
+		u = x
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	n := m.gcm.NonceSize()
+	if len(u.Secret) < n {
+		return nil, &meta.Error{Code: meta.Internal, Text: "the user's secret is damaged"}
+	}
+	secret, err := m.gcm.Open(nil, u.Secret[:n], u.Secret[n:], []byte(u.Key))
+	if err != nil {
+		return nil, &meta.Error{Code: meta.Internal, Text: "the user's secret can't be decrypted with this cluster key"}
+	}
+	k := append([]byte("AWS4"), secret...)
+	for _, s := range []string{q.Date, q.Region, q.Service, "aws4_request"} {
+		h := hmac.New(sha256.New, k)
+		h.Write([]byte(s))
+		k = h.Sum(nil)
+	}
+	u.Secret = nil
+	return meta.Encode(&meta.SigningKey{Key: k, User: *u}), nil
+}

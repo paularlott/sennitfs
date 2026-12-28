@@ -175,6 +175,9 @@ type Server struct {
 	Machine string `msgpack:"m"` // copies are kept on different ones
 	Addr    string `msgpack:"a"`
 	Disks   []Disk `msgpack:"d"`
+	// Instance is the last run of it whose copies were compared with the
+	// records. Copies on a later one may have been lost in a power failure.
+	Instance string `msgpack:"n,omitempty"`
 	// Draining: its copies are to be made elsewhere, and none put on it.
 	Draining bool `msgpack:"dr,omitempty"`
 }

@@ -1,0 +1,726 @@
+package ui
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennit/internal/clienttest"
+	"github.com/paularlott/sennit/internal/meta"
+)
+
+const password = "correct horse"
+
+type rig struct {
+	t       *testing.T
+	cluster *clienttest.Cluster
+	cl      *client.Client
+	h       http.Handler
+	cookie  *http.Cookie
+	log     *syncBuffer
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	c, err := clienttest.New(t.TempDir(), 4, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl := c.Client("ui")
+	t.Cleanup(func() {
+		for _, p := range c.Check() {
+			t.Errorf("state: %s", p)
+		}
+		cl.Close()
+		c.State.Close()
+	})
+	log := &syncBuffer{}
+	h := New(cl, Options{Password: password, Logger: slog.New(slog.NewTextHandler(log, nil))})
+	return &rig{t: t, cluster: c, cl: cl, h: h, log: log}
+}
+
+// send makes a request as the page does, with the cookie if logged in.
+func (r *rig) send(method, target, body string, change ...func(*http.Request)) *httptest.ResponseRecorder {
+	r.t.Helper()
+	req := httptest.NewRequest(method, target, strings.NewReader(body))
+	req.Header.Set(Header, "1")
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if r.cookie != nil {
+		req.AddCookie(r.cookie)
+	}
+	for _, f := range change {
+		f(req)
+	}
+	w := httptest.NewRecorder()
+	r.h.ServeHTTP(w, req)
+	return w
+}
+
+// ok sends a request that has to succeed and reads the answer into out.
+func (r *rig) ok(method, target, body string, out any) {
+	r.t.Helper()
+	w := r.send(method, target, body)
+	if w.Code/100 != 2 {
+		r.t.Fatalf("%s %s: %d %s", method, target, w.Code, w.Body)
+	}
+	if out != nil {
+		if err := json.Unmarshal(w.Body.Bytes(), out); err != nil {
+			r.t.Fatalf("%s %s: %v: %s", method, target, err, w.Body)
+		}
+	}
+}
+
+func (r *rig) refused(status int, method, target, body string) string {
+	r.t.Helper()
+	w := r.send(method, target, body)
+	var p problem
+	json.Unmarshal(w.Body.Bytes(), &p)
+	if w.Code != status {
+		r.t.Errorf("%s %s %s: %d %s, want %d", method, target, body, w.Code, w.Body, status)
+	}
+	return p.Error
+}
+
+func (r *rig) login() *rig {
+	r.t.Helper()
+	w := r.send("POST", "/api/login", `{"password":"`+password+`"}`)
+	if w.Code != 200 {
+		r.t.Fatalf("login: %d %s", w.Code, w.Body)
+	}
+	r.cookie = w.Result().Cookies()[0]
+	return r
+}
+
+func (r *rig) put(bucket, path string, data []byte) {
+	r.t.Helper()
+	ctx := context.Background()
+	b, err := r.cl.Bucket(ctx, bucket)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	x, err := r.cl.Build(ctx, b, bytes.NewReader(data), false)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.cl.Put(ctx, &meta.PutObject{Bucket: bucket, Path: path, ETag: x.ETag(), UID: 7, GID: 8}, x); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func TestNoPassword(t *testing.T) {
+	h := New(nil, Options{})
+	for _, target := range []string{"/", "/app.js", "/api/buckets", "/api/login"} {
+		for _, method := range []string{"GET", "POST"} {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest(method, target, nil))
+			if w.Code != 503 || !strings.Contains(w.Body.String(), "needs a password") {
+				t.Errorf("%s %s: %d %s", method, target, w.Code, w.Body)
+			}
+			if w.Header().Get("Content-Security-Policy") == "" || len(w.Result().Cookies()) != 0 {
+				t.Errorf("%s %s: headers %v", method, target, w.Header())
+			}
+		}
+	}
+}
+
+func TestPageAndHeaders(t *testing.T) {
+	r := newRig(t)
+	for target, kind := range map[string]string{"/": "text/html", "/app.js": "text/javascript", "/app.css": "text/css", "/alpine.min.js": "text/javascript"} {
+		w := r.send("GET", target, "")
+		if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), kind) || w.Body.Len() == 0 {
+			t.Errorf("%s: %d %v", target, w.Code, w.Header())
+		}
+		p := w.Header().Get("Content-Security-Policy")
+		if !strings.Contains(p, "default-src 'none'") || strings.Contains(p, "unsafe") {
+			t.Errorf("%s: policy %q", target, p)
+		}
+		for _, h := range []string{"X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy", "ETag"} {
+			if w.Header().Get(h) == "" {
+				t.Errorf("%s: no %s", target, h)
+			}
+		}
+		again := r.send("GET", target, "", func(q *http.Request) { q.Header.Set("If-None-Match", w.Header().Get("ETag")) })
+		if again.Code != http.StatusNotModified {
+			t.Errorf("%s again: %d", target, again.Code)
+		}
+	}
+	if w := r.send("GET", "/nothing", ""); w.Code != 404 {
+		t.Errorf("unknown page: %d", w.Code)
+	}
+}
+
+// Nothing served may make the browser ask another host, or need what the
+// policy forbids.
+func TestNothingExternal(t *testing.T) {
+	page := string(asset("assets/index.html"))
+	for _, re := range []string{`(src|href|action)\s*=\s*"(https?:)?//`, `\sstyle\s*=`, `\son[a-z]+\s*=`, `<script(\s+defer)?>`, `x-html`} {
+		if m := regexp.MustCompile(re).FindString(page); m != "" {
+			t.Errorf("index.html has %q", m)
+		}
+	}
+	if m := regexp.MustCompile(`url\(\s*['"]?(https?:)?//|@import`).FindString(string(asset("assets/app.css"))); m != "" {
+		t.Errorf("app.css has %q", m)
+	}
+	if regexp.MustCompile(`['"\x60](https?:)?//[a-z]`).Match(asset("assets/app.js")) {
+		t.Error("app.js names another host")
+	}
+	if regexp.MustCompile(`new Function|\beval\(|AsyncFunction`).Match(asset("assets/alpine.min.js")) {
+		t.Error("alpine.min.js isn't the CSP build")
+	}
+}
+
+var apiCalls = []struct{ method, target string }{
+	{"GET", "/api/overview"}, {"GET", "/api/buckets"}, {"POST", "/api/buckets"}, {"PATCH", "/api/buckets/abc"},
+	{"DELETE", "/api/buckets/abc"}, {"GET", "/api/buckets/abc/files"}, {"DELETE", "/api/buckets/abc/files?path=x"},
+	{"GET", "/api/buckets/abc/download?path=x"}, {"GET", "/api/users"}, {"POST", "/api/users"},
+	{"PATCH", "/api/users/K"}, {"DELETE", "/api/users/K"}, {"POST", "/api/servers/s1/drain"},
+}
+
+func TestAuth(t *testing.T) {
+	r := newRig(t)
+	for _, c := range apiCalls {
+		r.refused(401, c.method, c.target, "")
+	}
+	var sess map[string]bool
+	r.ok("GET", "/api/session", "", &sess)
+	if sess["authenticated"] {
+		t.Error("authenticated without a cookie")
+	}
+	r.refused(401, "POST", "/api/login", `{"password":"wrong"}`)
+
+	w := r.send("POST", "/api/login", `{"password":"`+password+`"}`)
+	c := w.Result().Cookies()[0]
+	if w.Code != 200 || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Secure || c.MaxAge <= 0 {
+		t.Fatalf("cookie %+v", c)
+	}
+	tls := r.send("POST", "https://x/api/login", `{"password":"`+password+`"}`)
+	if !tls.Result().Cookies()[0].Secure {
+		t.Error("cookie over TLS isn't Secure")
+	}
+
+	// A changed cookie, one signed with another key, and nonsense.
+	flipped := *c
+	flipped.Value = "A" + c.Value[1:]
+	if flipped.Value == c.Value {
+		flipped.Value = "B" + c.Value[1:]
+	}
+	other := newAuth(password, []byte("another key"))
+	for _, bad := range []*http.Cookie{&flipped, {Name: cookie, Value: other.token(time.Now().Add(time.Hour))}, {Name: cookie, Value: "x"}} {
+		r.cookie = bad
+		r.refused(401, "GET", "/api/buckets", "")
+	}
+	r.cookie = c
+	r.ok("GET", "/api/buckets", "", nil)
+
+	// Signing out ends that login, even for a copy of the cookie.
+	r.ok("POST", "/api/logout", "", nil)
+	r.refused(401, "GET", "/api/buckets", "")
+}
+
+func TestLoginExpiresAndPasswordChange(t *testing.T) {
+	a := newAuth("p", []byte("k"))
+	now := time.Now()
+	a.now = func() time.Time { return now }
+	tok := a.token(now.Add(loginLast))
+	if _, ok := a.valid(tok); !ok {
+		t.Fatal("not valid")
+	}
+	now = now.Add(loginLast + time.Second)
+	if _, ok := a.valid(tok); ok {
+		t.Error("still valid after it ran out")
+	}
+
+	// The same SessionKey with another password doesn't accept old logins.
+	key := []byte("key")
+	before := New(nil, Options{Password: "one", SessionKey: key})
+	after := New(nil, Options{Password: "two", SessionKey: key})
+	req := httptest.NewRequest("POST", "/api/login", strings.NewReader(`{"password":"one"}`))
+	req.Header.Set(Header, "1")
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	before.ServeHTTP(w, req)
+	for want, h := range map[string]http.Handler{"true": before, "false": after} {
+		req := httptest.NewRequest("GET", "/api/session", nil)
+		req.AddCookie(w.Result().Cookies()[0])
+		got := httptest.NewRecorder()
+		h.ServeHTTP(got, req)
+		if !strings.Contains(got.Body.String(), want) {
+			t.Errorf("session: %s, want %s", got.Body, want)
+		}
+	}
+}
+
+func TestRateLimit(t *testing.T) {
+	a := newAuth("p", []byte("k"))
+	now := time.Now()
+	a.now = func() time.Time { return now }
+	for range failsOne {
+		if ok, retry := a.try("10.0.0.1", "no"); ok || retry != 0 {
+			t.Fatal(ok, retry)
+		}
+	}
+	if ok, retry := a.try("10.0.0.1", "p"); ok || retry <= 0 {
+		t.Error("the right password got through the limit", ok, retry)
+	}
+	if ok, _ := a.try("10.0.0.2", "p"); !ok {
+		t.Error("another address is held back")
+	}
+	now = now.Add(failWindow)
+	if ok, _ := a.try("10.0.0.1", "p"); !ok {
+		t.Error("still held back after the window")
+	}
+	// Many addresses together are limited too.
+	for n := range failsAll {
+		a.try("h"+strconv.Itoa(n), "no")
+	}
+	if ok, retry := a.try("new", "p"); ok || retry <= 0 {
+		t.Error("no limit over all addresses")
+	}
+
+	r := newRig(t)
+	for range failsOne {
+		r.refused(401, "POST", "/api/login", `{"password":"no"}`)
+	}
+	w := r.send("POST", "/api/login", `{"password":"`+password+`"}`)
+	if w.Code != 429 || w.Header().Get("Retry-After") == "" || len(w.Result().Cookies()) != 0 {
+		t.Errorf("%d %v", w.Code, w.Header())
+	}
+
+	q := httptest.NewRequest("GET", "/", nil)
+	q.RemoteAddr = "[2001:db8:1:2:3:4:5:6]:99"
+	if got := address(q); got != "2001:db8:1:2::/64" {
+		t.Error(got)
+	}
+}
+
+func TestCSRF(t *testing.T) {
+	r := newRig(t).login()
+	r.ok("POST", "/api/buckets", `{"name":"abc","copies":1}`, nil)
+	for _, c := range apiCalls {
+		if c.method == "GET" {
+			continue
+		}
+		for name, change := range map[string]func(*http.Request){
+			"no header":  func(q *http.Request) { q.Header.Del(Header) },
+			"cross-site": func(q *http.Request) { q.Header.Set("Sec-Fetch-Site", "cross-site") },
+			"same-site":  func(q *http.Request) { q.Header.Set("Sec-Fetch-Site", "same-site") },
+		} {
+			if w := r.send(c.method, c.target, `{}`, change); w.Code != 403 {
+				t.Errorf("%s %s with %s: %d", c.method, c.target, name, w.Code)
+			}
+		}
+	}
+	if w := r.send("POST", "/api/login", `{}`, func(q *http.Request) { q.Header.Del(Header) }); w.Code != 403 {
+		t.Error("login without the header:", w.Code)
+	}
+	// What a form on another site can send.
+	w := r.send("POST", "/api/users", `{"name":"x"}`, func(q *http.Request) { q.Header.Set("Content-Type", "text/plain") })
+	if w.Code != 400 {
+		t.Error("text/plain:", w.Code)
+	}
+	var l []bucket
+	r.ok("GET", "/api/buckets", "", &l)
+	if len(l) != 1 {
+		t.Error("something was changed", l)
+	}
+}
+
+func TestBadRequests(t *testing.T) {
+	r := newRig(t).login()
+	for _, body := range []string{``, `{`, `[]`, `{"name":"abc","copies":1,"extra":1}`, `{"name":"abc","copies":1}{}`,
+		`{"name":"abc","copies":1,"uid":-1}`, `{"name":"abc","copies":1,"uid":4294967296}`, `{"name":"abc","copies":10}`,
+		`{"name":"abc","copies":0}`, `{"name":"abc","copies":1,"fileMode":"9"}`, `{"name":"abc","copies":1,"dirMode":"17777"}`,
+		`{"name":"No Good","copies":1}`, `{"name":"../x","copies":1}`} {
+		r.refused(400, "POST", "/api/buckets", body)
+	}
+	r.refused(413, "POST", "/api/buckets", `{"name":"`+strings.Repeat("a", maxBody)+`"}`)
+	r.refused(413, "POST", "/api/login", `{"password":"`+strings.Repeat("a", maxBody)+`"}`)
+	r.refused(400, "POST", "/api/users", `{"name":" "}`)
+	r.refused(400, "POST", "/api/users", `{"name":"a","grants":[{"bucket":"x"},{"bucket":"x","write":true}]}`)
+	r.refused(404, "PATCH", "/api/users/nobody", `{"name":"a"}`)
+	r.refused(404, "DELETE", "/api/users/nobody", "")
+	r.refused(404, "DELETE", "/api/buckets/nothing", "")
+	r.refused(404, "PATCH", "/api/buckets/nothing", `{"copies":2}`)
+	r.refused(404, "GET", "/api/buckets/nothing/files", "")
+	r.refused(404, "POST", "/api/servers/s9/drain", `{"drain":true}`)
+	r.refused(400, "POST", "/api/servers/s1/drain", `{}`)
+	if w := r.send("PUT", "/api/buckets", "{}"); w.Code != 405 {
+		t.Error("PUT:", w.Code)
+	}
+}
+
+func TestBuckets(t *testing.T) {
+	r := newRig(t).login()
+	var l []bucket
+	r.ok("GET", "/api/buckets", "", &l)
+	if l == nil || len(l) != 0 {
+		t.Fatal("want an empty list, not", l)
+	}
+	var b bucket
+	r.ok("POST", "/api/buckets", `{"name":"media","copies":2,"uid":1000,"gid":100,"fileMode":"0640","dirMode":"2750"}`, &b)
+	if b.Copies != 2 || b.UID != 1000 || b.GID != 100 || b.FileMode != "0640" || b.DirMode != "2750" {
+		t.Errorf("%+v", b)
+	}
+	r.refused(409, "POST", "/api/buckets", `{"name":"media","copies":2}`)
+	r.ok("PATCH", "/api/buckets/media", `{"copies":3}`, &b)
+	if b.Copies != 3 {
+		t.Error(b.Copies)
+	}
+	r.put("media", "a.txt", []byte("hello"))
+	r.ok("GET", "/api/buckets", "", &l)
+	if len(l) != 1 || l[0].Items != 1 || l[0].Bytes != 5 {
+		t.Errorf("%+v", l)
+	}
+	if msg := r.refused(409, "DELETE", "/api/buckets/media", ""); !strings.Contains(msg, "empty") {
+		t.Error(msg)
+	}
+	r.ok("DELETE", "/api/buckets/media/files?path=a.txt", "", nil)
+	r.ok("DELETE", "/api/buckets/media", "", nil)
+	r.ok("GET", "/api/buckets", "", &l)
+	if len(l) != 0 {
+		t.Error(l)
+	}
+}
+
+func TestFilesAndHostileNames(t *testing.T) {
+	r := newRig(t).login()
+	r.ok("POST", "/api/buckets", `{"name":"media","copies":2}`, nil)
+	names := []string{
+		"<script>alert(1)",
+		`<img src=x onerror=alert(1)>`,
+		`quote".txt`,
+		`semi;colon=and&amp+plus %41 #hash ?q`,
+		"new\nline\r\nSet-Cookie: x=1",
+		"rtl‮gpj.exe",
+		"not\xffutf8",
+		"back\\slash",
+		"Ünï – 名前",
+		"...",
+		strings.Repeat("n", 255),
+	}
+	big := bytes.Repeat([]byte("0123456789"), 5000) // several chunks
+	for _, n := range names {
+		r.put("media", "dir & <b>/"+n, big)
+	}
+	var top folder
+	r.ok("GET", "/api/buckets/media/files", "", &top)
+	if len(top.Entries) != 1 || top.Entries[0].Kind != "dir" || top.Entries[0].Name != "dir & <b>" {
+		t.Fatalf("%+v", top)
+	}
+	dir := top.Entries[0].Key
+	w := r.send("GET", "/api/buckets/media/files?path="+dir, "")
+	if w.Code != 200 || bytes.Contains(w.Body.Bytes(), []byte("<img")) || w.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("%d %v %s", w.Code, w.Header(), w.Body)
+	}
+	var f folder
+	if err := json.Unmarshal(w.Body.Bytes(), &f); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Entries) != len(names) || len(f.Crumbs) != 1 || f.Crumbs[0].Path != dir {
+		t.Fatalf("%d entries, crumbs %+v", len(f.Entries), f.Crumbs)
+	}
+	seen := map[string]bool{}
+	for _, e := range f.Entries {
+		raw, err := url.QueryUnescape(e.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen[raw] = true
+		if strings.ContainsAny(e.Name, "\n\r\u202e") {
+			t.Errorf("shown as it is: %q", e.Name)
+		}
+		if e.Size != uint64(len(big)) || e.UID != 7 || e.GID != 8 || e.Mode != "rw-r--r--" || e.Mtime == 0 {
+			t.Errorf("%+v", e)
+		}
+		d := r.send("GET", "/api/buckets/media/download?path="+dir+"/"+e.Key, "")
+		if d.Code != 200 || !bytes.Equal(d.Body.Bytes(), big) {
+			t.Errorf("download %q: %d, %d bytes", raw, d.Code, d.Body.Len())
+			continue
+		}
+		h := d.Header()
+		if h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Content-Type") != "application/octet-stream" ||
+			!strings.Contains(h.Get("Content-Security-Policy"), "sandbox") || h.Get("Content-Length") != strconv.Itoa(len(big)) {
+			t.Errorf("headers %v", h)
+		}
+		cd := h.Get("Content-Disposition")
+		kind, params, err := mime.ParseMediaType(cd)
+		if err != nil || kind != "attachment" || params["filename"] == "" || strings.ContainsAny(cd, "\r\n") {
+			t.Errorf("disposition of %q: %q %v", raw, cd, err)
+		}
+	}
+	for _, n := range names {
+		if !seen[n] {
+			t.Errorf("%q didn't come back", n)
+		}
+	}
+	for _, e := range f.Entries {
+		r.ok("DELETE", "/api/buckets/media/files?path="+dir+"/"+e.Key, "", nil)
+	}
+	// The folder was only there for the files, as S3 has it.
+	r.ok("GET", "/api/buckets/media/files", "", &top)
+	if len(top.Entries) != 0 {
+		t.Errorf("%+v", top.Entries)
+	}
+}
+
+func TestPathsAndKinds(t *testing.T) {
+	r := newRig(t).login()
+	ctx := context.Background()
+	b, err := r.cl.CreateBucket(ctx, &meta.CreateBucket{Name: "media", Copies: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As NFS would make them: a folder that stays, and a link.
+	d, err := r.cl.Make(ctx, &meta.Make{Parent: b.Root, Name: "d", Kind: meta.Dir, Mode: 01777})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.cl.Make(ctx, &meta.Make{Parent: d.Ino, Name: "l", Kind: meta.Symlink, Target: "/etc/passwd"}); err != nil {
+		t.Fatal(err)
+	}
+	r.put("media", "d/empty", nil)
+	var f folder
+	r.ok("GET", "/api/buckets/media/files?path=d", "", &f)
+	if len(f.Entries) != 2 || f.Entries[1].Kind != "link" || f.Entries[1].Target != "/etc/passwd" {
+		t.Fatalf("%+v", f.Entries)
+	}
+	var top folder
+	r.ok("GET", "/api/buckets/media/files", "", &top)
+	if top.Entries[0].Mode != "rwxrwxrwt" {
+		t.Error(top.Entries[0].Mode)
+	}
+	if w := r.send("GET", "/api/buckets/media/download?path=d/empty", ""); w.Code != 200 || w.Body.Len() != 0 {
+		t.Error("empty file:", w.Code, w.Body)
+	}
+	r.refused(400, "GET", "/api/buckets/media/download?path=d/l", "")
+	r.refused(400, "GET", "/api/buckets/media/download?path=d", "")
+	r.refused(400, "GET", "/api/buckets/media/download", "")
+	r.refused(400, "GET", "/api/buckets/media/files?path=d/empty", "")
+	r.refused(400, "DELETE", "/api/buckets/media/files?path=d", "")
+	r.refused(400, "DELETE", "/api/buckets/media/files", "")
+	r.refused(404, "DELETE", "/api/buckets/media/files?path=d/none", "")
+	for _, p := range []string{"..", "d/..", "d//empty", "/d", "d/", "d%2F..", "d%00"} {
+		r.refused(404, "GET", "/api/buckets/media/files?path="+p, "")
+	}
+	r.ok("DELETE", "/api/buckets/media/files?path=d/l", "", nil)
+	r.ok("DELETE", "/api/buckets/media/files?path=d/empty", "", nil)
+	r.ok("GET", "/api/buckets/media/files?path=d", "", &f)
+	if len(f.Entries) != 0 {
+		t.Error(f.Entries)
+	}
+}
+
+func TestListingPages(t *testing.T) {
+	r := newRig(t).login()
+	r.ok("POST", "/api/buckets", `{"name":"media","copies":1}`, nil)
+	for n := range 501 {
+		r.put("media", "f"+strconv.Itoa(1000+n), nil)
+	}
+	var a, b folder
+	r.ok("GET", "/api/buckets/media/files", "", &a)
+	if len(a.Entries) != 500 || a.Next == "" {
+		t.Fatal(len(a.Entries), a.Next)
+	}
+	r.ok("GET", "/api/buckets/media/files?after="+a.Next, "", &b)
+	if len(b.Entries) != 1 || b.Next != "" || b.Entries[0].Name != "f1500" {
+		t.Fatalf("%+v", b)
+	}
+}
+
+func TestUsers(t *testing.T) {
+	r := newRig(t).login()
+	var made map[string]string
+	r.ok("POST", "/api/users", `{"name":"bob","uid":5,"gid":6,"grants":[{"bucket":"media","write":true}]}`, &made)
+	key, secret := made["key"], made["secret"]
+	if key == "" || len(secret) < 20 {
+		t.Fatal(made)
+	}
+	signing := func() []byte {
+		k, err := r.cl.SigningKey(context.Background(), &meta.QSigningKey{AccessKey: key, Date: "d", Region: "r", Service: "s3"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k.Key
+	}
+	before := signing()
+
+	w := r.send("GET", "/api/users", "")
+	if strings.Contains(w.Body.String(), secret) || strings.Contains(strings.ToLower(w.Body.String()), "secret") {
+		t.Error("the list has a secret:", w.Body)
+	}
+	var l []user
+	r.ok("GET", "/api/users", "", &l)
+	if len(l) != 1 || l[0].Name != "bob" || l[0].UID != 5 || len(l[0].Grants) != 1 || !l[0].Grants[0].Write {
+		t.Fatalf("%+v", l)
+	}
+	w = r.send("PATCH", "/api/users/"+key, `{"name":"rob","admin":true,"uid":9,"gid":9,"grants":[]}`)
+	if w.Code != 200 || strings.Contains(w.Body.String(), secret) {
+		t.Fatal(w.Code, w.Body)
+	}
+	r.ok("GET", "/api/users", "", &l)
+	if len(l) != 1 || l[0].Name != "rob" || !l[0].Admin || l[0].UID != 9 || len(l[0].Grants) != 0 || l[0].Key != key {
+		t.Fatalf("%+v", l)
+	}
+	if !bytes.Equal(before, signing()) {
+		t.Error("changing the user changed its secret")
+	}
+	r.ok("DELETE", "/api/users/"+key, "", nil)
+	r.ok("GET", "/api/users", "", &l)
+	if len(l) != 0 {
+		t.Error(l)
+	}
+	if strings.Contains(r.log.String(), secret) || strings.Contains(r.log.String(), password) {
+		t.Error("a secret was logged:", r.log.String())
+	}
+}
+
+func TestOverviewAndDrain(t *testing.T) {
+	r := newRig(t).login()
+	var o overview
+	r.ok("GET", "/api/overview", "", &o)
+	if len(o.Masters) != 1 || o.Masters[0].Mode != "active" || len(o.Servers) != 4 || len(o.Servers[0].Disks) != 1 ||
+		o.Servers[0].Disks[0].Free == 0 || len(o.Alerts) != 0 {
+		t.Fatalf("%+v", o)
+	}
+	r.ok("POST", "/api/servers/s2/drain", `{"drain":true}`, nil)
+	r.ok("GET", "/api/overview", "", &o)
+	if !o.Servers[1].Draining || len(o.Alerts) != 1 || o.Alerts[0].Level != "warn" {
+		t.Fatalf("%+v", o.Alerts)
+	}
+	r.ok("POST", "/api/servers/s2/drain", `{"drain":false}`, nil)
+	r.ok("GET", "/api/overview", "", &o)
+	if o.Servers[1].Draining {
+		t.Error("still draining")
+	}
+}
+
+func TestSummarise(t *testing.T) {
+	st := &meta.Status{
+		Masters: []meta.MasterStatus{
+			{ID: "m1", Mode: "following", Reachable: true, LastIndex: 100},
+			{ID: "m2", Mode: "recovering", Reachable: true, LastIndex: 90},
+			{ID: "m3", Mode: "active", Reachable: false, LastIndex: 40},
+		},
+		Servers: []meta.ServerStatus{
+			{Server: meta.Server{ID: "s1"}, Up: false, DiskStats: []meta.DiskStatus{{Up: true}}},
+			{Server: meta.Server{ID: "s2"}, Up: true, DiskStats: []meta.DiskStatus{
+				{Path: "/a", Error: "broken"}, {Path: "/b"}, {Path: "/c", Up: true, Total: 100, Free: 5}}},
+		},
+		Repair: meta.RepairStatus{Lost: 1, Under: 2, LostExamples: []string{"abc"}},
+	}
+	o := summarise(st)
+	var text []string
+	warned := false
+	for _, a := range o.Alerts {
+		text = append(text, a.Text)
+		warned = warned || a.Level == "warn"
+		if warned && a.Level == "bad" {
+			t.Error("a problem after a warning")
+		}
+	}
+	all := strings.Join(text, "\n")
+	for _, want := range []string{"1 chunk is lost", "2 chunks have too few", "m3 can't be reached", "m2 is recovering",
+		"No master is active", "s1 is down", "/a on s2: broken", "/b on s2 is down", "/c on s2 is over 90%"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("no %q in:\n%s", want, all)
+		}
+	}
+	if o.Masters[2].Behind != 60 || o.Masters[0].Behind != 0 || o.Servers[0].Disks[0].Up || o.Repair.Checked != 0 {
+		t.Errorf("%+v", o)
+	}
+}
+
+func TestClusterNotAnswering(t *testing.T) {
+	r := newRig(t).login()
+	r.ok("POST", "/api/buckets", `{"name":"media","copies":1}`, nil)
+	r.put("media", "a", bytes.Repeat([]byte("x"), 10000))
+
+	// What fails is changed while requests that were given up may still run.
+	var failing atomic.Pointer[func(string) error]
+	set := func(f func(string) error) { failing.Store(&f) }
+	r.cluster.Fail = func(what string) error {
+		if f := failing.Load(); f != nil {
+			return (*f)(what)
+		}
+		return nil
+	}
+	// Chunks that can't be read: an error, not an empty or short 200.
+	set(func(what string) error {
+		if strings.HasPrefix(what, "get:") {
+			return io.ErrClosedPipe
+		}
+		return nil
+	})
+	// The files were just written, so a client that has not cached them.
+	other := r.cluster.Client("ui2")
+	defer other.Close()
+	h := New(other, Options{Password: password})
+	saved, cookie := r.h, r.cookie
+	r.h, r.cookie = h, nil
+	r.login()
+	short := func(q *http.Request) {
+		ctx, cancel := context.WithTimeout(q.Context(), 300*time.Millisecond)
+		t.Cleanup(cancel)
+		*q = *q.WithContext(ctx)
+	}
+	if w := r.send("GET", "/api/buckets/media/download?path=a", "", short); w.Code != 503 || w.Header().Get("Content-Disposition") != "" {
+		t.Errorf("download: %d %v %s", w.Code, w.Header(), w.Body)
+	}
+	r.h, r.cookie = saved, cookie
+
+	set(func(string) error { return &meta.Error{Code: meta.Unavailable, Text: "no master"} })
+	for _, c := range []struct{ method, target, body string }{
+		{"GET", "/api/overview", ""}, {"GET", "/api/buckets", ""}, {"GET", "/api/users", ""},
+		{"POST", "/api/servers/s1/drain", `{"drain":true}`},
+	} {
+		if w := r.send(c.method, c.target, c.body, short); w.Code != 503 {
+			t.Errorf("%s: %d %s", c.target, w.Code, w.Body)
+		}
+	}
+
+	// A change whose answer was lost: it isn't said to have failed.
+	set(func(what string) error {
+		if what == "after:command:server-drain" {
+			return io.ErrUnexpectedEOF
+		}
+		return nil
+	})
+	w := r.send("POST", "/api/servers/s1/drain", `{"drain":true}`, short)
+	if w.Code != 503 || !strings.Contains(w.Body.String(), "known") {
+		t.Errorf("unknown: %d %s", w.Code, w.Body)
+	}
+	set(func(string) error { return nil })
+}

@@ -1,0 +1,62 @@
+package wire
+
+import (
+	"github.com/paularlott/sennit/internal/chunkstore"
+	"github.com/paularlott/sennit/internal/meta"
+)
+
+type (
+	// Hello is what a chunk server tells the active master every few seconds.
+	// /master/hello -> Welcome
+	Hello struct {
+		Server   meta.Server
+		Instance string // another one each time the process starts
+		Disks    []meta.DiskStatus
+	}
+	Welcome struct{ Epoch uint64 }
+
+	// The rest are requests to chunk servers. Those that change something carry
+	// the epoch of the master asking, and are refused from an old one.
+
+	// ListChunks asks what a disk has, in order of hash. /chunks/list -> ChunkList
+	ListChunks struct {
+		Disk  string
+		After meta.Hash
+		Max   int
+	}
+	ChunkList struct{ Items []chunkstore.Info }
+
+	// Verify reads copies and says what is wrong. /chunks/verify -> Verified
+	Verify struct {
+		Items []Item
+		// Look only sees whether the copy is listed, without reading it.
+		Look bool
+	}
+	Item struct {
+		Hash meta.Hash
+		Copy meta.Copy
+	}
+	Verified struct{ States []CopyState }
+
+	// DeleteChunks deletes condemned copies. /chunks/delete -> Verified, with
+	// Missing for those that are gone.
+	DeleteChunks struct {
+		Epoch uint64
+		Items []Item
+	}
+	// Pull has a chunk server fetch a chunk from another. /chunks/pull -> meta.Copy
+	Pull struct {
+		Epoch uint64
+		Hash  meta.Hash
+		From  []meta.Address
+	}
+)
+
+type CopyState uint8
+
+const (
+	Unsure  CopyState = iota // the disk can't be read
+	Good                     //
+	Missing                  // the disk works and doesn't have it
+	Corrupt                  //
+)

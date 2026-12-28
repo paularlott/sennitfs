@@ -1,0 +1,467 @@
+package master
+
+import (
+	"context"
+	"log/slog"
+	"math"
+	"math/rand/v2"
+	"reflect"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/wire"
+)
+
+// term is what the active master knows and does besides the log. It starts
+// empty when it takes over and ends with its epoch.
+type term struct {
+	m      *Master
+	log    *slog.Logger
+	epoch  uint64
+	begun  time.Time
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	mu      sync.Mutex
+	live    map[string]*live
+	scanned bool // a full round was done
+
+	scan    chan struct{} // asks for a round now
+	bad     chan wire.Bad
+	repairs chan struct{} // slots
+	pace    pace
+
+	jobsMu sync.Mutex
+	jobs   map[meta.Hash]bool // chunks being repaired or cut
+
+	statMu sync.Mutex
+	stat   meta.RepairStatus
+}
+
+// live is a chunk server as last heard.
+type live struct {
+	hello wire.Hello
+	seen  time.Time
+	// checked is set once what this instance has was compared with the state.
+	// Until then the copies on it don't count: a machine that lost power may
+	// have lost some.
+	checked bool
+}
+
+func (m *Master) startTerm(epoch uint64) {
+	t := &term{m: m, log: m.log.With("epoch", epoch), epoch: epoch, begun: time.Now(), live: map[string]*live{},
+		scan: make(chan struct{}, 1), bad: make(chan wire.Bad, 1000), repairs: make(chan struct{}, m.cfg.Timing.Repairs),
+		jobs: map[meta.Hash]bool{}, pace: pace{rate: float64(m.cfg.Timing.RepairRate)}}
+	t.ctx, t.cancel = context.WithCancel(m.ctx)
+	m.term.Store(t)
+	t.wg.Go(t.setup)
+	t.wg.Go(t.sessions)
+	t.wg.Go(t.purge)
+	t.wg.Go(t.deleting)
+	t.wg.Go(t.scanning)
+	t.wg.Go(t.checkBad)
+}
+
+func (m *Master) stopTerm() {
+	t := m.term.Swap(nil)
+	if t == nil {
+		return
+	}
+	t.cancel()
+	t.wg.Wait()
+}
+
+func (t *term) view(fn func(*meta.View) error) error { return t.m.state.View(fn) }
+
+// call makes a request to a chunk server.
+func (t *term) call(addr, path string, limit time.Duration, in, out any) error {
+	ctx, cancel := context.WithTimeout(t.ctx, limit)
+	defer cancel()
+	return t.m.cfg.Caller.Call(ctx, addr, path, in, out)
+}
+
+// setup makes a new cluster.
+func (t *term) setup() {
+	for {
+		var i meta.Info
+		if t.view(func(v *meta.View) error { i = v.Info(); return nil }) == nil && i.ChunkSize != 0 {
+			return
+		}
+		if err := t.m.own(t.ctx, "init", &t.m.cfg.Init, nil); err != nil {
+			t.log.Warn("setting up the cluster", "error", err)
+		}
+		if !sleep(t.ctx, 200*time.Millisecond) {
+			return
+		}
+	}
+}
+
+// hello takes in what a chunk server says of itself.
+func (t *term) hello(ctx context.Context, h *wire.Hello) error {
+	if h.Server.ID == "" || h.Server.Machine == "" {
+		return &meta.Error{Code: meta.Invalid, Text: "a chunk server needs a name and a machine"}
+	}
+	var known *meta.Server
+	if err := t.view(func(v *meta.View) error {
+		for _, s := range v.Servers() {
+			if s.ID == h.Server.ID {
+				known = s
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	rec := h.Server
+	if known == nil {
+		rec.Instance = h.Instance // nothing to compare
+	} else {
+		rec.Instance, rec.Draining = known.Instance, known.Draining
+	}
+	if known == nil || !reflect.DeepEqual(&rec, known) {
+		if err := t.m.own(ctx, "server-put", &meta.PutServer{Server: rec}, nil); err != nil {
+			return err
+		}
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	l := t.live[h.Server.ID]
+	if l == nil || l.hello.Instance != h.Instance {
+		l = &live{checked: rec.Instance == h.Instance}
+		t.live[h.Server.ID] = l
+		t.log.Info("chunk server is up", "server", h.Server.ID, "addr", h.Server.Addr, "checked", l.checked)
+	}
+	l.hello, l.seen = *h, time.Now()
+	return nil
+}
+
+// where says what can be expected of a copy.
+type where int
+
+const (
+	up   where = iota
+	away       // its server or disk is missing, not for long yet
+	gone
+)
+
+// place is a snapshot of all chunk servers.
+type place struct {
+	servers map[string]*server
+}
+
+type server struct {
+	meta.Server
+	where    where
+	since    time.Time // when it was last heard from
+	checked  bool
+	instance string
+	disks    map[string]meta.DiskStatus // that work
+	unnamed  bool                       // a disk is broken and can't say which it is
+	free     uint64
+}
+
+func (t *term) places() (*place, error) {
+	p := &place{servers: map[string]*server{}}
+	var list []*meta.Server
+	if err := t.view(func(v *meta.View) error { list = v.Servers(); return nil }); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, s := range list {
+		x := &server{Server: *s, since: t.begun, disks: map[string]meta.DiskStatus{}}
+		if l := t.live[s.ID]; l != nil {
+			x.since, x.checked, x.instance = l.seen, l.checked, l.hello.Instance
+			for _, d := range l.hello.Disks {
+				if d.Up {
+					x.disks[d.ID] = d
+					x.free = max(x.free, d.Free)
+				} else if d.ID == "" {
+					x.unnamed = true
+				}
+			}
+		} else {
+			x.where = away
+		}
+		switch d := now.Sub(x.since); {
+		case d > t.m.cfg.Timing.DownWait:
+			x.where = gone
+		case d > t.m.cfg.Timing.Up:
+			x.where = away
+		}
+		p.servers[s.ID] = x
+	}
+	return p, nil
+}
+
+func (p *place) of(c meta.Copy) (where, *server) {
+	s := p.servers[c.Server]
+	if s == nil {
+		return gone, nil
+	}
+	if s.where != up {
+		return s.where, s
+	}
+	if _, ok := s.disks[c.Disk]; !ok {
+		return away, s
+	}
+	return up, s
+}
+
+// choose picks n servers on different machines, none of those in not, with a
+// chance in proportion to their free space.
+func (p *place) choose(n int, not map[string]bool, avoid []string) (out []*server) {
+	type cand struct {
+		s   *server
+		key float64
+	}
+	var l []cand
+	for _, s := range p.servers {
+		if s.where != up || s.Draining || s.free < 64<<20 || not[s.Machine] || slices.Contains(avoid, s.ID) {
+			continue
+		}
+		l = append(l, cand{s, math.Pow(rand.Float64(), 1e9/float64(s.free))})
+	}
+	slices.SortFunc(l, func(a, b cand) int {
+		if a.key > b.key {
+			return -1
+		}
+		return 1
+	})
+	used := map[string]bool{}
+	for _, c := range l {
+		if len(out) == n {
+			break
+		}
+		if !used[c.s.Machine] {
+			used[c.s.Machine] = true
+			out = append(out, c.s)
+		}
+	}
+	return out
+}
+
+func (t *term) allocate(q *meta.QAllocate) (*meta.Allocation, error) {
+	if len(q.Chunks) > 4*meta.MaxPieces {
+		return nil, &meta.Error{Code: meta.TooBig, Text: "chunks in one request"}
+	}
+	p, err := t.places()
+	if err != nil {
+		return nil, err
+	}
+	a := &meta.Allocation{Ticket: time.Now().UnixNano()}
+	err = t.view(func(v *meta.View) error {
+		a.Ticket = max(a.Ticket, v.Info().Now)
+		b, ok := v.BucketByID(q.Bucket)
+		if !ok {
+			return &meta.Error{Code: meta.NoBucket}
+		}
+		for _, w := range q.Chunks {
+			machines := map[string]bool{}
+			for _, id := range w.Have {
+				if s := p.servers[id]; s != nil {
+					machines[s.Machine] = true
+				}
+			}
+			recorded := map[string]bool{}
+			if c, ok := v.Chunk(w.Hash); ok && !w.Force {
+				for _, x := range c.Copies {
+					at, s := p.of(x)
+					if s != nil {
+						recorded[s.Machine] = true
+					}
+					// One that is away or not yet checked is as good as none.
+					if at == up && s.checked && !slices.Contains(w.Avoid, s.ID) {
+						machines[s.Machine] = true
+					}
+				}
+			}
+			var pl meta.Placing
+			if missing := b.Copies - len(machines); missing > 0 {
+				// A second copy on a machine with a recorded one would not
+				// count, so those come last.
+				not := map[string]bool{}
+				for k := range machines {
+					not[k] = true
+				}
+				for k := range recorded {
+					not[k] = true
+				}
+				l := p.choose(missing, not, w.Avoid)
+				if len(l) < missing {
+					for _, s := range l {
+						machines[s.Machine] = true
+					}
+					l = append(l, p.choose(missing-len(l), machines, w.Avoid)...)
+				}
+				if len(l) < missing {
+					return &meta.Error{Code: meta.Unavailable, Text: "not enough chunk servers for the number of copies"}
+				}
+				for _, s := range l {
+					pl.Servers = append(pl.Servers, meta.Address{ID: s.ID, Addr: s.Addr})
+				}
+			}
+			a.Items = append(a.Items, pl)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// reachable leaves the addresses of chunk servers that are down out of an
+// answer, so nobody waits for them, except for chunks that are nowhere else.
+func (t *term) reachable(b []byte) ([]byte, error) {
+	var r meta.PiecesReply
+	if err := meta.Decode(b, &r); err != nil {
+		return nil, err
+	}
+	p, err := t.places()
+	if err != nil {
+		return nil, err
+	}
+	all := r.Servers
+	r.Servers = map[string]string{}
+	for id, addr := range all {
+		if s := p.servers[id]; s != nil && s.where == up {
+			r.Servers[id] = addr
+		}
+	}
+	for _, x := range r.Places {
+		if !slices.ContainsFunc(x.Copies, func(c meta.Copy) bool { at, _ := p.of(c); return at == up }) {
+			for _, c := range x.Copies {
+				if a, ok := all[c.Server]; ok {
+					r.Servers[c.Server] = a
+				}
+			}
+		}
+	}
+	return meta.Encode(&r), nil
+}
+
+// pace spreads bytes over time.
+type pace struct {
+	mu   sync.Mutex
+	rate float64
+	next time.Time
+}
+
+func (p *pace) take(ctx context.Context, n int) bool {
+	p.mu.Lock()
+	now := time.Now()
+	if p.next.Before(now) {
+		p.next = now
+	}
+	wait := p.next.Sub(now)
+	p.next = p.next.Add(time.Duration(float64(n) / p.rate * 1e9))
+	p.mu.Unlock()
+	return wait <= 0 || sleep(ctx, wait)
+}
+
+// ---- sessions, removed files
+
+// logNow is the time commands will be given, as far as is known.
+func logNow(v *meta.View) int64 { return max(time.Now().UnixNano(), v.Info().Now) }
+
+func (t *term) sessions() {
+	// The session of a server that couldn't reach a master meanwhile gets its
+	// full time from when this one took over.
+	begun := time.Now().UnixNano()
+	for sleep(t.ctx, 2*time.Second) {
+		var over []*meta.Session
+		t.view(func(v *meta.View) error {
+			now := logNow(v)
+			for _, s := range v.Sessions() {
+				if now-max(s.Renewed, begun) > v.Timing().Session {
+					over = append(over, s)
+				}
+			}
+			return nil
+		})
+		for _, s := range over {
+			t.log.Info("a session wasn't renewed and ends", "gateway", s.Gateway, "kind", s.Kind)
+			if err := t.m.own(t.ctx, "session-end", &meta.EndSession{ID: s.ID, Renewed: s.Renewed}, nil); err != nil {
+				break
+			}
+		}
+	}
+}
+
+func (t *term) purge() {
+	for sleep(t.ctx, 2*time.Second) {
+		for {
+			var list []uint64
+			t.view(func(v *meta.View) error { list = v.ToPurge(logNow(v), 50); return nil })
+			failed := false
+			for _, ino := range list {
+				if err := t.m.own(t.ctx, "purge", &meta.Purge{Ino: ino}, nil); err != nil {
+					t.log.Warn("purging a removed file", "file", ino, "error", err)
+					failed = true
+					break
+				}
+			}
+			if len(list) == 0 || failed || !sleep(t.ctx, 20*time.Millisecond) {
+				break
+			}
+		}
+	}
+}
+
+// deleting has chunk servers delete what was condemned long enough ago.
+func (t *term) deleting() {
+	every := min(max(t.m.cfg.Timing.DeleteWait/10, time.Second), 30*time.Second)
+	for sleep(t.ctx, every) {
+		p, err := t.places()
+		if err != nil {
+			continue
+		}
+		for _, s := range p.servers {
+			if s.where == up {
+				t.deleteOn(s)
+			}
+		}
+	}
+}
+
+func (t *term) deleteOn(s *server) {
+	var after *meta.Stamp
+	for t.ctx.Err() == nil {
+		var list []meta.Condemned
+		var now int64
+		if t.view(func(v *meta.View) error { list, now = v.CondemnedOn(s.ID, after, 200), logNow(v); return nil }) != nil || len(list) == 0 {
+			return
+		}
+		after = &list[len(list)-1].Stamp
+		req := &wire.DeleteChunks{Epoch: t.epoch}
+		for _, c := range list {
+			if now-c.At >= int64(t.m.cfg.Timing.DeleteWait) {
+				req.Items = append(req.Items, wire.Item{Hash: c.Hash, Copy: meta.Copy{Server: s.ID, Disk: c.Disk, Stamp: c.Stamp}})
+			}
+		}
+		if len(req.Items) == 0 {
+			continue
+		}
+		var v wire.Verified
+		if err := t.call(s.Addr, "/chunks/delete", time.Minute, req, &v); err != nil || len(v.States) != len(req.Items) {
+			t.log.Warn("deleting condemned chunks", "server", s.ID, "error", err)
+			return
+		}
+		done := &meta.Deleted{}
+		for i, x := range req.Items {
+			if v.States[i] == wire.Missing {
+				done.Copies = append(done.Copies, meta.Receipt{Hash: x.Hash, Copy: x.Copy})
+			}
+		}
+		if len(done.Copies) > 0 {
+			if err := t.m.own(t.ctx, "deleted", done, nil); err != nil {
+				return
+			}
+		}
+	}
+}

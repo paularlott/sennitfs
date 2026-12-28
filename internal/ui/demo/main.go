@@ -1,0 +1,188 @@
+// Command demo runs the web UI against a cluster held in memory, to look at.
+//
+//	go run ./internal/ui/demo            all is well, but for one drained server
+//	go run ./internal/ui/demo -trouble   lost chunks, a server and a master down
+//
+// Sign in with the password "demo". Send it SIGUSR1 to make the cluster stop
+// answering status requests, and again to have it answer.
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennit/internal/clienttest"
+	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/ui"
+)
+
+const chunk = 4096
+
+// cluster dresses up the status, which in clienttest says little.
+type cluster struct {
+	*clienttest.Cluster
+	trouble bool
+	silent  atomic.Bool
+}
+
+func (c *cluster) Query(ctx context.Context, name string, body []byte) ([]byte, error) {
+	if name != "status" {
+		return c.Cluster.Query(ctx, name, body)
+	}
+	if c.silent.Load() {
+		return nil, &meta.Error{Code: meta.Unavailable, Text: "no master is active"}
+	}
+	b, err := c.Cluster.Query(ctx, name, body)
+	if err != nil {
+		return nil, err
+	}
+	var st meta.Status
+	if err := meta.Decode(b, &st); err != nil {
+		return nil, err
+	}
+	st.Masters = []meta.MasterStatus{
+		{ID: "m1", Addr: "10.0.0.11:7000", Mode: "active", Epoch: 195, LastIndex: 48213, Applied: 48213, Reachable: true},
+		{ID: "m2", Addr: "10.0.0.12:7000", Mode: "following", Epoch: 195, LastIndex: 48213, Applied: 48210, Reachable: true, SecondsSinceSeen: 0.2},
+		{ID: "m3", Addr: "10.0.0.13:7000", Mode: "following", Epoch: 195, LastIndex: 48209, Applied: 48209, Reachable: true, SecondsSinceSeen: 0.3},
+	}
+	st.Repair = meta.RepairStatus{Scanned: 812345, LastRound: time.Now().Add(-40 * time.Second).UnixNano(), Unused: 214, CopiesMade: 1302, CopiesCut: 96}
+	for n := range st.Servers {
+		s := &st.Servers[n]
+		s.Addr = fmt.Sprintf("10.0.0.%d:7100", 21+n)
+		s.DiskStats = []meta.DiskStatus{{ID: s.Disks[0].ID, Path: "/srv/sennit/disk1", Total: 2e12, Free: uint64(2e12) - uint64(n+3)*137e9, Used: uint64(n+3) * 130e9, Chunks: uint64(c.Stored(s.ID)), Up: true}}
+	}
+	st.Servers[1].DiskStats = append(st.Servers[1].DiskStats, meta.DiskStatus{ID: "disk-s2b", Path: "/srv/sennit/disk2", Total: 1e12, Free: 60e9, Used: 900e9, Chunks: 88000, Up: true})
+	st.Members = []meta.MemberStatus{
+		{ID: "gw1-s3", Role: "s3", Addr: "10.0.0.31:9000", State: "alive"},
+		{ID: "gw1-nfs", Role: "nfs", Addr: "10.0.0.31:2049", State: "alive"},
+	}
+	if c.trouble {
+		st.Masters[2] = meta.MasterStatus{ID: "m3", Addr: "10.0.0.13:7000", Mode: "following", Epoch: 130, LastIndex: 40100, Applied: 40100, SecondsSinceSeen: 734}
+		st.Servers[2].Up, st.Servers[2].DownFor = false, 734
+		st.Servers[0].DiskStats[0].Error, st.Servers[0].DiskStats[0].Up = "input/output error", false
+		st.Repair.Under, st.Repair.Lost, st.Repair.Repairing, st.Repair.Over = 1841, 2, 4, 3
+		st.Repair.LostExamples = []string{strings.Repeat("9f86d081884c7d65", 4), strings.Repeat("60303ae22b998861", 4)}
+		st.Members[1].State = "suspect"
+	}
+	return meta.Encode(&st), nil
+}
+
+func main() {
+	addr := flag.String("addr", "127.0.0.1:18099", "where to listen")
+	trouble := flag.Bool("trouble", false, "show a cluster with problems")
+	flag.Parse()
+	if err := run(*addr, *trouble); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(addr string, trouble bool) error {
+	dir, err := os.MkdirTemp("", "sennit-ui-demo")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	mem, err := clienttest.New(dir, 4, chunk)
+	if err != nil {
+		return err
+	}
+	defer mem.State.Close()
+	c := &cluster{Cluster: mem, trouble: trouble}
+	cl := client.New(client.Config{Cluster: c, Gateway: "demo-ui", Kind: "ui", Patience: 5 * time.Second})
+	defer cl.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := seed(ctx, cl); err != nil {
+		return err
+	}
+	if err := cl.DrainServer(ctx, "s4", true); err != nil {
+		return err
+	}
+
+	usr := make(chan os.Signal, 1)
+	signal.Notify(usr, syscall.SIGUSR1)
+	go func() {
+		for range usr {
+			c.silent.Store(!c.silent.Load())
+			log.Print("status answers: ", !c.silent.Load())
+		}
+	}()
+
+	srv := &http.Server{Addr: addr, ReadHeaderTimeout: 5 * time.Second,
+		Handler: ui.New(cl, ui.Options{Password: "demo", Logger: slog.Default()})}
+	go func() {
+		<-ctx.Done()
+		srv.Close()
+	}()
+	log.Printf("http://%s  password: demo", addr)
+	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func seed(ctx context.Context, cl *client.Client) error {
+	buckets := []meta.CreateBucket{
+		{Name: "backups", Copies: 3},
+		{Name: "media", Copies: 2, UID: 1000, GID: 1000},
+		{Name: "scratch", Copies: 1, UID: 1000, GID: 100, FileMode: 0664, DirMode: 02775},
+	}
+	for _, b := range buckets {
+		if _, err := cl.CreateBucket(ctx, &b); err != nil {
+			return err
+		}
+	}
+	files := []struct {
+		bucket, path string
+		size         int
+	}{
+		{"media", "photos/2026/harbour.jpg", 48_211},
+		{"media", "photos/2026/rigging detail.jpg", 30_870},
+		{"media", "photos/readme.txt", 120},
+		{"media", "music/shanty.flac", 210_000},
+		{"media", "notes.txt", 2_048},
+		{"media", "Ünïcode – ñame.txt", 33},
+		{"media", `<img src=x onerror=alert(1)>.txt`, 12},
+		{"media", "right‮gpj.exe", 12},
+		{"media", "a-very-long-file-name-that-goes-on-and-on-without-any-space-to-break-it-at-all-so-the-layout-has-to-cope-with-it.tar.gz", 9000},
+		{"backups", "db/2026-12-27.dump", 300_000},
+		{"backups", "db/2026-12-28.dump", 310_000},
+	}
+	for _, f := range files {
+		b, err := cl.Bucket(ctx, f.bucket)
+		if err != nil {
+			return err
+		}
+		x, err := cl.Build(ctx, b, bytes.NewReader(bytes.Repeat([]byte("sennit "), f.size/7+1)[:f.size]), false)
+		if err != nil {
+			return err
+		}
+		if _, err := cl.Put(ctx, &meta.PutObject{Bucket: f.bucket, Path: f.path, ETag: x.ETag(), UID: 1000, GID: 1000}, x); err != nil {
+			return fmt.Errorf("%s: %w", f.path, err)
+		}
+	}
+	users := []meta.User{
+		{Name: "admin", Admin: true},
+		{Name: "backup job", UID: 1001, GID: 1001, Grants: []meta.Grant{{Bucket: "backups", Write: true}}},
+		{Name: "media player", UID: 1000, GID: 1000, Grants: []meta.Grant{{Bucket: "media"}, {Bucket: "scratch", Write: true}}},
+	}
+	for _, u := range users {
+		if _, err := cl.PutUser(ctx, u, ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}

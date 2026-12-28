@@ -1,0 +1,548 @@
+// Package chunkd is the chunk server: it stores chunks on this machine's disks
+// and does what the active master asks.
+package chunkd
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/paularlott/sennit/internal/chunkstore"
+	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/wire"
+)
+
+type Config struct {
+	Name    string // this chunk server's
+	Machine string // copies are kept on different ones
+	Addr    string // where others reach it
+	State   string // folder for the little it keeps besides chunks
+	Disks   []string
+	Kind    string
+	Sync    bool
+	MinFree uint64
+	Remote  *wire.Remote
+	Logger  *slog.Logger
+
+	// Scrub is the bytes a second read, at most, to look for damage, on each
+	// disk (20 MB/s, negative for none).
+	Scrub int64
+	// ScrubEvery is how long to wait after having read everything (7 days).
+	ScrubEvery time.Duration
+	HelloEvery time.Duration // (2s)
+}
+
+type disk struct {
+	path string
+	mu   sync.RWMutex
+	st   chunkstore.Store // nil when it can't be used
+	id   string
+	err  error
+	bad  atomic.Int32 // failures in a row
+}
+
+type Server struct {
+	cfg      Config
+	log      *slog.Logger
+	instance string
+	disks    []*disk
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+
+	busy atomic.Int64 // requests from clients being served
+
+	mu    sync.Mutex
+	epoch uint64
+}
+
+func New(cfg Config) (*Server, error) {
+	if cfg.Scrub == 0 {
+		cfg.Scrub = 20e6
+	}
+	if cfg.ScrubEvery <= 0 {
+		cfg.ScrubEvery = 7 * 24 * time.Hour
+	}
+	if cfg.HelloEvery <= 0 {
+		cfg.HelloEvery = 2 * time.Second
+	}
+	if len(cfg.Disks) == 0 {
+		return nil, errors.New("a chunk server needs at least one disk")
+	}
+	s := &Server{cfg: cfg, log: cfg.Logger, instance: rand.Text()}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	if err := os.MkdirAll(cfg.State, 0700); err != nil {
+		return nil, err
+	}
+	if b, err := os.ReadFile(s.epochFile()); err == nil {
+		s.epoch, err = strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", s.epochFile(), err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var wg sync.WaitGroup
+	for _, p := range cfg.Disks {
+		d := &disk{path: p}
+		s.disks = append(s.disks, d)
+		wg.Go(func() { s.open(d) })
+	}
+	wg.Wait()
+	seen := map[string]string{}
+	for _, d := range s.disks {
+		if d.st == nil {
+			continue
+		}
+		if o, ok := seen[d.id]; ok {
+			s.Close()
+			return nil, fmt.Errorf("%s and %s are the same disk, or one is a copy of the other", o, d.path)
+		}
+		seen[d.id] = d.path
+	}
+	return s, nil
+}
+
+// open opens a disk. One that fails doesn't keep the others from being used.
+func (s *Server) open(d *disk) {
+	st, err := chunkstore.Open(d.path, chunkstore.Options{Sync: s.cfg.Sync, Kind: s.cfg.Kind, Logger: s.log, MinFree: s.cfg.MinFree})
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.st, d.err = st, err; err != nil {
+		s.log.Error("a disk can't be used", "disk", d.path, "error", err)
+		d.st = nil
+		return
+	}
+	d.id = st.ID()
+}
+
+func (s *Server) Start() {
+	s.wg.Go(s.hello)
+	for _, d := range s.disks {
+		s.wg.Go(func() { s.watch(d) })
+		if s.cfg.Scrub > 0 {
+			s.wg.Go(func() { s.scrub(d) })
+		}
+		s.wg.Go(func() { s.reclaim(d) })
+	}
+}
+
+func (s *Server) Close() {
+	s.cancel()
+	s.wg.Wait()
+	for _, d := range s.disks {
+		d.mu.Lock()
+		if d.st != nil {
+			d.st.Close()
+			d.st = nil
+		}
+		d.mu.Unlock()
+	}
+}
+
+func (s *Server) sleep(d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-s.ctx.Done():
+		return false
+	}
+}
+
+// yield lets requests from clients go first, but not for ever.
+func (s *Server) yield() {
+	for n := 0; s.busy.Load() > 0 && n < 20; n++ {
+		if !s.sleep(5 * time.Millisecond) {
+			return
+		}
+	}
+}
+
+func (s *Server) epochFile() string { return filepath.Join(s.cfg.State, "epoch") }
+
+// fence refuses orders from a master older than one heard before, and remembers
+// a newer one on disk.
+func (s *Server) fence(epoch uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if epoch < s.epoch {
+		return &meta.Error{Code: meta.Denied, Text: fmt.Sprintf("epoch %d is over, this is %d", epoch, s.epoch)}
+	}
+	if epoch == s.epoch {
+		return nil
+	}
+	tmp := s.epochFile() + ".new"
+	f, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(f, epoch)
+	if err = errors.Join(f.Sync(), f.Close()); err == nil {
+		if err = os.Rename(tmp, s.epochFile()); err == nil {
+			err = meta.SyncDir(s.cfg.State)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	s.epoch = epoch
+	return nil
+}
+
+// use calls fn with the store of a disk that can be used.
+func (d *disk) use(fn func(chunkstore.Store) error) error {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.st == nil {
+		return errNoDisk
+	}
+	err := fn(d.st)
+	switch {
+	case err == nil:
+		d.bad.Store(0)
+	case errors.Is(err, chunkstore.ErrNotFound), errors.Is(err, chunkstore.ErrCorrupt), errors.Is(err, chunkstore.ErrFull),
+		errors.Is(err, chunkstore.ErrMismatch), errors.Is(err, chunkstore.ErrTooLarge):
+	default:
+		d.bad.Add(1)
+	}
+	return err
+}
+
+var errNoDisk = errors.New("the disk can't be used")
+
+// watch stops using a disk that keeps failing, and tries it again later.
+func (s *Server) watch(d *disk) {
+	for s.sleep(5 * time.Second) {
+		if d.bad.Load() >= 5 {
+			d.mu.Lock()
+			if d.st != nil {
+				s.log.Error("a disk keeps failing and is no longer used", "disk", d.path)
+				d.st.Close()
+				d.st, d.err = nil, errors.New("it kept failing")
+			}
+			d.bad.Store(0)
+			d.mu.Unlock()
+			if !s.sleep(time.Minute) {
+				return
+			}
+		}
+		d.mu.RLock()
+		closed := d.st == nil
+		d.mu.RUnlock()
+		if closed && s.sleep(10*time.Second) {
+			s.open(d)
+		}
+	}
+}
+
+func (s *Server) disk(id string) *disk {
+	for _, d := range s.disks {
+		d.mu.RLock()
+		ok := d.id == id
+		d.mu.RUnlock()
+		if ok {
+			return d
+		}
+	}
+	return nil
+}
+
+// status describes the disks. known is false while one of them can't be named.
+func (s *Server) status() (list []meta.DiskStatus, disks []meta.Disk) {
+	for _, d := range s.disks {
+		st := meta.DiskStatus{Path: d.path}
+		d.mu.RLock()
+		st.ID = d.id
+		if d.st == nil {
+			st.Error = fmt.Sprint(d.err)
+		} else if u, err := d.st.Usage(); err != nil {
+			st.Error = err.Error()
+		} else {
+			st.Total, st.Free, st.Used, st.Chunks, st.Up = u.Total, u.Free, u.Used, uint64(u.Chunks), true
+		}
+		d.mu.RUnlock()
+		list = append(list, st)
+		if st.ID != "" {
+			disks = append(disks, meta.Disk{ID: st.ID, Path: d.path})
+		}
+	}
+	return list, disks
+}
+
+// hello keeps the active master told that this server is here.
+func (s *Server) hello() {
+	for {
+		h := &wire.Hello{Instance: s.instance, Server: meta.Server{ID: s.cfg.Name, Machine: s.cfg.Machine, Addr: s.cfg.Addr}}
+		h.Disks, h.Server.Disks = s.status()
+		ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
+		var w wire.Welcome
+		err := s.cfg.Remote.Ask(ctx, "/master/hello", h, &w)
+		cancel()
+		wait := s.cfg.HelloEvery
+		if err != nil {
+			s.cfg.Remote.Elsewhere()
+			wait = 200 * time.Millisecond
+		} else if err := s.fence(w.Epoch); err != nil && meta.CodeOf(err) != meta.Denied {
+			s.log.Error("saving the epoch", "error", err)
+		}
+		if !s.sleep(wait) {
+			return
+		}
+	}
+}
+
+// put stores a chunk on the disk with the most space left.
+func (s *Server) put(h meta.Hash, data []byte) (cp meta.Copy, err error) {
+	type choice struct {
+		d    *disk
+		free uint64
+	}
+	var l []choice
+	for _, d := range s.disks {
+		d.use(func(st chunkstore.Store) error {
+			u, err := st.Usage()
+			if err == nil {
+				l = append(l, choice{d, u.Free})
+			}
+			return err
+		})
+	}
+	slices.SortFunc(l, func(a, b choice) int {
+		if a.free > b.free {
+			return -1
+		}
+		return 1
+	})
+	err = errNoDisk
+	for _, c := range l {
+		if err = c.d.use(func(st chunkstore.Store) error {
+			stamp, err := st.Put(h, data)
+			cp = meta.Copy{Server: s.cfg.Name, Disk: st.ID(), Stamp: stamp}
+			return err
+		}); err == nil {
+			return cp, nil
+		}
+		if errors.Is(err, chunkstore.ErrMismatch) {
+			break
+		}
+	}
+	return meta.Copy{}, err
+}
+
+func (s *Server) get(h meta.Hash) (b []byte, err error) {
+	err = chunkstore.ErrNotFound
+	for _, d := range s.disks {
+		e := d.use(func(st chunkstore.Store) (e error) { b, e = st.Get(h); return e })
+		if e == nil {
+			return b, nil
+		}
+		if !errors.Is(e, chunkstore.ErrNotFound) {
+			err = e
+		}
+	}
+	return nil, err
+}
+
+// Register adds this server's requests to mux.
+func (s *Server) Register(mux *http.ServeMux) {
+	mux.HandleFunc("PUT /chunk/{hash}", func(w http.ResponseWriter, r *http.Request) {
+		s.busy.Add(1)
+		defer s.busy.Add(-1)
+		h, err := chunkstore.ParseHash(r.PathValue("hash"))
+		if err != nil {
+			wire.Fail(w, err)
+			return
+		}
+		b, err := wire.ReadBody(w, r, chunkstore.MaxSize)
+		if err != nil {
+			wire.Fail(w, err)
+			return
+		}
+		cp, err := s.put(h, b)
+		if err != nil {
+			wire.Fail(w, err)
+			return
+		}
+		wire.Answer(w, meta.Encode(&cp))
+	})
+	mux.HandleFunc("GET /chunk/{hash}", func(w http.ResponseWriter, r *http.Request) {
+		s.busy.Add(1)
+		defer s.busy.Add(-1)
+		h, err := chunkstore.ParseHash(r.PathValue("hash"))
+		if err != nil {
+			wire.Fail(w, err)
+			return
+		}
+		b, err := s.get(h)
+		if err != nil {
+			wire.Fail(w, err)
+			return
+		}
+		wire.Answer(w, b)
+	})
+	wire.Handle(mux, "/chunks/list", func(_ context.Context, r *wire.ListChunks) (any, error) {
+		d := s.disk(r.Disk)
+		if d == nil {
+			return nil, errNoDisk
+		}
+		l := &wire.ChunkList{}
+		return l, d.use(func(st chunkstore.Store) (err error) { l.Items, err = st.List(r.After, min(r.Max, 5000)); return err })
+	})
+	wire.Handle(mux, "/chunks/verify", func(_ context.Context, r *wire.Verify) (any, error) {
+		v := &wire.Verified{}
+		for _, i := range r.Items {
+			v.States = append(v.States, s.verify(i, r.Look))
+		}
+		return v, nil
+	})
+	wire.Handle(mux, "/chunks/delete", func(_ context.Context, r *wire.DeleteChunks) (any, error) {
+		if err := s.fence(r.Epoch); err != nil {
+			return nil, err
+		}
+		v := &wire.Verified{}
+		for _, i := range r.Items {
+			s.yield()
+			state := wire.Unsure
+			if d := s.disk(i.Copy.Disk); d != nil && i.Copy.Server == s.cfg.Name {
+				if err := d.use(func(st chunkstore.Store) error { return st.Delete(i.Hash, i.Copy.Stamp) }); err == nil {
+					state = wire.Missing
+				} else {
+					s.log.Warn("deleting a chunk", "chunk", i.Hash, "error", err)
+				}
+			}
+			v.States = append(v.States, state)
+		}
+		return v, nil
+	})
+	wire.Handle(mux, "/chunks/pull", func(ctx context.Context, r *wire.Pull) (any, error) {
+		if err := s.fence(r.Epoch); err != nil {
+			return nil, err
+		}
+		s.yield()
+		err := errors.New("nowhere to fetch it from")
+		for _, from := range r.From {
+			var b []byte
+			if b, err = wire.FetchChunk(ctx, s.cfg.Remote.Caller, from.Addr, r.Hash); err != nil {
+				continue
+			}
+			cp, err := s.put(r.Hash, b)
+			if err != nil {
+				return nil, err
+			}
+			return &cp, nil
+		}
+		return nil, fmt.Errorf("fetching %s: %w", r.Hash, err)
+	})
+}
+
+func (s *Server) verify(i wire.Item, look bool) wire.CopyState {
+	d := s.disk(i.Copy.Disk)
+	if d == nil || i.Copy.Server != s.cfg.Name {
+		return wire.Unsure
+	}
+	state := wire.Unsure
+	d.use(func(st chunkstore.Store) error {
+		ok, err := st.Has(i.Hash, i.Copy.Stamp)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			state = wire.Missing
+			return nil
+		}
+		if look {
+			state = wire.Good
+			return nil
+		}
+		s.yield()
+		switch _, err = st.Get(i.Hash); {
+		case err == nil:
+			state = wire.Good
+		case errors.Is(err, chunkstore.ErrCorrupt):
+			state = wire.Corrupt
+		case errors.Is(err, chunkstore.ErrNotFound):
+			state = wire.Missing
+		}
+		return err
+	})
+	return state
+}
+
+// scrub reads everything on a disk, slowly, and reports what is damaged.
+func (s *Server) scrub(d *disk) {
+	mark := filepath.Join(s.cfg.State, "scrubbed-"+filepath.Base(d.path))
+	if fi, err := os.Stat(mark); err == nil {
+		if !s.sleep(max(time.Until(fi.ModTime().Add(s.cfg.ScrubEvery)), 0)) {
+			return
+		}
+	}
+	for s.sleep(time.Second) {
+		var after meta.Hash
+		n, bad, begun := 0, 0, time.Now()
+		for {
+			var l []chunkstore.Info
+			err := d.use(func(st chunkstore.Store) (err error) { l, err = st.List(after, 500); return err })
+			if err != nil {
+				if !s.sleep(30 * time.Second) {
+					return
+				}
+				continue
+			}
+			if len(l) == 0 {
+				break
+			}
+			for k, i := range l {
+				after = i.Hash
+				if k > 0 && l[k-1].Hash == i.Hash {
+					continue // the same content
+				}
+				if !s.sleep(time.Duration(float64(i.Size) / float64(s.cfg.Scrub) * 1e9)) {
+					return
+				}
+				s.yield()
+				n++
+				err := d.use(func(st chunkstore.Store) error { _, err := st.Get(i.Hash); return err })
+				if !errors.Is(err, chunkstore.ErrCorrupt) {
+					continue
+				}
+				bad++
+				s.log.Warn("a stored chunk is damaged", "chunk", i.Hash, "disk", d.path)
+				for _, x := range l {
+					if x.Hash == i.Hash {
+						s.cfg.Remote.ReportBad(i.Hash, meta.Copy{Server: s.cfg.Name, Disk: d.id, Stamp: x.Stamp})
+					}
+				}
+			}
+		}
+		if n > 0 {
+			s.log.Info("read every chunk", "disk", d.path, "chunks", n, "damaged", bad, "took", time.Since(begun).Round(time.Second))
+		}
+		os.WriteFile(mark, nil, 0600)
+		if !s.sleep(s.cfg.ScrubEvery) {
+			return
+		}
+	}
+}
+
+// reclaim gives the space of deleted chunks back, now and then.
+func (s *Server) reclaim(d *disk) {
+	for s.sleep(10 * time.Minute) {
+		s.yield()
+		if err := d.use(func(st chunkstore.Store) error { return st.Reclaim(s.ctx) }); err != nil && s.ctx.Err() == nil {
+			s.log.Warn("reclaiming space", "disk", d.path, "error", err)
+		}
+	}
+}

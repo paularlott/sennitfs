@@ -166,8 +166,10 @@ func (t *tx) condemn(h Hash, c Copy) {
 	t.save(condemnedKey(c.Server, c.Stamp), &Condemned{Hash: h, Disk: c.Disk, At: t.now})
 }
 
-// addCopy records a copy. A second one on a machine is condemned at once, and
-// one that is condemned already is never taken back.
+// addCopy records a copy that was just stored. One recorded before on the same
+// machine is condemned in exchange: of the two only the new one is known to be
+// there, as a machine that lost power may have lost the old. A copy that is
+// condemned already is never taken back.
 func (t *tx) addCopy(c *Chunk, n Copy) {
 	m := t.machine(n.Server)
 	if m == "" || t.condemned(n) {
@@ -177,8 +179,11 @@ func (t *tx) addCopy(c *Chunk, n Copy) {
 		if have.Stamp == n.Stamp {
 			return
 		}
+	}
+	for i, have := range c.Copies {
 		if t.machine(have.Server) == m {
-			t.condemn(c.Hash, n)
+			t.condemn(c.Hash, have)
+			c.Copies[i] = n
 			return
 		}
 	}

@@ -1,0 +1,242 @@
+package logstore
+
+import (
+	"bytes"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/paularlott/sennit/internal/mlog"
+)
+
+// model is what the log should hold.
+type model struct {
+	base    mlog.Position
+	entries []mlog.Entry
+	hard    mlog.HardState
+	wit     map[string]mlog.Witness
+}
+
+func (m *model) last() mlog.Position {
+	if len(m.entries) == 0 {
+		return m.base
+	}
+	e := m.entries[len(m.entries)-1]
+	return mlog.Position{Epoch: e.Epoch, Index: e.Index}
+}
+
+func same(t *testing.T, s *Store, m *model) {
+	t.Helper()
+	if s.Last() != m.last() || s.Base() != m.base {
+		t.Fatalf("log is %v..%v, should be %v..%v", s.Base(), s.Last(), m.base, m.last())
+	}
+	var got []mlog.Entry
+	for i := m.base.Index + 1; i <= m.last().Index; {
+		es, err := s.Read(i, 200)
+		if err != nil || len(es) == 0 {
+			t.Fatalf("read %d: %v, %d entries", i, err, len(es))
+		}
+		got = append(got, es...)
+		i += uint64(len(es))
+	}
+	if len(got) != len(m.entries) {
+		t.Fatalf("%d entries, not %d", len(got), len(m.entries))
+	}
+	for i, e := range m.entries {
+		if got[i].Index != e.Index || got[i].Epoch != e.Epoch || !bytes.Equal(got[i].Data, e.Data) {
+			t.Fatalf("entry %d is %v, not %v", e.Index, got[i], e)
+		}
+		if ep, ok := s.EpochAt(e.Index); !ok || ep != e.Epoch {
+			t.Fatalf("epoch of %d is %d, not %d", e.Index, ep, e.Epoch)
+		}
+	}
+	if ep, ok := s.EpochAt(m.base.Index); !ok || ep != m.base.Epoch {
+		t.Fatalf("epoch of the base is %d %v", ep, ok)
+	}
+	if m.base.Index > 0 {
+		if _, ok := s.EpochAt(m.base.Index - 1); ok {
+			t.Fatal("epoch known before the base")
+		}
+	}
+	if _, ok := s.EpochAt(m.last().Index + 1); ok {
+		t.Fatal("epoch known after the end")
+	}
+	if h, _, err := s.Load(); err != nil || h != m.hard {
+		t.Fatalf("hard state %v %v, not %v", h, err, m.hard)
+	}
+	for p, w := range m.wit {
+		if g, ok := s.Witness(p); !ok || g != w {
+			t.Fatalf("witness %s is %v, not %v", p, g, w)
+		}
+	}
+}
+
+func TestAgainstModel(t *testing.T) {
+	for seed := range uint64(4) {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			t.Parallel()
+			r := rand.New(rand.NewPCG(seed, 1))
+			dir := t.TempDir()
+			open := func() *Store {
+				s, err := Open(dir, Options{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return s
+			}
+			s := open()
+			if _, exists, _ := s.Load(); exists {
+				t.Fatal("a new log exists")
+			}
+			m := &model{wit: map[string]mlog.Witness{}}
+			epoch := uint64(64)
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			for step := range 400 {
+				switch k := r.IntN(20); {
+				case k < 12:
+					at := m.last().Index + 1
+					if r.IntN(4) == 0 && len(m.entries) > 0 { // replace the end
+						at -= uint64(r.IntN(min(len(m.entries), 20)) + 1)
+						epoch += 64
+					}
+					var es []mlog.Entry
+					for i := range uint64(r.IntN(8) + 1) {
+						e := mlog.Entry{Index: at + i, Epoch: epoch}
+						if r.IntN(5) > 0 {
+							e.Data = []byte(fmt.Sprintf("%d-%d-%d", step, i, r.IntN(1000)))
+						}
+						es = append(es, e)
+					}
+					check(s.Append(es))
+					m.entries = append(m.entries[:at-m.base.Index-1:at-m.base.Index-1], es...)
+				case k < 14 && len(m.entries) > 0:
+					n := r.IntN(len(m.entries)) + 1
+					e := m.entries[n-1]
+					check(s.Compact(e.Index))
+					m.base, m.entries = mlog.Position{Epoch: e.Epoch, Index: e.Index}, m.entries[n:]
+				case k == 14:
+					epoch += 64
+					m.base, m.entries = mlog.Position{Epoch: epoch, Index: m.last().Index + uint64(r.IntN(100))}, nil
+					check(s.Reset(m.base))
+				case k == 15:
+					m.hard = mlog.HardState{Promised: epoch, Recovering: r.IntN(2) == 0}
+					check(s.SaveHard(m.hard))
+				case k == 16:
+					w := mlog.Witness{Promised: epoch, Last: m.last()}
+					m.wit["m2"] = w
+					check(s.SaveWitness("m2", w))
+				case k == 17:
+					check(s.Close())
+					s = open()
+				}
+				if step%10 == 0 {
+					same(t, s, m)
+				}
+			}
+			same(t, s, m)
+			check(s.Close())
+			s = open()
+			same(t, s, m)
+			s.Close()
+		})
+	}
+}
+
+// TestKilled kills a process that is writing, many times, and checks that all
+// it said it had written is there.
+func TestKilled(t *testing.T) {
+	if dir := os.Getenv("SENNIT_LOG_WRITER"); dir != "" {
+		s, err := Open(dir, Options{Sync: os.Getenv("SENNIT_SYNC") != ""})
+		if err != nil {
+			fmt.Println("error", err)
+			os.Exit(1)
+		}
+		for {
+			i := s.Last().Index + 1
+			if err := s.Append([]mlog.Entry{{Index: i, Epoch: 64, Data: fmt.Appendf(nil, "entry %d", i)}, {Index: i + 1, Epoch: 64, Data: fmt.Appendf(nil, "entry %d", i+1)}}); err != nil {
+				os.Exit(1)
+			}
+			fmt.Println(i + 1)
+			if i%100 == 1 && i > 200 {
+				if err := s.Compact(i - 150); err != nil {
+					os.Exit(1)
+				}
+			}
+		}
+	}
+	for _, sync := range []string{"", "1"} {
+		t.Run("sync"+sync, func(t *testing.T) {
+			t.Parallel()
+			dir := filepath.Join(t.TempDir(), "log")
+			told := uint64(0)
+			for range 10 {
+				cmd := exec.Command(os.Args[0], "-test.run=^TestKilled$")
+				cmd.Env = append(os.Environ(), "SENNIT_LOG_WRITER="+dir, "SENNIT_SYNC="+sync)
+				var out bytes.Buffer
+				cmd.Stdout = &out
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(time.Duration(300+rand.IntN(200)) * time.Millisecond)
+				cmd.Process.Kill()
+				cmd.Wait()
+				lines := bytes.Split(bytes.TrimSpace(out.Bytes()), []byte("\n"))
+				if len(lines) > 1 { // the last may be cut short
+					fmt.Sscan(string(lines[len(lines)-2]), &told)
+				}
+				s, err := Open(dir, Options{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				last := s.Last().Index
+				if last < told {
+					t.Fatalf("said to have %d, has %d", told, last)
+				}
+				if last%2 != 0 {
+					t.Fatalf("half of a pair: %d", last)
+				}
+				for i := s.Base().Index + 1; i <= last; {
+					es, err := s.Read(i, 1<<20)
+					if err != nil || len(es) == 0 {
+						t.Fatal(err)
+					}
+					for _, e := range es {
+						if string(e.Data) != fmt.Sprintf("entry %d", e.Index) {
+							t.Fatalf("entry %d is %q", e.Index, e.Data)
+						}
+					}
+					i += uint64(len(es))
+				}
+				s.Close()
+			}
+			if told == 0 {
+				t.Fatal("nothing was written")
+			}
+			t.Logf("%d entries", told)
+		})
+	}
+}
+
+func TestFull(t *testing.T) {
+	s, err := Open(t.TempDir(), Options{MinFree: 1 << 62})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Append([]mlog.Entry{{Index: 1, Epoch: 1}}); err == nil {
+		t.Fatal("wrote to a full disk")
+	}
+	if !reflect.DeepEqual(s.Last(), mlog.Position{}) {
+		t.Fatal("kept what it refused")
+	}
+}

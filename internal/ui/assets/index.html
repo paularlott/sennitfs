@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Sennit</title>
+<link rel="stylesheet" href="app.css">
+<script defer src="app.js"></script>
+<script defer src="alpine.min.js"></script>
+</head>
+<body>
+<noscript><p class="p-4">This page needs JavaScript.</p></noscript>
+
+<div x-data="sennit" x-cloak>
+
+<!-- login -->
+<main class="mx-auto max-w-xs px-4 pt-24" x-show="screen === 'login'">
+  <h1 class="text-xl font-semibold mb-4">Sennit</h1>
+  <form class="card p-4 space-y-3" method="post" @submit.prevent="login">
+    <label class="field" for="password">Password
+      <input id="password" type="password" autocomplete="current-password" required x-model="password">
+    </label>
+    <p class="text-bad" role="alert" x-show="loginError" x-text="loginError"></p>
+    <button class="btn btn-main w-full" type="submit" :disabled="busy">Sign in</button>
+  </form>
+</main>
+
+<div x-show="screen === 'app'">
+<header class="border-b border-line bg-panel">
+  <div class="mx-auto max-w-6xl px-3 flex flex-wrap items-center gap-x-4">
+    <strong class="py-2">Sennit</strong>
+    <span class="pill order-none sm:order-last" :class="healthClass()" x-text="health()" role="status"></span>
+    <button class="btn btn-quiet ml-auto sm:ml-0 sm:order-last" type="button" @click="logout">Sign out</button>
+    <nav class="flex gap-1 w-full sm:w-auto sm:mr-auto" aria-label="Sections">
+      <a class="navlink" href="#/overview" :aria-current="current('overview')">Overview</a>
+      <a class="navlink" href="#/buckets" :aria-current="current('buckets')">Buckets</a>
+      <a class="navlink" href="#/users" :aria-current="current('users')">S3 users</a>
+    </nav>
+  </div>
+</header>
+
+<main class="mx-auto max-w-6xl px-3 py-3 space-y-3">
+  <div class="banner banner-bad" role="alert" x-show="stale()">
+    <strong>The cluster isn’t answering.</strong> <span x-text="staleText()"></span>
+  </div>
+  <div class="banner banner-bad" role="alert" x-show="error" x-text="error"></div>
+  <div class="banner banner-good" role="status" x-show="notice" x-text="notice"></div>
+
+  <!-- overview -->
+  <section x-show="tab === 'overview'" aria-label="Overview">
+    <p class="empty" x-show="!status && !stale()">Loading the cluster’s status.</p>
+    <template x-if="status">
+      <div class="space-y-3" :class="{ 'is-stale': stale() }">
+        <ul class="space-y-1" x-show="status.alerts.length">
+          <template x-for="(a, n) in status.alerts" :key="n">
+            <li class="banner" :class="a.level === 'bad' ? 'banner-bad' : 'banner-warn'">
+              <strong x-text="a.level === 'bad' ? 'Problem:' : 'Warning:'"></strong> <span x-text="a.text"></span>
+            </li>
+          </template>
+        </ul>
+        <div class="banner banner-good" x-show="allWell()">All masters and chunk servers answer, and nothing is reported wrong.</div>
+
+        <section class="card">
+          <h2>Chunk health</h2>
+          <dl class="grid grid-cols-2 sm:grid-cols-5 gap-2 px-3 pb-1">
+            <div :class="countClass('under', 'bad')"><dt>Too few copies</dt><dd x-text="count('under')"></dd></div>
+            <div :class="countClass('lost', 'bad')"><dt>Lost</dt><dd x-text="count('lost')"></dd></div>
+            <div :class="countClass('over', 'warn')"><dt>Too many copies</dt><dd x-text="count('over')"></dd></div>
+            <div :class="countClass('unused', '')"><dt>Unused</dt><dd x-text="count('unused')"></dd></div>
+            <div :class="countClass('repairing', 'warn')"><dt>Repairing now</dt><dd x-text="number(status.repair.repairing)"></dd></div>
+          </dl>
+          <p class="note" x-text="checkedText()"></p>
+          <div class="note" x-show="status.repair.lostExamples.length">
+            <span class="text-bad">Some of the lost chunks:</span>
+            <ul>
+              <template x-for="h in status.repair.lostExamples" :key="h"><li class="mono break-all" x-text="h"></li></template>
+            </ul>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>Masters</h2>
+          <p class="empty" x-show="!status.masters.length">No master is reported.</p>
+          <table class="tbl" x-show="status.masters.length">
+            <thead><tr><th>Master</th><th>State</th><th class="num">Epoch</th><th class="num">Log entry</th><th class="num">Applied</th><th>Lag</th></tr></thead>
+            <tbody>
+              <template x-for="m in status.masters" :key="m.id">
+                <tr :class="{ 'row-bad': !m.reachable }">
+                  <td data-label="Master"><span><span class="font-medium" x-text="m.id"></span> <span class="dim" x-text="m.addr"></span></span></td>
+                  <td data-label="State"><span class="pill" :class="masterClass(m)" x-text="masterMode(m)"></span></td>
+                  <td class="num" data-label="Epoch" x-text="m.epoch"></td>
+                  <td class="num" data-label="Log entry" x-text="number(m.lastIndex)"></td>
+                  <td class="num" data-label="Applied" x-text="number(m.applied)"></td>
+                  <td data-label="Lag" x-text="behind(m)"></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </section>
+
+        <section class="card">
+          <h2>Chunk servers</h2>
+          <p class="empty" x-show="!status.servers.length">No chunk server has joined. Start one and it appears here.</p>
+          <ul class="divide-y divide-line">
+            <template x-for="s in status.servers" :key="s.id">
+              <li class="px-3 py-2" :class="{ 'row-bad': !s.up }">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="font-medium" x-text="s.id"></span>
+                  <span class="pill" :class="serverClass(s)" x-text="serverState(s)"></span>
+                  <span class="dim" x-text="s.machine"></span>
+                  <span class="dim" x-text="s.addr"></span>
+                  <button class="btn ml-auto" type="button" :disabled="busy || stale()" @click="askDrain(s)" x-text="s.draining ? 'Stop draining' : 'Drain'"></button>
+                </div>
+                <p class="note !px-0" x-show="!s.disks.length">No disk is reported.</p>
+                <ul>
+                  <template x-for="d in s.disks" :key="d.id">
+                    <li class="grid gap-x-3 sm:grid-cols-[14rem_10rem_1fr] items-center py-0.5">
+                      <span class="mono break-all" x-text="d.path || d.id"></span>
+                      <progress max="100" :value="diskPercent(d)" :class="{ full: diskPercent(d) > 90 }" :aria-label="'Used on ' + d.path"></progress>
+                      <span>
+                        <span x-text="diskText(d)"></span>
+                        <span class="dim" x-text="'· ' + number(d.chunks) + ' chunks'"></span>
+                        <span class="text-bad font-medium" x-show="diskState(d)" x-text="diskState(d)"></span>
+                      </span>
+                    </li>
+                  </template>
+                </ul>
+              </li>
+            </template>
+          </ul>
+        </section>
+
+        <section class="card" x-show="status.members.length">
+          <h2>Members</h2>
+          <table class="tbl">
+            <thead><tr><th>Name</th><th>Role</th><th>Address</th><th>State</th></tr></thead>
+            <tbody>
+              <template x-for="m in status.members" :key="m.id + m.role">
+                <tr>
+                  <td data-label="Name" x-text="m.id"></td>
+                  <td data-label="Role" x-text="m.role"></td>
+                  <td data-label="Address" x-text="m.addr"></td>
+                  <td data-label="State" x-text="m.state"></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </section>
+      </div>
+    </template>
+  </section>
+
+  <!-- buckets -->
+  <section class="space-y-3" x-show="tab === 'buckets'" aria-label="Buckets">
+    <div class="flex items-center gap-2">
+      <h1>Buckets</h1>
+      <button class="btn btn-main ml-auto" type="button" @click="newBucket">New bucket</button>
+    </div>
+
+    <template x-if="bucketForm">
+      <form class="card p-3 space-y-3" method="post" @submit.prevent="createBucket" @keydown.escape="closeBucket">
+        <h2 class="!p-0">New bucket</h2>
+        <div class="grid gap-3 sm:grid-cols-3">
+          <label class="field">Name
+            <input id="b-name" type="text" required minlength="3" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="bucketForm.name">
+          </label>
+          <label class="field">Copies (1 to 9)
+            <input type="number" required min="1" max="9" x-model="bucketForm.copies">
+          </label>
+          <span></span>
+          <label class="field">Owner uid
+            <input type="number" required min="0" max="4294967295" x-model="bucketForm.uid">
+          </label>
+          <label class="field">Owner gid
+            <input type="number" required min="0" max="4294967295" x-model="bucketForm.gid">
+          </label>
+          <span></span>
+          <label class="field">File mode (octal)
+            <input type="text" required pattern="[0-7]{3,4}" inputmode="numeric" x-model="bucketForm.fileMode">
+          </label>
+          <label class="field">Folder mode (octal)
+            <input type="text" required pattern="[0-7]{3,4}" inputmode="numeric" x-model="bucketForm.dirMode">
+          </label>
+        </div>
+        <p class="dim">Names use lower case letters, digits, dots and hyphens. The modes are for files and folders made over S3.</p>
+        <div class="flex gap-2">
+          <button class="btn btn-main" type="submit" :disabled="busy">Create</button>
+          <button class="btn" type="button" @click="closeBucket">Cancel</button>
+        </div>
+      </form>
+    </template>
+
+    <div class="card">
+      <p class="empty" x-show="buckets === null">Loading.</p>
+      <p class="empty" x-show="buckets && !buckets.length">There are no buckets. Create one to store files over S3 or NFS.</p>
+      <template x-if="buckets && buckets.length">
+        <table class="tbl">
+          <thead><tr><th>Name</th><th class="num">Copies</th><th class="num" title="Files, folders and links">Items</th><th class="num">Size</th><th>Owner</th><th>Modes</th><th><span class="sr-only">Actions</span></th></tr></thead>
+          <tbody>
+            <template x-for="b in buckets" :key="b.name">
+              <tr>
+                <td data-label="Name"><a class="link font-medium break-all" :href="bucketLink(b)" x-text="b.name"></a></td>
+                <td class="num" data-label="Copies" x-text="b.copies"></td>
+                <td class="num" data-label="Items" x-text="number(b.items)"></td>
+                <td class="num" data-label="Size" x-text="bytes(b.bytes)"></td>
+                <td data-label="Owner" x-text="b.uid + ':' + b.gid"></td>
+                <td data-label="Modes" class="mono" x-text="b.fileMode + ' / ' + b.dirMode"></td>
+                <td class="actions">
+                  <button class="btn" type="button" @click="askCopies(b)">Copies</button>
+                  <button class="btn btn-danger" type="button" @click="askDeleteBucket(b)">Delete</button>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </template>
+    </div>
+  </section>
+
+  <!-- files -->
+  <section class="space-y-3" x-show="tab === 'files'" aria-label="Files">
+    <nav aria-label="Folder">
+      <ol class="flex flex-wrap items-center gap-1 text-base">
+        <li><a class="link" href="#/buckets">Buckets</a></li>
+        <li aria-hidden="true" class="dim">/</li>
+        <li><a class="link font-medium break-all" :href="folderLink('')" x-text="bucketName"></a></li>
+        <template x-for="c in crumbs" :key="c.path">
+          <li class="flex gap-1 min-w-0"><span aria-hidden="true" class="dim">/</span><a class="link name" :href="folderLink(c.path)" x-text="c.name"></a></li>
+        </template>
+      </ol>
+    </nav>
+    <div class="card">
+      <p class="empty" x-show="entries === null && !error">Loading.</p>
+      <p class="empty" x-show="entries && !entries.length">This folder is empty.</p>
+      <template x-if="entries && entries.length">
+        <table class="tbl">
+          <thead><tr><th>Name</th><th class="num">Size</th><th>Changed</th><th>Mode</th><th>uid:gid</th><th><span class="sr-only">Actions</span></th></tr></thead>
+          <tbody>
+            <template x-for="e in entries" :key="e.key">
+              <tr>
+                <td data-label="Name">
+                  <span class="min-w-0">
+                    <template x-if="e.kind === 'dir'"><a class="link name font-medium" :href="entryLink(e)" x-text="e.name + '/'"></a></template>
+                    <template x-if="e.kind !== 'dir'"><span class="name" x-text="e.name"></span></template>
+                    <template x-if="e.kind === 'link'"><span class="dim name" x-text="'link to ' + e.target"></span></template>
+                  </span>
+                </td>
+                <td class="num" data-label="Size" x-text="size(e)"></td>
+                <td data-label="Changed" class="whitespace-nowrap" x-text="date(e.mtime)"></td>
+                <td data-label="Mode" class="mono whitespace-nowrap" x-text="e.mode"></td>
+                <td data-label="uid:gid" x-text="e.uid + ':' + e.gid"></td>
+                <td class="actions">
+                  <template x-if="e.kind === 'file'"><a class="btn" :href="downloadLink(e)" download>Download</a></template>
+                  <template x-if="e.kind !== 'dir'"><button class="btn btn-danger" type="button" @click="askDeleteFile(e)">Delete</button></template>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </template>
+      <div class="p-3" x-show="next"><button class="btn" type="button" @click="more">Show more</button></div>
+    </div>
+  </section>
+
+  <!-- users -->
+  <section class="space-y-3" x-show="tab === 'users'" aria-label="S3 users">
+    <div class="flex items-center gap-2">
+      <h1>S3 users</h1>
+      <button class="btn btn-main ml-auto" type="button" @click="newUser">New user</button>
+    </div>
+
+    <template x-if="userForm">
+      <form class="card p-3 space-y-3" method="post" @submit.prevent="saveUser" @keydown.escape="closeUser">
+        <h2 class="!p-0 break-all" x-text="userTitle()"></h2>
+        <div class="grid gap-3 sm:grid-cols-3">
+          <label class="field">Name
+            <input id="u-name" type="text" required maxlength="100" autocomplete="off" x-model="userForm.name">
+          </label>
+          <label class="field">uid of files it makes
+            <input type="number" required min="0" max="4294967295" x-model="userForm.uid">
+          </label>
+          <label class="field">gid of files it makes
+            <input type="number" required min="0" max="4294967295" x-model="userForm.gid">
+          </label>
+        </div>
+        <label class="flex items-center gap-2"><input type="checkbox" x-model="userForm.admin"> Admin: may do anything, including making and deleting buckets</label>
+        <fieldset x-show="!userForm.admin">
+          <legend class="font-medium mb-1">Buckets</legend>
+          <div class="grid gap-x-4 gap-y-1 sm:grid-cols-2 lg:grid-cols-3">
+            <template x-for="r in userForm.rows" :key="r.id">
+              <div class="flex items-center gap-2">
+                <label class="flex-1 break-all" :for="r.id" x-text="r.label"></label>
+                <select class="!w-36" :id="r.id" x-model="r.access">
+                  <option value="none">No access</option>
+                  <option value="read">Read</option>
+                  <option value="write">Read and write</option>
+                </select>
+              </div>
+            </template>
+          </div>
+        </fieldset>
+        <div class="flex gap-2">
+          <button class="btn btn-main" type="submit" :disabled="busy">Save</button>
+          <button class="btn" type="button" @click="closeUser">Cancel</button>
+        </div>
+      </form>
+    </template>
+
+    <div class="card">
+      <p class="empty" x-show="users === null">Loading.</p>
+      <p class="empty" x-show="users && !users.length">There are no S3 users. Nobody can sign S3 requests until one is made.</p>
+      <template x-if="users && users.length">
+        <table class="tbl">
+          <thead><tr><th>Name</th><th>Access key</th><th>Access</th><th>uid:gid</th><th><span class="sr-only">Actions</span></th></tr></thead>
+          <tbody>
+            <template x-for="u in users" :key="u.key">
+              <tr>
+                <td data-label="Name"><span class="font-medium name" x-text="u.name"></span></td>
+                <td data-label="Access key" class="mono break-all" x-text="u.key"></td>
+                <td data-label="Access" x-text="access(u)"></td>
+                <td data-label="uid:gid" x-text="u.uid + ':' + u.gid"></td>
+                <td class="actions">
+                  <button class="btn" type="button" @click="editUser(u)">Edit</button>
+                  <button class="btn btn-danger" type="button" @click="askDeleteUser(u)">Delete</button>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </template>
+    </div>
+  </section>
+</main>
+</div>
+
+<dialog id="ask-dialog" aria-labelledby="ask-title">
+  <form method="post" class="space-y-3" @submit.prevent="confirm">
+    <h2 id="ask-title" class="!p-0 wrap-anywhere" x-text="ask.title"></h2>
+    <p class="wrap-anywhere" x-text="ask.text"></p>
+    <label class="field" x-show="asksCopies()">Copies
+      <select x-model="ask.value">
+        <option value="1">1</option><option value="2">2</option><option value="3">3</option>
+        <option value="4">4</option><option value="5">5</option><option value="6">6</option>
+        <option value="7">7</option><option value="8">8</option><option value="9">9</option>
+      </select>
+    </label>
+    <div class="flex justify-end gap-2">
+      <button class="btn" type="button" autofocus @click="closeAsk">Cancel</button>
+      <button class="btn" :class="ask.danger ? 'btn-danger' : 'btn-main'" type="submit" x-text="ask.ok"></button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="secret-dialog" aria-labelledby="secret-title" @close="closeSecret">
+  <div class="space-y-3">
+    <h2 id="secret-title" class="!p-0">User created</h2>
+    <p><strong>Copy the secret key now.</strong> It isn’t shown again.</p>
+    <label class="field">Access key
+      <input class="mono" type="text" readonly :value="secretKey()">
+    </label>
+    <label class="field">Secret key
+      <input class="mono" id="secret-value" type="text" readonly :value="secretValue()">
+    </label>
+    <div class="flex justify-end gap-2">
+      <button class="btn btn-main" type="button" @click="copySecret" x-text="copyLabel()"></button>
+      <button class="btn" type="button" @click="closeSecret">Done</button>
+    </div>
+  </div>
+</dialog>
+
+</div>
+</body>
+</html>

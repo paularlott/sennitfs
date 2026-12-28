@@ -1,0 +1,109 @@
+package master
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/mlog"
+)
+
+// peers is what the other masters last said of themselves.
+type peers struct {
+	mu   sync.Mutex
+	last map[string]peerSeen
+}
+
+type peerSeen struct {
+	st mlog.Status
+	at time.Time
+}
+
+func (m *Master) watchPeers() {
+	for sleep(m.ctx, time.Second) {
+		if m.term.Load() == nil {
+			continue
+		}
+		var wg sync.WaitGroup
+		for _, p := range m.cfg.Masters {
+			if p.ID == m.cfg.ID {
+				continue
+			}
+			wg.Go(func() {
+				ctx, cancel := context.WithTimeout(m.ctx, 2*time.Second)
+				defer cancel()
+				var s mlog.Status
+				if m.cfg.Caller.Call(ctx, p.Addr, "/master/ping", struct{}{}, &s) == nil {
+					m.peers.mu.Lock()
+					if m.peers.last == nil {
+						m.peers.last = map[string]peerSeen{}
+					}
+					m.peers.last[p.ID] = peerSeen{s, time.Now()}
+					m.peers.mu.Unlock()
+				}
+			})
+		}
+		wg.Wait()
+	}
+}
+
+func (t *term) status() (*meta.Status, error) {
+	s := &meta.Status{Members: t.m.elect.List()}
+	own := t.m.node.Status()
+	t.m.peers.mu.Lock()
+	for _, p := range t.m.cfg.Masters {
+		x := meta.MasterStatus{ID: p.ID, Addr: p.Addr}
+		seen, ok := peerSeen{own, time.Now()}, true
+		if p.ID != t.m.cfg.ID {
+			seen, ok = t.m.peers.last[p.ID]
+		}
+		if ok {
+			since := time.Since(seen.at)
+			x.Mode, x.Epoch, x.LastIndex, x.Applied = seen.st.Mode, seen.st.Promised, seen.st.Last.Index, seen.st.Applied
+			x.Reachable, x.SecondsSinceSeen = since < 5*time.Second, since.Seconds()
+		} else {
+			x.Mode, x.SecondsSinceSeen = "not heard from", time.Since(t.begun).Seconds()
+		}
+		s.Masters = append(s.Masters, x)
+	}
+	t.m.peers.mu.Unlock()
+
+	p, err := t.places()
+	if err != nil {
+		return nil, err
+	}
+	if err := t.view(func(v *meta.View) error {
+		s.Info = v.Info()
+		for _, r := range v.Servers() {
+			x := p.servers[r.ID]
+			if x == nil {
+				continue
+			}
+			ss := meta.ServerStatus{Server: *r, Up: x.where == up}
+			if !ss.Up {
+				ss.DownFor = time.Since(x.since).Seconds()
+			}
+			s.Servers = append(s.Servers, ss)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	t.mu.Lock()
+	for i := range s.Servers {
+		if l := t.live[s.Servers[i].ID]; l != nil {
+			s.Servers[i].DiskStats = l.hello.Disks
+			if !s.Servers[i].Up {
+				for k := range s.Servers[i].DiskStats {
+					s.Servers[i].DiskStats[k].Up = false
+				}
+			}
+		}
+	}
+	t.mu.Unlock()
+	t.statMu.Lock()
+	s.Repair = t.stat
+	t.statMu.Unlock()
+	return s, nil
+}

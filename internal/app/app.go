@@ -1,0 +1,201 @@
+package app
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/paularlott/sennit/internal/chunkd"
+	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennit/internal/master"
+	"github.com/paularlott/sennit/internal/members"
+	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/ui"
+	"github.com/paularlott/sennit/internal/wire"
+)
+
+// Flags are choices for one start, not for the configuration.
+type Flags struct {
+	RecoverMaster bool // its data is from a copy and may be old
+	TrustData     bool // take part although it is known to be old
+}
+
+// Remote returns the network side of a client, for the command line too.
+func (c *Config) Remote() (*wire.Remote, error) {
+	_, cl, err := c.key.TLS()
+	if err != nil {
+		return nil, err
+	}
+	peers, err := c.Peers()
+	if err != nil {
+		return nil, err
+	}
+	return wire.NewRemote(wire.NewCaller(cl), peers), nil
+}
+
+func or[T comparable](v, def T) T {
+	var zero T
+	if v == zero {
+		return def
+	}
+	return v
+}
+
+// Run runs the configured roles until ctx ends.
+func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) {
+	log = log.With("node", c.Name)
+	if c.Name == "" || c.Data == "" || c.Listen == "" {
+		return errors.New("name, data and listen have to be set")
+	}
+	if err := os.MkdirAll(c.Data, 0700); err != nil {
+		return err
+	}
+	unlock, err := lock(filepath.Join(c.Data, "lock"))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	serverTLS, clientTLS, err := c.key.TLS()
+	if err != nil {
+		return err
+	}
+	peers, err := c.Peers()
+	if err != nil {
+		return err
+	}
+	caller := wire.NewCaller(clientTLS)
+	remote := wire.NewRemote(caller, peers)
+	advertise := or(c.Advertise, c.Listen)
+	gossip := or(c.Gossip, next(c.Listen))
+	gossipAdv := c.GossipAdvertise
+	if gossipAdv == "" {
+		h, _, _ := net.SplitHostPort(advertise)
+		_, p, _ := net.SplitHostPort(gossip)
+		gossipAdv = net.JoinHostPort(h, p)
+	}
+
+	mux := http.NewServeMux()
+	var roles []string
+	var closers []func()
+	defer func() {
+		for i := len(closers) - 1; i >= 0; i-- {
+			closers[i]()
+		}
+	}()
+
+	var ms *master.Master
+	if mc := c.Master; mc != nil {
+		roles = append(roles, "master")
+		ms, err = master.New(master.Config{ID: c.Name, Masters: peers, Dir: filepath.Join(c.Data, "master"),
+			Sync: mc.Sync == nil || *mc.Sync, Key: c.key, Caller: caller, Logger: log, Recover: f.RecoverMaster, TrustData: f.TrustData,
+			Init: meta.Init{ChunkSize: uint32(or(mc.ChunkSize, 1<<20)), Timing: meta.Timing{
+				Ticket: int64(or(mc.TicketTime, Duration(time.Hour))), Unused: int64(or(mc.UnusedTime, Duration(24*time.Hour))),
+				Session: int64(or(mc.SessionTime, Duration(time.Minute))), Removed: int64(or(mc.RemovedTime, Duration(time.Hour))),
+				Build: int64(or(mc.UnfinishedTime, Duration(24*time.Hour)))}},
+			Timing: master.Timing{DownWait: time.Duration(mc.DownWait), DeleteWait: time.Duration(mc.DeleteWait),
+				LeftoverWait: time.Duration(mc.LeftoverWait), ScanEvery: time.Duration(mc.ScanEvery),
+				RepairRate: int64(mc.RepairMBps) * 1e6, Repairs: mc.Repairs}})
+		if err != nil {
+			return fmt.Errorf("master: %w", err)
+		}
+		closers = append(closers, ms.Close)
+		ms.Register(mux)
+	}
+	var cs *chunkd.Server
+	if cc := c.Chunks; cc != nil {
+		roles = append(roles, "chunks")
+		cs, err = chunkd.New(chunkd.Config{Name: c.Name, Machine: or(cc.Machine, c.Name), Addr: advertise, State: filepath.Join(c.Data, "chunks"),
+			Disks: cc.Disks, Kind: cc.Kind, Sync: cc.Sync, MinFree: uint64(cc.MinFreeMB) << 20, Remote: remote, Logger: log,
+			Scrub: int64(cc.ScrubMBps) * 1e6, ScrubEvery: time.Duration(cc.ScrubEvery)})
+		if err != nil {
+			return fmt.Errorf("chunk server: %w", err)
+		}
+		closers = append(closers, cs.Close)
+		cs.Register(mux)
+	}
+
+	l, err := net.Listen("tcp", c.Listen)
+	if err != nil {
+		return err
+	}
+	srv := wire.Serve(l, mux, serverTLS, log)
+	closers = append(closers, func() { srv.Close() })
+
+	for _, r := range []struct {
+		name string
+		on   bool
+	}{{"s3", c.S3 != nil}, {"nfs", c.NFS != nil}, {"ui", c.UI != nil}} {
+		if r.on {
+			roles = append(roles, r.name)
+		}
+	}
+	join := c.Join
+	if len(join) == 0 {
+		for _, p := range peers {
+			join = append(join, next(p.Addr))
+		}
+	}
+	mc := members.Config{Name: c.Name, Roles: roles, Addr: advertise, Listen: gossip, Advertise: gossipAdv, Join: join, Key: c.key, Logger: log}
+	if ms != nil {
+		mc.Masters = len(peers)
+	}
+	mem, err := members.Start(mc)
+	if err != nil {
+		return fmt.Errorf("gossip: %w", err)
+	}
+	closers = append(closers, mem.Stop)
+	if ms != nil {
+		ms.Start(mem)
+	}
+	if cs != nil {
+		cs.Start()
+	}
+
+	// gateway makes the client one role works with.
+	gateway := func(kind string, lost func()) *client.Client {
+		cl := client.New(client.Config{Cluster: wire.NewRemote(caller, peers), Gateway: c.Name + "/" + kind, Kind: kind, Logger: log, OnSessionLost: lost})
+		closers = append(closers, func() { cl.Close() })
+		return cl
+	}
+	serve := func(what, listen, cert, key string, h http.Handler) error {
+		l, err := net.Listen("tcp", listen)
+		if err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		if cert != "" {
+			p, err := tls.LoadX509KeyPair(c.file(cert), c.file(key))
+			if err != nil {
+				return fmt.Errorf("%s: %w", what, err)
+			}
+			l = tls.NewListener(l, &tls.Config{Certificates: []tls.Certificate{p}, MinVersion: tls.VersionTLS12})
+		}
+		s := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
+			ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug)}
+		go s.Serve(l)
+		closers = append(closers, func() { s.Close() })
+		log.Info(what+" is ready", "addr", l.Addr().String())
+		return nil
+	}
+	if u := c.UI; u != nil {
+		pw, err := c.secret(u.Password, u.PasswordFile)
+		if err != nil {
+			return err
+		}
+		if err := serve("ui", u.Listen, u.TLSCert, u.TLSKey, ui.New(gateway("ui", nil), ui.Options{Logger: log, Password: pw, SessionKey: c.key.Derive("ui")})); err != nil {
+			return err
+		}
+	}
+	if err := gateways(c, log, gateway, serve, &closers); err != nil {
+		return err
+	}
+	log.Info("running", "roles", roles, "addr", advertise)
+	<-ctx.Done()
+	return nil
+}
