@@ -471,6 +471,11 @@ type Span struct {
 // it returns, the change is on enough machines, and readers anywhere see it.
 // Others may be writing other parts of the same chunks.
 func (c *Client) WriteAt(ctx context.Context, ino uint64, spans []Span, mtime int64) (*meta.Inode, error) {
+	return c.WriteAttrs(ctx, ino, spans, mtime, nil)
+}
+
+// WriteAttrs is WriteAt and sets attributes with the last of it.
+func (c *Client) WriteAttrs(ctx context.Context, ino uint64, spans []Span, mtime int64, attrs *meta.Attrs) (*meta.Inode, error) {
 	cs, err := c.ChunkSize(ctx)
 	if err != nil {
 		return nil, err
@@ -491,12 +496,19 @@ func (c *Client) WriteAt(ctx context.Context, ino uint64, spans []Span, mtime in
 	}
 	slices.Sort(idxs)
 	if len(idxs) == 0 {
+		if attrs != nil {
+			return c.SetAttr(ctx, &meta.SetAttr{Ino: ino, Attrs: *attrs})
+		}
 		return c.Inode(ctx, ino)
 	}
 	var last *meta.Inode
 	for part := range slices.Chunk(idxs, 64) {
+		var a *meta.Attrs
+		if part[len(part)-1] == idxs[len(idxs)-1] {
+			a = attrs
+		}
 		for try := 0; ; try++ {
-			last, err = c.writePieces(ctx, ino, cs, part, byPiece, mtime, try > 0)
+			last, err = c.writePieces(ctx, ino, cs, part, byPiece, mtime, a, try > 0)
 			if (meta.CodeOf(err) == meta.Changed || errors.Is(err, errRemembered)) && try < 200 {
 				continue // another changed a piece first: make ours on top of it
 			}
@@ -509,7 +521,7 @@ func (c *Client) WriteAt(ctx context.Context, ino uint64, spans []Span, mtime in
 	return last, nil
 }
 
-func (c *Client) writePieces(ctx context.Context, ino uint64, cs int, idxs []uint64, spans map[uint64][]Span, mtime int64, fresh bool) (*meta.Inode, error) {
+func (c *Client) writePieces(ctx context.Context, ino uint64, cs int, idxs []uint64, spans map[uint64][]Span, mtime int64, attrs *meta.Attrs, fresh bool) (*meta.Inode, error) {
 	r, remembered, err := c.pieces(ctx, ino, idxs[0], int(min(idxs[len(idxs)-1]-idxs[0]+1, meta.MaxPieces)), fresh)
 	if err != nil {
 		return nil, err
@@ -571,7 +583,7 @@ func (c *Client) writePieces(ctx context.Context, ino uint64, cs int, idxs []uin
 	}
 	i := &meta.Inode{}
 	err = c.commit(ctx, r.Inode.Bucket, blocks, func(s *stored) error {
-		t, at, err := c.do(ctx, "patch", &meta.Patch{Ino: ino, Swaps: swaps, Receipts: s.receipts, Ticket: s.ticket, Mtime: mtime}, i, s.rely)
+		t, at, err := c.do(ctx, "patch", &meta.Patch{Ino: ino, Swaps: swaps, Receipts: s.receipts, Ticket: s.ticket, Mtime: mtime, Attrs: attrs}, i, s.rely)
 		if err == nil && remembered {
 			c.mem.got(t, at, func() { c.mem.putPlaces(rewritten(r, i, blocks, s), at) })
 		}

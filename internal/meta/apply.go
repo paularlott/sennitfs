@@ -426,6 +426,9 @@ func rename(t *tx, r *Rename) (any, *Error) {
 	if from.Bucket != to.Bucket {
 		return nil, errf(CrossBucket, "%s", r.FromName)
 	}
+	if r.Attrs != nil && i.Ino != r.Ino {
+		return nil, errf(Changed, "%s", r.FromName)
+	}
 	if i.Kind == Dir {
 		for a := to; ; {
 			if a.Ino == i.Ino {
@@ -442,6 +445,10 @@ func rename(t *tx, r *Rename) (any, *Error) {
 	if old, ok := t.lookup(to.Ino, r.ToName); ok {
 		switch {
 		case old.Ino == i.Ino:
+			if r.Attrs != nil {
+				r.Attrs.apply(i)
+				t.changed(i)
+			}
 			return i, nil
 		case i.Kind == Dir && old.Kind != Dir:
 			return nil, errf(NotDir, "%s", r.ToName)
@@ -458,6 +465,9 @@ func rename(t *tx, r *Rename) (any, *Error) {
 	t.put(entryKey(to.Ino, r.ToName, i.Kind == Dir), be8(i.Ino))
 	to.Implicit = false
 	t.touch(to)
+	if r.Attrs != nil {
+		r.Attrs.apply(i)
+	}
 	t.changed(i)
 	return i, nil
 }
@@ -494,6 +504,12 @@ func patch(t *tx, r *Patch) (any, *Error) {
 	u := t.newUses(i.Bucket, r.Receipts, r.Ticket)
 	if err := t.swap(u, i, r.Swaps, &size); err != nil {
 		return nil, err
+	}
+	if a := r.Attrs; a != nil {
+		a.apply(i)
+		if a.Mtime != nil {
+			r.Mtime = *a.Mtime
+		}
 	}
 	t.resize(i, size, r.Mtime)
 	return i, nil

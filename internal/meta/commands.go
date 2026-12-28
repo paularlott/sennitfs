@@ -121,6 +121,7 @@ type (
 		// GrowTo makes the file at least this long.
 		GrowTo uint64 `msgpack:"g,omitempty"`
 		Mtime  int64  `msgpack:"t,omitempty"`
+		Attrs  *Attrs `msgpack:"a,omitempty"` // to set with it
 	} // Inode
 	// Truncate sets a file's size. Pieces wholly beyond it go. When there are
 	// more than fit in one entry the size becomes something in between and
@@ -179,6 +180,9 @@ type (
 		FromName   string `msgpack:"fn"`
 		ToParent   uint64 `msgpack:"tp"`
 		ToName     string `msgpack:"tn"`
+		// Attrs are to be set with it, if the file is Ino. Else it is Changed.
+		Attrs *Attrs `msgpack:"a,omitempty"`
+		Ino   uint64 `msgpack:"i,omitempty"`
 	} // Inode
 
 	// CopyPieces makes To, being built, share pieces of From.

@@ -1,0 +1,856 @@
+package nfs
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"math"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/hanwen/go-fuse/v2/fuse"
+	gonfs "github.com/willscott/go-nfs"
+	"golang.org/x/sys/unix"
+
+	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennit/internal/meta"
+)
+
+// Mount is the cluster mounted on this machine through FUSE. It does what an
+// NFS server and the kernel's NFS client do together, in fewer steps.
+//
+// Making, renaming, removing and closing a file return once the cluster has it.
+// What is written waits here for close, fsync or two seconds, and the owner,
+// mode and time given to a file made just now for its next save or rename.
+//
+// The kernel checks who may do what. It keeps names and attributes for
+// kernelKeeps, so a change made on another machine can be seen that much later;
+// it is told of those, but nobody waits for it. Opening a file looks at it
+// anew, and so does taking a lock.
+type Mount struct {
+	fuse.RawFileSystem
+	b      *backend
+	c      *client.Client
+	data   *store
+	locks  *locks
+	log    *slog.Logger
+	root   uint64 // the file number of what is mounted
+	srv    *fuse.Server
+	cancel context.CancelFunc
+	ctx    context.Context
+	wg     sync.WaitGroup
+	once   sync.Once
+	err    error
+	id     string // of this mount, as the owner of locks
+
+	next    atomic.Uint64
+	handles sync.Map // number: *handle
+
+	mu sync.Mutex
+	// pages has the version of the content that the kernel has pages of.
+	pages map[uint64]uint64
+	tell  map[note]bool // for the kernel, which has to forget them
+	told  chan struct{}
+}
+
+type note struct {
+	ino  uint64
+	name string // of an entry of the folder ino, else ino itself
+}
+
+type handle struct {
+	ino uint64
+	f   *file
+
+	mu    sync.Mutex
+	owner map[string]bool // who took locks by it
+
+	// A folder's, as listed last.
+	list []gonfs.DirEntry
+	from uint64 // the cookie before the first of list
+	eof  bool
+}
+
+const kernelKeeps = time.Second
+
+var local = &gonfs.Cred{Known: true} // root: the kernel has checked
+
+func NewMount(c *client.Client, o MountOptions) (*Mount, error) {
+	if o.Logger == nil {
+		o.Logger = slog.New(slog.DiscardHandler)
+	}
+	if o.MaxDirty <= 0 {
+		o.MaxDirty = 256 << 20
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m := &Mount{RawFileSystem: fuse.NewDefaultRawFileSystem(), c: c, log: o.Logger, ctx: ctx, cancel: cancel,
+		id: "mount " + strconv.FormatInt(time.Now().UnixNano(), 36), pages: map[uint64]uint64{}, tell: map[note]bool{}, told: make(chan struct{}, 1)}
+	m.locks = newLocks(ctx, c, o.Logger)
+	m.data = newStore(ctx, c, o.Logger, o.MaxDirty, m.locks.held)
+	m.data.saved = m.saved
+	m.locks.flush = m.data.flushFile
+	m.b = &backend{c: c, log: o.Logger, data: m.data, mount: true}
+	var err error
+	if m.root, err = m.b.Mount(ctx, o.Path); err != nil {
+		cancel()
+		return nil, err
+	}
+	// What a mount that was killed left behind.
+	if err := unix.Access(o.At, unix.F_OK); errors.Is(err, unix.ENOTCONN) {
+		unix.Unmount(o.At, unix.MNT_DETACH)
+	}
+	m.srv, err = fuse.NewServer(m, o.At, &fuse.MountOptions{
+		AllowOther: true, DirectMount: true, FsName: "sennit:/" + o.Path, Name: "sennit",
+		Options: []string{"default_permissions"}, EnableLocks: true, DisableXAttrs: true,
+		MaxWrite: 1 << 20, MaxBackground: 64, ExtraCapabilities: fuse.CAP_READDIRPLUS_AUTO,
+		Logger: slog.NewLogLogger(o.Logger.Handler(), slog.LevelWarn),
+	})
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	m.wg.Go(func() { m.data.run(ctx) })
+	m.wg.Go(m.notify)
+	m.wg.Go(func() {
+		t := time.NewTicker(10 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-t.C:
+				m.locks.again()
+			case <-ctx.Done():
+				return
+			}
+		}
+	})
+	go m.srv.Serve()
+	if err := m.srv.WaitMount(); err != nil {
+		m.Close()
+		return nil, err
+	}
+	return m, nil
+}
+
+// Wait returns when it was unmounted.
+func (m *Mount) Wait() { m.srv.Wait() }
+
+// Close unmounts, and saves what is still held.
+func (m *Mount) Close() error {
+	m.once.Do(func() {
+		if err := m.srv.Unmount(); err != nil {
+			// Somebody is using it. They keep what they have open until they
+			// end, but it won't work any more.
+			m.log.Warn("still in use", "error", err)
+			m.err = m.data.flushAll()
+			m.cancel()
+			return
+		}
+		m.err = m.data.flushAll()
+		m.cancel()
+		m.wg.Wait()
+	})
+	return m.err
+}
+
+func (m *Mount) String() string { return "sennit" }
+
+// ---- what the kernel keeps
+
+// Touched is to be called when another client changed something.
+func (m *Mount) Touched(kind meta.KeyKind, ino uint64, name string) {
+	switch kind {
+	case meta.KeyInode:
+		name = ""
+	case meta.KeyEntry:
+	default:
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if name == "" {
+		delete(m.pages, ino)
+	}
+	if len(m.tell) < 100_000 { // it forgets by itself soon
+		m.tell[note{ino, name}] = true
+	}
+	select {
+	case m.told <- struct{}{}:
+	default:
+	}
+}
+
+// Forgot is to be called when it isn't known what others changed.
+func (m *Mount) Forgot() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	clear(m.pages)
+}
+
+// notify tells the kernel. It can have to wait there for requests that are
+// being answered here, so nothing may wait for it.
+func (m *Mount) notify() {
+	for {
+		select {
+		case <-m.told:
+		case <-m.ctx.Done():
+			return
+		}
+		m.mu.Lock()
+		l := m.tell
+		m.tell = map[note]bool{}
+		m.mu.Unlock()
+		for n := range l {
+			if n.name != "" {
+				m.srv.EntryNotify(m.node(n.ino), n.name)
+			} else {
+				m.srv.InodeNotify(m.node(n.ino), 0, 0)
+			}
+		}
+	}
+}
+
+// saved keeps the kernel's pages good after a change made here: it has them
+// with what was written, unless another changed the file as well.
+func (m *Mount) saved(before, after *meta.Inode) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pages[before.Ino] == before.Data {
+		m.pages[before.Ino] = after.Data
+	}
+}
+
+// The kernel's number of what is mounted is 1. The file with that number in the
+// cluster gets another here.
+const one = 1 << 57
+
+func (m *Mount) node(ino uint64) uint64 {
+	switch ino {
+	case m.root:
+		return fuse.FUSE_ROOT_ID
+	case fuse.FUSE_ROOT_ID:
+		return one
+	}
+	return ino
+}
+
+func (m *Mount) ino(node uint64) uint64 {
+	switch node {
+	case fuse.FUSE_ROOT_ID:
+		return m.root
+	case one:
+		return fuse.FUSE_ROOT_ID
+	}
+	return node
+}
+
+func (m *Mount) attr(a *gonfs.Attr, out *fuse.Attr) {
+	*out = fuse.Attr{Ino: m.node(a.Ino), Size: a.Size, Blocks: (a.Size + 511) / 512, Mode: a.Mode & 07777, Nlink: 1,
+		Owner: fuse.Owner{Uid: a.UID, Gid: a.GID}, Blksize: 1 << 20}
+	switch a.Type {
+	case gonfs.FileTypeDirectory:
+		out.Mode |= syscall.S_IFDIR
+		out.Nlink = 2
+	case gonfs.FileTypeLink:
+		out.Mode |= syscall.S_IFLNK
+	default:
+		out.Mode |= syscall.S_IFREG
+	}
+	out.SetTimes(&a.Mtime, &a.Mtime, &a.Ctime)
+}
+
+func (m *Mount) entry(a *gonfs.Attr, out *fuse.EntryOut) {
+	out.NodeId = m.node(a.Ino)
+	out.SetEntryTimeout(kernelKeeps)
+	out.SetAttrTimeout(kernelKeeps)
+	m.attr(a, &out.Attr)
+}
+
+// ---- errors
+
+func errno(err error) fuse.Status {
+	if err == nil {
+		return fuse.OK
+	}
+	switch s := codeOf(err); s {
+	case gonfs.NFSStatusPerm, gonfs.NFSStatusNoEnt, gonfs.NFSStatusAccess, gonfs.NFSStatusExist, gonfs.NFSStatusXDev,
+		gonfs.NFSStatusNotDir, gonfs.NFSStatusIsDir, gonfs.NFSStatusInval, gonfs.NFSStatusFBig, gonfs.NFSStatusNoSPC:
+		return fuse.Status(s) // the same numbers
+	case gonfs.NFSStatusNameTooLong:
+		return fuse.Status(syscall.ENAMETOOLONG)
+	case gonfs.NFSStatusNotEmpty:
+		return fuse.Status(syscall.ENOTEMPTY)
+	case gonfs.NFSStatusStale:
+		return fuse.Status(syscall.ESTALE)
+	}
+	return fuse.EIO
+}
+
+// do repeats what the cluster can't answer now, as an NFS client does, until
+// whoever asked is killed.
+func (m *Mount) do(cancel <-chan struct{}, fn func() error) fuse.Status {
+	for {
+		err := fn()
+		if err == nil || codeOf(err) != gonfs.NFSStatusJukebox {
+			return errno(err)
+		}
+		select {
+		case <-cancel:
+			return fuse.EINTR
+		case <-m.ctx.Done():
+			return fuse.EIO
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+func longName(name string) bool { return len(name) > 255 }
+
+const tooLong = fuse.Status(syscall.ENAMETOOLONG)
+
+// ---- names
+
+func (m *Mount) Lookup(cancel <-chan struct{}, h *fuse.InHeader, name string, out *fuse.EntryOut) fuse.Status {
+	if longName(name) {
+		return tooLong
+	}
+	var a *gonfs.Attr
+	st := m.do(cancel, func() (err error) { a, err = m.b.lookup(m.ctx, m.ino(h.NodeId), name); return })
+	switch {
+	case st == fuse.OK:
+		m.entry(a, out)
+	case st == fuse.ENOENT: // that there is none can be kept as well
+		out.SetEntryTimeout(kernelKeeps)
+		return fuse.OK
+	}
+	return st
+}
+
+func (m *Mount) make(cancel <-chan struct{}, h *fuse.InHeader, r *meta.Make, out *fuse.EntryOut) fuse.Status {
+	if longName(r.Name) {
+		return tooLong
+	}
+	r.Parent, r.UID, r.GID = m.ino(h.NodeId), h.Uid, h.Gid
+	if r.Parent == rootIno {
+		return fuse.EACCES
+	}
+	var a *gonfs.Made
+	st := m.do(cancel, func() (err error) { a, err = m.b.make(m.ctx, r); return status(err, true) })
+	if st == fuse.OK {
+		m.entry(a.Attr, out)
+	}
+	return st
+}
+
+func (m *Mount) Mkdir(cancel <-chan struct{}, in *fuse.MkdirIn, name string, out *fuse.EntryOut) fuse.Status {
+	return m.make(cancel, &in.InHeader, &meta.Make{Name: name, Kind: meta.Dir, Mode: in.Mode & 07777}, out)
+}
+
+func (m *Mount) Symlink(cancel <-chan struct{}, h *fuse.InHeader, target, name string, out *fuse.EntryOut) fuse.Status {
+	if len(target) > 4096 {
+		return tooLong
+	}
+	return m.make(cancel, h, &meta.Make{Name: name, Kind: meta.Symlink, Target: target}, out)
+}
+
+func (m *Mount) Mknod(cancel <-chan struct{}, in *fuse.MknodIn, name string, out *fuse.EntryOut) fuse.Status {
+	if t := in.Mode & syscall.S_IFMT; t != 0 && t != syscall.S_IFREG {
+		return fuse.EPERM
+	}
+	return m.make(cancel, &in.InHeader, &meta.Make{Name: name, Kind: meta.File, Mode: in.Mode & 07777}, out)
+}
+
+func (m *Mount) Link(<-chan struct{}, *fuse.LinkIn, string, *fuse.EntryOut) fuse.Status {
+	return fuse.EPERM // there are no hard links
+}
+
+func (m *Mount) Readlink(cancel <-chan struct{}, h *fuse.InHeader) (out []byte, st fuse.Status) {
+	st = m.do(cancel, func() error {
+		a, err := m.b.GetAttr(m.ctx, m.ino(h.NodeId))
+		if err == nil {
+			out = []byte(a.Target)
+		}
+		return err
+	})
+	return out, st
+}
+
+func (m *Mount) remove(cancel <-chan struct{}, h *fuse.InHeader, name string, kind gonfs.RemoveKind) fuse.Status {
+	return m.do(cancel, func() error { return m.b.Remove(m.ctx, local, m.ino(h.NodeId), name, kind) })
+}
+
+func (m *Mount) Unlink(cancel <-chan struct{}, h *fuse.InHeader, name string) fuse.Status {
+	return m.remove(cancel, h, name, gonfs.RemoveFile)
+}
+
+func (m *Mount) Rmdir(cancel <-chan struct{}, h *fuse.InHeader, name string) fuse.Status {
+	return m.remove(cancel, h, name, gonfs.RemoveDir)
+}
+
+func (m *Mount) Rename(cancel <-chan struct{}, in *fuse.RenameIn, from, to string) fuse.Status {
+	if in.Flags != 0 {
+		return fuse.EINVAL // tools then do without
+	}
+	if longName(to) {
+		return tooLong
+	}
+	a, b := m.ino(in.NodeId), m.ino(in.Newdir)
+	if a == rootIno || b == rootIno {
+		return fuse.EACCES
+	}
+	return m.do(cancel, func() error {
+		i, err := m.c.Lookup(m.ctx, a, from)
+		if err != nil {
+			return status(err, true)
+		}
+		_, err = m.data.rename(m.ctx, &meta.Rename{FromParent: a, FromName: from, ToParent: b, ToName: to}, i.Ino)
+		return err
+	})
+}
+
+// ---- attributes
+
+func (m *Mount) GetAttr(cancel <-chan struct{}, in *fuse.GetAttrIn, out *fuse.AttrOut) fuse.Status {
+	return m.do(cancel, func() error {
+		a, err := m.b.GetAttr(m.ctx, m.ino(in.NodeId))
+		if err == nil {
+			out.SetTimeout(kernelKeeps)
+			m.attr(a, &out.Attr)
+		}
+		return err
+	})
+}
+
+func (m *Mount) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.AttrOut) fuse.Status {
+	ino := m.ino(in.NodeId)
+	if ino == rootIno {
+		return fuse.EPERM
+	}
+	var set meta.Attrs
+	if v, ok := in.GetMode(); ok {
+		set.Mode = &v
+	}
+	if v, ok := in.GetUID(); ok {
+		set.UID = &v
+	}
+	if v, ok := in.GetGID(); ok {
+		set.GID = &v
+	}
+	if v, ok := in.GetMTime(); ok {
+		t := v.UnixNano()
+		set.Mtime = &t
+	}
+	return m.do(cancel, func() error {
+		i, err := m.b.inode(m.ctx, ino)
+		if err != nil {
+			return err
+		}
+		if size, ok := in.GetSize(); ok {
+			if i, err = m.b.truncate(m.ctx, m.data.attr(i, true), size, set.Mtime); err != nil {
+				return err
+			}
+		}
+		if (set.Mode != nil || set.UID != nil || set.GID != nil || set.Mtime != nil) && !m.data.setSoon(i, &set) {
+			i, err = m.data.change(m.ctx, ino, func() (*meta.Inode, error) {
+				i, err := m.c.Inode(m.ctx, ino)
+				if err != nil || sameAttrs(i, &set) {
+					return i, err
+				}
+				return m.c.SetAttr(m.ctx, &meta.SetAttr{Ino: ino, Attrs: set})
+			})
+			if err != nil {
+				return err
+			}
+		}
+		out.SetTimeout(kernelKeeps)
+		m.attr(m.data.attr(i, true), &out.Attr)
+		return nil
+	})
+}
+
+func (m *Mount) StatFs(cancel <-chan struct{}, in *fuse.InHeader, out *fuse.StatfsOut) fuse.Status {
+	return m.do(cancel, func() error {
+		s, err := m.b.FSStat(m.ctx, m.ino(in.NodeId))
+		if err != nil {
+			return err
+		}
+		const block = 4096
+		*out = fuse.StatfsOut{Blocks: s.TotalSize / block, Bfree: s.FreeSize / block, Bavail: s.AvailableSize / block,
+			Files: s.TotalFiles, Ffree: s.FreeFiles, Bsize: block, Frsize: block, NameLen: 255}
+		return nil
+	})
+}
+
+// ---- files
+
+func (m *Mount) open(ino uint64, out *fuse.OpenOut) {
+	h := &handle{ino: ino, f: m.data.use(ino)}
+	out.Fh = m.next.Add(1)
+	m.handles.Store(out.Fh, h)
+}
+
+func (m *Mount) handle(fh uint64) *handle {
+	if h, ok := m.handles.Load(fh); ok {
+		return h.(*handle)
+	}
+	return nil
+}
+
+// fresh says whether the kernel's pages of a file are of its content as it is
+// now, and that from now on they are.
+func (m *Mount) fresh(i *meta.Inode) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.pages) > 1_000_000 {
+		clear(m.pages)
+	}
+	ok := m.pages[i.Ino] == i.Data
+	m.pages[i.Ino] = i.Data
+	return ok
+}
+
+func (m *Mount) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut) fuse.Status {
+	return m.do(cancel, func() error {
+		i, err := m.b.inode(m.ctx, m.ino(in.NodeId))
+		if err != nil {
+			return err
+		}
+		if m.fresh(i) {
+			out.OpenFlags |= fuse.FOPEN_KEEP_CACHE
+		}
+		m.open(i.Ino, out)
+		return nil
+	})
+}
+
+func (m *Mount) Create(cancel <-chan struct{}, in *fuse.CreateIn, name string, out *fuse.CreateOut) fuse.Status {
+	for {
+		st := m.make(cancel, &in.InHeader, &meta.Make{Name: name, Kind: meta.File, Mode: in.Mode & 07777}, &out.EntryOut)
+		if st == fuse.OK {
+			m.open(m.ino(out.NodeId), &out.OpenOut)
+			f := m.handle(out.Fh).f
+			if i := m.c.Remembered(f.ino); i != nil {
+				m.fresh(i)
+			}
+			m.data.mu.Lock()
+			f.made = time.Now()
+			m.data.mu.Unlock()
+			return st
+		}
+		if st != fuse.Status(syscall.EEXIST) || in.Flags&syscall.O_EXCL != 0 {
+			return st
+		}
+		// Another made it just now: open that.
+		st = m.do(cancel, func() error {
+			a, err := m.b.lookup(m.ctx, m.ino(in.NodeId), name)
+			if err != nil {
+				return err
+			}
+			if a.Type != gonfs.FileTypeRegular {
+				return fail(gonfs.NFSStatusExist, nil)
+			}
+			if in.Flags&syscall.O_TRUNC != 0 {
+				i, err := m.b.truncate(m.ctx, a, 0, nil)
+				if err != nil {
+					return err
+				}
+				a = m.data.attr(i, true)
+			}
+			m.entry(a, &out.EntryOut)
+			m.open(a.Ino, &out.OpenOut)
+			return nil
+		})
+		if st != fuse.ENOENT {
+			return st
+		}
+	}
+}
+
+func (m *Mount) Read(cancel <-chan struct{}, in *fuse.ReadIn, buf []byte) (fuse.ReadResult, fuse.Status) {
+	var n int
+	st := m.do(cancel, func() (err error) {
+		n, _, _, err = m.b.Read(m.ctx, local, m.ino(in.NodeId), buf[:min(len(buf), int(in.Size))], in.Offset)
+		return
+	})
+	return fuse.ReadResultData(buf[:n]), st
+}
+
+func (m *Mount) Write(cancel <-chan struct{}, in *fuse.WriteIn, data []byte) (uint32, fuse.Status) {
+	r := &gonfs.WriteRequest{Cred: local, Ino: m.ino(in.NodeId), Off: in.Offset, Data: append([]byte(nil), data...)}
+	st := m.do(cancel, func() error {
+		r.Epoch = m.b.Epoch()
+		_, _, err := m.b.Write(m.ctx, r)
+		return err
+	})
+	if st != fuse.OK {
+		return 0, st
+	}
+	return uint32(len(data)), st
+}
+
+// save saves a file and says if anything written to it was lost before.
+func (m *Mount) save(cancel <-chan struct{}, f *file) fuse.Status {
+	st := m.do(cancel, func() error { return m.data.save(m.ctx, f) })
+	m.data.mu.Lock()
+	defer m.data.mu.Unlock()
+	if f.lost {
+		f.lost = false
+		return fuse.EIO
+	}
+	return st
+}
+
+// Flush is called for every close.
+func (m *Mount) Flush(cancel <-chan struct{}, in *fuse.FlushIn) fuse.Status {
+	h := m.handle(in.Fh)
+	if h == nil {
+		return fuse.OK
+	}
+	m.data.mu.Lock()
+	todo := h.f.dirty() || h.f.lost
+	m.data.mu.Unlock()
+	st := fuse.OK
+	if todo {
+		st = m.save(cancel, h.f)
+	}
+	m.unlock(h, owner(in.LockOwner, false))
+	return st
+}
+
+func (m *Mount) Fsync(cancel <-chan struct{}, in *fuse.FsyncIn) fuse.Status {
+	if h := m.handle(in.Fh); h != nil {
+		return m.save(cancel, h.f)
+	}
+	return fuse.OK
+}
+
+func (m *Mount) Release(_ <-chan struct{}, in *fuse.ReleaseIn) {
+	x, ok := m.handles.LoadAndDelete(in.Fh)
+	if !ok {
+		return
+	}
+	h := x.(*handle)
+	h.mu.Lock()
+	l := h.owner
+	h.owner = nil
+	h.mu.Unlock()
+	for o := range l {
+		m.drop(h.ino, o)
+	}
+	m.data.unuse(h.f)
+}
+
+// ---- locks
+
+func owner(o uint64, flock bool) string {
+	s := strconv.FormatUint(o, 16)
+	if flock {
+		s += "f"
+	}
+	return s
+}
+
+// unlock drops an owner's locks on a file, if it took any by this handle.
+func (m *Mount) unlock(h *handle, o string) {
+	h.mu.Lock()
+	has := h.owner[o]
+	delete(h.owner, o)
+	h.mu.Unlock()
+	if has {
+		m.drop(h.ino, o)
+	}
+}
+
+func (m *Mount) drop(ino uint64, o string) {
+	try := func() bool {
+		err := m.locks.Unlock(gonfs.LockOwner{Client: m.id, Owner: o}, name(ino), gonfs.LockRange{End: math.MaxUint64})
+		return err == nil || codeOf(err) != gonfs.NFSStatusJukebox
+	}
+	if !try() {
+		go func() { // the kernel gives the owner's number to another only much later
+			for m.ctx.Err() == nil && !try() {
+				time.Sleep(time.Second)
+			}
+		}()
+	}
+}
+
+func lockRange(k *fuse.FileLock) gonfs.LockRange {
+	r := gonfs.LockRange{Start: k.Start, End: math.MaxUint64, Exclusive: k.Typ == syscall.F_WRLCK}
+	if k.End < math.MaxInt64 {
+		r.End = k.End + 1
+	}
+	return r
+}
+
+func (m *Mount) GetLk(cancel <-chan struct{}, in *fuse.LkIn, out *fuse.LkOut) fuse.Status {
+	return m.do(cancel, func() error {
+		c, err := m.locks.Test(gonfs.LockOwner{Client: m.id, Owner: owner(in.Owner, in.LkFlags&fuse.LK_FLOCK != 0)}, name(m.ino(in.NodeId)), lockRange(&in.Lk))
+		if err != nil {
+			return err
+		}
+		out.Lk = fuse.FileLock{Typ: syscall.F_UNLCK}
+		if c != nil {
+			out.Lk = fuse.FileLock{Start: c.Start, End: math.MaxInt64, Typ: syscall.F_RDLCK}
+			if c.End <= math.MaxInt64 {
+				out.Lk.End = c.End - 1
+			}
+			if c.Exclusive {
+				out.Lk.Typ = syscall.F_WRLCK
+			}
+		}
+		return nil
+	})
+}
+
+func (m *Mount) SetLk(cancel <-chan struct{}, in *fuse.LkIn) fuse.Status {
+	return m.lock(cancel, in, false)
+}
+func (m *Mount) SetLkw(cancel <-chan struct{}, in *fuse.LkIn) fuse.Status {
+	return m.lock(cancel, in, true)
+}
+
+func (m *Mount) lock(cancel <-chan struct{}, in *fuse.LkIn, wait bool) fuse.Status {
+	h := m.handle(in.Fh)
+	if h == nil {
+		return fuse.EBADF
+	}
+	id := owner(in.Owner, in.LkFlags&fuse.LK_FLOCK != 0)
+	o, r := gonfs.LockOwner{Client: m.id, Owner: id}, lockRange(&in.Lk)
+	if in.Lk.Typ == syscall.F_UNLCK {
+		return m.do(cancel, func() error { return m.locks.Unlock(o, name(h.ino), r) })
+	}
+	h.mu.Lock()
+	if h.owner == nil {
+		h.owner = map[string]bool{}
+	}
+	h.owner[id] = true
+	h.mu.Unlock()
+	for pause := 2 * time.Millisecond; ; pause = min(pause*2, 100*time.Millisecond) {
+		var c *gonfs.LockConflict
+		st := m.do(cancel, func() (err error) { c, err = m.locks.Lock(o, name(h.ino), r); return })
+		if st != fuse.OK {
+			return st
+		}
+		if c == nil {
+			// What is read under the lock is to be what the last one wrote.
+			m.srv.InodeNotify(m.node(h.ino), 0, 0)
+			return fuse.OK
+		}
+		if !wait {
+			return fuse.EAGAIN
+		}
+		select {
+		case <-cancel:
+			return fuse.EINTR
+		case <-m.ctx.Done():
+			return fuse.EIO
+		case <-time.After(pause):
+		}
+	}
+}
+
+// SessionLost is as for Server: programs that wrote under a lock get EIO.
+func (m *Mount) SessionLost() {
+	m.log.Warn("the session was lost, and all locks with it")
+	m.data.lost(m.locks.reset())
+}
+
+// ---- folders
+
+func (m *Mount) OpenDir(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut) fuse.Status {
+	out.Fh = m.next.Add(1)
+	m.handles.Store(out.Fh, &handle{ino: m.ino(in.NodeId)})
+	return fuse.OK
+}
+
+func (m *Mount) ReleaseDir(in *fuse.ReleaseIn) { m.handles.Delete(in.Fh) }
+
+func (m *Mount) FsyncDir(<-chan struct{}, *fuse.FsyncIn) fuse.Status { return fuse.OK }
+
+func (m *Mount) ReadDir(cancel <-chan struct{}, in *fuse.ReadIn, out *fuse.DirEntryList) fuse.Status {
+	return m.readDir(cancel, in, out, false)
+}
+
+func (m *Mount) ReadDirPlus(cancel <-chan struct{}, in *fuse.ReadIn, out *fuse.DirEntryList) fuse.Status {
+	return m.readDir(cancel, in, out, true)
+}
+
+func (m *Mount) readDir(cancel <-chan struct{}, in *fuse.ReadIn, out *fuse.DirEntryList, plus bool) fuse.Status {
+	h := m.handle(in.Fh)
+	if h == nil {
+		return fuse.EBADF
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	add := func(e fuse.DirEntry, i *meta.Inode) bool {
+		if !plus {
+			return out.AddDirEntry(e)
+		}
+		x := out.AddDirLookupEntry(e)
+		if x == nil {
+			return false
+		}
+		if i != nil {
+			m.entry(m.data.attr(i, true), x)
+		}
+		return true
+	}
+	at := in.Offset
+	for at < 2 { // cookies are over 2
+		if !add(fuse.DirEntry{Name: []string{".", ".."}[at], Ino: in.NodeId, Mode: syscall.S_IFDIR, Off: at + 1}, nil) {
+			return fuse.OK
+		}
+		at++
+	}
+	if at == 2 {
+		at = 0
+	}
+	// The kernel asks for a few at a time: go on in what was listed before.
+	n := -1
+	if h.list != nil && at == h.from && at != 0 {
+		n = 0
+	} else if at != 0 {
+		for k := range h.list {
+			if h.list[k].Cookie == at {
+				n = k + 1
+				break
+			}
+		}
+	}
+	if n < 0 || n == len(h.list) && !h.eof {
+		if st := m.do(cancel, func() (err error) {
+			h.list, h.eof, err = m.b.ReadDir(m.ctx, local, h.ino, at, dirPage)
+			h.from = at
+			return
+		}); st != fuse.OK {
+			h.list = nil
+			return st
+		}
+		n = 0
+	}
+	for ; n < len(h.list); n++ {
+		e := &h.list[n]
+		mode := uint32(syscall.S_IFREG)
+		switch e.Attr.Type {
+		case gonfs.FileTypeDirectory:
+			mode = syscall.S_IFDIR
+		case gonfs.FileTypeLink:
+			mode = syscall.S_IFLNK
+		}
+		// The list may be from a while ago. Attributes are given with it only
+		// if they are known as they are now.
+		var i *meta.Inode
+		if plus && h.ino != rootIno {
+			if i = m.c.Remembered(e.Attr.Ino); i != nil && (i.Parent != h.ino || i.Name != e.Name) {
+				i = nil
+			}
+		}
+		if !add(fuse.DirEntry{Name: e.Name, Ino: m.node(e.Attr.Ino), Mode: mode, Off: e.Cookie}, i) {
+			break
+		}
+	}
+	return fuse.OK
+}

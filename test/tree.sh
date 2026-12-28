@@ -1,7 +1,8 @@
 #!/bin/sh
-# Times copying a real tree of small files onto Sennit over NFS, and then rsync
-# from there to another folder on it. Everything runs in one container.
-#   test/tree.sh FOLDER [3|4] [SECONDS_PER_STEP]
+# Times copying a real tree of small files onto Sennit, over NFS or through a
+# FUSE mount, and then rsync from there to another folder on it. Everything runs
+# in one container.
+#   test/tree.sh FOLDER [3|4|fuse] [SECONDS_PER_STEP]
 # The folder is only read; .git is left out. SENNIT is a binary to use instead
 # of building one, DEV has more flags for "sennit dev", KEEP=1 profiles.
 set -eu
@@ -23,8 +24,12 @@ apk add -q nfs-utils rsync tar coreutils procps
 /t/sennit dev -dir /data/dev $dev >/data/out 2>&1 & pid=$!
 for i in $(seq 100); do grep -q "is running" /data/out && break; sleep 0.3; done
 grep -q "is running" /data/out || { cat /data/out; exit 1; }
-if [ $v = 3 ]; then o=vers=3,nolock,mountport=7795,mountproto=tcp; else o=vers=4.0; fi
-mkdir -p /mnt/s; mount -t nfs -o $o,proto=tcp,port=7795,hard,noatime,rsize=1048576,wsize=1048576 127.0.0.1:/demo /mnt/s
+if [ $v = fuse ]; then
+	mkdir -p /mnt/s; /t/sennit mount -config /data/dev/m1.toml -path demo /mnt/s 2>/data/mount.log & mnt=$!
+	for i in $(seq 50); do grep -q " /mnt/s fuse" /proc/mounts && break; sleep 0.1; done
+	grep -q " /mnt/s fuse" /proc/mounts || { cat /data/mount.log; exit 1; }
+elif [ $v = 3 ]; then o=vers=3,nolock,mountport=7795,mountproto=tcp; else o=vers=4.0; fi
+[ $v = fuse ] || { mkdir -p /mnt/s; mount -t nfs -o $o,proto=tcp,port=7795,hard,noatime,rsize=1048576,wsize=1048576 127.0.0.1:/demo /mnt/s; }
 # The tree in memory, so that reading it isn't what is timed.
 mkdir /mem; mount -t tmpfs -o size=6g none /mem; tar -C /src --exclude=./.git -cf - . 2>/dev/null | tar -C /mem -xf -
 total=$(find /mem -type f | wc -l); echo "$total files"
@@ -42,5 +47,6 @@ echo 3 >/proc/sys/vm/drop_caches
 step "rsync -a a/ b/" /mnt/s/b "rsync -a /mnt/s/a/ /mnt/s/b/"
 [ -z "${CHECK:-1}" ] || { [ "$(find /mnt/s/b -type f | wc -l)" = $total ] && diff -r /mem /mnt/s/b >/dev/null 2>&1 && echo "the copy is right" || echo "the copy isn't complete"; }
 grep -h TRACE /data/dev/*.log 2>/dev/null | awk '{k=$2; for (i=3; i<NF-1; i++) k=k" "$i; v=$NF; sub("us","",v); n[k]+=$(NF-1); t[k]+=v*$(NF-1)} END {for (k in n) printf "  %-26s %8d %7.0f us\n", k, n[k], t[k]/n[k]}' | sort # by a binary made to
+[ $v != fuse ] || { grep -v INFO /data/mount.log | tail -5; kill -INT $mnt; wait $mnt || echo "the mount ended badly"; }
 kill -INT $pid; wait $pid || true
-umount -l /mnt/s
+umount -l /mnt/s 2>/dev/null || true

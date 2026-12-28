@@ -76,6 +76,9 @@ func newMemory(c *Client, max int) *memory {
 func (m *memory) forget() {
 	m.era++
 	m.inodes, m.folders, m.names, m.buckets = map[uint64]*known{}, map[uint64]*folder{}, 0, nil
+	if f := m.c.cfg.OnForgot; f != nil {
+		f()
+	}
 }
 
 // good says whether what is here can be used. m.mu is held.
@@ -215,6 +218,9 @@ func (m *memory) inode(ino uint64) *meta.Inode {
 	}
 	return nil
 }
+
+// Remembered returns a file without asking for it, nil if it isn't known.
+func (c *Client) Remembered(ino uint64) *meta.Inode { return c.mem.inode(ino) }
 
 // lookup returns what a name in a folder is. When that isn't known i is nil,
 // and gone says whether it is known that there is none.
@@ -390,10 +396,14 @@ func (m *memory) heard(x *meta.Touched) {
 		return
 	}
 	for _, key := range x.Keys {
-		if !m.note(string(key), x.Index) {
+		kind, ino, name := meta.ParseKey(key)
+		k := string(key)
+		if f := m.c.cfg.OnTouched; f != nil && max(m.seen[k], m.older[k]) != x.Index {
+			f(kind, ino, name)
+		}
+		if !m.note(k, x.Index) {
 			continue // this client's own, or one heard before
 		}
-		kind, ino, name := meta.ParseKey(key)
 		switch kind {
 		case meta.KeyBucket:
 			m.buckets = nil

@@ -31,6 +31,10 @@ type backend struct {
 	log     *slog.Logger
 	data    *store
 	cookies cookies
+	// mount says that this is for a mount on this machine. Its kernel checks
+	// who may do what, and files that were removed are used on by those who
+	// have them open.
+	mount bool
 
 	spaceMu sync.Mutex
 	space   *space
@@ -81,7 +85,7 @@ func (b *backend) inode(ctx context.Context, ino uint64) (*meta.Inode, error) {
 	if err != nil {
 		return nil, status(err, true)
 	}
-	if i.Unlinked != 0 {
+	if i.Unlinked != 0 && !b.mount {
 		return nil, fail(gonfs.NFSStatusStale, nil)
 	}
 	return i, nil
@@ -414,7 +418,7 @@ func (b *backend) Read(ctx context.Context, c *gonfs.Cred, ino uint64, p []byte,
 		if err != nil && !errors.Is(err, io.EOF) {
 			return 0, false, nil, status(err, true)
 		}
-		if i.Unlinked != 0 {
+		if i.Unlinked != 0 && !b.mount {
 			return 0, false, nil, fail(gonfs.NFSStatusStale, nil)
 		}
 		if !permsOf(i).MayIO(c, gonfs.MayRead) {

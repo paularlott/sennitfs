@@ -21,6 +21,8 @@ const usage = `sennit: clustered storage over S3 and NFS
   sennit dev                          start a whole cluster on this machine to try
   sennit run -config FILE             run the roles in FILE
   sennit key                          make a new cluster key
+  sennit mount -config FILE [-path BUCKET/FOLDER] FOLDER
+                                      mount the storage here (Linux, as root), until stopped
 
 These ask a running cluster. They need -config FILE or SENNIT_CONFIG, with any
 configuration of the cluster (its masters and cluster key are used):
@@ -56,6 +58,8 @@ func main() {
 		err = run(ctx, args)
 	case "dev":
 		err = dev(ctx, args)
+	case "mount":
+		err = mount(ctx, args)
 	case "key":
 		fmt.Println(wire.NewClusterKey())
 	case "help", "-h", "--help":

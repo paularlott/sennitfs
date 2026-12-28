@@ -1,6 +1,7 @@
 package nfs
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -27,8 +28,11 @@ type store struct {
 	log    *slog.Logger
 	max    int64
 	locked func(ino uint64) bool
-	kick   chan struct{}
-	slots  chan struct{} // for saving in the background
+	// saved, when set, is told of a file's content as it was before and after
+	// what was written here went in.
+	saved func(before, after *meta.Inode)
+	kick  chan struct{}
+	slots chan struct{} // for saving in the background
 
 	mu    sync.Mutex
 	files map[uint64]*file
@@ -42,6 +46,8 @@ const (
 	saveAfter = 2 * time.Second
 	saveSize  = 32 << 20 // of one file, saved without waiting
 	remember  = 5 * time.Second
+
+	attrsAfter = 200 * time.Millisecond // of a file made just now
 )
 
 type file struct {
@@ -69,6 +75,13 @@ type file struct {
 	known   *meta.Inode // as it was then
 	setID   bool        // somebody who isn't root wrote some of it
 	touched time.Time
+
+	// Only for files used through a mount here: see mount_linux.go.
+	made        time.Time
+	attrs       *meta.Attrs // set, and not saved yet
+	savingAttrs *meta.Attrs // being saved, older than attrs
+	attrsAt     time.Time   // when they were set
+	lost        bool        // data was dropped: to be told
 }
 
 func newStore(ctx context.Context, c *client.Client, log *slog.Logger, max int64, locked func(uint64) bool) *store {
@@ -100,6 +113,19 @@ func (s *store) unuse(f *file) {
 }
 
 func (f *file) dirty() bool { return len(f.spans)+len(f.saving) > 0 }
+
+// waiting is dirty, or has attributes to save.
+func (f *file) waiting() bool { return f.dirty() || f.attrs != nil || f.savingAttrs != nil }
+
+// over is what a set and then b on top of it come to. Neither is changed.
+func over(a, b *meta.Attrs) *meta.Attrs {
+	if a == nil || b == nil {
+		return cmp.Or(a, b)
+	}
+	x := *a
+	x.Mode, x.UID, x.GID, x.Mtime = cmp.Or(b.Mode, a.Mode), cmp.Or(b.UID, a.UID), cmp.Or(b.GID, a.GID), cmp.Or(b.Mtime, a.Mtime)
+	return &x
+}
 
 // end is where the data held ends.
 func (f *file) end() uint64 {
@@ -174,7 +200,7 @@ func (s *store) write(ctx context.Context, r *gonfs.WriteRequest) (*meta.Inode, 
 			return nil, [8]byte{}, status(err, true)
 		}
 		switch {
-		case i.Unlinked != 0:
+		case i.Unlinked != 0 && s.saved == nil: // see backend.mount
 			return nil, [8]byte{}, fail(gonfs.NFSStatusStale, nil)
 		case i.Kind == meta.Dir:
 			return nil, [8]byte{}, fail(gonfs.NFSStatusIsDir, nil)
@@ -230,6 +256,11 @@ func (s *store) write(ctx context.Context, r *gonfs.WriteRequest) (*meta.Inode, 
 		f.bytes += n
 		s.total += n
 		f.mtime = now
+		if f.attrs != nil && f.attrs.Mtime != nil {
+			x := *f.attrs
+			x.Mtime = nil // this is later
+			f.attrs = &x
+		}
 		f.writes++
 		f.setID = f.setID || !r.Cred.Root()
 	}
@@ -300,7 +331,9 @@ func (s *store) saveHeld(f *file) error {
 	// Anything in saving is there because the last time ended in a panic.
 	f.saving, f.saveN = append(f.saving, f.spans...), f.saveN+f.bytes
 	f.spans, f.bytes = nil, 0
-	if len(f.saving) == 0 {
+	f.savingAttrs, f.attrs = over(f.savingAttrs, f.attrs), nil
+	attrs := f.savingAttrs
+	if len(f.saving) == 0 && attrs == nil {
 		s.mu.Unlock()
 		return nil
 	}
@@ -311,7 +344,14 @@ func (s *store) saveHeld(f *file) error {
 	f.setID = false
 	s.mu.Unlock()
 
-	i, err := s.c.WriteAt(ctx, f.ino, spans, mtime.UnixNano())
+	var before *meta.Inode
+	if s.saved != nil && len(spans) > 0 {
+		before = s.c.Remembered(f.ino)
+	}
+	i, err := s.c.WriteAttrs(ctx, f.ino, spans, mtime.UnixNano(), attrs)
+	if err == nil && before != nil {
+		s.saved(before, i)
+	}
 	if err == nil && setID { // it may have got setuid since it was written to
 		if n, err := s.dropSetID(ctx, i); err == nil {
 			i = n
@@ -323,6 +363,10 @@ func (s *store) saveHeld(f *file) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f.cancel = nil
+	if err != nil {
+		f.attrs = over(f.savingAttrs, f.attrs)
+	}
+	f.savingAttrs = nil
 	if f.void {
 		return fail(gonfs.NFSStatusJukebox, errAgain)
 	}
@@ -337,6 +381,7 @@ func (s *store) saveHeld(f *file) error {
 		// It will never work.
 		s.log.Warn("written data can't be saved and is dropped", "file", f.ino, "bytes", f.saveN+f.bytes, "error", err)
 		s.drop(f)
+		f.attrs = nil
 		s.dropped()
 		return status(err, true)
 	}
@@ -368,6 +413,7 @@ func (s *store) changed(i *meta.Inode) {
 // drop forgets a file's data. s.mu is held.
 func (s *store) drop(f *file) {
 	n := f.bytes + f.saveN
+	f.lost = f.lost || n > 0
 	f.spans, f.bytes, f.saving, f.saveN = nil, 0, nil, 0
 	s.freed(n)
 }
@@ -386,7 +432,7 @@ func (s *store) commit(ctx context.Context, ino uint64) ([8]byte, error) {
 func (s *store) flushFile(ino uint64) error {
 	s.mu.Lock()
 	f := s.files[ino]
-	dirty := f != nil && f.dirty()
+	dirty := f != nil && f.waiting()
 	s.mu.Unlock()
 	if !dirty {
 		return nil
@@ -460,6 +506,19 @@ func (s *store) attr(i *meta.Inode, newest bool) *gonfs.Attr {
 	case meta.Symlink:
 		a.Type = gonfs.FileTypeLink
 	}
+	if f != nil && f.waiting() {
+		defer func() {
+			if x := over(f.savingAttrs, f.attrs); x != nil {
+				a.Mode, a.UID, a.GID = *cmp.Or(x.Mode, &a.Mode), *cmp.Or(x.UID, &a.UID), *cmp.Or(x.GID, &a.GID)
+				if x.Mtime != nil {
+					a.Mtime = time.Unix(0, *x.Mtime)
+				}
+				if f.attrsAt.After(a.Ctime) {
+					a.Ctime = f.attrsAt
+				}
+			}
+		}()
+	}
 	if f != nil && f.dirty() {
 		a.Size = max(a.Size, f.end())
 		a.Mtime = f.mtime
@@ -503,14 +562,17 @@ func (s *store) run(ctx context.Context) {
 		now := time.Now()
 		s.mu.Lock()
 		for ino, f := range s.files {
-			if !f.dirty() {
+			if !f.waiting() {
 				if f.users == 0 && now.Sub(f.touched) > remember {
 					delete(s.files, ino)
 				}
 				continue
 			}
 			due := now.Sub(f.since) >= saveAfter || f.bytes >= saveSize || s.total > s.max/2
-			if f.queued || len(f.spans) == 0 || !due || now.Before(f.retry) {
+			if len(f.spans) == 0 {
+				due = f.attrs != nil && now.Sub(f.attrsAt) >= attrsAfter
+			}
+			if f.queued || !due || now.Before(f.retry) {
 				continue
 			}
 			f.queued = true
@@ -541,7 +603,7 @@ func (s *store) flushAll() error {
 	s.mu.Lock()
 	var todo []*file
 	for _, f := range s.files {
-		if f.dirty() {
+		if f.waiting() {
 			todo = append(todo, f)
 		}
 	}
@@ -559,4 +621,65 @@ func (s *store) flushAll() error {
 	}
 	wg.Wait()
 	return errors.Join(errs...)
+}
+
+// setSoon sets attributes of a file that was made here just now. Copying tools
+// set them one at a time and then rename the file: they are saved with that,
+// with its data, or by themselves in a moment. It says no when they have to be
+// set at once: for another file, and when that takes a permission away.
+func (s *store) setSoon(i *meta.Inode, set *meta.Attrs) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f := s.files[i.Ino]
+	if f == nil || i.Kind != meta.File || i.Unlinked != 0 || time.Since(f.made) > 10*time.Second {
+		return false
+	}
+	mode := i.Mode
+	if x := over(f.savingAttrs, f.attrs); x != nil && x.Mode != nil {
+		mode = *x.Mode
+	}
+	if mode&06000 != 0 || set.Mode != nil && (*set.Mode&06000 != 0 || mode&^*set.Mode != 0) {
+		return false
+	}
+	f.attrs = over(f.attrs, set)
+	f.attrsAt = time.Now()
+	f.touched = f.attrsAt
+	return true
+}
+
+// rename moves a file, with the attributes that wait to be saved.
+func (s *store) rename(ctx context.Context, r *meta.Rename, ino uint64) (*meta.Inode, error) {
+	s.mu.Lock()
+	f := s.files[ino]
+	wait := f != nil && f.waiting()
+	s.mu.Unlock()
+	if !wait {
+		i, err := s.c.Rename(ctx, r)
+		return i, status(err, false)
+	}
+	f = s.use(ino)
+	defer s.unuse(f)
+	if err := s.hold(ctx, f); err != nil {
+		return nil, err
+	}
+	defer func() { <-f.busy }()
+	s.mu.Lock()
+	f.savingAttrs, f.attrs = over(f.savingAttrs, f.attrs), nil
+	a := f.savingAttrs
+	s.mu.Unlock()
+	r.Attrs, r.Ino = a, ino
+	i, err := s.c.Rename(ctx, r)
+	s.mu.Lock()
+	if err != nil {
+		f.attrs = over(f.savingAttrs, f.attrs)
+	} else {
+		f.saw(i)
+	}
+	f.savingAttrs = nil
+	s.mu.Unlock()
+	if meta.CodeOf(err) == meta.Changed && a != nil { // the name is another file's
+		r.Attrs, r.Ino = nil, 0
+		i, err = s.c.Rename(ctx, r)
+	}
+	return i, status(err, false)
 }

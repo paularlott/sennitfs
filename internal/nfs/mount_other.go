@@ -1,0 +1,23 @@
+//go:build !linux
+
+package nfs
+
+import (
+	"errors"
+
+	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennit/internal/meta"
+)
+
+// NewMount is for Linux only.
+func NewMount(c *client.Client, o MountOptions) (*Mount, error) {
+	return nil, errors.New("mounting works on Linux only; elsewhere mount an NFS server")
+}
+
+type Mount struct{}
+
+func (m *Mount) Wait()                                              {}
+func (m *Mount) Close() error                                       { return nil }
+func (m *Mount) SessionLost()                                       {}
+func (m *Mount) Touched(kind meta.KeyKind, ino uint64, name string) {}
+func (m *Mount) Forgot()                                            {}

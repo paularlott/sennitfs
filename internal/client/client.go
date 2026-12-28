@@ -49,6 +49,11 @@ type Config struct {
 	// OnSessionLost is called when the session ended without Close, and with it
 	// every lock.
 	OnSessionLost func()
+	// OnTouched is called for what another client changed, before the change is
+	// acknowledged, and OnForgot when anything may have changed. Only with
+	// Remember. They must not wait for anything.
+	OnTouched func(kind meta.KeyKind, ino uint64, name string)
+	OnForgot  func()
 }
 
 type Client struct {
