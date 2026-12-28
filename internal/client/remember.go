@@ -284,6 +284,9 @@ func (m *memory) listed(t token, at, dir uint64, list []*meta.Inode) {
 		}
 		is := make(map[string]bool, len(list))
 		for _, i := range list {
+			if _, ok := f.names[i.Name]; !ok {
+				return // newer news of it was dropped to make room
+			}
 			is[i.Name] = true
 		}
 		for n := range f.names {

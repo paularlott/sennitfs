@@ -41,5 +41,6 @@ step "copied in, 8 at once" /mnt/s/a "mkdir /mnt/s/a; cd /mem; ls -A | xargs -P 
 echo 3 >/proc/sys/vm/drop_caches
 step "rsync -a a/ b/" /mnt/s/b "rsync -a /mnt/s/a/ /mnt/s/b/"
 [ -z "${CHECK:-1}" ] || { [ "$(find /mnt/s/b -type f | wc -l)" = $total ] && diff -r /mem /mnt/s/b >/dev/null 2>&1 && echo "the copy is right" || echo "the copy isn't complete"; }
+grep -h TRACE /data/dev/*.log 2>/dev/null | awk '{k=$2; for (i=3; i<NF-1; i++) k=k" "$i; v=$NF; sub("us","",v); n[k]+=$(NF-1); t[k]+=v*$(NF-1)} END {for (k in n) printf "  %-26s %8d %7.0f us\n", k, n[k], t[k]/n[k]}' | sort # by a binary made to
 kill -INT $pid; wait $pid || true
 umount -l /mnt/s

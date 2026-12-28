@@ -125,6 +125,9 @@ func testRemembering(t *testing.T, max int) {
 			if rand.IntN(2) == 0 {
 				quiet.Store(int64(watch.Now() + time.Duration(rand.IntN(1500))*time.Millisecond))
 			} else {
+				if rand.IntN(2) == 0 { // cut off from the new one meanwhile
+					quiet.Store(int64(watch.Now() + watch.Over + 500*time.Millisecond))
+				}
 				c.NewMaster()
 			}
 		}
@@ -315,5 +318,60 @@ func TestRememberingLeaves(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if d := set(0702); d > 100*time.Millisecond {
 		t.Error("waited for one that left", d)
+	}
+}
+
+// A client that is cut off while another master takes over goes on with what it
+// remembers until its lease is over. The new master changes nothing before.
+func TestRememberingNewMaster(t *testing.T) {
+	c, err := New(t.TempDir(), 1, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.State.Close()
+	var cut atomic.Bool
+	c.Fail = func(what string) error {
+		if what == "watch" && cut.Load() {
+			return errors.New("cut off")
+		}
+		return nil
+	}
+	a, b := c.remembering("a", 1000), c.Client("b")
+	defer a.Close()
+	defer b.Close()
+	ctx := t.Context()
+	k, err := a.CreateBucket(ctx, &meta.CreateBucket{Name: "demo", Copies: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Inode(ctx, k.Root)
+	time.Sleep(300 * time.Millisecond)
+	a.Inode(ctx, k.Root)
+	cut.Store(true)
+	var done atomic.Bool
+	go func() {
+		c.NewMaster()
+		m := uint32(0123)
+		if _, err := b.SetAttr(ctx, &meta.SetAttr{Ino: k.Root, Attrs: meta.Attrs{Mode: &m}}); err != nil {
+			t.Error(err)
+		}
+		done.Store(true)
+	}()
+	for old := 0; ; old++ {
+		after := done.Load()
+		i, err := a.Inode(ctx, k.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after && i.Mode != 0123 {
+			t.Fatal("given out after it was changed")
+		}
+		if after {
+			if old < 100 {
+				t.Error("it hardly remembered anything:", old)
+			}
+			return
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
