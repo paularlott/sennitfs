@@ -48,13 +48,13 @@ mount -t nfs -o vers=4.0,proto=tcp,port=7795 127.0.0.1:/demo /mnt
 
 For NFSv3 use `vers=3,nolock,proto=tcp,mountproto=tcp,port=7795,mountport=7795`. A Mac as NFS client hasn't been tried.
 
-**Mount**, on Linux, as root. Much faster than NFS for many small files:
+**Mount**, on Linux, as root. About 6 to 7 times as fast as NFS for many small files:
 
 ```bash
 bin/sennit mount -config .dev/m1.toml -path demo /mnt
 ```
 
-It runs until it is stopped or `/mnt` is unmounted. The configuration only has to have the masters and the cluster key. If the machine itself dies, new files closed in the last 10 ms or so may be missing; `-sync` prevents that, and is slower. There are no hard links.
+Up to 2 million files and names are remembered, in up to 2.6 GB of memory; `-remember` changes that. It runs until it is stopped or `/mnt` is unmounted. The configuration only has to have the masters and the cluster key. If the machine itself dies, new files closed in the last 10 ms or so may be missing; `-sync` prevents that, and is slower. There are no hard links.
 
 To see a failover, find the active master with `status`, pause its process with `kill -STOP`, and go on using the files. (`dev` stops everything if one of its processes ends, so pause it rather than kill it.)
 

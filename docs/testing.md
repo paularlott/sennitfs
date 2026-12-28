@@ -1,6 +1,6 @@
 # What was tested
 
-All on one Mac (18 cores), in December 2026, with Linux in containers (OrbStack). **Not tested: real servers, the SATA SSDs it is meant for, a real power cut, days of use, terabytes, or millions of files.**
+All on one Mac (18 cores), in December 2026, with Linux in containers (OrbStack). **Not tested: real servers, the SATA SSDs it is meant for, a real power cut, days of use, terabytes, or more than 10 million files.**
 
 ## The failure test
 
@@ -8,53 +8,50 @@ All on one Mac (18 cores), in December 2026, with Linux in containers (OrbStack)
 
 **What is checked:** every acknowledged write is noted, and its content compared later through another client, during the run and all of them again at the end. Clients also race to create the same name, and only one may win. At the end all masters must have the same state, and with chunk servers each chunk in use must be stored exactly twice, with nothing left over.
 
-| | |
+| On the code as it is now | |
 | --- | --- |
-| Runs of 40 or 60 s of faults | 75: 74 passed |
-| **Acknowledged writes lost or wrong** | **0 of 1,059,985** |
-| Reads checked by content during the runs | 1,333,192 |
-| Races for one name, each won by exactly one | 142,793 |
-| **Times the active master was cut off** | **168** (24 were asked for) |
-| Longest time without writes after that | usually 4 to 5 s, at most 9.6 s |
+| Runs of 60 s of faults | 24, all passed. 4 had 5 masters, and 4 tested metadata alone |
+| **Acknowledged writes lost or wrong** | **0 of 1,030,739** |
+| Reads checked by content during the runs | 1,323,361 |
+| Races for one name, each won by exactly one | 138,429 |
+| Times the active master was cut off | 27, or 39 with those along with something else |
+| Longest time without writes after that | usually 4 to 5 s, once 11 s |
 
-These are all runs since the test itself was finished. The code was still changing during them. **On the final code: 12 runs of 12 passed, with 50 cuts of the active master.** Five runs had 5 masters and five kept chunks as files.
+Faults: other masters and the active one killed, paused, cut off in one or both directions, brought back with old data (7) or none (7); all masters killed at once (5); chunk servers killed, paused, cut off, brought back with old data (4) or none (8); a disk lost (8); chunks damaged on the disk (1); all chunk servers killed (1).
 
-Faults, over all runs:
-
-| Masters | | Chunk servers | |
-| --- | --- | --- | --- |
-| Active cut off | 168 | Killed | 17 |
-| Active killed / paused | 21 / 17 | All killed at once | 3 |
-| Active back with old data / none | 7 / 9 | Paused / cut off | 16 / 18 |
-| Another killed / paused / cut off | 11 / 14 / 18 | Cut off with the active master | 16 |
-| Another back with old data / none | 12 / 8 | Back with old data / none | 7 / 3 |
-| All killed at once | 9 | One disk lost | 27 |
-| One link between two cut | 16 | Chunks damaged on disk | 24 |
-
-**The run that failed** (seed 4010) lost nothing. The test waits for the cluster to say twice in a row that no chunk lacks a copy, and it didn't within 90 s. The scan listed the disks before it read some of the records, so chunks just written looked missing for a moment. The scan was put right, not the test, and the same seed passes.
-
-The first two runs ever failed before any fault, through mistakes in the test (it expected S3 names to find folders, and links to have modes). They aren't counted.
+**Before the storage was changed** from Badger to packs, Pebble and a log of its own, 75 other runs had 1,059,985 acknowledged writes and lost none. One of them failed because a scan took chunks just written for missing. The scan was put right, not the test.
 
 ### What it doesn't cover
 
 - Two failures at once, beyond "all killed" and "active cut off while another is paused".
 - Clocks that are wrong.
-- Killing leaves what was written with the operating system. **Losing power doesn't, and that was only simulated**, by damaging the chunk store's files in its unit tests.
+- Killing leaves what was written with the operating system. **Losing power doesn't, and that was only simulated**, in the tests of the log and of the chunk store.
 
 ## The log in simulation
 
 `go test ./internal/mlog`. The masters' log runs on virtual time with a network that loses, delays and repeats messages, and disks that go back in time. Masters are told to take over at random, several at once, so the leader's advice is as bad as can be.
 
-- 800 runs on the final code: 712,252 changes acknowledged, 19,146 takeovers, none lost. Before a last change to how it stops, 3,200 other runs: 2,855,020 acknowledged, none lost.
-- `test/mutate-mlog.sh` breaks nine safety rules one at a time, and a test notices each.
+- **Power cuts:** the last of what a master wrote can be gone, on one or on all at once. A write acknowledged must survive any cut of one machine. After a cut of all, the masters must agree again, and only what no disk had may be gone.
+- 2,800 runs on the present code: about 2.3 million changes acknowledged, some 780 cuts of all and 6,100 of one, and none lost that shouldn't be.
+- `test/mutate-mlog.sh` breaks eleven safety rules one at a time, and a test notices each.
+
+## The mount
+
+- **A client in a test cluster** that makes files in its own memory, against others that ask for them at any moment, with answers lost and masters changing: `go test ./internal/clienttest`. `test/mutate-holds.sh` breaks fourteen rules of this one at a time, and a test notices each.
+- **`test/mount.sh`** passed, with real processes. A mount killed with `kill -9` while making files lost only ones closed in the last 10 to 11 ms (29 of 8,220 and 46 of 18,501), and none that was synced. With `-sync` it lost none. Stopped while in use, or unmounted at once, none. With the active master frozen while two mounts wrote 33,531 and 35,876 files: no error, none lost, and 4.4 s the longest wait.
+- **`test/tree.sh`** compared copies of up to 400,000 files with the originals. This found one real mistake, since put right: files a little over 32 MiB lost the time that rsync had set.
+
+## The disk
+
+Race detection found one mistake in the chunk store that could have ended a chunk server while it compacted. It is put right.
 
 ## S3 and NFS
 
-- **`test/nfs.sh`**, NFSv3 and v4.0, passed. A whole cluster, both NFS servers mounted by Linux: files written over one protocol read over the other, uid, gid and mode kept, renames, a few bytes changed inside a file. Then writing through both servers while the active master is paused for 15 s and a chunk server for 10 s: no write failed, and all of them (1,287 and 1,630 files in the last runs) were right through the other server and over S3.
+- **`test/nfs.sh`**, NFSv3 and v4.0, passed. A whole cluster, both NFS servers mounted by Linux: files written over one protocol read over the other, uid, gid and mode kept, renames, a few bytes changed inside a file. Then writing through both servers while the active master is paused for 15 s and a chunk server for 10 s: no write failed, and all of them were right through the other server and over S3.
 - **`test/s3.sh`** with rclone, passed: 150 MiB multipart upload, ranges, server-side copy, move, sync with deletions, all content compared through the other server.
-- **`internal/nfs/linuxtest/run.sh`**: 199 checks passed, against the cluster in memory. Create, rename, partial writes, chown, chmod, locks between servers, `git`, `fio`, and what ordinary users may not do.
+- **`internal/nfs/linuxtest/run.sh`**: 336 checks passed over NFSv3, NFSv4.0 and the mount, against the cluster in memory. Create, rename, partial writes, chown, chmod, locks between servers, `git`, `fio`, and what ordinary users may not do.
 
-Not tried: the AWS command line and SDKs, macOS and Windows as NFS clients, Kerberos.
+Not tried: the mount on another kernel than OrbStack's, the AWS command line and SDKs, macOS and Windows as NFS clients, Kerberos.
 
 ## The rest
 
