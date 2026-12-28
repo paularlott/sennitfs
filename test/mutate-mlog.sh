@@ -38,3 +38,8 @@ one recover-from-any loops.go 'if len(answers) < len(n.peers) {' 'if len(answers
 one one-round loops.go 'settled = settled && n.forgot[peer]' '_ = n.forgot[peer]' &
 one no-revalidate active.go 'if !r.OK || r.Promised != t.epoch {' 'if !r.OK && false {' &
 wait
+one ignore-power-cut node.go 'if hs.Recovering {
+' 'if hs.Recovering && !hs.Tail {
+' &
+one too-many-forgot loops.go 'usable = usable && wiped <=' 'usable = usable && 0*wiped <=' &
+wait

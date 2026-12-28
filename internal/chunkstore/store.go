@@ -102,6 +102,7 @@ const (
 	opDel  = 'd'
 	opMove = 'm' // to the current pack, if it still is at from
 	opLose = 'l' // its content can't be read
+	opGone = 'g' // the pack in from has nothing needed any more
 )
 
 func Open(dir string, o Options) (Store, error) {
@@ -635,6 +636,9 @@ func (s *store) write(ops []*op) error {
 		return err
 	}
 	do := func(o *op) error {
+		if o.kind == opGone {
+			return nil // at the end
+		}
 		e, err := b.get(o.hash)
 		if err != nil {
 			return err
@@ -742,6 +746,13 @@ func (s *store) write(ops []*op) error {
 	}
 	if err := b.commit(safe, place{p.id, at}); err != nil {
 		return s.breaks(err)
+	}
+	for _, o := range ops {
+		if o.kind == opGone { // only here, as all this reads packs without mu
+			s.mu.Lock()
+			delete(s.packs, o.from.pack)
+			s.mu.Unlock()
+		}
 	}
 	return nil
 }
@@ -1119,9 +1130,10 @@ func (s *store) compact(ctx context.Context, p *pack) error {
 	if err := s.db.Flush(); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	delete(s.packs, p.id)
-	s.mu.Unlock()
+	ops = []*op{{kind: opGone, from: place{p.id, 0}}}
+	if err := send(); err != nil {
+		return err
+	}
 	p.mu.Lock()
 	p.gone = true
 	err = errors.Join(os.Remove(p.f.Name()), p.f.Close())
