@@ -38,7 +38,7 @@ Faults: other masters and the active one killed, paused, cut off in one or both 
 ## The mount
 
 - **A client in a test cluster** that makes files in its own memory, against others that ask for them at any moment, with answers lost and masters changing: `go test ./internal/clienttest`. `test/mutate-holds.sh` breaks fourteen rules of this one at a time, and a test notices each.
-- **`test/mount.sh`** passed, with real processes. A mount killed with `kill -9` while making files lost only ones closed in the last 10 to 11 ms (29 of 8,220 and 46 of 18,501), and none that was synced. With `-sync` it lost none. Stopped while in use, or unmounted at once, none. With the active master frozen while two mounts wrote 33,531 and 35,876 files: no error, none lost, and 4.4 s the longest wait.
+- **`test/mount.sh`** passed, with real processes. A mount killed with `kill -9` while making files lost only ones closed in the last 10 to 11 ms (29 of 8,220, 46 of 18,501 and 34 of 18,585), and none that was synced. With `-sync` it lost none. Stopped while in use, or unmounted at once, none. With the active master frozen while two mounts wrote 33,531 and 35,876 files: no error, none lost, and 4.4 s the longest wait.
 - **`test/tree.sh`** compared copies of up to 400,000 files with the originals. This found one real mistake, since put right: files a little over 32 MiB lost the time that rsync had set.
 
 ## The disk
