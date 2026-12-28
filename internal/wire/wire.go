@@ -1,5 +1,5 @@
-// Package wire is how the parts talk: HTTP over TLS 1.3, where both sides prove
-// they hold the cluster key. Requests and answers are msgpack, chunks are bytes.
+// Package wire is how the parts talk: over TLS 1.3, where both sides prove they
+// hold the cluster key: most requests by frames (mux.go), long ones by HTTP. Requests and answers are msgpack, chunks are bytes.
 package wire
 
 import (
@@ -65,7 +65,7 @@ func (k ClusterKey) TLS() (server, client *tls.Config, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	base := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{"http/1.1"},
+	base := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{protoHTTP},
 		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}},
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			if len(cs.PeerCertificates) == 0 {
@@ -78,6 +78,7 @@ func (k ClusterKey) TLS() (server, client *tls.Config, err error) {
 		}}
 	server = base.Clone()
 	server.ClientAuth = tls.RequireAnyClientCert
+	server.NextProtos = []string{protoMux, protoHTTP}
 	client = base.Clone()
 	client.ServerName = serverName
 	client.InsecureSkipVerify = true // VerifyConnection checks the key itself
@@ -88,12 +89,19 @@ func (k ClusterKey) TLS() (server, client *tls.Config, err error) {
 // Caller makes requests.
 type Caller struct {
 	http    *http.Client
+	pool    *pool // for what fits in memory
 	headers map[string]string
 }
 
 func NewCaller(tlsConf *tls.Config) *Caller {
 	d := &net.Dialer{Timeout: 2 * time.Second, KeepAlive: 10 * time.Second}
-	return &Caller{http: &http.Client{Transport: &http.Transport{DialContext: d.DialContext, TLSClientConfig: tlsConf,
+	conf := tlsConf.Clone()
+	conf.NextProtos = []string{protoMux}
+	td := &tls.Dialer{NetDialer: d, Config: conf}
+	p := &pool{m: map[string]*links{}, dial: func(ctx context.Context, addr string) (net.Conn, error) {
+		return td.DialContext(ctx, "tcp", addr)
+	}}
+	return &Caller{pool: p, http: &http.Client{Transport: &http.Transport{DialContext: d.DialContext, TLSClientConfig: tlsConf,
 		TLSHandshakeTimeout: 3 * time.Second, MaxIdleConns: 512, MaxIdleConnsPerHost: 64, IdleConnTimeout: 60 * time.Second,
 		DisableCompression: true, ReadBufferSize: 64 << 10, WriteBufferSize: 64 << 10}}}
 }
@@ -104,10 +112,13 @@ func (c *Caller) With(name, value string) *Caller {
 	for k, v := range c.headers {
 		h[k] = v
 	}
-	return &Caller{http: c.http, headers: h}
+	return &Caller{http: c.http, pool: c.pool, headers: h}
 }
 
-func (c *Caller) Close() { c.http.CloseIdleConnections() }
+func (c *Caller) Close() {
+	c.http.CloseIdleConnections()
+	c.pool.close()
+}
 
 const statusError = 460 // the body is a meta.Error
 
@@ -129,39 +140,34 @@ func (c *Caller) Do(ctx context.Context, method, addr, path string, body []byte)
 	}
 	defer r.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if r.StatusCode == statusError {
+	return nil, failure(addr+path, r.StatusCode, b)
+}
+
+func failure(what string, status int, b []byte) error {
+	if status == statusError {
 		e := &meta.Error{}
 		if err := meta.Decode(b, e); err != nil {
-			return nil, err
+			return err
 		}
-		return nil, e
+		return e
 	}
-	return nil, fmt.Errorf("%s%s: %s: %s", addr, path, r.Status, strings.TrimSpace(string(b)))
+	return fmt.Errorf("%s: %s: %s", what, http.StatusText(status), strings.TrimSpace(string(b)))
 }
 
 // maxReply bounds an answer in memory.
 const maxReply = 64 << 20
 
-// Bytes sends a request and returns the answer's body.
+// Bytes sends a request and returns the answer's body. It shares connections
+// with others: see mux.go.
 func (c *Caller) Bytes(ctx context.Context, method, addr, path string, body []byte) ([]byte, error) {
-	r, err := c.Do(ctx, method, addr, path, body)
+	status, b, err := c.pool.ask(ctx, method, addr, path, c.headers[headerMasters], body)
 	if err != nil {
 		return nil, err
 	}
-	defer r.Body.Close()
-	if r.ContentLength > maxReply {
-		return nil, fmt.Errorf("%s%s: answer of %d bytes", addr, path, r.ContentLength)
+	if status != http.StatusOK {
+		return nil, failure(addr+path, status, b)
 	}
-	if r.ContentLength >= 0 {
-		b := make([]byte, r.ContentLength)
-		_, err := io.ReadFull(r.Body, b)
-		return b, err
-	}
-	b, err := io.ReadAll(io.LimitReader(r.Body, maxReply+1))
-	if len(b) > maxReply {
-		return nil, fmt.Errorf("%s%s: answer is too long", addr, path)
-	}
-	return b, err
+	return b, nil
 }
 
 // Call sends in and decodes the answer into out, which may be nil.
@@ -177,6 +183,9 @@ func (c *Caller) Call(ctx context.Context, addr, path string, in, out any) error
 func ReadBody(w http.ResponseWriter, r *http.Request, max int64) ([]byte, error) {
 	if r.ContentLength > max {
 		return nil, &meta.Error{Code: meta.TooBig, Text: "request"}
+	}
+	if b, ok := r.Body.(*whole); ok {
+		return b.b, nil
 	}
 	if r.ContentLength >= 0 {
 		b := make([]byte, r.ContentLength)
@@ -227,7 +236,8 @@ func Handle[In any](mux *http.ServeMux, path string, fn func(ctx context.Context
 // Serve serves mux to holders of the cluster key until l is closed.
 func Serve(l net.Listener, mux http.Handler, conf *tls.Config, log *slog.Logger) *http.Server {
 	s := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second,
-		ErrorLog: slog.NewLogLogger(quiet{log.Handler()}, slog.LevelDebug)}
+		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){protoMux: serveMux},
+		ErrorLog:     slog.NewLogLogger(quiet{log.Handler()}, slog.LevelDebug)}
 	go s.Serve(tls.NewListener(l, conf))
 	return s
 }

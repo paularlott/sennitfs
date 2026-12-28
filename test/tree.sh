@@ -28,15 +28,14 @@ mkdir -p /mnt/s; mount -t nfs -o $o,proto=tcp,port=7795,hard,noatime,rsize=10485
 # The tree in memory, so that reading it isn't what is timed.
 mkdir /mem; mount -t tmpfs -o size=6g none /mem; tar -C /src --exclude=./.git -cf - . 2>/dev/null | tar -C /mem -xf -
 total=$(find /mem -type f | wc -l); echo "$total files"
+ops() { awk '/device .* mounted on \/mnt\/s / {on=1} /per-op/ {if (on) p=1; next} p && /:/ {sub(":","",$1); print $1, $2, $8}' /proc/self/mountstats; }
 step() { # name, folder it fills, command
-	s=$(date +%s.%N); mountstats=$(grep -c . /proc/self/mountstats)
-	nfsstat -c -$v -l >/tmp/before 2>/dev/null || true
+	ops >/tmp/before; s=$(date +%s.%N)
 	code=0; timeout -s KILL $limit sh -c "$3" || code=$?
-	t=$(echo "$(date +%s.%N) - $s" | bc)
+	t=$(echo "$(date +%s.%N) - $s" | bc); ops >/tmp/after
 	n=$([ $code = 0 ] && echo $total || find $2 -type f | wc -l)
 	echo "$1: $n files in $t s, $(echo "$n / $t" | bc) files/s$([ $code = 0 ] || echo " (stopped, code $code)")"
-	nfsstat -c -$v -l >/tmp/after 2>/dev/null || true
-	awk 'NR==FNR {b[$4]=$5; next} $5-b[$4] > '$n'/50 {printf " %s %.2f", $4, ($5-b[$4])/'$n'} END {print "  requests per file:"}' /tmp/before /tmp/after | tr '\n' ' '; echo
+	awk 'NR==FNR {b[$1]=$2; m[$1]=$3; next} $2-b[$1] > '$n'/50 {c=$2-b[$1]; t=$3-m[$1]; printf "  %-12s %5.2f a file, %6.3f ms each, %6.3f ms a file\n", $1, c/'$n', t/c, t/'$n'}' /tmp/before /tmp/after
 }
 step "copied in, 8 at once" /mnt/s/a "mkdir /mnt/s/a; cd /mem; ls -A | xargs -P 8 -I{} cp -a {} /mnt/s/a/"
 echo 3 >/proc/sys/vm/drop_caches

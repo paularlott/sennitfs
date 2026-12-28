@@ -17,6 +17,8 @@ import (
 	"github.com/paularlott/sennit/internal/mlog"
 )
 
+var quietLog = slog.New(slog.DiscardHandler)
+
 func serve(t *testing.T, k ClusterKey, mux *http.ServeMux) string {
 	t.Helper()
 	conf, _, err := k.TLS()
