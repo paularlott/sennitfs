@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"flag"
 	"fmt"
 	"io/fs"
 	"log"
@@ -23,9 +22,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/paularlott/cli"
 	"golang.org/x/sys/unix"
 
 	"github.com/paularlott/sennit/internal/chunkstore"
+	"github.com/paularlott/sennit/internal/command"
 )
 
 const (
@@ -391,17 +392,27 @@ func benchReclaim(root string) {
 
 func main() {
 	log.SetFlags(0)
-	dir := flag.String("dir", os.TempDir(), "where to make the test directory")
-	only := flag.String("only", "put,get,list,reclaim", "what to run")
-	cpus := flag.Int("cpus", 8, "CPU cores to use")
-	sys := flag.String("device", "", "for wear: where the block device's counts are, such as /sys/block/loop3")
-	small := flag.Int("small", 800_000, "for wear: how many chunks of 4 KiB")
-	flag.Parse()
-	runtime.GOMAXPROCS(min(*cpus, runtime.NumCPU()))
+	command.Main(context.Background(), &cli.Command{
+		Name:        "chunkbench",
+		Usage:       "Measure the chunk store on a disk",
+		Description: "It works in a directory of its own, which takes up to about 5 GB and is removed after.",
+		Flags: []cli.Flag{
+			&cli.StringFlag{Name: "dir", DefaultValue: os.TempDir(), Usage: "where to make the test directory"},
+			&cli.StringFlag{Name: "only", DefaultValue: "put,get,list,reclaim", Usage: "what to run, by comma: these and wear"},
+			&cli.IntFlag{Name: "cpus", DefaultValue: 8, Usage: "CPU cores to use"},
+			&cli.StringFlag{Name: "device", Usage: "for wear: where the block device's counts are, such as /sys/block/loop3"},
+			&cli.IntFlag{Name: "small", DefaultValue: 800_000, Usage: "for wear: how many chunks of 4 KiB"},
+		},
+		Run: run,
+	})
+}
 
-	root, err := os.MkdirTemp(*dir, "chunkbench-")
+func run(_ context.Context, cmd *cli.Command) error {
+	runtime.GOMAXPROCS(min(cmd.GetInt("cpus"), runtime.NumCPU()))
+
+	root, err := os.MkdirTemp(cmd.GetString("dir"), "chunkbench-")
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	clean = sync.OnceFunc(func() {
 		if err := os.RemoveAll(root); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -424,9 +435,10 @@ func main() {
 		name string
 		fn   func(string)
 	}{{"put", benchPut}, {"get", benchGet}, {"list", benchList}, {"reclaim", benchReclaim},
-		{"wear", func(root string) { benchWear(root, *sys, *small, 2000) }}} {
-		if slices.Contains(strings.Split(*only, ","), b.name) {
+		{"wear", func(root string) { benchWear(root, cmd.GetString("device"), cmd.GetInt("small"), 2000) }}} {
+		if slices.Contains(strings.Split(cmd.GetString("only"), ","), b.name) {
 			b.fn(root)
 		}
 	}
+	return nil
 }

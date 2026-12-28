@@ -23,6 +23,6 @@ mkdir /d; mount -t ext4 -o noatime,noinit_itable $dev /d
 echo "ext4, 512 GB, $(df -i /d | awk 'END {print $2}') inodes"
 what=$1; shift
 case $what in
-chunks) /t/chunkbench -dir /d -device /sys/block/${dev##*/} -only wear "$@" ;;
-meta) /t/metabench -dir /d -device /sys/block/${dev##*/} "$@" ;;
+chunks) /t/chunkbench --dir /d --device /sys/block/${dev##*/} --only wear "$@" ;;
+meta) /t/metabench --dir /d --device /sys/block/${dev##*/} "$@" ;;
 esac

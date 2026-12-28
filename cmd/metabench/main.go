@@ -3,10 +3,10 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
-	"flag"
 	"fmt"
 	"io/fs"
 	"log"
@@ -19,26 +19,19 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/paularlott/cli"
 	"golang.org/x/sys/unix"
 
+	"github.com/paularlott/sennit/internal/command"
 	"github.com/paularlott/sennit/internal/logstore"
 	"github.com/paularlott/sennit/internal/meta"
 	"github.com/paularlott/sennit/internal/mlog"
 )
 
-var (
-	dir   = flag.String("dir", "", "where to write")
-	files = flag.Int("files", 1_000_000, "")
-	batch = flag.Int("batch", 64, "requests answered together, as many clients cause")
-	sys   = flag.String("device", "", "where the block device's counts are, such as /sys/block/loop3")
-	every = flag.Duration("flush", time.Second, "flush_every")
-	steps = flag.Int("steps", 5, "lines to print")
-)
-
 type device struct{ bytes, flushes uint64 }
 
-func read() (d device) {
-	b, err := os.ReadFile(*sys + "/stat")
+func readDevice(sys string) (d device) {
+	b, err := os.ReadFile(sys + "/stat")
 	check(err)
 	var f [17]uint64
 	for i, x := range strings.Fields(string(b)) {
@@ -66,10 +59,28 @@ func onDisk(dir string) (n int64) {
 }
 
 func main() {
-	flag.Parse()
-	store, err := logstore.Open(filepath.Join(*dir, "log"), logstore.Options{Every: *every, MinFree: 1})
+	command.Main(context.Background(), &cli.Command{
+		Name:        "metabench",
+		Usage:       "Measure one master's log and state on a disk",
+		Description: "It makes many small files through them with no network. What it writes stays in the directory.",
+		Flags: []cli.Flag{
+			&cli.StringFlag{Name: "dir", Required: true, Usage: "where to write"},
+			&cli.StringFlag{Name: "device", Required: true, Usage: "where the block device's counts are, such as /sys/block/loop3"},
+			&cli.IntFlag{Name: "files", DefaultValue: 1_000_000, Usage: "how many to make"},
+			&cli.IntFlag{Name: "batch", DefaultValue: 64, Usage: "requests answered together, as many clients cause"},
+			&cli.DurationFlag{Name: "flush", DefaultValue: time.Second, Usage: "flush_every, such as 1s, or 0s to flush before each answer"},
+			&cli.IntFlag{Name: "steps", DefaultValue: 5, Usage: "lines to print"},
+		},
+		Run: run,
+	})
+}
+
+func run(_ context.Context, cmd *cli.Command) error {
+	dir, sys := cmd.GetString("dir"), cmd.GetString("device")
+	files, batch, steps := cmd.GetInt("files"), cmd.GetInt("batch"), cmd.GetInt("steps")
+	store, err := logstore.Open(filepath.Join(dir, "log"), logstore.Options{Every: cmd.GetDuration("flush"), MinFree: 1})
 	check(err)
-	state, err := meta.Open(filepath.Join(*dir, "state"), 0, nil)
+	state, err := meta.Open(filepath.Join(dir, "state"), 0, nil)
 	check(err)
 	index := uint64(0)
 	apply := func(cmds ...*meta.Command) []any {
@@ -105,11 +116,11 @@ func main() {
 	check(meta.Decode(apply(meta.NewCommand("session-open", &meta.OpenSession{Gateway: "g", Kind: "s3"}))[0].(*meta.Reply).Body, &ses))
 
 	fmt.Printf("| Files | Files/s | Batch, ms: middle, 99%%, longest | Written, bytes/file | Flushes per 1000 files | Kept, bytes/file | Memory, MiB |\n| --- | --- | --- | --- | --- | --- | --- |\n")
-	was, begun := read(), time.Now()
+	was, begun := readDevice(sys), time.Now()
 	var took []time.Duration
 	seq, last := uint64(0), 0
-	for n := 0; n < *files; {
-		cmds := make([]*meta.Command, *batch)
+	for n := 0; n < files; {
+		cmds := make([]*meta.Command, batch)
 		for i := range cmds {
 			var id [8]byte
 			binary.BigEndian.PutUint64(id[:], uint64(n))
@@ -122,24 +133,24 @@ func main() {
 			c := meta.NewCommand("put-object", &meta.PutObject{Bucket: "files", Path: fmt.Sprintf("data/%04d/%03d/document-%d.pdf", n/1000000, n/1000%1000, n),
 				Pieces: []meta.Piece{{Hash: h, Size: 20000}}, Size: 20000, Receipts: r, Ticket: time.Now().UnixNano(), ETag: fmt.Sprintf("%x", h[:16])})
 			seq++
-			c.Session, c.Seq, c.Done = ses.ID, seq, seq-min(seq, uint64(*batch))
+			c.Session, c.Seq, c.Done = ses.ID, seq, seq-min(seq, uint64(batch))
 			cmds[i] = c
 			n++
 		}
 		t := time.Now()
 		apply(cmds...)
 		took = append(took, time.Since(t))
-		if n-last >= *files / *steps {
+		if n-last >= files/steps {
 			unix.Sync()
-			now := read()
+			now := readDevice(sys)
 			slices.Sort(took)
 			at := func(q float64) float64 { return float64(took[int(q*float64(len(took)-1))].Microseconds()) / 1000 }
 			var m runtime.MemStats
 			runtime.ReadMemStats(&m)
 			k := float64(n - last)
 			fmt.Printf("| %d | %.0f | %.1f, %.1f, %.0f | %.0f | %.1f | %.0f | %d |\n", n, k/time.Since(begun).Seconds(), at(.5), at(.99), at(1),
-				float64(now.bytes-was.bytes)/k, float64(now.flushes-was.flushes)/k*1000, float64(onDisk(*dir))/float64(n), m.Sys>>20)
-			was, begun, last, took = read(), time.Now(), n, took[:0]
+				float64(now.bytes-was.bytes)/k, float64(now.flushes-was.flushes)/k*1000, float64(onDisk(dir))/float64(n), m.Sys>>20)
+			was, begun, last, took = readDevice(sys), time.Now(), n, took[:0]
 		}
 	}
 
@@ -147,7 +158,7 @@ func main() {
 	t := time.Now()
 	const looks = 20000
 	for range looks {
-		n := mrand.IntN(*files)
+		n := mrand.IntN(files)
 		check(state.View(func(v *meta.View) error {
 			_, err := v.Path("files", fmt.Sprintf("data/%04d/%03d/document-%d.pdf", n/1000000, n/1000%1000, n))
 			return err
@@ -168,15 +179,16 @@ func main() {
 		}
 	}))
 	fmt.Printf("Going through all %d chunks: %.1f s\n", count, time.Since(t).Seconds())
-	was = read()
+	was = readDevice(sys)
 	t = time.Now()
 	check(state.Close())
 	check(store.Close())
 	unix.Sync()
-	fmt.Printf("Closing: %.1f s, %d MiB written\n", time.Since(t).Seconds(), (read().bytes-was.bytes)>>20)
+	fmt.Printf("Closing: %.1f s, %d MiB written\n", time.Since(t).Seconds(), (readDevice(sys).bytes-was.bytes)>>20)
 	t = time.Now()
-	state, err = meta.Open(filepath.Join(*dir, "state"), 0, nil)
+	state, err = meta.Open(filepath.Join(dir, "state"), 0, nil)
 	check(err)
 	fmt.Printf("Opening: %.2f s, at entry %d of %d\n", time.Since(t).Seconds(), state.Applied().Index, index)
 	check(state.Close())
+	return nil
 }

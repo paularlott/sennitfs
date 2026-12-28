@@ -1,6 +1,6 @@
 module github.com/paularlott/sennit
 
-go 1.26.1
+go 1.27.5
 
 require (
 	github.com/BurntSushi/toml v1.6.0
@@ -8,7 +8,7 @@ require (
 	github.com/dustin/go-humanize v1.0.1
 	github.com/google/uuid v1.6.0
 	github.com/hanwen/go-fuse/v2 v2.12.1
-	github.com/paularlott/cli v0.10.3
+	github.com/paularlott/cli v0.11.0
 	github.com/paularlott/gossip v0.32.1
 	github.com/paularlott/logger v0.4.0
 	github.com/vmihailenco/msgpack/v5 v5.4.1

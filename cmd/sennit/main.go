@@ -9,13 +9,12 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"regexp"
-	"runtime/debug"
 	"syscall"
 
 	"github.com/paularlott/cli"
 
 	"github.com/paularlott/sennit/internal/app"
+	"github.com/paularlott/sennit/internal/command"
 	"github.com/paularlott/sennit/internal/wire"
 )
 
@@ -24,10 +23,8 @@ func main() {
 	defer stop()
 	root := &cli.Command{
 		Name:        "sennit",
-		Version:     version(),
 		Usage:       "Clustered storage over S3, NFS and a mount",
 		Description: "status, bucket, user and server ask a running cluster. For them, --config is any configuration of the cluster: its masters and cluster key are used.",
-		Suggestions: true,
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "config", Aliases: []string{"c"}, Usage: "configuration file", EnvVars: []string{"SENNIT_CONFIG"}, Global: true},
 		},
@@ -37,36 +34,7 @@ func main() {
 			cli.GenerateCompletionCommand(),
 		},
 	}
-	if err := root.Execute(ctx); err != nil {
-		fmt.Fprintln(os.Stderr, "sennit:", err)
-		if old := oneDash(os.Args[1:]); old != "" {
-			fmt.Fprintf(os.Stderr, "Long flags take two dashes: -%s\n", old)
-		}
-		os.Exit(1)
-	}
-}
-
-var longFlag = regexp.MustCompile(`^-[a-z][a-z0-9-]+(=|$)`)
-
-// oneDash finds a long flag given with one dash, as they were at first.
-func oneDash(args []string) string {
-	for _, a := range args {
-		if a == "--" {
-			break
-		}
-		if longFlag.MatchString(a) {
-			return a
-		}
-	}
-	return ""
-}
-
-// version is made of the commit this was built from.
-func version() string {
-	if b, ok := debug.ReadBuildInfo(); ok && b.Main.Version != "" {
-		return b.Main.Version
-	}
-	return "unknown"
+	command.Main(ctx, root)
 }
 
 func logger(w io.Writer, level string) *slog.Logger {

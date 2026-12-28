@@ -48,6 +48,7 @@ Race detection found one mistake in the chunk store that could have ended a chun
 ## S3 and NFS
 
 - **`test/nfs.sh`**, NFSv3 and v4.0, passed. A whole cluster, both NFS servers mounted by Linux: files written over one protocol read over the other, uid, gid and mode kept, renames, a few bytes changed inside a file. Then writing through both servers while the active master is paused for 15 s and a chunk server for 10 s: no write failed, and all of them were right through the other server and over S3.
+- **`govulncheck`** on 28 December 2026, built with Go 1.27.5: no known vulnerability in code that Sennit uses.
 - **`test/cli.sh`** passed: every command but `mount`, with its flags before, between and after, and wrong use, on a cluster of 7 processes on the Mac.
 - **`test/s3.sh`** with rclone, passed: 150 MiB multipart upload, ranges, server-side copy, move, sync with deletions, all content compared through the other server.
 - **`internal/nfs/linuxtest/run.sh`**: 336 checks passed over NFSv3, NFSv4.0 and the mount, against the cluster in memory. Create, rename, partial writes, chown, chmod, locks between servers, `git`, `fio`, and what ordinary users may not do.

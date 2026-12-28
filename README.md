@@ -14,7 +14,7 @@ A *sennit* is braided cordage: several strands, so it holds when one parts.
 
 ## Try it
 
-You need Go 1.26.1 or later.
+You need Go 1.27.5 or later, for its security fixes.
 
 ```bash
 go build -o bin/sennit ./cmd/sennit
