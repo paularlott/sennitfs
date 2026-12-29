@@ -419,23 +419,19 @@ func (v *View) Uploads(bucket uint32) (list []*Upload) {
 
 // ToPurge lists removed files whose time is up.
 func (v *View) ToPurge(now int64, max int) (list []uint64) {
-	var due []uint64
+	time := v.t.time
 	v.t.scan(key(kRemoved), nil, true, func(k, val []byte) bool {
-		if now-int64(be8u(val)) >= min(v.t.time.Removed, v.t.time.Build) {
-			due = append(due, be8u(k[1:]))
+		age, ino := now-int64(be8u(val)), be8u(k[1:])
+		if age < min(time.Removed, time.Build) {
+			return true
 		}
-		return len(due) < 4*max
+		// Those being built still are passed over, however many there are.
+		if i, ok := v.t.inode(ino); ok && (i.Unlinked == Building && age < time.Build || i.Unlinked != Building && age < time.Removed) {
+			return true
+		}
+		list = append(list, ino)
+		return len(list) < max
 	})
-	for _, ino := range due {
-		i, ok := v.t.inode(ino)
-		at, _ := v.t.get(key(kRemoved, be8(ino)))
-		if ok && i.Unlinked == Building && now-int64(be8u(at)) < v.t.time.Build {
-			continue
-		}
-		if list = append(list, ino); len(list) == max {
-			break
-		}
-	}
 	return list
 }
 

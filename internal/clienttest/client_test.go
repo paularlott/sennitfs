@@ -499,6 +499,36 @@ func TestMultipart(t *testing.T) {
 	}
 }
 
+// Uploads left half done don't keep removed files from being purged, though they
+// come first and are kept for longer.
+func TestPurgePassesUploads(t *testing.T) {
+	c, cl, b := setup(t)
+	now := time.Now()
+	c.Now = func() time.Time { return now }
+	for range 300 {
+		if err := cl.Do(t.Context(), "build", &meta.Build{Bucket: b.Name}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	i := put(t, cl, b, "f", random(5))
+	want(t, cl.RemoveObject(t.Context(), &meta.RemoveObject{Bucket: b.Name, Path: "f"}), meta.OK)
+	due := func(after time.Duration, max int) (list []uint64) {
+		if err := c.State.View(func(v *meta.View) error { list = v.ToPurge(now.Add(after).UnixNano(), max); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return list
+	}
+	if l := due(59*time.Minute, 50); len(l) != 0 {
+		t.Error("too early:", l)
+	}
+	if l := due(2*time.Hour, 50); len(l) != 1 || l[0] != i.Ino {
+		t.Errorf("%v, not %d", l, i.Ino)
+	}
+	if l := due(25*time.Hour, 50); len(l) != 50 {
+		t.Error(len(l), "at the end of all")
+	}
+}
+
 // What is removed is purged when its time is up, and its chunks are condemned
 // only when nothing uses them any more and never by a surplus rule that would
 // leave too few.

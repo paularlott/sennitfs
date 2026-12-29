@@ -132,7 +132,16 @@ A bucket with 3 copies can let a write wait for 2, with the third made by the ch
 | `06d1b33` | 9.2 and 9.1 s | 7.4 and 7.5 s | 6.3 and 6.3 s |
 | With the change | 9.4 and 9.1 s | **6.3 and 5.9 s** | 6.2 and 6.0 s |
 
-For 200 MB written, that machine sent 265 MB instead of 337. Not measured on the servers yet.
+For 200 MB written, that machine sent 265 MB instead of 337.
+
+**On the three servers** with `6b3cfd2`, the same test as above, 2 GB in 2 files, two runs each:
+
+| | 3 copies, all waited for | 3 copies, 2 waited for | 2 copies |
+| --- | --- | --- | --- |
+| Time | 14.8 and 14.9 s | **11.2 and 11.3 s** | 10.3 and 10.1 s |
+| Sent by seawolf | 4.0 GB | 2.7 GB | 2.7 GB |
+
+That is 24% less than waiting for all, and 13% less than with `06d1b33`. seawolf now sends no more than with 2 copies. Why a second is left hasn't been looked into.
 
 ## Nothing to copy
 
