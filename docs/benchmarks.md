@@ -111,7 +111,19 @@ A bucket with 3 copies can let a write wait for 2, with the third made by the ch
 - **Large files** take as long as with 2 copies, as that is what the client sends.
 - **Small ones** gain nothing here, and lose a little: the link isn't what holds them up, and all shared one machine's processors with the copies being made.
 - Without the limit, the third copies of 4,000 small files and of 200 MB were there within about a second of the end.
-- Not measured on real servers.
+
+**On the three servers** with `06d1b33`, links of 2.5 Gbit/s, two runs each through a mount with `--sync` on seawolf, which is also one of the three chunk servers. New random content each time:
+
+| | 3 copies, all waited for | 3 copies, 2 waited for | 2 copies |
+| --- | --- | --- | --- |
+| 2 GB in 2 files, `cp` | 15.0 and 15.2 s | **13.0 and 12.9 s** | 10.6 and 10.4 s |
+| Sent by seawolf meanwhile | 4.0 GB | 3.3 and 3.4 GB | 2.7 and 2.8 GB |
+| 20,000 files of 15 KB, `rsync -aW` | 126.8 and 128.5 s | 126.0 and 125.8 s | 124.8 and 123.7 s |
+
+- **Large files: about 14% less time.** seawolf sent some 260 MB/s in all of these, so its link was most likely the limit.
+- **It isn't as fast as 2 copies there**, because seawolf passes on some third copies as a chunk server, over the same link. With three machines, two of three chunks have a copy on it, and it is asked for half of those: 0.67 of the 2 GB, which is what it sent more than with 2 copies. A client that isn't a chunk server doesn't have this.
+- **Small files: no real difference.** These took 6.2 ms each with any bucket, as `--sync` has rsync wait for each file. Without it, as a mount is by default, copies are many times as fast.
+- The third copies were there when the command ended.
 
 ## Nothing to copy
 
