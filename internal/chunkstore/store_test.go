@@ -584,7 +584,8 @@ func TestKill(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
 			var told []string
-			for range 6 {
+			// More often where the disk is slow, as it is with all tests at once.
+			for n := 0; n < 6 || len(told) < 100 && n < 30; n++ {
 				cmd := exec.Command(os.Args[0], "-test.run=^TestKill$")
 				cmd.Env = append(os.Environ(), "SENNIT_STORE_WRITER="+dir, "SENNIT_SYNC="+sync)
 				out, err := cmd.StdoutPipe()
