@@ -30,13 +30,14 @@ func (m *memory) over(i *meta.Inode) *meta.Inode {
 		return i
 	}
 	p, t := m.holds.attrs[i.Ino], m.holds.touched[i.Ino]
-	made := len(m.holds.names[i.Ino]) > 0 && t > i.Mtime
+	// A time that was set doesn't count any more, even one in the future.
+	made := len(m.holds.names[i.Ino]) > 0 && (t > i.Mtime || i.Mtime != i.Ctime)
 	if p == nil && !made {
 		return i
 	}
 	x := *i
 	if made {
-		x.Mtime, x.Ctime = t, t
+		x.Mtime, x.Ctime = t, max(t, i.Ctime)
 	}
 	if p != nil {
 		set(&x.Mode, p.a.Mode)

@@ -54,7 +54,7 @@ type holds struct {
 	drafts  map[uint64]*meta.Inode
 	names   map[uint64]map[string]uint64 // by folder; of drafts
 	tried   map[uint64]bool              // drafts that may have been saved
-	touched map[uint64]int64             // when the last draft was made in it
+	touched map[uint64]int64             // by folder with drafts: when its content changed here last
 	attrs   map[uint64]*dirAttrs         // of folders, to be saved
 	saving  bool                         // somebody sees to those
 	wants   map[uint64]*wanted
@@ -250,9 +250,6 @@ func (m *memory) idle() {
 			go m.giveBack(m.id, x.tag)
 		}
 	}
-	if len(m.holds.touched) > 10_000 {
-		clear(m.holds.touched)
-	}
 }
 
 // draft returns one, nil for another file. m.mu is held.
@@ -364,7 +361,16 @@ func (m *memory) putDraft(i *meta.Inode) {
 		h.names[i.Parent] = map[string]uint64{}
 	}
 	h.names[i.Parent][i.Name] = i.Ino
-	h.touched[i.Parent] = time.Now().UnixNano()
+	m.touch(i.Parent)
+}
+
+// touch notes that a folder's content changed here. That is kept for as long as
+// it has drafts: without, it would seem to have the time it had before, until
+// they are saved. m.mu is held.
+func (m *memory) touch(dir uint64) {
+	if len(m.holds.names[dir]) > 0 {
+		m.holds.touched[dir] = time.Now().UnixNano()
+	}
 }
 
 func (m *memory) dropDraft(i *meta.Inode) {
@@ -374,6 +380,7 @@ func (m *memory) dropDraft(i *meta.Inode) {
 	delete(h.names[i.Parent], i.Name)
 	if len(h.names[i.Parent]) == 0 {
 		delete(h.names, i.Parent)
+		delete(h.touched, i.Parent)
 	}
 }
 
@@ -407,7 +414,7 @@ func (c *Client) RenameDraft(ino, dir uint64, name string) bool {
 	x := *i
 	x.Parent, x.Name, x.Ctime = dir, name, time.Now().UnixNano()
 	m.putDraft(&x)
-	m.holds.touched[from] = x.Ctime
+	m.touch(from)
 	return true
 }
 
@@ -423,7 +430,7 @@ func (c *Client) DropDraft(ino uint64) bool {
 	if i := m.holds.drafts[ino]; i != nil {
 		m.dropDraft(i)
 		m.touchedNow(i.Parent)
-		m.holds.touched[i.Parent] = time.Now().UnixNano()
+		m.touch(i.Parent)
 	}
 	return true
 }

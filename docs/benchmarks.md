@@ -20,7 +20,7 @@ All but [the part on three servers](#on-three-small-servers) on one Mac (18 core
 For comparison, one rsync of either tree takes about 4 s within the memory of the same machine.
 
 - **400,000 files in under a minute** is reached with several rsyncs at once, and not with one.
-- **CephFS takes about 3 minutes for the first of these**, by Paul's account, on other hardware and over a real network. So this comparison is only an indication until it is run on the same servers.
+- For CephFS, see [the servers](#on-three-small-servers).
 - One rsync makes some 18 calls for each file, one after another, and that is what limits it. The masters and disks have room to spare, so **several at once are faster**.
 - A mount remembers up to 2 million names and files (`--remember`), which takes up to about 2.6 GB of memory. With fewer than the tree has, rsync is slower: 134 s instead of 82 s for the 400,000 with a limit of 500,000, measured one after the other.
 - Over a 2.5 Gbps network, all that is written goes out twice, for two copies. For the 3.5 GiB of the first tree that alone is about 25 s.
@@ -48,7 +48,20 @@ Measured by another session on Paul's own machines in December 2026, the first w
 | The same, warm | 150 s | 148 s and 150 s |
 | The same, nothing to copy | 61 s, with `.git` | 120 to 122 s |
 
-**CephFS takes about 180 s for the real project without `.git`**, by Paul's account. The last line is what the part on [nothing to copy](#nothing-to-copy) below is about.
+**Commit `9f7d2d1`**, the same cluster as for `3743ff0`, the real project without `.git`, 162,687 files, one `rsync -a`, two rounds. The mount remembered 2 million names and files, the default:
+
+| Through the Linux mount | `3743ff0` | `9f7d2d1` |
+| --- | --- | --- |
+| To a new folder, just after mounting | 150 s and 152 s | **147 s and 141 s** |
+| The same, warm | 148 s and 150 s | **133 s and 130 s** |
+| Nothing to copy, just after mounting | 120 s | **44 s and 45 s** |
+| The same, warm | 120 to 122 s | **10.8 s**, twice |
+
+- With `--remember 500000`, too few for both copies, nothing to copy took 46 s just after mounting and 41 s and 43 s warm.
+- The mount used at most 1.4 GB of memory for a copy just after mounting and a warm one.
+- All contents were right. **In one of the four copies one folder had the wrong time**, that of the copying: see [testing](testing.md#found-on-the-servers). The commit after it mends a cause of that.
+
+**CephFS takes 149 s (2 min 29 s)** by Paul's measurement, for an rsync of this project from one folder on it to a new one. That isn't the same test: it left out more than `.git` (`.gitignore`, `.htaccess`, `node_modules`, instances and caches), set the owner, and ran on Paul's CephFS. An earlier version of this page had about 180 s, from memory. So Sennit is **about as fast as that just after mounting and some 10% faster warm**, as far as the two can be compared.
 
 With `flush_every = "0s"` for masters and chunk servers and commit `9bd83f3`, the real project without `.git`, one run each, and no difference in content:
 
@@ -80,7 +93,7 @@ The mount asked the master for every 128 KiB where they are, and fetched little 
 | Warm | 11.2 s | 11.3 s | **0.25 s** |
 | Just after mounting | 112 s | not measured | **10.1 s** |
 
-The mount asked the master for each folder it listed, also when it knew all of it, and for each file of the copy by itself. Now it lists from memory what it knows, asks for a whole folder when a second name in it is looked for, and lists folders ahead for a program that goes through a tree. **Not measured yet on the servers.**
+The mount asked the master for each folder it listed, also when it knew all of it, and for each file of the copy by itself. Now it lists from memory what it knows, asks for a whole folder when a second name in it is looked for, and lists folders ahead for a program that goes through a tree. On the servers it went from 120 s to 10.8 s warm, and to 44 s just after mounting, for 162,687 files.
 
 ## What it writes to the disk
 

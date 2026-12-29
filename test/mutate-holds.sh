@@ -6,7 +6,7 @@
 cd "$(dirname "$0")/.." || exit 1
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 want=${1:-}
-go vet ./internal/watch ./internal/client ./internal/clienttest && go test -count=1 -timeout 60s -run 'Hold|Remembering' ./internal/clienttest >/dev/null || { echo "BROKEN  the tests fail as they are"; exit 1; }
+go vet ./internal/watch ./internal/client ./internal/clienttest && go test -count=1 -timeout 60s -run 'Hold|Remembering' ./internal/clienttest >"$tmp/as-is.out" 2>&1 || { echo "BROKEN  the tests fail as they are"; grep -E '^ *--- FAIL|_test.go|^panic' "$tmp/as-is.out" | head -20; exit 1; }
 one() { # name file old new
   [ -z "$want" ] || [ "$want" = "$1" ] || return 0
   python3 - "$tmp/$1" "internal/$2" "$3" "$4" <<'P' || { echo "BROKEN  $1: pattern not found"; return; }
@@ -40,6 +40,10 @@ one claims-any-time watch/hub.go 'came < h.began+Over && h.add' 'h.add' &
 # A folder's attributes that wait.
 one old-time-kept client/dirattrs.go 'p.a.Mtime = nil' '_ = p.a.Mtime' &
 one attributes-not-given client/holding.go 'm.settleDir(m.c.ctx, dir) != nil; try++' 'm.settleDrafts(m.c.ctx, dir) != nil; try++' &
+one touched-forgotten client/holding.go 'now, most := watch.Now(), holdIdle
+' 'now, most := watch.Now(), holdIdle
+	if len(m.holds.touched) > 10_000 { clear(m.holds.touched) }
+' &
 one time-before-files client/dirattrs.go 'if a.Mtime != nil { // what' 'if false { // what' &
 wait
 # Files that are saved in steps, or may have been.

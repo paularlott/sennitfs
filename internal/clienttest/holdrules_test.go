@@ -485,6 +485,60 @@ func TestHoldFolderAttributes(t *testing.T) {
 	}
 }
 
+// Copying tools look at a folder's time at the end, and set it only if it is
+// wrong. So one with files that aren't saved yet must never seem to have the time
+// that was set before them, however many folders there are and whenever it is.
+func TestHoldFolderTimeManyFolders(t *testing.T) {
+	r := newRules(t)
+	r.a.Close()
+	r.a = r.c.holder("many", 100_000)
+	r.fill(r.mkdir(r.a.Client, "d"), "w")
+	start := time.Now().UnixNano()
+	past, future := int64(1000), start+int64(time.Hour)
+	for name, at := range map[string]int64{"past": past, "future": future} {
+		d := r.mkdir(r.a.Client, name)
+		if r.a.SetSoon(d, &meta.Attrs{Mtime: &at}) == nil {
+			t.Fatal("not taken")
+		}
+		r.must(r.a.SettleDir(t.Context(), d)) // the masters have that time
+		if !r.draft(d, "f") {
+			t.Fatal("no draft")
+		}
+		if name == "past" {
+			// The client tidies up what it keeps of folders every now and then.
+			var wg sync.WaitGroup
+			for w := range 32 {
+				wg.Go(func() {
+					for n := w; n < 10_100; n += 32 {
+						i, err := r.a.Make(t.Context(), &meta.Make{Parent: r.root, Name: fmt.Sprint("m", n), Kind: meta.Dir, Mode: 0755})
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						for try := 0; !r.draft(i.Ino, "f"); try++ {
+							if try == 500 {
+								t.Error("no draft")
+								return
+							}
+							time.Sleep(10 * time.Millisecond) // no number was at hand
+						}
+					}
+				})
+			}
+			wg.Wait()
+			time.Sleep(1500 * time.Millisecond)
+		}
+		if i, err := r.a.Inode(t.Context(), d); err != nil || i.Mtime < start || i.Mtime > time.Now().UnixNano() {
+			t.Errorf("%s: a file was made, and that isn't the folder's time: %+v %v", name, i, err)
+		}
+		if r.a.SetSoon(d, &meta.Attrs{Mtime: &at}) == nil {
+			t.Fatal("not taken")
+		}
+		r.must(r.a.saveAll(t.Context()))
+		r.dirIs(r.s3, d, 0755, at)
+	}
+}
+
 // In a folder too long to be listed at once, names that were looked up and not
 // found can be given to drafts, and no others.
 func TestHoldLongFolder(t *testing.T) {
