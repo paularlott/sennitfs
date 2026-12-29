@@ -192,6 +192,16 @@ The delay there is much larger than between the NUCs, so the gain is too.
 
 rsync found no difference between its own copy and that of `sennit cp`. It hasn't been measured on the servers.
 
+**The real project**, with the excludes of [the servers' runs](#beside-cephfs-and-seaweedfs): 123,407 files in 19,428 folders. Also on the Mac, in the same kind of container:
+
+| | Time |
+| --- | --- |
+| `sennit cp --chown 33:33`, three runs | **4.8, 4.5 and 4.4 s** |
+| `sennit cp` again, nothing to copy | 0.9 s |
+| `rsync -aW --chown 33:33` through the mount, two runs after those | 42 and 41 s |
+
+rsync found no difference between its copy and those of `sennit cp`, in names, owner, mode and time for one of them, and in content as well for another.
+
 ## Memory of a mount
 
 Empty files made through a mount, 10 in each folder, on the Mac in one container. All of the process's memory:
