@@ -68,7 +68,7 @@ bin/sennit cp --config .dev/m1.toml --chown 33:33 --exclude .git --exclude '*.lo
 - `--exclude` can be given several times and takes rsync's patterns: `.git` anywhere, `cache/` for folders only, `/tmp` for one directly in the source, `*`, `**`, `?` and `[a-z]`. `--exclude-from FILE` has one on each line. A comma separates patterns, so one with a comma in it has to be in a file. There is no `--include`.
 - Files with the same size and time are left as they are, or copied as well with `--all`. `--delete` deletes what isn't in the source, but not what is excluded. `--dry-run` only shows what would be done.
 - Mode, times, owner and symbolic links are kept. Each file is there whole or not at all, but the copy as a whole isn't one moment of the source. If it is interrupted, run it again.
-- **All masters need a version that has it** before it is used.
+- **All masters need a version that has it** before it is used, and can't go back to an older one with the same data afterwards.
 
 To see a failover, find the active master with `status`, pause its process with `kill -STOP`, and go on using the files. (`dev` stops everything if one of its processes ends, so pause it rather than kill it.)
 

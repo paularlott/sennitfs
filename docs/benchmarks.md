@@ -190,7 +190,7 @@ The delay there is much larger than between the NUCs, so the gain is too.
 | `sennit cp` again, nothing to copy | 0.3 s |
 | `sennit cp --all` over the copy | 1.6 s |
 
-rsync found no difference between its own copy and that of `sennit cp`. It hasn't been measured on the servers.
+rsync found no difference between its own copy and that of `sennit cp`.
 
 **The real project**, with the excludes of [the servers' runs](#beside-cephfs-and-seaweedfs): 123,407 files in 19,428 folders. Also on the Mac, in the same kind of container:
 
@@ -201,6 +201,20 @@ rsync found no difference between its own copy and that of `sennit cp`. It hasn'
 | `rsync -aW --chown 33:33` through the mount, two runs after those | 42 and 41 s |
 
 rsync found no difference between its copy and those of `sennit cp`, in names, owner, mode and time for one of them, and in content as well for another.
+
+**On the three servers** with `8c1107d`, the same project and excludes, two copies of each chunk. The command ran on seawolf, which was also the active master:
+
+| | Time |
+| --- | --- |
+| `sennit cp --chown 33:33`, three runs | **12.8, 11.2 and 11.3 s** |
+| `sennit cp` again, nothing to copy | 3.9 s |
+| `rsync -aW --chown 33:33`, the mount idle for an hour before | 146 s |
+| The same, straight after | 114 s |
+
+- By content, owner, mode and time, rsync found no difference between its first copy and each of the three, nor between the original outside Sennit and the first.
+- No disk space was used for content: the number of chunks was the same before and after.
+- The active master used 22 to 25 s of processor time for a copy, about two processors, the others 7 to 15 s.
+- Not tried there: another machine than that of the active master, `--delete`, and a master failing meanwhile.
 
 ## Memory of a mount
 
