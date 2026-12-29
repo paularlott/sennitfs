@@ -122,7 +122,7 @@ One `rsync -aW` of 20,000 files of 1 to 31 KiB in 3,369 folders, from one folder
 
 Before, 13 s of it was waiting for the masters to make folders, 3.9 ms each and one after another. Now that is 0.01 s in all. What is left is mostly the many calls rsync makes for each file.
 
-**On the servers it didn't help.** `a70088d` with the project as for `b27e83c`, 123,407 files, on a new and empty cluster. All six copies were right.
+**On the servers it helped little.** `a70088d` with the project as for `b27e83c`, 123,407 files, on a new and empty cluster. All six copies were right.
 
 | Through the Linux mount | `b27e83c` | `a70088d` |
 | --- | --- | --- |
@@ -132,7 +132,22 @@ Before, 13 s of it was waiting for the masters to make folders, 3.9 ms each and 
 | The same, warm | 8.6 and 8.5 s | 8.7 and 8.9 s |
 | Most memory of the mount | 1.2 to 1.3 GB | 0.9 to 1.0 GB |
 
-Why isn't known. On the Mac the real project went from 121 to 92 s just after mounting, one run each, side by side. The two runs on the servers weren't on the same cluster, so it can be the cluster and not the mount.
+**It was the cluster, not the mount.** Both mounts one after the other on the same new cluster, in the order old, new, new, old, old, new, all 12 copies right:
+
+| | `b27e83c` | `a70088d` |
+| --- | --- | --- |
+| Just after mounting | 147.5, 123.6 and 124.6 s | 153.2, 114.5 and 117.7 s |
+| Warm | 110.0, 111.5 and 111.1 s | 108.7, 106.9 and 107.2 s |
+| Waiting for folders to be made, in a warm copy | 25.8 s | 0.6 s |
+
+- In the first copy with each, the masters took twice as long for a change as later. Why isn't known, nor why this cluster is a little slower than the one before.
+- Making folders in memory saves 25 s of waiting there and only 3 to 4 s of the whole, as rsync makes folders in one process and files in another.
+- **Most of a warm copy isn't spent in the mount's own code**: 38 of 107 s. A copy is 3 million requests of rsync to the file system, 25 for each file, and the way of each through the kernel and back costs more than answering it. The disks were 1 to 2% busy, and the network had 10 MB/s.
+- On the Mac the real project went from 121 to 92 s just after mounting, one run each, side by side.
+
+Writing all files again over a copy took about 7 minutes, once. A new file is renamed in memory only to a name that is free. Over another file, each waits for the masters.
+
+2 GB overwritten with other data were given back after 18 to 24 minutes, 3.35 of 4.0 GB on the disks. The rest is probably in packs that aren't worth rewriting yet.
 
 ## Memory of a mount
 
