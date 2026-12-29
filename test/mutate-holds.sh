@@ -56,7 +56,7 @@ one folder-not-synced client/holding.go '	if err := m.placed(ctx, dir); err != n
 		return err
 	}
 ' '' &
-one folder-any-time client/holding.go 'return m.good() && m.holds.names[dir][name] == 0' 'return m.good()' &
+one folder-any-time client/holding.go 'return 0, m.good() && m.holds.names[dir][name] == 0' 'return 0, m.good()' &
 wait
 # Files that are saved in steps, or may have been.
 one large-seen-early client/holding.go 'if err == nil && rest && (' 'if m.mu.Lock(); err == nil && rest { m.dropDraft(d) }; m.mu.Unlock()

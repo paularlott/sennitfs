@@ -32,7 +32,7 @@ A mount that makes files in its own memory notes when a folder changed last, as 
 
 Faults: other masters and the active one killed, paused, cut off in one or both directions, brought back with old data (7) or none (7); all masters killed at once (5); chunk servers killed, paused, cut off, brought back with old data (4) or none (8); a disk lost (8); chunks damaged on the disk (1); all chunk servers killed (1).
 
-Since then 40 more runs after changes to the mount: all passed, 0 of 2,141,079 acknowledged writes lost.
+Since then 48 more runs after changes to the mount: all passed, 0 of 2,141,079 acknowledged writes lost.
 
 **Before the storage was changed** from Badger to packs, Pebble and a log of its own, 75 other runs had 1,059,985 acknowledged writes and lost none. One of them failed because a scan took chunks just written for missing. The scan was put right, not the test.
 
