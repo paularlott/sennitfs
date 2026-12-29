@@ -227,7 +227,21 @@ rsync found no difference between its copy and those of `sennit clone`, in names
 | `demo:s demo:k`, with the cluster key and nothing to check | 0.9, 1.0 and 0.9 s |
 | Again, nothing to copy, either user | 0.2 s |
 
-So checking costs nothing that can be seen here. It hasn't been measured on the servers.
+So checking costs nothing that can be seen here.
+
+**The same on the three servers** with `2a3dd53`, the project and excludes as above, 123,407 files. The command ran on seawolf, and asgard was the active master:
+
+| | Time |
+| --- | --- |
+| Root, `--chown 33:33`, through the mount, three runs | **9.3, 8.2 and 8.4 s** |
+| User 33 without capabilities, through the mount | 8.1 s |
+| `test:f3/a test:f3/ck1 --chown 33:33`, with the cluster key | 8.3 s |
+| Again, nothing to copy, root and user 33 | 2.2 and 2.3 s |
+
+- By owner, mode, size and time, rsync found no difference between an earlier copy and each of the five. Content was compared for one of them, without a difference.
+- The mount used about 12 to 13 s of processor time for a copy, and 71 MB of memory at most.
+- It was faster than with `8c1107d`, 11.2 to 12.8 s. Both the version and the active master were others, seawolf itself then, so it isn't known which of them did it.
+- Not tried there: `--delete`, and from inside a container.
 
 ## Memory of a mount
 
