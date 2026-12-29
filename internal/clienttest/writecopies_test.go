@@ -16,7 +16,15 @@ func TestWriteCopies(t *testing.T) {
 	c, cl, two := setup(t)
 	var mu sync.Mutex
 	var short []meta.Hash
-	c.State.OnShort = func(l []meta.Hash) { mu.Lock(); defer mu.Unlock(); short = append(short, l...) }
+	session := uint64(0)
+	c.State.OnShort = func(l []meta.Short) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, x := range l {
+			short = append(short, x.Hash)
+			session = x.Session
+		}
+	}
 	told := func() []meta.Hash { mu.Lock(); defer mu.Unlock(); l := short; short = nil; return l }
 	make := func(name string, copies, writes int) *meta.Bucket {
 		b, err := cl.CreateBucket(t.Context(), &meta.CreateBucket{Name: name, Copies: copies, WriteCopies: writes})
@@ -92,6 +100,13 @@ func TestWriteCopies(t *testing.T) {
 	if _, err := cl.UpdateBucket(t.Context(), &meta.UpdateBucket{Name: "late", Copies: 4, WriteCopies: 2}); err != nil {
 		t.Fatal(err)
 	}
+
+	c.State.View(func(v *meta.View) error {
+		if !slices.ContainsFunc(v.Sessions(), func(s *meta.Session) bool { return s.ID == session }) {
+			t.Error("told of session", session)
+		}
+		return nil
+	})
 
 	// Changing one number leaves the other.
 	for _, x := range []struct{ copies, writes, want int }{{4, 0, 2}, {2, 0, 2}, {1, 0, 1}, {3, 0, 2}, {3, 3, 3}, {5, 0, 3}} {

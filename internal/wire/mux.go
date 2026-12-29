@@ -163,6 +163,7 @@ func serveMux(_ *http.Server, conn *tls.Conn, h http.Handler) {
 			if err != nil {
 				return
 			}
+			req.RemoteAddr = conn.RemoteAddr().String()
 			slots <- struct{}{}
 			ctx, cancel := context.WithCancel(all)
 			mu.Lock()

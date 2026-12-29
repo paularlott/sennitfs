@@ -224,13 +224,23 @@ func Handle[In any](mux *http.ServeMux, path string, fn func(ctx context.Context
 			Fail(w, &meta.Error{Code: meta.Invalid, Text: err.Error()})
 			return
 		}
-		out, err := fn(r.Context(), in)
+		host, _, _ := net.SplitHostPort(r.RemoteAddr)
+		out, err := fn(context.WithValue(r.Context(), hostKey{}, host), in)
 		if err != nil {
 			Fail(w, err)
 			return
 		}
 		Answer(w, meta.Encode(out))
 	})
+}
+
+type hostKey struct{}
+
+// Host is the address, without a port, that a request to a function given to
+// Handle came from.
+func Host(ctx context.Context) string {
+	h, _ := ctx.Value(hostKey{}).(string)
+	return h
 }
 
 // Serve serves mux to holders of the cluster key until l is closed.

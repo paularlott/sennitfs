@@ -39,6 +39,7 @@ type term struct {
 	jobsMu sync.Mutex
 	jobs   map[meta.Hash]bool // chunks being worked on; true if to be looked at again after
 	late   late
+	hosts  map[uint64]string // by session, where it asks from
 
 	statMu sync.Mutex
 	stat   meta.RepairStatus
@@ -57,7 +58,7 @@ type live struct {
 func (m *Master) startTerm(epoch uint64) {
 	t := &term{m: m, log: m.log.With("epoch", epoch), epoch: epoch, begun: time.Now(), hub: watch.NewHub(), live: map[string]*live{},
 		scan: make(chan struct{}, 1), bad: make(chan wire.Bad, 1000), repairs: make(chan struct{}, m.cfg.Timing.Repairs),
-		jobs: map[meta.Hash]bool{}, late: newLate(m.cfg.Timing.LateCopies), pace: pace{rate: float64(m.cfg.Timing.RepairRate)}}
+		jobs: map[meta.Hash]bool{}, late: newLate(m.cfg.Timing.LateCopies), hosts: map[uint64]string{}, pace: pace{rate: float64(m.cfg.Timing.RepairRate)}}
 	t.ctx, t.cancel = context.WithCancel(m.ctx)
 	m.term.Store(t)
 	t.wg.Go(t.setup)

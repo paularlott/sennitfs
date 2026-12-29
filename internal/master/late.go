@@ -2,6 +2,8 @@ package master
 
 import (
 	"math/rand/v2"
+	"net"
+	"slices"
 	"time"
 
 	"github.com/paularlott/sennit/internal/meta"
@@ -23,8 +25,9 @@ type late struct {
 }
 
 type lateChunk struct {
-	h   meta.Hash
-	try int
+	h    meta.Hash
+	host string // of who wrote it
+	try  int
 }
 
 type madeCopies struct {
@@ -43,10 +46,11 @@ func newLate(slots int) late {
 }
 
 // short takes in chunks that lack copies. It is called while the state is locked.
-func (t *term) short(l []meta.Hash) {
+func (t *term) short(l []meta.Short) {
 	t.jobsMu.Lock()
 	defer t.jobsMu.Unlock()
-	for _, h := range l {
+	for _, x := range l {
+		h := x.Hash
 		if _, busy := t.jobs[h]; busy {
 			t.jobs[h] = true // whoever has it may have looked before this
 			continue
@@ -57,7 +61,7 @@ func (t *term) short(l []meta.Hash) {
 		}
 		t.jobs[h] = false
 		t.late.on[h] = true
-		t.late.todo = append(t.late.todo, lateChunk{h: h})
+		t.late.todo = append(t.late.todo, lateChunk{h: h, host: t.hosts[x.Session]})
 	}
 	t.wakeLate()
 }
@@ -87,7 +91,7 @@ func (t *term) done(h meta.Hash) {
 	}
 	t.jobsMu.Unlock()
 	if again {
-		t.short([]meta.Hash{h})
+		t.short([]meta.Short{{Hash: h}})
 	}
 	if scan {
 		t.scanSoon()
@@ -163,9 +167,37 @@ func (t *term) finishing() {
 	}
 }
 
+// wrote notes where a session's changes come from.
+func (t *term) wrote(session uint64, host string) {
+	if session == 0 || host == "" {
+		return
+	}
+	t.jobsMu.Lock()
+	defer t.jobsMu.Unlock()
+	if t.hosts[session] != host {
+		if len(t.hosts) >= 10_000 { // nearly all have ended
+			clear(t.hosts)
+		}
+		t.hosts[session] = host
+	}
+}
+
+// sources puts the servers to fetch from in the order to try: any, but the one
+// on the machine that wrote it last. That is busy sending as it is.
+func sources(from []meta.Address, host string) {
+	rand.Shuffle(len(from), func(i, k int) { from[i], from[k] = from[k], from[i] })
+	last := func(a meta.Address) int {
+		if h, _, _ := net.SplitHostPort(a.Addr); h == host && host != "" {
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(from, func(a, b meta.Address) int { return last(a) - last(b) })
+}
+
 func (t *term) fetch(x lateChunk, from []meta.Address, to []*server) madeCopies {
 	m := madeCopies{lateChunk: x}
-	rand.Shuffle(len(from), func(i, k int) { from[i], from[k] = from[k], from[i] })
+	sources(from, x.host)
 	for _, s := range to {
 		var cp meta.Copy
 		if err := t.call(s.Addr, "/chunks/pull", 20*time.Second, &wire.Pull{Epoch: t.epoch, Hash: x.h, From: from, Soon: true}, &cp); err != nil {
@@ -214,7 +246,7 @@ func (t *term) recording() {
 			if m.failed && m.try+1 < lateTries {
 				time.AfterFunc(time.Second<<m.try, func() {
 					t.jobsMu.Lock()
-					t.late.todo = append(t.late.todo, lateChunk{m.h, m.try + 1})
+					t.late.todo = append(t.late.todo, lateChunk{m.h, m.host, m.try + 1})
 					t.wakeLate()
 					t.jobsMu.Unlock()
 				})

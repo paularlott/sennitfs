@@ -43,7 +43,7 @@ type State struct {
 	OnChange func([]Touched)
 	// OnShort, if set, is told of chunks that were just used and lack copies
 	// beyond those a write waits for. It must not block.
-	OnShort func([]Hash)
+	OnShort func([]Short)
 }
 
 var kApplied = key(kInfo, []byte("applied"))
@@ -189,6 +189,12 @@ func (s *State) Sync() error {
 	return s.db.Flush()
 }
 
+// Short is a chunk that lacks copies, and whose session used it just now.
+type Short struct {
+	Hash    Hash
+	Session uint64
+}
+
 // Apply applies entries, all together with the position they reach.
 func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
 	s.use.RLock()
@@ -207,7 +213,7 @@ func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
 		}
 	}()
 	var touched []Touched
-	var short []Hash
+	var short []Short
 	for _, e := range entries {
 		var rep *Reply
 		if len(e.Data) > 0 {
@@ -225,7 +231,9 @@ func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
 			}
 			x := Touched{Index: e.Index}
 			if rep.Err == nil {
-				short = append(short, t.short...)
+				for _, h := range t.short {
+					short = append(short, Short{h, c.Session})
+				}
 				for _, k := range t.held {
 					rep.Changes = append(rep.Changes, Change{Key: k})
 					x.Keys = append(x.Keys, k)

@@ -121,9 +121,18 @@ A bucket with 3 copies can let a write wait for 2, with the third made by the ch
 | 20,000 files of 15 KB, `rsync -aW` | 126.8 and 128.5 s | 126.0 and 125.8 s | 124.8 and 123.7 s |
 
 - **Large files: about 14% less time.** seawolf sent some 260 MB/s in all of these, so its link was most likely the limit.
-- **It isn't as fast as 2 copies there**, because seawolf passes on some third copies as a chunk server, over the same link. With three machines, two of three chunks have a copy on it, and it is asked for half of those: 0.67 of the 2 GB, which is what it sent more than with 2 copies. A client that isn't a chunk server doesn't have this.
+- **It isn't as fast as 2 copies there**, because seawolf passes on some third copies as a chunk server, over the same link. With three machines, two of three chunks have a copy on it, and it is asked for half of those: 0.67 of the 2 GB, which is what it sent more than with 2 copies. A client that isn't a chunk server doesn't have this. Changed since: see below.
 - **Small files: no real difference.** These took 6.2 ms each with any bucket, as `--sync` has rsync wait for each file. Without it, as a mount is by default, copies are many times as fast.
 - The third copies were there when the command ended.
+
+**Third copies are no longer fetched from the machine that writes**, if another has the chunk. On the Mac, with the mount and one of three chunk servers behind the same link of 1 Gbit/s, 400 MB in 8 files, two runs each:
+
+| | 3 copies, all waited for | 3 copies, 2 waited for | 2 copies |
+| --- | --- | --- | --- |
+| `06d1b33` | 9.2 and 9.1 s | 7.4 and 7.5 s | 6.3 and 6.3 s |
+| With the change | 9.4 and 9.1 s | **6.3 and 5.9 s** | 6.2 and 6.0 s |
+
+For 200 MB written, that machine sent 265 MB instead of 337. Not measured on the servers yet.
 
 ## Nothing to copy
 

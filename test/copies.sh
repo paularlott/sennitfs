@@ -1,7 +1,9 @@
 #!/bin/sh
 # Buckets whose writes wait for some of the copies only, with a real cluster of
 # 3 chunk servers in a container of its own: the others come right after, also
-# when a chunk server was down or the active master was killed meanwhile.
+# when a chunk server was down or the active master was killed meanwhile. The
+# mount and one chunk server are on a machine of their own, as far as the network
+# goes.
 #   test/copies.sh
 set -eu
 if [ "${1:-}" != inside ]; then
@@ -17,19 +19,23 @@ fi
 
 fails=0
 is() { if [ "$2" = "$3" ]; then echo "ok $1"; else echo "FAIL $1: got '$2', want '$3'"; fails=1; fi; }
-apk add -q python3 coreutils procps
+apk add -q python3 coreutils procps iproute2
 cd /data
 /t/sennit dev --dir /data/dev --chunks 3 --disks 1 --s3 0 --nfs 0 >dev.out 2>&1 & dev=$!
 for i in $(seq 100); do grep -q "is running" dev.out && break; sleep 0.3; done
 grep -q "is running" dev.out || { cat dev.out; exit 1; }
+ip netns add cl; ip link add v0 type veth peer name v1 netns cl
+ip addr add 10.9.0.1/24 dev v0; ip link set v0 up
+for x in "addr add 10.9.0.2/24 dev v1" "link set v1 up" "link set lo up"; do ip -n cl $x; done
 kill $dev; wait $dev || true # it only made the configurations: it ends when one of them does
-run() { /t/sennit run --config /data/dev/$1.toml >>/data/dev/$1.log 2>&1 & }
-for i in m1 m2 m3 c1 c2 c3; do run $i; done
+rm -rf dev/m?/ dev/c?/; sed -i 's/127.0.0.1/10.9.0.1/g' dev/*.toml; sed -i '/^listen/s/10.9.0.1/10.9.0.2/' dev/c1.toml
+run() { $2 /t/sennit run --config /data/dev/$1.toml >>/data/dev/$1.log 2>&1 & }
+for i in m1 m2 m3 c2 c3; do run $i ""; done; run c1 "ip netns exec cl"
 # Asks all masters, as one of them is killed.
 s() { /t/sennit "$@" --config /data/dev/m1.toml; }
 for i in $(seq 60); do s status 2>/dev/null | grep -q " active " && [ "$(s status | grep -c " up ")" = 3 ] && break; sleep 0.5; done
 s bucket create --copies 3 b32; s bucket create --copies 3 --write-copies 3 b33; s bucket create b22
-mkdir /a; /t/sennit mount --config /data/dev/m1.toml --sync /a 2>/data/mount.log &
+mkdir /a; nsenter --net=/run/netns/cl /t/sennit mount --config /data/dev/m1.toml --sync /a 2>/data/mount.log &
 for i in $(seq 100); do grep -q " /a fuse" /proc/mounts && break; sleep 0.1; done
 
 cat >make.py <<'P'
@@ -55,8 +61,14 @@ r=$(settled 4000 20); echo "note $r"; is "every server gets each" "$(word "$r")"
 echo "note 3 copies, all at once: $(python3 make.py /a/b33/one 4000 3000) s"
 r=$(settled 8000 5); is "every server gets each of those" "$(word "$r")" 8000
 is "without the master" "$(s status | sed -n 's/.*(\([0-9]*\) copies made.*/\1/p')" 4000
+sent() { ip netns exec cl cat /sys/class/net/v1/statistics/tx_bytes; }
+before=$(sent)
 echo "note 3 copies, 2 at once, 200 MB in files of 10 MB: $(python3 make.py /a/b32/big 20 10000000) s"
 r=$(settled 8200 20); echo "note $r"; is "of large ones as well" "$(word "$r")" 8200
+# Two of three chunks have a copy on that machine, so it sends 4/3 of the content,
+# and would send another 1/3 if the others fetched from it as from any.
+out=$((($(sent) - before) / 1000000)); echo "note the writer's machine sent $out MB of 200"
+is "the other copies aren't fetched from the machine that writes" "$((out > 240 && out < 300))" 1
 is "nobody is told of too few" "$(s status | awk '/too few/ {print $NF}')" 0
 
 # With a chunk server down.
@@ -65,7 +77,7 @@ timeout 40 python3 make.py /a/b32/two 500 3000 >/data/took && r=0 || r=$?; is "w
 echo "note it took $(cat took) s"
 timeout 6 python3 make.py /a/b33/two 1 3000 >/dev/null 2>&1 && r=done || r=waits
 is "but not where all have to be there" "$r" waits
-run c3
+run c3 ""
 r=$(settled 8701 60); echo "note $r"; is "it gets what it missed once it is back" "$(word "$r")" 8701
 
 # The active master is killed with copies still to be made.

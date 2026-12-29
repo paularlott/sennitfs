@@ -152,7 +152,7 @@ func New(cfg Config) (*Master, error) {
 			t.hub.Publish(l)
 		}
 	}
-	m.state.OnShort = func(l []meta.Hash) {
+	m.state.OnShort = func(l []meta.Short) {
 		if t := m.term.Load(); t != nil {
 			t.short(l)
 		}
@@ -429,6 +429,7 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (*meta.Reply, err
 			return nil, err
 		}
 	}
+	t.wrote(c.Session, wire.Host(ctx))
 	r, err := t.hub.Command(ctx, who, c, m.state, func() (*meta.Reply, error) { return m.do(ctx, c) })
 	if err == nil {
 		at := r.Index
