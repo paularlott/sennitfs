@@ -347,7 +347,10 @@ func makeEntry(t *tx, r *Make) (any, *Error) {
 		if r.Verf != "" && old.Verf == r.Verf && old.Kind == r.Kind {
 			return old, nil // the same request again
 		}
-		return nil, errf(Exists, "%s", r.Name)
+		if r.Replace == 0 || old.Ino != r.Replace || old.Kind != File || r.Kind != File {
+			return nil, errf(Exists, "%s", r.Name)
+		}
+		t.unlink(p, old)
 	}
 	ino := r.Ino
 	if ino == 0 {
@@ -499,6 +502,8 @@ func rename(t *tx, r *Rename) (any, *Error) {
 				t.changed(i)
 			}
 			return i, nil
+		case r.Only != 0 && old.Ino != r.Only:
+			return nil, errf(Exists, "%s", r.ToName)
 		case i.Kind == Dir && old.Kind != Dir:
 			return nil, errf(NotDir, "%s", r.ToName)
 		case i.Kind != Dir && old.Kind == Dir:

@@ -157,6 +157,10 @@ So a gateway that hangs holds up changes for about a second, and then its lease 
 
 **Making many small files** is what it is best at, and for that it does what CephFS does. A mount that fills a folder **holds** it: nobody else has anything of it in memory then. It makes new files there in its own memory, with their writes, renames and attributes, and saves each complete and in one change about 10 ms after it is closed. If anybody else, over S3, NFS or another mount, asks for anything in that folder, the master first has the mount hand over all it made. So all others see files as soon as they are closed, and never half of one.
 
+**A file that replaces another** is renamed over it in memory too, as rsync does with a new version. The old one stays as it is in the cluster until the new one is saved, and one change then does both. So whoever looks, also after this machine crashed, finds the old file or the new one, each whole. A large file is saved in steps under a name of its own (`.NAME.new-NUMBER`) and renamed at the end; after a crash that one can be left over. If another machine replaced the same file while this one was cut off, both are kept.
+
+A folder is held after three files were made in it. When that went well with the last four folders, as when a program goes through all of a tree, the next is held before its first file. It stops when others want one of them back.
+
 **New folders in a held one are made in memory too**, and saved about 10 ms later. Copying tools make folders one after another, and waiting for the masters each time was most of the time of an rsync. Three rules keep that safe:
 
 - A folder is saved before anything in it, and after the one it is in.

@@ -145,7 +145,21 @@ Before, 13 s of it was waiting for the masters to make folders, 3.9 ms each and 
 - **Most of a warm copy isn't spent in the mount's own code**: 38 of 107 s. A copy is 3 million requests of rsync to the file system, 25 for each file, and the way of each through the kernel and back costs more than answering it. The disks were 1 to 2% busy, and the network had 10 MB/s.
 - On the Mac the real project went from 121 to 92 s just after mounting, one run each, side by side.
 
-Writing all files again over a copy took about 7 minutes, once. A new file is renamed in memory only to a name that is free. Over another file, each waits for the masters.
+Writing all files again over a copy took about 7 minutes, once. Each waited for the masters twice or more. That version was a70088d; since then files are replaced in the mount's memory first. On the Mac, one container with the whole cluster, one run each:
+
+| 5,000 files of 1 to 31 KiB written again | Before | After |
+| --- | --- | --- |
+| Just after copying them | 4.3 s | 1.2 s |
+| Just after mounting | 5.4 s | 1.8 s |
+
+| 2,000 files, with a delay added to the network | Before | After |
+| --- | --- | --- |
+| Just after copying them | 34.4 s | 0.6 s |
+| Just after mounting | 39.4 s | 4.8 s |
+
+The delay there is much larger than between the NUCs, so the gain is too. It wasn't run on the NUCs yet.
+
+**Fewer requests for each file** were tried as well: 4 of about 19 that rsync waits for can be left out. A copy took about 2% less time, which is within what runs differ by, and one of the changes made closing a file no longer wait for its locks to be given up. So it was left as it is.
 
 2 GB overwritten with other data were given back after 18 to 24 minutes, 3.35 of 4.0 GB on the disks. The rest is probably in packs that aren't worth rewriting yet.
 

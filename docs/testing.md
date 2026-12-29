@@ -32,7 +32,7 @@ A mount that makes files in its own memory notes when a folder changed last, as 
 
 Faults: other masters and the active one killed, paused, cut off in one or both directions, brought back with old data (7) or none (7); all masters killed at once (5); chunk servers killed, paused, cut off, brought back with old data (4) or none (8); a disk lost (8); chunks damaged on the disk (1); all chunk servers killed (1).
 
-Since then 40 more runs after changes to the mount: all passed, 0 of 1,795,255 acknowledged writes lost.
+Since then 40 more runs after changes to the mount: all passed, 0 of 2,141,079 acknowledged writes lost.
 
 **Before the storage was changed** from Badger to packs, Pebble and a log of its own, 75 other runs had 1,059,985 acknowledged writes and lost none. One of them failed because a scan took chunks just written for missing. The scan was put right, not the test.
 
@@ -52,9 +52,10 @@ Since then 40 more runs after changes to the mount: all passed, 0 of 1,795,255 a
 
 ## The mount
 
-- **A client in a test cluster** that makes files in its own memory, against others that ask for them at any moment, with answers lost and masters changing: `go test ./internal/clienttest`. `test/mutate-holds.sh` breaks twenty-five rules of this one at a time, and a test notices each.
+- **A client in a test cluster** that makes files in its own memory, against others that ask for them at any moment, with answers lost and masters changing: `go test ./internal/clienttest`. `test/mutate-holds.sh` breaks thirty-four rules of this one at a time, and a test notices each.
 - **What is dropped from memory and when**: `go test ./internal/client`. It also compares the memory that is counted with what Go really uses: it is 1.1 to 1.2 times as much.
 - **`test/mount.sh`** passed, with real processes. A mount killed with `kill -9` while making files lost only ones closed in the last 10 to 11 ms (29 of 8,220, 46 of 18,501 and 34 of 18,585), and none that was synced. With `--sync` it lost none. Stopped while in use, or unmounted at once, none. With the active master frozen while two mounts wrote 33,531 and 35,876 files: no error, none lost, and 4.4 s the longest wait.
+- **Killed while it replaced 400 files** again and again, with `kill -9`: each was there afterwards, old or new, and whole. That is part of `test/mount.sh`.
 - **Killing the active master while a mount saves** made a save wait 30 s on real servers, with nothing lost. Reproduced here in 4 of 4 containers. After the fix, in 12 kills in 6 containers, the longest wait was 3.2 to 4.3 s, and there is a test that fails without it.
 - **`test/tree.sh`** compared copies of up to 400,000 files with the originals. This found one real mistake, since put right: files a little over 32 MiB lost the time that rsync had set.
 

@@ -103,6 +103,8 @@ type (
 		// Ino is its number, one of those had by "inos". Asked for again, what
 		// has it already is returned.
 		Ino uint64 `msgpack:"i,omitempty"`
+		// Replace is the file it takes the place of, if that still has the name.
+		Replace uint64 `msgpack:"o,omitempty"`
 		// The rest is for a file made with its content.
 		Mtime    *int64    `msgpack:"mt,omitempty"`
 		Swaps    []Swap    `msgpack:"w,omitempty"`
@@ -208,6 +210,9 @@ type (
 		// Attrs are to be set with it, if the file is Ino. Else it is Changed.
 		Attrs *Attrs `msgpack:"a,omitempty"`
 		Ino   uint64 `msgpack:"i,omitempty"`
+		// Only is the one file that may be replaced: it Exists if another has the
+		// name. 0 is for any.
+		Only uint64 `msgpack:"o,omitempty"`
 	} // Inode
 
 	// CopyPieces makes To, being built, share pieces of From.

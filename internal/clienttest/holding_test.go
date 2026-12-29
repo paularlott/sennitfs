@@ -213,7 +213,7 @@ func TestHolding(t *testing.T) {
 		}
 		dirs = append(dirs, i.Ino)
 	}
-	var looked, both, won atomic.Int64
+	var looked, both, won, replaced atomic.Int64
 	stop := time.Now().Add(6 * time.Second)
 	var wg sync.WaitGroup
 	wg.Go(func() { a.background(ctx, stop) })
@@ -222,6 +222,7 @@ func TestHolding(t *testing.T) {
 		h := []*holder{a, b}[w%2]
 		wg.Go(func() {
 			own, path := uint64(0), ""
+			last := map[uint64]string{} // by folder: a file this one made there
 			for n := 0; time.Now().Before(stop) && !t.Failed(); n++ {
 				if n%25 == 0 { // most are made in new folders, as when a tree is copied
 					was := path
@@ -262,6 +263,11 @@ func TestHolding(t *testing.T) {
 				h.few(stop)
 				tmp, name := fmt.Sprintf(".t%d-%d", w, n), fmt.Sprintf("f%d-%d", w, n)
 				want := fmt.Sprint("content of ", name)
+				over := last[dir] != "" && rand.IntN(3) == 0 // as when a tree is copied again
+				if over {
+					name = last[dir]
+				}
+				last[dir] = name
 				ino, err := h.create(ctx, dir, tmp, []byte(want))
 				if err != nil {
 					t.Errorf("create: %v", err)
@@ -270,6 +276,9 @@ func TestHolding(t *testing.T) {
 				if err := h.rename(ctx, ino, dir, tmp, name); err != nil {
 					t.Errorf("rename: %v", err)
 					return
+				}
+				if over && h.IsDraft(ino) {
+					replaced.Add(1)
 				}
 				if rand.IntN(12) > 0 {
 					continue // so that some stay drafts for a while
@@ -342,6 +351,9 @@ func TestHolding(t *testing.T) {
 	})
 	wg.Wait()
 	t.Logf("%d and %d drafts, %d looks, %d of %d races with one winner", a.made.Load(), b.made.Load(), looked.Load(), won.Load(), both.Load())
+	if t.Logf("%d replaced others as drafts", replaced.Load()); replaced.Load() < 50 {
+		t.Error("hardly any drafts replaced others")
+	}
 	t.Logf("%d and %d folders as drafts", a.dirs.Load(), b.dirs.Load())
 	if a.made.Load() < 200 || b.made.Load() < 200 || a.dirs.Load()+b.dirs.Load() < 10 {
 		t.Error("hardly any drafts were made")

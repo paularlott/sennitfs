@@ -625,7 +625,12 @@ func (m *Mount) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut)
 func (m *Mount) Create(cancel <-chan struct{}, in *fuse.CreateIn, name string, out *fuse.CreateOut) fuse.Status {
 	defer tCreate.Since(time.Now())
 	if d := m.ino(in.NodeId); d != rootIno && !m.data.full() {
-		if i := m.c.Draft(&meta.Make{Parent: d, Name: name, Kind: meta.File, Mode: in.Mode & 07777, UID: in.Uid, GID: in.Gid}); i != nil {
+		r := &meta.Make{Parent: d, Name: name, Kind: meta.File, Mode: in.Mode & 07777, UID: in.Uid, GID: in.Gid}
+		i := m.c.Draft(r)
+		if i == nil && m.c.HoldNow(m.ctx, d) {
+			i = m.c.Draft(r)
+		}
+		if i != nil {
 			f := m.data.draft(i.Ino)
 			m.entry(m.data.attr(i, true), &out.EntryOut)
 			m.open(i.Ino, &out.OpenOut)

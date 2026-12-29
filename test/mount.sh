@@ -108,6 +108,50 @@ wait $a 2>/dev/null || true
 up /a; a=$pid
 is "it mounts again over the dead one" "$(ls /a/synced | wc -l)" 100
 
+# Killed while it replaces files: each is the old or a new one, and whole.
+cat >/data/replace.py <<'EOF'
+import os, sys, time
+to, end, n = sys.argv[1], time.time() + float(sys.argv[2]), 0
+for d in range(20):
+    os.makedirs(f"{to}/{d}")
+    for f in range(20):
+        open(f"{to}/{d}/{f}", "w").write(f"0 {d}/{f}\n" * 100)
+os.sync()
+time.sleep(1)
+while time.time() < end:
+    n += 1
+    for d in range(20):
+        for f in range(20):
+            size = 100 if d or f else 5_000_000 # 40 MB: that one is saved in steps
+            try:
+                open(f"{to}/{d}/.{f}", "w").write(f"{n} {d}/{f}\n" * size)
+                os.rename(f"{to}/{d}/.{f}", f"{to}/{d}/{f}")
+            except OSError:
+                sys.exit()
+    print(n, flush=True)
+EOF
+cat >/data/whole.py <<'EOF'
+import sys
+to, least, bad = sys.argv[1], int(sys.argv[2]), 0
+for d in range(20):
+    for f in range(20):
+        try:
+            got = open(f"{to}/{d}/{f}").read()
+            n = int(got.split(None, 1)[0])
+            if got != f"{n} {d}/{f}\n" * (100 if d or f or not n else 5_000_000) or n < least: bad += 1
+        except (OSError, ValueError, IndexError): bad += 1
+print(bad, "bad")
+EOF
+python3 replace.py /a/repl 60 >repl.log & maker=$!
+for i in $(seq 200); do [ "$(wc -l <repl.log)" -gt 1 ] && break; sleep 0.2; done
+sleep 0.$(($$ % 10)); kill -9 $a; wait $maker || true
+is "a killed mount: what it was replacing is there, old or new" "$(python3 whole.py /b/repl 0)" "0 bad"
+[ "$(wc -l <repl.log)" -gt 1 ] || { echo "FAIL it replaced too little: $(wc -l <repl.log)"; fails=1; }
+wait $a 2>/dev/null || true
+up /a; a=$pid
+python3 replace.py /a/repl2 5 >repl2.log
+is "and replaced ones are with the other at once" "$(python3 whole.py /b/repl2 $(tail -n 1 repl2.log))" "0 bad"
+
 # With --sync nothing is lost even so.
 up /c --sync; c=$pid
 python3 make.py /c/ksync 5 >ksync.log & maker=$!
