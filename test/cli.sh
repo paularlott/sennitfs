@@ -64,14 +64,21 @@ no "bucket create, no name" "missing required argument: name" bucket create
 no "bucket create, wrong mode" "isn't a mode" bucket create x --file-mode 0888
 no "bucket create, mode too large" "isn't a mode" bucket create x --dir-mode 17777
 no "bucket create, wrong uid" "" bucket create x --uid -1
+has "bucket create, write copies" "" bucket create --copies 3 --write-copies 3 all3
+has "  has them" "^all3 +3 +3 " bucket list
+no "bucket create, more to write than there are" "from 1 to the number of copies" bucket create --copies 2 --write-copies 3 x
 has "bucket copies" "" bucket copies one 3
+has "  a write still waits for 2" "^one +3 +2 " bucket list
+has "bucket copies, write copies" "" bucket copies one 3 --write-copies 1
+has "  changed" "^one +3 +1 " bucket list
+no "bucket copies, 0 to write" "from 1 to the number of copies" bucket copies one 3 --write-copies 0
 has "  changed" "^one +3 " bucket list
 no "bucket copies, no number" "missing required argument: copies" bucket copies one
 no "bucket copies, not a number" "invalid integer" bucket copies one many
 has "bucket for copies" "" bucket create cps
 has "clone, dry run" "would have copied 0 files" clone -n demo: cps:new
 has "clone" "^copied 0 files .* 0 folders" clone demo: cps:new --chown 33:34 --exclude .git --exclude "*.log"
-has "  is there" "^cps +2 +1 " bucket list
+has "  is there" "^cps +2 +2 +1 " bucket list
 has "clone again, verbose" "^copied 0 files" clone -v --delete --all demo: cps:new
 no "clone, into itself" "in the other" clone cps: cps:new/x
 no "clone, no such folder" "isn't there" clone cps:none cps:x

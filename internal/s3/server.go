@@ -433,7 +433,15 @@ func (rq *request) createBucket() error {
 		}
 		copies = n
 	}
-	_, err := rq.s.c.CreateBucket(rq.ctx, &meta.CreateBucket{Name: rq.bucket, Copies: copies, UID: rq.user.UID, GID: rq.user.GID})
+	writes := meta.DefaultWriteCopies
+	if v := rq.r.Header.Get("X-Sennit-Write-Copies"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > copies {
+			return invalid("x-sennit-write-copies must be from 1 to the number of copies")
+		}
+		writes = n
+	}
+	_, err := rq.s.c.CreateBucket(rq.ctx, &meta.CreateBucket{Name: rq.bucket, Copies: copies, WriteCopies: writes, UID: rq.user.UID, GID: rq.user.GID})
 	switch meta.CodeOf(err) {
 	case meta.OK:
 	case meta.Exists:

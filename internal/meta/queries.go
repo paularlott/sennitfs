@@ -76,8 +76,8 @@ type (
 	Allocation struct {
 		Ticket int64
 		Items  []Placing // for each Want
-		// Servers are all that take chunks now, and Copies is what the bucket
-		// asks for, for choosing places without asking for a while.
+		// Servers are all that take chunks now, and Copies is on how many a
+		// write to the bucket has to be, for choosing places without asking for a while.
 		Servers []Taker
 		Copies  int
 	}
@@ -133,6 +133,7 @@ type (
 		Over         uint64
 		Lost         uint64 // chunks in use with no copy recorded
 		Unused       uint64
+		Waiting      uint64 // chunks just written that get their other copies now
 		Repairing    int
 		CopiesMade   uint64 // since this master became active
 		CopiesCut    uint64

@@ -295,7 +295,10 @@ func (v *View) Pieces(ino, first uint64, count int) (*Inode, []Place, error) {
 }
 
 func (v *View) Chunk(h Hash) (*Chunk, bool) { return v.t.chunk(h) }
-func (v *View) Need(c *Chunk) int           { return v.t.need(c) }
+func (v *View) Need(c *Chunk) int           { return v.t.need(c, func(b *Bucket) int { return b.Copies }) }
+
+// NeedNow is Need for the copies that a write waits for.
+func (v *View) NeedNow(c *Chunk) int { return v.t.need(c, (*Bucket).Writes) }
 
 // Chunks walks the records of chunks after a hash.
 func (v *View) Chunks(after *Hash, max int) (list []*Chunk) {

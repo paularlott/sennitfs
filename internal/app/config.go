@@ -98,6 +98,7 @@ type MasterConfig struct {
 	ScanEvery    Duration `toml:"scan_every,omitempty" usage:"how often all chunks are gone through" default:"10m"`
 	RepairMBps   int      `toml:"repair_mbps,omitempty" usage:"megabytes a second to repair with, in the whole cluster" default:"100"`
 	Repairs      int      `toml:"repairs,omitempty" usage:"chunks repaired at once" default:"8"`
+	LateCopies   int      `toml:"late_copies,omitempty" usage:"copies beyond a bucket's write copies that are made at once" default:"32"`
 }
 
 type ChunksConfig struct {

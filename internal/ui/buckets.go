@@ -19,7 +19,8 @@ import (
 type bucket struct {
 	Name     string `json:"name"`
 	Copies   int    `json:"copies"`
-	Items    int64  `json:"items"` // files, folders and links
+	Writes   int    `json:"writeCopies"` // how many a write waits for
+	Items    int64  `json:"items"`       // files, folders and links
 	Bytes    int64  `json:"bytes"`
 	UID      uint32 `json:"uid"`
 	GID      uint32 `json:"gid"`
@@ -29,7 +30,7 @@ type bucket struct {
 }
 
 func toBucket(b *meta.Bucket) bucket {
-	return bucket{Name: b.Name, Copies: b.Copies, Items: b.Files, Bytes: b.Bytes, UID: b.UID, GID: b.GID,
+	return bucket{Name: b.Name, Copies: b.Copies, Writes: b.Writes(), Items: b.Files, Bytes: b.Bytes, UID: b.UID, GID: b.GID,
 		FileMode: fmt.Sprintf("%04o", b.FileMode), DirMode: fmt.Sprintf("%04o", b.DirMode), Created: b.Created / 1e6}
 }
 
@@ -59,9 +60,13 @@ func mode(s string) (uint32, error) {
 	return uint32(m), nil
 }
 
-func copies(n int) error {
+// copies checks both numbers. writes is 0 if it wasn't given.
+func copies(n, writes int) error {
 	if n < 1 || n > 9 {
 		return bad("Copies has to be from 1 to 9.")
+	}
+	if writes < 0 || writes > n {
+		return bad("The copies a write waits for have to be from 1 to all of them.")
 	}
 	return nil
 }
@@ -70,6 +75,7 @@ func (s *server) createBucket(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		Name     string `json:"name"`
 		Copies   int    `json:"copies"`
+		Writes   int    `json:"writeCopies"`
 		UID      uint32 `json:"uid"`
 		GID      uint32 `json:"gid"`
 		FileMode string `json:"fileMode"`
@@ -78,8 +84,11 @@ func (s *server) createBucket(w http.ResponseWriter, r *http.Request) error {
 	if err := input(r, &in); err != nil {
 		return err
 	}
-	if err := copies(in.Copies); err != nil {
+	if err := copies(in.Copies, in.Writes); err != nil {
 		return err
+	}
+	if in.Writes == 0 {
+		in.Writes = meta.DefaultWriteCopies
 	}
 	fm, err := mode(in.FileMode)
 	if err != nil {
@@ -91,12 +100,12 @@ func (s *server) createBucket(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
-	b, err := s.c.CreateBucket(ctx, &meta.CreateBucket{Name: in.Name, Copies: in.Copies, UID: in.UID, GID: in.GID,
+	b, err := s.c.CreateBucket(ctx, &meta.CreateBucket{Name: in.Name, Copies: in.Copies, WriteCopies: in.Writes, UID: in.UID, GID: in.GID,
 		FileMode: fm, DirMode: dm})
 	if err != nil {
 		return err
 	}
-	s.log.Info("ui: bucket created", "bucket", b.Name, "copies", b.Copies)
+	s.log.Info("ui: bucket created", "bucket", b.Name, "copies", b.Copies, "write_copies", b.Writes())
 	reply(w, http.StatusCreated, toBucket(b))
 	return nil
 }
@@ -104,20 +113,21 @@ func (s *server) createBucket(w http.ResponseWriter, r *http.Request) error {
 func (s *server) updateBucket(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		Copies int `json:"copies"`
+		Writes int `json:"writeCopies"`
 	}
 	if err := input(r, &in); err != nil {
 		return err
 	}
-	if err := copies(in.Copies); err != nil {
+	if err := copies(in.Copies, in.Writes); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
-	b, err := s.c.UpdateBucket(ctx, &meta.UpdateBucket{Name: r.PathValue("bucket"), Copies: in.Copies})
+	b, err := s.c.UpdateBucket(ctx, &meta.UpdateBucket{Name: r.PathValue("bucket"), Copies: in.Copies, WriteCopies: in.Writes})
 	if err != nil {
 		return err
 	}
-	s.log.Info("ui: bucket copies changed", "bucket", b.Name, "copies", b.Copies)
+	s.log.Info("ui: bucket copies changed", "bucket", b.Name, "copies", b.Copies, "write_copies", b.Writes())
 	reply(w, http.StatusOK, toBucket(b))
 	return nil
 }

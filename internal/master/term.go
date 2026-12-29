@@ -37,7 +37,8 @@ type term struct {
 	pace    pace
 
 	jobsMu sync.Mutex
-	jobs   map[meta.Hash]bool // chunks being repaired or cut
+	jobs   map[meta.Hash]bool // chunks being worked on; true if to be looked at again after
+	late   late
 
 	statMu sync.Mutex
 	stat   meta.RepairStatus
@@ -56,7 +57,7 @@ type live struct {
 func (m *Master) startTerm(epoch uint64) {
 	t := &term{m: m, log: m.log.With("epoch", epoch), epoch: epoch, begun: time.Now(), hub: watch.NewHub(), live: map[string]*live{},
 		scan: make(chan struct{}, 1), bad: make(chan wire.Bad, 1000), repairs: make(chan struct{}, m.cfg.Timing.Repairs),
-		jobs: map[meta.Hash]bool{}, pace: pace{rate: float64(m.cfg.Timing.RepairRate)}}
+		jobs: map[meta.Hash]bool{}, late: newLate(m.cfg.Timing.LateCopies), pace: pace{rate: float64(m.cfg.Timing.RepairRate)}}
 	t.ctx, t.cancel = context.WithCancel(m.ctx)
 	m.term.Store(t)
 	t.wg.Go(t.setup)
@@ -65,6 +66,8 @@ func (m *Master) startTerm(epoch uint64) {
 	t.wg.Go(t.deleting)
 	t.wg.Go(t.scanning)
 	t.wg.Go(t.checkBad)
+	t.wg.Go(t.finishing)
+	t.wg.Go(t.recording)
 }
 
 func (m *Master) stopTerm() {
@@ -273,7 +276,7 @@ func (t *term) relied(r *meta.Rely) error {
 		}
 		for _, h := range r.Hashes {
 			if c, ok := v.Chunk(h); ok {
-				if m, _ := p.there(c, nil); len(m) >= b.Copies {
+				if m, _ := p.there(c, nil); len(m) >= b.Writes() {
 					continue
 				}
 			}
@@ -304,7 +307,7 @@ func (t *term) allocate(q *meta.QAllocate) (*meta.Allocation, error) {
 		if !ok {
 			return &meta.Error{Code: meta.NoBucket}
 		}
-		a.Copies = b.Copies
+		a.Copies = b.Writes()
 		for _, w := range q.Chunks {
 			machines := map[string]bool{}
 			for _, id := range w.Have {
@@ -319,7 +322,7 @@ func (t *term) allocate(q *meta.QAllocate) (*meta.Allocation, error) {
 				maps.Copy(machines, m)
 			}
 			var pl meta.Placing
-			if missing := b.Copies - len(machines); missing > 0 {
+			if missing := b.Writes() - len(machines); missing > 0 {
 				// A second copy on a machine with a recorded one would not
 				// count, so those come last.
 				not := map[string]bool{}

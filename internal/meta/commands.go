@@ -73,16 +73,20 @@ type (
 	}
 	SetTiming    struct{ Timing Timing }
 	CreateBucket struct {
-		Name     string `msgpack:"n"`
-		Copies   int    `msgpack:"c"`
-		FileMode uint32 `msgpack:"fm"`
-		DirMode  uint32 `msgpack:"dm"`
-		UID      uint32 `msgpack:"u"`
-		GID      uint32 `msgpack:"g"`
+		Name   string `msgpack:"n"`
+		Copies int    `msgpack:"c"`
+		// WriteCopies: 0 for all of them.
+		WriteCopies int    `msgpack:"wc,omitempty"`
+		FileMode    uint32 `msgpack:"fm"`
+		DirMode     uint32 `msgpack:"dm"`
+		UID         uint32 `msgpack:"u"`
+		GID         uint32 `msgpack:"g"`
 	} // Bucket
 	UpdateBucket struct {
 		Name   string `msgpack:"n"`
 		Copies int    `msgpack:"c"`
+		// WriteCopies: 0 to leave it as it is.
+		WriteCopies int `msgpack:"wc,omitempty"`
 	} // Bucket
 	DeleteBucket struct {
 		Name string `msgpack:"n"`

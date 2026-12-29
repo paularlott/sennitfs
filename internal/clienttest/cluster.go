@@ -286,7 +286,7 @@ func (c *Cluster) allocate(q *meta.QAllocate) ([]byte, error) {
 		if !ok {
 			return &meta.Error{Code: meta.NoBucket}
 		}
-		a.Copies = b.Copies
+		a.Copies = b.Writes()
 		for _, s := range v.Servers() {
 			a.Servers = append(a.Servers, meta.Taker{Address: meta.Address{ID: s.ID, Addr: s.Addr}, Machine: s.Machine, Free: 1e9})
 		}
@@ -303,12 +303,12 @@ func (c *Cluster) allocate(q *meta.QAllocate) ([]byte, error) {
 			for _, avoid := range [][]string{w.Avoid, nil} { // one that just failed is better than none
 				for _, s := range v.Servers() {
 					to := meta.Address{ID: s.ID, Addr: s.Addr}
-					if len(have)+len(p.Servers) < b.Copies && !slices.Contains(have, s.ID) && !slices.Contains(avoid, s.ID) && !slices.Contains(p.Servers, to) {
+					if len(have)+len(p.Servers) < b.Writes() && !slices.Contains(have, s.ID) && !slices.Contains(avoid, s.ID) && !slices.Contains(p.Servers, to) {
 						p.Servers = append(p.Servers, to)
 					}
 				}
 			}
-			if len(have)+len(p.Servers) < b.Copies {
+			if len(have)+len(p.Servers) < b.Writes() {
 				return &meta.Error{Code: meta.Unavailable, Text: "not enough servers"}
 			}
 			a.Items = append(a.Items, p)

@@ -198,9 +198,15 @@ Deleting only makes a note. When enough of a pack is garbage, what is left is co
 ### Writing
 
 1. The gateway chooses chunk servers on different machines for each chunk, by advice that the active master gave with a dated **ticket**. For small files that saves asking each time. For chunks it thinks are stored already it says so.
-2. It sends each chunk to all of them. Each stores it, and answers with a receipt: its disk, and a **stamp**, a random number for this one copy.
-3. If one fails it asks for another. With fewer machines than the bucket's target the write **fails**.
+2. It sends each chunk to all of them: as many as the bucket's write copies, which can be fewer than its copies. Each stores it, and answers with a receipt: its disk, and a **stamp**, a random number for this one copy.
+3. If one fails it asks for another. With fewer machines than the bucket's **write copies** the write **fails**.
 4. It sends the metadata change with the receipts. In the log, in order with everything else, it is checked: enough copies on different machines, none being deleted, ticket not expired. Otherwise, also when a chunk said to be stored isn't, it is refused, and the chunk is uploaded again.
+
+**Copies beyond the write copies** are made after that. As the active master applies the change it notes each chunk that is on enough machines for the write, and on too few for the bucket. It has other chunk servers fetch those from the ones that have them, 32 at once, and records many in one entry. That goes before the chunk servers' other work in the background, and isn't held to `repair_mbps`, as the time with fewer copies should be short. One that fails is tried again for some 15 seconds.
+
+The note is only in the active master's memory. If that dies, or more than 500,000 are waiting, the look through all chunks finds them, as it finds any with too few copies. A new master starts with one. If a machine is down, its copy goes to another one. If there is no other, it is made when that one comes back.
+
+In the log, a bucket without write copies needs all of them, as all did before. So masters replay old entries as they were.
 
 Chunks are never changed in place.
 
@@ -296,7 +302,7 @@ Paul wants few writes and flushes, as consumer SSDs are slow at flushing (fsync)
 | **One machine** loses power, crashes or is destroyed | **Nothing lost** | Nothing lost |
 | One disk is lost | Nothing lost | Nothing lost |
 | **Most or all machines lose power at the same moment** | **Up to about the last second of changes can be gone.** Older files are untouched | Nothing lost, if the disks are honest about flushing |
-| As many machines as copies are lost for good at once | Chunks that were only on those | The same |
+| As many machines as copies are lost for good at once. For what was just written: as write copies | Chunks that were only on those | The same |
 
 What is saved first doesn't matter for the last second: after such a cut the masters go back to the newest log any of them has. Chunks that this log refers to and that didn't reach a disk are found by the check after every start, and reported.
 

@@ -99,6 +99,20 @@ One file of 1,000 MB read through a mount on the Mac, everything in one containe
 
 The mount asked the master for every 128 KiB where they are, and fetched little at once. Now it asks for 256 pieces at once, keeps the answer until the file changes, and fetches up to 8 chunks ahead when a file is read in order. On the servers it made reading 4 GB about 3.7 times as fast.
 
+## Waiting for some of the copies
+
+A bucket with 3 copies can let a write wait for 2, with the third made by the chunk servers after it. On the Mac in one container, with the mount behind a link of 1 Gbit/s and nothing to hold up the servers among themselves, `--sync`, two runs each:
+
+| | 3 copies, all waited for | 3 copies, 2 waited for | 2 copies |
+| --- | --- | --- | --- |
+| 400 MB in 8 files | 13.5 and 13.5 s | **9.2 and 9.2 s** | 9.2 and 9.1 s |
+| 6,000 files of 8 KB | 3.5 and 3.5 s | 3.7 and 3.9 s | 3.5 and 3.3 s |
+
+- **Large files** take as long as with 2 copies, as that is what the client sends.
+- **Small ones** gain nothing here, and lose a little: the link isn't what holds them up, and all shared one machine's processors with the copies being made.
+- Without the limit, the third copies of 4,000 small files and of 200 MB were there within about a second of the end.
+- Not measured on real servers.
+
 ## Nothing to copy
 
 `rsync -a` of 20,000 files in some 2,900 folders to a copy that is there already, on the Mac in one container with 0.2 ms added to each packet. One run each:

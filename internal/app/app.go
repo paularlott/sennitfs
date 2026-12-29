@@ -102,7 +102,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 				Build: int64(or(mc.UnfinishedTime, Duration(24*time.Hour)))}},
 			Timing: master.Timing{DownWait: time.Duration(mc.DownWait), DeleteWait: time.Duration(mc.DeleteWait),
 				LeftoverWait: time.Duration(mc.LeftoverWait), ScanEvery: time.Duration(mc.ScanEvery),
-				RepairRate: int64(mc.RepairMBps) * 1e6, Repairs: mc.Repairs}})
+				RepairRate: int64(mc.RepairMBps) * 1e6, Repairs: mc.Repairs, LateCopies: mc.LateCopies}})
 		if err != nil {
 			return fmt.Errorf("master: %w", err)
 		}

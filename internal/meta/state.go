@@ -41,6 +41,9 @@ type State struct {
 	// OnChange, if set, is told what is about to change of what gateways may
 	// have in memory.
 	OnChange func([]Touched)
+	// OnShort, if set, is told of chunks that were just used and lack copies
+	// beyond those a write waits for. It must not block.
+	OnShort func([]Hash)
 }
 
 var kApplied = key(kInfo, []byte("applied"))
@@ -204,6 +207,7 @@ func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
 		}
 	}()
 	var touched []Touched
+	var short []Hash
 	for _, e := range entries {
 		var rep *Reply
 		if len(e.Data) > 0 {
@@ -221,6 +225,7 @@ func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
 			}
 			x := Touched{Index: e.Index}
 			if rep.Err == nil {
+				short = append(short, t.short...)
 				for _, k := range t.held {
 					rep.Changes = append(rep.Changes, Change{Key: k})
 					x.Keys = append(x.Keys, k)
@@ -249,6 +254,9 @@ func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
 		return nil, err
 	}
 	s.at = mlog.Position{Epoch: last.Epoch, Index: last.Index}
+	if s.OnShort != nil && len(short) > 0 {
+		s.OnShort(short)
+	}
 	return res, nil
 }
 

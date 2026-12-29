@@ -109,6 +109,22 @@ var statusCommand = &cli.Command{
 	}),
 }
 
+func writeCopies(otherwise string) cli.Flag {
+	return &cli.IntFlag{Name: "write-copies", Usage: "how many of the copies a write waits for, the chunk servers make the others right after (default: " + otherwise + ")"}
+}
+
+// givenWrites is what --write-copies says, 0 if it isn't there.
+func givenWrites(cmd *cli.Command, copies int) (int, error) {
+	if !cmd.HasFlag("write-copies") {
+		return 0, nil
+	}
+	n := cmd.GetInt("write-copies")
+	if n < 1 || n > copies {
+		return 0, fmt.Errorf("--write-copies has to be from 1 to the number of copies, %d", copies)
+	}
+	return n, nil
+}
+
 var bucketCommand = &cli.Command{
 	Name:  "bucket",
 	Usage: "Manage buckets",
@@ -120,9 +136,9 @@ var bucketCommand = &cli.Command{
 				if err != nil {
 					return err
 				}
-				fmt.Fprintln(w, "BUCKET\tCOPIES\tITEMS\tSIZE\tCREATED")
+				fmt.Fprintln(w, "BUCKET\tCOPIES\tWRITE\tITEMS\tSIZE\tCREATED")
 				for _, b := range l {
-					fmt.Fprintf(w, "%s\t%d\t%d\t%s\t%s\n", b.Name, b.Copies, b.Files, humanize.IBytes(uint64(b.Bytes)), time.Unix(0, b.Created).Format(time.DateTime))
+					fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%s\t%s\n", b.Name, b.Copies, b.Writes(), b.Files, humanize.IBytes(uint64(b.Bytes)), time.Unix(0, b.Created).Format(time.DateTime))
 				}
 				return nil
 			}),
@@ -132,15 +148,20 @@ var bucketCommand = &cli.Command{
 			Arguments: []cli.Argument{arg("name", "the new bucket")},
 			Flags: append(owner(),
 				&cli.IntFlag{Name: "copies", DefaultValue: 2, Usage: "machines each chunk is on"},
+				writeCopies("2, or all if there are fewer"),
 				mode("file-mode", "0644", "of files made over S3"),
 				mode("dir-mode", "0755", "of folders made over S3")),
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
 				files, err := octal(cmd.GetString("file-mode"))
 				dirs, err2 := octal(cmd.GetString("dir-mode"))
-				if err := errors.Join(err, err2); err != nil {
+				w, err3 := givenWrites(cmd, cmd.GetInt("copies"))
+				if err := errors.Join(err, err2, err3); err != nil {
 					return err
 				}
-				_, err = c.CreateBucket(ctx, &meta.CreateBucket{Name: cmd.GetStringArg("name"), Copies: cmd.GetInt("copies"),
+				if w == 0 {
+					w = meta.DefaultWriteCopies
+				}
+				_, err = c.CreateBucket(ctx, &meta.CreateBucket{Name: cmd.GetStringArg("name"), Copies: cmd.GetInt("copies"), WriteCopies: w,
 					FileMode: files, DirMode: dirs, UID: cmd.GetUint32("uid"), GID: cmd.GetUint32("gid")})
 				return err
 			}),
@@ -148,8 +169,13 @@ var bucketCommand = &cli.Command{
 		{
 			Name: "copies", Usage: "Change how many machines each chunk is on",
 			Arguments: []cli.Argument{arg("name", "the bucket"), &cli.IntArg{Name: "copies", Usage: "how many", Required: true}},
+			Flags:     []cli.Flag{writeCopies("as it was")},
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
-				_, err := c.UpdateBucket(ctx, &meta.UpdateBucket{Name: cmd.GetStringArg("name"), Copies: cmd.GetIntArg("copies")})
+				w, err := givenWrites(cmd, cmd.GetIntArg("copies"))
+				if err != nil {
+					return err
+				}
+				_, err = c.UpdateBucket(ctx, &meta.UpdateBucket{Name: cmd.GetStringArg("name"), Copies: cmd.GetIntArg("copies"), WriteCopies: w})
 				return err
 			}),
 		},
@@ -323,6 +349,7 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 		fmt.Fprintf(w, "no copy left\t%d\n", r.Lost)
 		fmt.Fprintf(w, "unused\t%d\n", r.Unused)
 	}
+	fmt.Fprintf(w, "just written\t%d get their other copies now\n", r.Waiting)
 	fmt.Fprintf(w, "being repaired\t%d (%d copies made, %d removed since this master became active)\n", r.Repairing, r.CopiesMade, r.CopiesCut)
 	return nil
 }

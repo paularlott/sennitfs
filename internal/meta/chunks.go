@@ -41,6 +41,8 @@ type uses struct {
 	t        *tx
 	bucket   uint32
 	copies   int // the bucket's target
+	writes   int // and how many of them have to be there now
+	short    []Hash
 	receipts map[Hash][]Copy
 	late     bool
 	chunks   map[Hash]*Chunk
@@ -54,7 +56,7 @@ type uses struct {
 func (t *tx) newUses(bucket uint32, receipts []Receipt, ticket int64) *uses {
 	u := &uses{t: t, bucket: bucket, receipts: map[Hash][]Copy{}, chunks: map[Hash]*Chunk{}, added: map[Hash]bool{}}
 	if b, ok := t.bucketByID(bucket); ok {
-		u.copies = b.Copies
+		u.copies, u.writes = b.Copies, b.Writes()
 	}
 	u.late = len(receipts) > 0 && t.now-ticket > t.time.Ticket
 	for _, r := range receipts {
@@ -93,8 +95,11 @@ func (u *uses) add(h Hash, size uint32) {
 		}
 		// Only what is recorded counts, and enough of it for this bucket,
 		// whatever others that use the chunk ask for.
-		if u.t.machines(c.Copies) < u.copies {
+		switch n := u.t.machines(c.Copies); {
+		case n < u.writes:
 			u.missing = append(u.missing, h)
+		case n < u.copies:
+			u.short = append(u.short, h)
 		}
 	}
 	at, found := slices.BinarySearchFunc(c.Uses, u.bucket, func(x Use, b uint32) int { return int(x.Bucket) - int(b) })
@@ -131,6 +136,7 @@ func (u *uses) finish() *Error {
 	for _, h := range u.order {
 		u.t.save(chunkKey(h), u.chunks[h])
 	}
+	u.t.short = append(u.t.short, u.short...)
 	return nil
 }
 
@@ -187,11 +193,11 @@ func (t *tx) addCopy(c *Chunk, n Copy) {
 
 // need is how many machines a chunk is to be on: the most any bucket using it
 // asks for.
-func (t *tx) need(c *Chunk) int {
+func (t *tx) need(c *Chunk, of func(*Bucket) int) int {
 	n := 0
 	for _, u := range c.Uses {
 		if b, ok := t.bucketByID(u.Bucket); ok {
-			n = max(n, b.Copies)
+			n = max(n, of(b))
 		} else {
 			n = max(n, 1) // of a deleted bucket, not purged yet
 		}
@@ -246,7 +252,7 @@ func condemn(t *tx, r *Condemn) (any, *Error) {
 				keep = append(keep, h)
 			}
 		}
-		enough := t.need(c)
+		enough := t.need(c, func(b *Bucket) int { return b.Copies })
 		if x.Bad {
 			enough = 1
 		}

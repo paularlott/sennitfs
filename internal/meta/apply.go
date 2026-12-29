@@ -185,6 +185,9 @@ func createBucket(t *tx, r *CreateBucket) (any, *Error) {
 	if r.Copies < 1 || r.Copies > 9 {
 		return nil, errf(Invalid, "%d copies", r.Copies)
 	}
+	if r.WriteCopies < 0 || r.WriteCopies > 9 {
+		return nil, errf(Invalid, "%d copies to write", r.WriteCopies)
+	}
 	if _, ok := t.bucket(r.Name); ok {
 		return nil, errf(Exists, "bucket %s", r.Name)
 	}
@@ -194,7 +197,7 @@ func createBucket(t *tx, r *CreateBucket) (any, *Error) {
 	if r.DirMode == 0 {
 		r.DirMode = 0755
 	}
-	b := &Bucket{ID: uint32(t.newID()), Name: r.Name, Root: t.newIno(), Copies: r.Copies, Created: t.now,
+	b := &Bucket{ID: uint32(t.newID()), Name: r.Name, Root: t.newIno(), Copies: r.Copies, WriteCopies: r.WriteCopies, Created: t.now,
 		FileMode: r.FileMode & 07777, DirMode: r.DirMode & 07777, UID: r.UID, GID: r.GID}
 	t.save(key(kBucket, []byte(b.Name)), b)
 	t.put(key(kBucketID, be8(uint64(b.ID))), []byte(b.Name))
@@ -210,7 +213,13 @@ func updateBucket(t *tx, r *UpdateBucket) (any, *Error) {
 	if r.Copies < 1 || r.Copies > 9 {
 		return nil, errf(Invalid, "%d copies", r.Copies)
 	}
+	if r.WriteCopies < 0 || r.WriteCopies > 9 {
+		return nil, errf(Invalid, "%d copies to write", r.WriteCopies)
+	}
 	b.Copies = r.Copies
+	if r.WriteCopies > 0 {
+		b.WriteCopies = r.WriteCopies
+	}
 	t.save(key(kBucket, []byte(b.Name)), b)
 	return b, nil
 }
@@ -824,7 +833,7 @@ func (c *copying) content(from *Inode) ([]Piece, *Error) {
 				return nil, errf(NeedChunks, "%s", p.Hash)
 			}
 		}
-		if c.machines(x.Copies) < c.uses.copies {
+		if c.machines(x.Copies) < c.uses.writes {
 			return nil, errf(NeedChunks, "%s", p.Hash)
 		}
 		l = append(l, p)

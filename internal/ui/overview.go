@@ -52,6 +52,7 @@ type (
 		Over         uint64   `json:"over"`
 		Lost         uint64   `json:"lost"`
 		Unused       uint64   `json:"unused"`
+		Waiting      uint64   `json:"waiting"` // just written, getting their other copies
 		Repairing    int      `json:"repairing"`
 		CopiesMade   uint64   `json:"copiesMade"`
 		CopiesCut    uint64   `json:"copiesCut"`
@@ -98,7 +99,7 @@ func summarise(st *meta.Status) *overview {
 
 	rp := st.Repair
 	o.Repair = repair{Checked: max(rp.LastRound/1e6, 0), Scanned: rp.Scanned, Under: rp.Under, Over: rp.Over, Lost: rp.Lost,
-		Unused: rp.Unused, Repairing: rp.Repairing, CopiesMade: rp.CopiesMade, CopiesCut: rp.CopiesCut,
+		Unused: rp.Unused, Waiting: rp.Waiting, Repairing: rp.Repairing, CopiesMade: rp.CopiesMade, CopiesCut: rp.CopiesCut,
 		LostExamples: append([]string{}, rp.LostExamples...)}
 	if rp.Lost > 0 {
 		say(&bads, "%s lost: in use, with no copy anywhere.", plural(rp.Lost, "chunk is", "chunks are"))

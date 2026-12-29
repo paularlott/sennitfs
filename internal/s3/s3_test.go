@@ -420,6 +420,15 @@ func TestAccess(t *testing.T) {
 func TestBuckets(t *testing.T) {
 	g, a := setup(t)
 	a.want(200, "PUT", "/three", []string{"X-Sennit-Copies: 3"}, []byte("<CreateBucketConfiguration><LocationConstraint>x</LocationConstraint></CreateBucketConfiguration>"))
+	a.want(200, "PUT", "/strict", []string{"X-Sennit-Copies: 3", "X-Sennit-Write-Copies: 3"}, nil)
+	for name, writes := range map[string]int{"three": 2, "strict": 3} {
+		if b, err := g.c.Bucket(t.Context(), name); err != nil || b.Copies != 3 || b.Writes() != writes {
+			t.Errorf("%s: %+v %v", name, b, err)
+		}
+	}
+	for _, w := range []string{"0", "4", "x"} {
+		a.fails(400, "InvalidArgument", "PUT", "/four", []string{"X-Sennit-Copies: 3", "X-Sennit-Write-Copies: " + w}, nil)
+	}
 	for name, copies := range map[string]int{"bkt": 2, "three": 3} {
 		b, err := g.c.Bucket(t.Context(), name)
 		if err != nil || b.Copies != copies || b.UID != 1000 {
@@ -663,7 +672,7 @@ func TestMetadata(t *testing.T) {
 
 func TestCopy(t *testing.T) {
 	g, a := setup(t)
-	a.want(200, "PUT", "/ckt", []string{"X-Sennit-Copies: 3"}, nil)
+	a.want(200, "PUT", "/ckt", []string{"X-Sennit-Copies: 3", "X-Sennit-Write-Copies: 3"}, nil)
 	data := random(5*cs + 3)
 	tag := a.want(200, "PUT", "/bkt/a b/ä", []string{"X-Amz-Meta-X: 1", "Content-Type: t/x"}, data).h.Get("Etag")
 	src := "X-Amz-Copy-Source: /bkt/a%20b/%C3%A4"

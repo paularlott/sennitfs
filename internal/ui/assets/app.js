@@ -35,7 +35,7 @@ document.addEventListener('alpine:init', () => {
     secret: null,
     copied: false,
 
-    ask: { title: '', text: '', ok: '', kind: '', danger: false, target: null, value: 0 },
+    ask: { title: '', text: '', ok: '', kind: '', danger: false, target: null, value: 0, writes: 0 },
 
     async init() {
       window.addEventListener('hashchange', () => this.route());
@@ -212,7 +212,8 @@ document.addEventListener('alpine:init', () => {
       const r = this.status.repair;
       if (!r.checked) return 'No full check of the chunks has finished since this master became active.';
       return 'Last full check ' + this.ago(r.checked) + ', of ' + this.number(r.scanned) + ' chunks. Since this master became active: ' +
-        this.number(r.copiesMade) + ' copies made, ' + this.number(r.copiesCut) + ' removed.';
+        this.number(r.copiesMade) + ' copies made, ' + this.number(r.copiesCut) + ' removed.' +
+        (r.waiting ? ' ' + this.number(r.waiting) + ' chunks just written get their other copies now.' : '');
     },
 
     masterClass(m) {
@@ -277,7 +278,7 @@ document.addEventListener('alpine:init', () => {
 
     newBucket() {
       this.error = this.notice = '';
-      this.bucketForm = { name: '', copies: 2, uid: 0, gid: 0, fileMode: '0644', dirMode: '0755' };
+      this.bucketForm = { name: '', copies: 2, writeCopies: 2, uid: 0, gid: 0, fileMode: '0644', dirMode: '0755' };
       this.focus('b-name');
     },
 
@@ -288,7 +289,7 @@ document.addEventListener('alpine:init', () => {
     async createBucket() {
       const f = this.bucketForm;
       await this.change(async () => {
-        await this.api('POST', 'api/buckets', { name: f.name, copies: Number(f.copies), uid: Number(f.uid), gid: Number(f.gid), fileMode: f.fileMode, dirMode: f.dirMode });
+        await this.api('POST', 'api/buckets', { name: f.name, copies: Number(f.copies), writeCopies: Math.min(f.writeCopies, f.copies), uid: Number(f.uid), gid: Number(f.gid), fileMode: f.fileMode, dirMode: f.dirMode });
         this.bucketForm = null;
         this.notice = 'Bucket ' + f.name + ' created.';
       });
@@ -296,7 +297,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     askCopies(b) {
-      this.open({ kind: 'copies', target: b.name, value: b.copies, title: 'Copies of ' + b.name, text: 'Each chunk is kept on this many machines. Raising it copies data; lowering it removes copies.', ok: 'Change' });
+      this.open({ kind: 'copies', target: b.name, value: b.copies, writes: b.writeCopies, title: 'Copies of ' + b.name, text: 'Each chunk is kept on this many machines. Raising it copies data; lowering it removes copies. A write waits for some of them, and the chunk servers make the others right after.', ok: 'Change' });
     },
 
     askDeleteBucket(b) {
@@ -456,7 +457,7 @@ document.addEventListener('alpine:init', () => {
 
     open(ask) {
       this.error = this.notice = '';
-      this.ask = Object.assign({ title: '', text: '', ok: 'OK', kind: '', danger: false, target: null, value: 0 }, ask);
+      this.ask = Object.assign({ title: '', text: '', ok: 'OK', kind: '', danger: false, target: null, value: 0, writes: 0 }, ask);
       document.getElementById('ask-dialog').showModal();
     },
 
@@ -470,14 +471,14 @@ document.addEventListener('alpine:init', () => {
     },
 
     async confirm() {
-      const { kind, target, value } = this.ask;
+      const { kind, target, value, writes } = this.ask;
       this.closeAsk();
       await this.change(async () => {
         if (kind === 'drain') {
           await this.api('POST', 'api/servers/' + encodeURIComponent(target.id) + '/drain', { drain: target.drain });
           this.notice = target.id + (target.drain ? ' is being drained.' : ' is no longer draining.');
         } else if (kind === 'copies') {
-          await this.api('PATCH', 'api/buckets/' + encodeURIComponent(target), { copies: Number(value) });
+          await this.api('PATCH', 'api/buckets/' + encodeURIComponent(target), { copies: Number(value), writeCopies: Math.min(writes, value) });
           this.notice = 'Copies of ' + target + ' set to ' + value + '.';
         } else if (kind === 'bucket') {
           await this.api('DELETE', 'api/buckets/' + encodeURIComponent(target));

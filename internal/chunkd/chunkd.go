@@ -483,7 +483,9 @@ func (s *Server) Register(mux *http.ServeMux) {
 		if err := s.fence(r.Epoch); err != nil {
 			return nil, err
 		}
-		s.yield()
+		if !r.Soon {
+			s.yield()
+		}
 		err := errors.New("nowhere to fetch it from")
 		for _, from := range r.From {
 			var b []byte

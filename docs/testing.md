@@ -32,7 +32,9 @@ A mount that makes files in its own memory notes when a folder changed last, as 
 
 Faults: other masters and the active one killed, paused, cut off in one or both directions, brought back with old data (7) or none (7); all masters killed at once (5); chunk servers killed, paused, cut off, brought back with old data (4) or none (8); a disk lost (8); chunks damaged on the disk (1); all chunk servers killed (1).
 
-Since then 64 more runs after changes to the mount and for `sennit clone`: all passed, 0 of 2,909,860 acknowledged writes lost.
+Since then 72 more runs after changes to the mount, for `sennit clone` and for write copies: all passed, 0 of 3,275,726 acknowledged writes lost.
+
+**With 3 copies of which a write waits for 2**, 8 runs with the same faults: all passed, 0 of 404,350 acknowledged writes lost, and at the end each chunk was there exactly 3 times. `test/fault/run.sh 8 4 -chunks 4 -copies 3 -write-copies 2`. `test/copies.sh` also writes with one of three chunk servers down, and kills the active master while copies are still to be made. `TestWriteCopies` has the rules, six of which were broken one at a time, and it noticed each.
 
 **Before the storage was changed** from Badger to packs, Pebble and a log of its own, 75 other runs had 1,059,985 acknowledged writes and lost none. One of them failed because a scan took chunks just written for missing. The scan was put right, not the test.
 

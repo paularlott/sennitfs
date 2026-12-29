@@ -149,7 +149,7 @@ func dev(ctx context.Context, cmd *cli.Command) error {
 	user := filepath.Join(root, "s3-user")
 	go func() {
 		defer cl.Close()
-		_, err := cl.CreateBucket(ctx, &meta.CreateBucket{Name: "demo", Copies: min(2, chunks), FileMode: 0644, DirMode: 0755})
+		_, err := cl.CreateBucket(ctx, &meta.CreateBucket{Name: "demo", Copies: min(2, chunks), WriteCopies: meta.DefaultWriteCopies, FileMode: 0644, DirMode: 0755})
 		if meta.CodeOf(err) == meta.Exists {
 			err = nil
 		}

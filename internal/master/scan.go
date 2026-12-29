@@ -108,7 +108,7 @@ func (t *term) round() error {
 	last := false
 	for !last {
 		var chunks []*meta.Chunk
-		needs := map[meta.Hash]int{}
+		needs, atOnce := map[meta.Hash]int{}, map[meta.Hash]int{}
 		var timing meta.Timing
 		var now int64
 		// The records first: what they had then must still be listed after.
@@ -116,7 +116,7 @@ func (t *term) round() error {
 			chunks = v.Chunks(after, scanPage)
 			timing, now = v.Timing(), logNow(v)
 			for _, c := range chunks {
-				needs[c.Hash] = v.Need(c)
+				needs[c.Hash], atOnce[c.Hash] = v.Need(c), v.NeedNow(c)
 			}
 			return nil
 		}); err != nil {
@@ -202,7 +202,7 @@ func (t *term) round() error {
 				}
 				continue
 			}
-			t.judge(p, c, needs[c.Hash], on, &st)
+			t.judge(p, c, needs[c.Hash], atOnce[c.Hash], on, &st)
 		}
 		// Whatever is still in have is in no record, or was added since.
 		for h, on := range have {
@@ -323,9 +323,10 @@ func (t *term) leftovers(l []meta.Receipt) error {
 	return nil
 }
 
-// judge decides what a chunk in use needs. extra are copies of it that no
+// judge decides what a chunk in use needs: need copies, of which atOnce were to
+// be there when it was written. extra are copies of it that no
 // record has.
-func (t *term) judge(p *place, c *meta.Chunk, need int, extra map[meta.Stamp]found, st *meta.RepairStatus) {
+func (t *term) judge(p *place, c *meta.Chunk, need, atOnce int, extra map[meta.Stamp]found, st *meta.RepairStatus) {
 	healthy, waiting := map[string]bool{}, map[string]bool{}
 	var good []meta.Copy
 	for _, x := range c.Copies {
@@ -351,6 +352,9 @@ func (t *term) judge(p *place, c *meta.Chunk, need int, extra map[meta.Stamp]fou
 		delete(waiting, m)
 	}
 	if len(healthy) < need {
+		if len(healthy) >= atOnce && t.isLate(c.Hash) {
+			return // it was just written, and is being seen to
+		}
 		st.Under++
 		if len(c.Copies) == 0 && len(extra) == 0 {
 			st.Lost++
@@ -404,17 +408,15 @@ func (t *term) diskGone(c meta.Copy, s *server) bool {
 // job runs fn with a chunk to itself, when there is a free slot.
 func (t *term) job(h meta.Hash, fn func()) {
 	t.jobsMu.Lock()
-	busy := t.jobs[h]
-	t.jobs[h] = true
+	_, busy := t.jobs[h]
+	if !busy {
+		t.jobs[h] = false
+	}
 	t.jobsMu.Unlock()
 	if busy {
 		return
 	}
-	done := func() {
-		t.jobsMu.Lock()
-		delete(t.jobs, h)
-		t.jobsMu.Unlock()
-	}
+	done := func() { t.done(h) }
 	select {
 	case t.repairs <- struct{}{}:
 	case <-t.ctx.Done():
@@ -487,9 +489,30 @@ func (t *term) repair(h meta.Hash) {
 	if c == nil {
 		return
 	}
+	from, to := t.lacks(p, c, need)
+	for _, s := range to {
+		if !t.pace.take(t.ctx, int(c.Size)) {
+			return
+		}
+		var cp meta.Copy
+		if err := t.call(s.Addr, "/chunks/pull", time.Minute, &wire.Pull{Epoch: t.epoch, Hash: h, From: from}, &cp); err != nil {
+			t.log.Warn("making a copy", "chunk", h, "to", s.ID, "error", err)
+			for _, x := range c.Copies {
+				t.reportBad(&wire.Bad{Hash: h, Copy: x}) // perhaps it is the source
+			}
+			return
+		}
+		if t.m.own(t.ctx, "copies-add", &meta.AddCopies{Copies: []meta.Receipt{{Hash: h, Copy: cp}}}, nil) == nil {
+			t.count(func(s *meta.RepairStatus) { s.CopiesMade++ })
+		}
+	}
+}
+
+// lacks says where the copies that a chunk lacks can be made now, and from
+// which servers.
+func (t *term) lacks(p *place, c *meta.Chunk, need int) (from []meta.Address, to []*server) {
 	not := map[string]bool{}
 	counted := map[string]bool{}
-	var from []meta.Address
 	for _, x := range c.Copies {
 		at, s := p.of(x)
 		if s == nil || at == gone {
@@ -506,24 +529,9 @@ func (t *term) repair(h meta.Hash) {
 		}
 	}
 	if len(from) == 0 || len(counted) >= need {
-		return
+		return nil, nil
 	}
-	for _, s := range p.choose(c.Hash, need-len(counted), not, nil) {
-		if !t.pace.take(t.ctx, int(c.Size)) {
-			return
-		}
-		var cp meta.Copy
-		if err := t.call(s.Addr, "/chunks/pull", time.Minute, &wire.Pull{Epoch: t.epoch, Hash: h, From: from}, &cp); err != nil {
-			t.log.Warn("making a copy", "chunk", h, "to", s.ID, "error", err)
-			for _, x := range c.Copies {
-				t.reportBad(&wire.Bad{Hash: h, Copy: x}) // perhaps it is the source
-			}
-			return
-		}
-		if t.m.own(t.ctx, "copies-add", &meta.AddCopies{Copies: []meta.Receipt{{Hash: h, Copy: cp}}}, nil) == nil {
-			t.count(func(s *meta.RepairStatus) { s.CopiesMade++ })
-		}
-	}
+	return from, p.choose(c.Hash, need-len(counted), not, nil)
 }
 
 // cut removes copies beyond those needed, after reading the ones that stay.

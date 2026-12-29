@@ -168,7 +168,9 @@
           <label class="field">Copies (1 to 9)
             <input type="number" required min="1" max="9" x-model="bucketForm.copies">
           </label>
-          <span></span>
+          <label class="field">A write waits for
+            <input type="number" required min="1" max="9" x-model="bucketForm.writeCopies">
+          </label>
           <label class="field">Owner uid
             <input type="number" required min="0" max="4294967295" x-model="bucketForm.uid">
           </label>
@@ -201,7 +203,7 @@
             <template x-for="b in buckets" :key="b.name">
               <tr>
                 <td data-label="Name"><a class="link font-medium break-all" :href="bucketLink(b)" x-text="b.name"></a></td>
-                <td class="num" data-label="Copies" x-text="b.copies"></td>
+                <td class="num" data-label="Copies" x-text="b.writeCopies < b.copies ? b.copies + ' (' + b.writeCopies + ' at once)' : b.copies"></td>
                 <td class="num" data-label="Items" x-text="number(b.items)"></td>
                 <td class="num" data-label="Size" x-text="bytes(b.bytes)"></td>
                 <td data-label="Owner" x-text="b.uid + ':' + b.gid"></td>
@@ -340,6 +342,13 @@
     <p class="wrap-anywhere" x-text="ask.text"></p>
     <label class="field" x-show="asksCopies()">Copies
       <select x-model="ask.value">
+        <option value="1">1</option><option value="2">2</option><option value="3">3</option>
+        <option value="4">4</option><option value="5">5</option><option value="6">6</option>
+        <option value="7">7</option><option value="8">8</option><option value="9">9</option>
+      </select>
+    </label>
+    <label class="field" x-show="asksCopies()">A write waits for
+      <select x-model="ask.writes">
         <option value="1">1</option><option value="2">2</option><option value="3">3</option>
         <option value="4">4</option><option value="5">5</option><option value="6">6</option>
         <option value="7">7</option><option value="8">8</option><option value="9">9</option>

@@ -95,7 +95,7 @@ func (w *work) failures() int { return int(w.bad.Load()) }
 
 func (w *work) start() {
 	cl := w.client("setup")
-	b, err := cl.CreateBucket(w.ctx, &meta.CreateBucket{Name: "test", Copies: 2, FileMode: 0644, DirMode: 0755})
+	b, err := cl.CreateBucket(w.ctx, &meta.CreateBucket{Name: "test", Copies: *copies, WriteCopies: *writes, FileMode: 0644, DirMode: 0755})
 	must(err)
 	w.bucket = b
 	for i := range *workers {
@@ -381,7 +381,7 @@ func (w *work) count() map[string]int64 {
 }
 
 // deleted checks that, once nothing changes any more, surplus and unused chunks
-// do go and each chunk in use is stored exactly twice.
+// do go and each chunk in use has exactly its copies.
 func (c *cluster) deleted(w *work, fail func(string, ...any)) {
 	var s *meta.Status
 	var on []string
@@ -399,8 +399,8 @@ func (c *cluster) deleted(w *work, fail func(string, ...any)) {
 				on = append(on, fmt.Sprintf("%s: %d", v.ID, d.Chunks))
 			}
 		}
-		if ok && s.Repair.Unused == 0 && s.Repair.Over == 0 && stored == 2*s.Repair.Scanned {
-			c.say("%d chunks, each stored exactly twice; %d copies made, %d removed by this master", s.Repair.Scanned, s.Repair.CopiesMade, s.Repair.CopiesCut)
+		if ok && s.Repair.Unused == 0 && s.Repair.Over == 0 && stored == uint64(*copies)*s.Repair.Scanned && s.Repair.Waiting == 0 {
+			c.say("%d chunks, each stored exactly %d times; %d copies made, %d removed by this master", s.Repair.Scanned, *copies, s.Repair.CopiesMade, s.Repair.CopiesCut)
 			w.verify()
 			return
 		}

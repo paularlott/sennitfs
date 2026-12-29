@@ -84,6 +84,26 @@ sennit clone --chown 33:33 --exclude .git --exclude '*.log' /mnt/latest /mnt/3.2
 
 To see a failover, find the active master with `status`, pause its process with `kill -STOP`, and go on using the files. (`dev` stops everything if one of its processes ends, so pause it rather than kill it.)
 
+## Copies
+
+Each bucket says on how many machines its chunks are kept, and how many of those copies a write waits for:
+
+```bash
+sennit bucket create --copies 3 --write-copies 2 media
+```
+
+```bash
+sennit bucket copies media 3 --write-copies 3
+```
+
+- **The other copies are made right after,** by the chunk servers from each other. So whoever writes sends 2 copies rather than 3, and can go on writing with one of three machines down. That one gets its copies when it is back.
+- **Until then there are only as many as the write waited for.** If all machines with those are lost for good before the others are made, the content is gone. `sennit status` shows how many chunks are waiting.
+- **Without `--write-copies` it is 2,** or 1 with a single copy. 1 is allowed, but then one dead disk can take a file that was just saved. As many as `--copies` waits for all.
+- A bucket made before this version waits for all copies until it is told otherwise.
+- Over S3, `CreateBucket` takes the headers `x-sennit-copies` and `x-sennit-write-copies`. The UI has both as well.
+- **All masters need a version that has it** before a bucket is made or changed that way.
+- `late_copies` in `[master]`, 32 by default, is how many are made at once.
+
 ## Run it on several machines
 
 Each machine has one configuration with the roles it takes. Make the key once with `sennit key` and put the same one on all, readable only by the user Sennit runs as.
@@ -153,6 +173,8 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/mutate-mlog.sh` | Breaks each safety rule of the log in turn, to see that a test notices |
 | `test/mutate-holds.sh` | The same for the rules by which a mount makes files in its own memory |
 | `test/fault/run.sh 8 4 -chunks 4` | **The failure test:** 8 runs, 4 at once. Real processes are killed, paused, cut off and brought back with old data during writes |
+| `test/copies.sh` | Copies made after the write, with a chunk server down and the active master killed |
+| `test/clone.sh` | Who may do what with `sennit clone` |
 | `test/nfs.sh 4` | A whole cluster in a container, mounted over NFSv4.0 (or `3`) and used over S3 as well, also during a failover |
 | `internal/nfs/linuxtest/run.sh` | The NFS server and the mount in detail, with Linux's kernel |
 | `test/mount.sh` | Two mounts of a whole cluster: one killed, one stopped in use, and a failover |

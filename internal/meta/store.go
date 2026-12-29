@@ -68,6 +68,7 @@ type tx struct {
 	sess  uint64
 	again bool         // it was answered before
 	held  [][]byte     // keys to tell of although nothing changed
+	short []Hash       // chunks used now that are to have more copies
 	saw   func(uint64) // if set, is told of each folder that is looked at, or into
 }
 

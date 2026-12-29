@@ -57,6 +57,7 @@ type (
 		Epoch uint64
 		Hash  meta.Hash
 		From  []meta.Address
+		Soon  bool // it was just written: don't let everything else go first
 	}
 )
 

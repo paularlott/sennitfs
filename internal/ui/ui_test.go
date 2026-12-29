@@ -396,9 +396,15 @@ func TestBuckets(t *testing.T) {
 	}
 	r.refused(409, "POST", "/api/buckets", `{"name":"media","copies":2}`)
 	r.ok("PATCH", "/api/buckets/media", `{"copies":3}`, &b)
-	if b.Copies != 3 {
-		t.Error(b.Copies)
+	if b.Copies != 3 || b.Writes != 2 {
+		t.Error(b)
 	}
+	r.ok("PATCH", "/api/buckets/media", `{"copies":3,"writeCopies":3}`, &b)
+	if b.Copies != 3 || b.Writes != 3 {
+		t.Error(b)
+	}
+	r.refused(400, "PATCH", "/api/buckets/media", `{"copies":2,"writeCopies":3}`)
+	r.refused(400, "PATCH", "/api/buckets/media", `{"copies":2,"writeCopies":-1}`)
 	r.put("media", "a.txt", []byte("hello"))
 	r.ok("GET", "/api/buckets", "", &l)
 	if len(l) != 1 || l[0].Items != 1 || l[0].Bytes != 5 {

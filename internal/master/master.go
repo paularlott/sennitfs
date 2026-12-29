@@ -57,6 +57,7 @@ type Timing struct {
 	ScanEvery    time.Duration // looking through all chunks, when nothing happened (10m)
 	RepairRate   int64         // bytes a second in all (100 MB/s)
 	Repairs      int           // at once (8)
+	LateCopies   int           // made at once of what was just written (32)
 	Withdraw     time.Duration // not standing for election after failing (15s)
 }
 
@@ -77,6 +78,9 @@ func (t *Timing) defaults() {
 	}
 	if t.Repairs <= 0 {
 		t.Repairs = 8
+	}
+	if t.LateCopies <= 0 {
+		t.LateCopies = 32
 	}
 }
 
@@ -146,6 +150,11 @@ func New(cfg Config) (*Master, error) {
 	m.state.OnChange = func(l []meta.Touched) {
 		if t := m.term.Load(); t != nil {
 			t.hub.Publish(l)
+		}
+	}
+	m.state.OnShort = func(l []meta.Hash) {
+		if t := m.term.Load(); t != nil {
+			t.short(l)
 		}
 	}
 	var ids []string

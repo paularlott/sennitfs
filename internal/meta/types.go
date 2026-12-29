@@ -119,19 +119,34 @@ func (i *Inode) Tag() string {
 }
 
 type Bucket struct {
-	ID       uint32 `msgpack:"i"`
-	Name     string `msgpack:"n"`
-	Root     uint64 `msgpack:"r"`
-	Copies   int    `msgpack:"c"` // each chunk is on this many machines
-	Created  int64  `msgpack:"t"`
-	FileMode uint32 `msgpack:"fm"` // of files and folders made over S3
-	DirMode  uint32 `msgpack:"dm"`
-	UID      uint32 `msgpack:"u"` // of the root folder
-	GID      uint32 `msgpack:"g"`
+	ID     uint32 `msgpack:"i"`
+	Name   string `msgpack:"n"`
+	Root   uint64 `msgpack:"r"`
+	Copies int    `msgpack:"c"` // each chunk is on this many machines
+	// WriteCopies is how many of them have it when a write is done: see Writes.
+	WriteCopies int    `msgpack:"wc,omitempty"`
+	Created     int64  `msgpack:"t"`
+	FileMode    uint32 `msgpack:"fm"` // of files and folders made over S3
+	DirMode     uint32 `msgpack:"dm"`
+	UID         uint32 `msgpack:"u"` // of the root folder
+	GID         uint32 `msgpack:"g"`
 
 	// Filled when read.
 	Files int64 `msgpack:"f,omitempty"`
 	Bytes int64 `msgpack:"b,omitempty"`
+}
+
+// DefaultWriteCopies is for buckets that are made without saying. It is given in
+// the command: in the state 0 stands for all copies, as it was before.
+const DefaultWriteCopies = 2
+
+// Writes is how many machines have a chunk before a change that uses it counts.
+// The master has the others make their copies after that.
+func (b *Bucket) Writes() int {
+	if b.WriteCopies == 0 {
+		return b.Copies
+	}
+	return min(b.WriteCopies, b.Copies)
 }
 
 // Copy is one stored copy of a chunk.
