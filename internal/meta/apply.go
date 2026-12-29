@@ -1,6 +1,7 @@
 package meta
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/vmihailenco/msgpack/v5"
@@ -42,6 +43,7 @@ var ops = map[string]struct {
 	"remove-object":     {op(removeObject), false},
 	"rename":            {op(rename), false},
 	"copy-pieces":       {op(copyPieces), false},
+	"copy":              {op(copyItems), false},
 	"upload-start":      {op(startUpload), false},
 	"upload-part":       {op(putPart), false},
 	"upload-end":        {op(endUpload), false},
@@ -595,7 +597,7 @@ func (t *tx) swap(u *uses, i *Inode, swaps []Swap, size *uint64) *Error {
 		if had {
 			u.drop(old)
 		}
-		t.put(pieceKey(i.Ino, w.Idx), append([]byte{byte(w.Size >> 24), byte(w.Size >> 16), byte(w.Size >> 8), byte(w.Size)}, w.New[:]...))
+		t.put(pieceKey(i.Ino, w.Idx), encodePiece(Piece{Size: w.Size, Hash: w.New}))
 	}
 	return u.finish()
 }
@@ -694,6 +696,157 @@ func copyPieces(t *tx, r *CopyPieces) (any, *Error) {
 	}
 	t.resize(to, size, 0)
 	return nil, nil
+}
+
+// copyItems makes files that share the content of others.
+func copyItems(t *tx, r *CopyFiles) (any, *Error) {
+	if len(r.Items) > MaxCopy {
+		return nil, errf(TooBig, "%d items", len(r.Items))
+	}
+	c := &copying{t: t, dirs: map[uint64]*Inode{}, machine: map[string]string{}}
+	var out Copied
+	for n := range r.Items {
+		if err := c.item(&r.Items[n]); err != nil {
+			if err.Code == Invalid || err.Code == Internal {
+				return nil, err
+			}
+			out.Not = append(out.Not, NotCopied{n, err.Code})
+		}
+	}
+	if c.uses != nil {
+		if err := c.uses.finish(); err != nil {
+			return nil, err
+		}
+	}
+	return &out, nil
+}
+
+type copying struct {
+	t       *tx
+	uses    *uses // of the bucket copied to
+	pieces  uint64
+	dirs    map[uint64]*Inode // that something was put in
+	machine map[string]string // of a server
+}
+
+// item makes one. It refuses before it has changed anything.
+func (c *copying) item(r *CopyItem) *Error {
+	t := c.t
+	if r.From == 0 {
+		i, ok := t.inode(r.Ino)
+		if !ok || i.Unlinked != 0 {
+			return errf(Stale, "%d", r.Ino)
+		}
+		r.Attrs.applyTo(i)
+		t.changed(i)
+		delete(c.dirs, r.Ino) // as it was before this
+		return nil
+	}
+	if r.Ino == 0 || r.Ino > t.info.NextIno || !ValidName(r.Name) {
+		return errf(Invalid, "copy to %q as %d", r.Name, r.Ino)
+	}
+	if _, ok := t.inode(r.Ino); ok {
+		return nil // the same request again
+	}
+	p := c.dirs[r.Parent]
+	if p == nil {
+		var err *Error
+		if p, err = t.dir(r.Parent); err != nil {
+			return errf(NoEntry, "folder %d", r.Parent)
+		}
+	}
+	if c.uses == nil {
+		c.uses = t.newUses(p.Bucket, nil, 0)
+	} else if c.uses.bucket != p.Bucket {
+		return errf(Invalid, "copy to several buckets")
+	}
+	from, ok := t.inode(r.From)
+	if !ok || from.Unlinked == Building || from.Unlinked > Removed {
+		return errf(Stale, "%d", r.From)
+	}
+	old, exists := t.lookup(p.Ino, r.Name)
+	if exists && (old.Ino != r.Replace || old.Kind == Dir) {
+		return errf(Exists, "%s", r.Name)
+	}
+	var pieces []Piece
+	if from.Kind == File {
+		var err *Error
+		if pieces, err = c.content(from); err != nil {
+			return err
+		}
+	}
+	c.dirs[p.Ino] = p
+	if exists {
+		t.unlink(p, old)
+	}
+	i := &Inode{Ino: r.Ino, Bucket: p.Bucket, Kind: from.Kind, Mode: from.Mode, UID: from.UID, GID: from.GID, Size: from.Size,
+		Mtime: from.Mtime, Data: t.index, Target: from.Target, ETag: from.ETag, Type: from.Type, Meta: from.Meta}
+	r.Attrs.applyTo(i)
+	for _, x := range pieces {
+		c.uses.add(x.Hash, x.Size)
+		t.put(pieceKey(i.Ino, x.Idx), encodePiece(x))
+	}
+	p.Implicit = false
+	t.link(p, r.Name, i)
+	t.changed(i)
+	return nil
+}
+
+// content returns a file's pieces, if there aren't too many and all are stored
+// on enough machines for the bucket that is copied to.
+func (c *copying) content(from *Inode) ([]Piece, *Error) {
+	n := (from.Size + uint64(c.t.info.ChunkSize) - 1) / uint64(c.t.info.ChunkSize)
+	if c.pieces+n > MaxPieces {
+		return nil, errf(TooBig, "%d pieces", c.pieces+n)
+	}
+	var l []Piece
+	for idx := range n {
+		p, ok := c.t.piece(from.Ino, idx)
+		if !ok {
+			continue // all zeros
+		}
+		x := c.uses.chunks[p.Hash]
+		if x == nil {
+			if x, ok = c.t.chunk(p.Hash); !ok {
+				return nil, errf(NeedChunks, "%s", p.Hash)
+			}
+		}
+		if c.machines(x.Copies) < c.uses.copies {
+			return nil, errf(NeedChunks, "%s", p.Hash)
+		}
+		l = append(l, p)
+	}
+	c.pieces += n
+	return l, nil
+}
+
+func (c *copying) machines(copies []Copy) int {
+	var seen []string
+	for _, x := range copies {
+		m, ok := c.machine[x.Server]
+		if !ok {
+			m = c.t.machine(x.Server)
+			c.machine[x.Server] = m
+		}
+		if m != "" && !slices.Contains(seen, m) {
+			seen = append(seen, m)
+		}
+	}
+	return len(seen)
+}
+
+// applyTo is apply for a file that is like another: setuid and setgid stay.
+func (a *Attrs) applyTo(i *Inode) {
+	if a == nil {
+		return
+	}
+	mode := i.Mode
+	if a.Mode != nil {
+		mode = *a.Mode
+	}
+	x := *a
+	x.Mode = &mode
+	x.apply(i)
 }
 
 // ---- objects

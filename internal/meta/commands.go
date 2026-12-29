@@ -215,6 +215,34 @@ type (
 		Only uint64 `msgpack:"o,omitempty"`
 	} // Inode
 
+	// CopyFiles makes files, folders and links that are like others, in the order
+	// given. All or none of it is made in one entry, but for those the answer
+	// names.
+	CopyFiles struct {
+		Items []CopyItem `msgpack:"i"` // at most MaxCopy
+	} // Copied
+	CopyItem struct {
+		// Ino is the new one's number, had by "inos". It is made only once.
+		// Without From, it is what is there and gets Attrs.
+		Ino    uint64 `msgpack:"i"`
+		Parent uint64 `msgpack:"p,omitempty"` // in the same bucket for all; can be an earlier item
+		Name   string `msgpack:"n,omitempty"`
+		// From is what it is like, in all but Attrs. Of a folder that doesn't
+		// include what is in it.
+		From uint64 `msgpack:"f,omitempty"`
+		// Replace is the file or link it takes the place of.
+		Replace uint64 `msgpack:"o,omitempty"`
+		Attrs   *Attrs `msgpack:"a,omitempty"`
+	}
+	// Copied names the items that weren't made, with the reason.
+	Copied struct {
+		Not []NotCopied `msgpack:"n,omitempty"`
+	}
+	NotCopied struct {
+		Item int  `msgpack:"i"`
+		Code Code `msgpack:"c"`
+	}
+
 	// CopyPieces makes To, being built, share pieces of From.
 	CopyPieces struct {
 		From        uint64 `msgpack:"f"`
@@ -327,6 +355,9 @@ type Truncated struct {
 
 // MaxPieces is the most pieces of a file one entry changes.
 const MaxPieces = 1000
+
+// MaxCopy is the most items of a CopyFiles.
+const MaxCopy = 500
 
 func Encode(v any) []byte {
 	b, err := marshal(v)

@@ -179,6 +179,19 @@ The delay there is much larger than between the NUCs, so the gain is too.
 
 2 GB overwritten with other data were given back after 18 to 24 minutes, 3.35 of 4.0 GB on the disks. The rest is probably in packs that aren't worth rewriting yet.
 
+## Copying with sennit cp
+
+39,900 files of 0.3 to 40 KB in 6,370 folders, 480 MiB, from one folder to another on the Mac, in one container with 5 processors and no delay added:
+
+| | Time |
+| --- | --- |
+| `rsync -aW --chown 33:33` through the mount, two runs | 14 and 12 s |
+| `sennit cp --chown 33:33`, three runs | **1.4, 1.2 and 1.3 s** |
+| `sennit cp` again, nothing to copy | 0.3 s |
+| `sennit cp --all` over the copy | 1.6 s |
+
+rsync found no difference between its own copy and that of `sennit cp`. It hasn't been measured on the servers.
+
 ## Memory of a mount
 
 Empty files made through a mount, 10 in each folder, on the Mac in one container. All of the process's memory:

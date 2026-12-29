@@ -126,6 +126,8 @@ Files are cut in pieces of a fixed size, 1 MiB unless chosen otherwise when the 
 
 Changing part of a chunk reads it, changes it, and stores the result as a new chunk. The master swaps the record only if it still names the chunk that was read. If another NFS server changed it meanwhile, the change is made again on the new content, so two servers writing different parts of one chunk both keep theirs.
 
+**`sennit cp` copies a folder with entries for metadata only.** One entry makes up to 200 files that name the same chunks, and up to eight such changes are asked for at a time. The master counts how many files use a chunk, so the original can be changed or deleted without harm to the copy. Each file is copied as it is when the entry is applied, never half changed. Before that, a mount that holds one of the folders hands over what it made there. Files of more than 1,000 chunks are built like other large ones. If the other bucket asks for more copies than a chunk has, the content is read and stored again.
+
 Large files are built out of sight in batches and then given their name in one entry, so a half-written upload is never seen.
 
 ### Locks across NFS servers

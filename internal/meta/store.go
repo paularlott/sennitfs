@@ -292,6 +292,10 @@ func (t *tx) piece(ino, idx uint64) (Piece, bool) {
 	return decodePiece(idx, v), true
 }
 
+func encodePiece(p Piece) []byte {
+	return append(binary.BigEndian.AppendUint32(nil, p.Size), p.Hash[:]...)
+}
+
 func decodePiece(idx uint64, v []byte) Piece {
 	p := Piece{Idx: idx, Size: binary.BigEndian.Uint32(v)}
 	copy(p.Hash[:], v[4:])

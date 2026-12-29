@@ -24,13 +24,13 @@ func main() {
 	root := &cli.Command{
 		Name:        "sennit",
 		Usage:       "Clustered storage over S3, NFS and a mount",
-		Description: "status, bucket, user and server ask a running cluster. For them, --config is any configuration of the cluster: its masters and cluster key are used. They can be given by --masters and --cluster-key-file instead.",
+		Description: "cp, status, bucket, user and server ask a running cluster. For them, --config is any configuration of the cluster: its masters and cluster key are used. They can be given by --masters and --cluster-key-file instead.",
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "config", Aliases: []string{"c"}, Usage: "configuration file", EnvVars: []string{"SENNIT_CONFIG"}, Global: true},
 		},
 		Commands: []*cli.Command{
 			devCommand, runCommand, keyCommand, connecting(mountCommand),
-			connecting(statusCommand), connecting(bucketCommand), connecting(userCommand), connecting(serverCommand),
+			connecting(cpCommand), connecting(statusCommand), connecting(bucketCommand), connecting(userCommand), connecting(serverCommand),
 			cli.GenerateCompletionCommand(),
 		},
 	}

@@ -17,7 +17,7 @@ fi
 
 fails=0
 is() { if [ "$2" = "$3" ]; then echo "ok $1"; else echo "FAIL $1: got '$2', want '$3'"; fails=1; fi; }
-apk add -q rclone coreutils procps python3
+apk add -q rclone coreutils procps python3 rsync
 cd /data
 /t/sennit dev --dir /data/dev >dev.out 2>&1 & dev=$!
 for i in $(seq 100); do grep -q "is running" dev.out && break; sleep 0.3; done
@@ -159,6 +159,22 @@ sleep 2; kill -9 $c; wait $maker || true
 is "a killed one with --sync: nothing closed is lost" "$(python3 check.py /b/ksync ksync.log 0.000001)" good
 umount -l /c
 
+# sennit cp with paths of a mount, of files made just before, does as rsync.
+export SENNIT_CONFIG=/data/dev/c1.toml
+mkdir -p /a/cp/x/.git /a/cp/log; python3 make.py /a/cp/s 1 >/dev/null
+for i in 1 2 3; do echo $i >/a/cp/x/.git/$i; echo $i >/a/cp/$i.log; echo $i >/a/cp/log/$i; done
+head -c 3000000 /dev/urandom >/a/cp/x/big; ln -s nowhere /a/cp/x/link; chmod 4751 /a/cp/x/big
+(cd /a/cp && /t/sennit cp --exclude .git --exclude '/*.log' --chown 33:34 . ../cp1) # shows what it did
+rsync -a --chown 33:34 --exclude .git --exclude '/*.log' /a/cp/ /a/cp2/
+is "sennit cp and rsync make the same" "$(rsync -acni --delete /b/cp1/ /b/cp2/ 2>&1)" ""
+is "  and it is the source" "$(rsync -rlptcni --delete --exclude .git --exclude '/*.log' /a/cp/ /a/cp1/ 2>&1)" ""
+echo more >/a/cp1/x/more; echo other >/a/cp1/x/big
+/t/sennit cp --delete --exclude .git --exclude '/*.log' --chown 33:34 /b/cp /b/cp1 >/dev/null
+is "again with --delete" "$(rsync -acni --delete /a/cp2/ /a/cp1/ 2>&1)" ""
+is "both mounts see it" "$(cat /a/cp1/x/big | md5sum)$(ls /a/cp1/x)" "$(cat /b/cp/x/big | md5sum)$(ls /b/cp2/x)"
+is "a path elsewhere is refused" "$(/t/sennit cp /data /a/cp3 2>&1 | grep -c "isn't under")" 1
+unset SENNIT_CONFIG
+
 # Stopped while programs use it: what was closed is saved before it ends.
 python3 make.py /a/term 5 >term.log & maker=$!
 sleep 2; kill -TERM $a; wait $maker || true; wait $a || true
@@ -174,10 +190,13 @@ up /a; a=$pid
 python3 make.py /a/m1 14 >m1.log & x=$!
 python3 make.py /b/m2 14 >m2.log & y=$!
 sleep 3
+(for i in 1 2 3 4 5 6 7 8; do /t/sennit cp --config /data/dev/c1.toml demo/cp1 demo/cp4/$i || echo "copy failed"; sleep 0.5; done) >cp.log 2>&1 & z=$!
 active=$(SENNIT_CONFIG=/data/dev/c1.toml /t/sennit status | awk '$3 == "active" {print $1; exit}')
 pid=$(pgrep -f "run --config /data/dev/$active.toml"); echo "pausing $active"
 kill -STOP $pid; sleep 7; kill -CONT $pid # it learns only now that it isn't any more
-wait $x $y
+wait $x $y $z
+is "no copy failed" "$(grep -c failed cp.log)" 0
+is "and all are whole" "$(for i in 1 2 3 4 5 6 7 8; do rsync -acni --delete /a/cp1/ /b/cp4/$i/ 2>&1; done)" ""
 is "no program noticed" "$(cat m1.log m2.log | grep -c error)" 0
 sleep 0.5
 is "all of one's is with the other" "$(python3 check.py /b/m1 m1.log 0.000001)" good

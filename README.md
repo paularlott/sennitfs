@@ -58,6 +58,18 @@ bin/sennit mount --config .dev/m1.toml --path demo /mnt
 
 Metadata of files and folders is kept in memory, some 600 bytes for each. Up to 256 MB stays (`--meta-cache-min-mb`), there is never more than 512 MB (`--meta-cache-max-mb`), and between the two, what wasn't used for 30 minutes is dropped (`--meta-cache-age`). With 900,000 files the whole process then took about 770 MB. It runs until it is stopped or `/mnt` is unmounted. The configuration only has to have the masters and the cluster key. If the machine itself dies, new files closed in the last 10 ms or so may be missing; `--sync` prevents that, and is slower. There are no hard links.
 
+**Copying a folder within the storage**, about 10 times as fast as rsync, as no content is read or sent:
+
+```bash
+bin/sennit cp --config .dev/m1.toml --chown 33:33 --exclude .git --exclude '*.log' /mnt/latest /mnt/3.26283.0
+```
+
+- It copies what is *in* the first folder into the second, as rsync does with a `/` at the end of the source. Both can also be given as `demo/latest`, a bucket and path, on any machine that reaches the cluster. Paths on the machine need a Sennit mount and Linux.
+- `--exclude` can be given several times and takes rsync's patterns: `.git` anywhere, `cache/` for folders only, `/tmp` for one directly in the source, `*`, `**`, `?` and `[a-z]`. `--exclude-from FILE` has one on each line. A comma separates patterns, so one with a comma in it has to be in a file. There is no `--include`.
+- Files with the same size and time are left as they are, or copied as well with `--all`. `--delete` deletes what isn't in the source, but not what is excluded. `--dry-run` only shows what would be done.
+- Mode, times, owner and symbolic links are kept. Each file is there whole or not at all, but the copy as a whole isn't one moment of the source. If it is interrupted, run it again.
+- **All masters need a version that has it** before it is used.
+
 To see a failover, find the active master with `status`, pause its process with `kill -STOP`, and go on using the files. (`dev` stops everything if one of its processes ends, so pause it rather than kill it.)
 
 ## Run it on several machines
