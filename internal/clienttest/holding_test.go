@@ -25,6 +25,7 @@ type holder struct {
 	mu    sync.Mutex
 	files map[uint64]*draftFile
 	made  atomic.Int64
+	dirs  atomic.Int64 // folders made as drafts
 }
 
 type draftFile struct {
@@ -151,6 +152,18 @@ func (h *holder) rename(ctx context.Context, ino, dir uint64, from, to string) e
 	return err
 }
 
+func byPath(ctx context.Context, c *client.Client, dir uint64, path string) (*meta.Inode, error) {
+	var i *meta.Inode
+	for n := range strings.SplitSeq(path, "/") {
+		var err error
+		if i, err = c.Lookup(ctx, dir, n); err != nil {
+			return nil, fmt.Errorf("%s of %s: %w", n, path, err)
+		}
+		dir = i.Ino
+	}
+	return i, nil
+}
+
 func contentOf(ctx context.Context, c *client.Client, dir uint64, name string) (string, error) {
 	i, err := c.Lookup(ctx, dir, name)
 	if err != nil {
@@ -211,13 +224,17 @@ func TestHolding(t *testing.T) {
 			own, path := uint64(0), ""
 			for n := 0; time.Now().Before(stop) && !t.Failed(); n++ {
 				if n%25 == 0 { // most are made in new folders, as when a tree is copied
+					was := path
 					path = fmt.Sprintf("w%d-%d", w, n)
-					i, err := h.Make(ctx, &meta.Make{Parent: k.Root, Name: path, Kind: meta.Dir, Mode: 0755})
-					if err != nil {
+					in := k.Root
+					if n%125 > 0 { // in the last one
+						path, in = was+"/"+path, own
+					}
+					var err error
+					if own, err = h.mkdir(ctx, in, path[strings.LastIndex(path, "/")+1:]); err != nil {
 						t.Errorf("mkdir: %v", err)
 						return
 					}
-					own = i.Ino
 				}
 				if n%25 == 20 { // as rsync does at the end
 					at, mode := int64(n)<<20+int64(w), uint32(0775)
@@ -232,7 +249,7 @@ func TestHolding(t *testing.T) {
 						time.Sleep(time.Duration(rand.IntN(300)) * time.Millisecond)
 					}
 					for _, who := range []*client.Client{plain, h.Client, rem} {
-						if i, err := who.Inode(ctx, own); err != nil || i.Mode != 0775 || i.Mtime != at {
+						if i, err := byPath(ctx, who, k.Root, path); err != nil || i.Mode != 0775 || i.Mtime != at {
 							t.Errorf("the folder is %+v, not of %d: %v", i, at, err)
 						}
 					}
@@ -259,6 +276,10 @@ func TestHolding(t *testing.T) {
 				}
 				who := []*client.Client{plain, rem, a.Client, b.Client}[rand.IntN(4)]
 				looked.Add(1)
+				// Others can't know its number before they saw the folder.
+				if i, err := byPath(ctx, who, k.Root, in); err != nil || i.Ino != dir {
+					t.Errorf("%s is %+v: %v", in, i, err)
+				}
 				switch rand.IntN(5) {
 				case 0, 1:
 					if got, err := contentOf(ctx, who, dir, name); err != nil || got != want {
@@ -321,7 +342,8 @@ func TestHolding(t *testing.T) {
 	})
 	wg.Wait()
 	t.Logf("%d and %d drafts, %d looks, %d of %d races with one winner", a.made.Load(), b.made.Load(), looked.Load(), won.Load(), both.Load())
-	if a.made.Load() < 200 || b.made.Load() < 200 {
+	t.Logf("%d and %d folders as drafts", a.dirs.Load(), b.dirs.Load())
+	if a.made.Load() < 200 || b.made.Load() < 200 || a.dirs.Load()+b.dirs.Load() < 10 {
 		t.Error("hardly any drafts were made")
 	}
 	for _, p := range c.Check() {
@@ -380,12 +402,15 @@ func TestHoldingLapses(t *testing.T) {
 			dir := d.Ino
 			for n := 0; time.Now().Before(stop) && !t.Failed(); n++ {
 				if n%100 == 0 {
-					i, err := h.Make(ctx, &meta.Make{Parent: d.Ino, Name: fmt.Sprintf("w%d-%d", w, n), Kind: meta.Dir, Mode: 0755})
-					if err != nil {
+					in := d.Ino
+					if n%300 > 0 { // some deep
+						in = dir
+					}
+					var err error
+					if dir, err = h.mkdir(ctx, in, fmt.Sprintf("w%d-%d", w, n)); err != nil {
 						t.Errorf("mkdir: %v", err)
 						return
 					}
-					dir = i.Ino
 				}
 				h.few(stop)
 				name := fmt.Sprintf("f%d-%d", w, n)
@@ -420,7 +445,7 @@ func TestHoldingLapses(t *testing.T) {
 			t.Errorf("saving the rest of %d: %v", n, err)
 		}
 	}
-	t.Logf("%d files, %d and %d as drafts", len(made), cl[0].made.Load(), cl[1].made.Load())
+	t.Logf("%d files, %d and %d as drafts, and %d and %d folders", len(made), cl[0].made.Load(), cl[1].made.Load(), cl[0].dirs.Load(), cl[1].dirs.Load())
 	x := c.Client("check")
 	defer x.Close()
 	bad := 0

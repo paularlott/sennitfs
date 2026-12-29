@@ -35,10 +35,10 @@ type wanted struct {
 }
 
 const (
-	holdAfter  = 3                // files made in a folder within two seconds
-	holdIdle   = 30 * time.Second // then it is given back,
-	holdBusy   = 5 * time.Second  // or then when there are more than
-	holdMany   = 2000
+	holdAfter  = 3                // made in a folder within two seconds
+	holdIdle   = 2 * time.Minute  // then it is given back: rsync makes folders long before what is in them
+	holdBusy   = 10 * time.Second // or then when there are more than
+	holdMany   = 25_000
 	holdAgain  = 2 * time.Second  // between attempts for one folder, as others may want it too
 	holdMost   = 50_000           // folders
 	holdGive   = 10 * time.Second // the longest others are kept waiting
@@ -48,26 +48,32 @@ const (
 // holds is part of memory, and under its mutex. What isn't there after forget
 // is only the right to make more drafts: those there are stay.
 type holds struct {
-	dirs    map[uint64]*held
-	tags    map[uint64]uint64 // tag: folder
-	asked   map[uint64]bool   // tags not answered yet: true once called back
-	drafts  map[uint64]*meta.Inode
-	names   map[uint64]map[string]uint64 // by folder; of drafts
-	tried   map[uint64]bool              // drafts that may have been saved
-	touched map[uint64]int64             // by folder with drafts: when its content changed here last
-	attrs   map[uint64]*dirAttrs         // of folders, to be saved
-	saving  bool                         // somebody sees to those
-	wants   map[uint64]*wanted
-	tag     uint64
-	ino     uint64 // the next to use
-	end     uint64
-	next    [][2]uint64 // more of them
-	asking  bool
+	dirs       map[uint64]*held
+	tags       map[uint64]uint64 // tag: folder
+	asked      map[uint64]bool   // tags not answered yet: true once called back
+	drafts     map[uint64]*meta.Inode
+	names      map[uint64]map[string]uint64 // by folder; of drafts
+	tried      map[uint64]bool              // drafts that may have been saved
+	touched    map[uint64]int64             // by folder with drafts: when its content changed here last
+	attrs      map[uint64]*dirAttrs         // of folders, to be saved
+	saving     bool                         // somebody sees to those
+	placing    map[uint64]chan struct{}     // folders that are being saved: see draftdirs.go
+	late       map[uint64]map[uint64]bool   // by folder: those in it that others can see, with drafts
+	queue      []queued                     // folders to be saved
+	newDirs    int                          // folders that are drafts
+	savingDirs bool                         // somebody sees to the queue
+	wants      map[uint64]*wanted
+	tag        uint64
+	ino        uint64 // the next to use
+	end        uint64
+	next       [][2]uint64 // more of them
+	asking     bool
 }
 
 func newHolds() holds {
 	return holds{dirs: map[uint64]*held{}, tags: map[uint64]uint64{}, asked: map[uint64]bool{}, drafts: map[uint64]*meta.Inode{},
-		names: map[uint64]map[string]uint64{}, touched: map[uint64]int64{}, tried: map[uint64]bool{}, attrs: map[uint64]*dirAttrs{}, wants: map[uint64]*wanted{}}
+		names: map[uint64]map[string]uint64{}, touched: map[uint64]int64{}, tried: map[uint64]bool{}, attrs: map[uint64]*dirAttrs{}, wants: map[uint64]*wanted{},
+		placing: map[uint64]chan struct{}{}, late: map[uint64]map[uint64]bool{}}
 }
 
 // number returns the number for a new file, 0 when none is at hand. m.mu is held.
@@ -105,21 +111,27 @@ func (m *memory) newTag() uint64 {
 func (m *memory) granted(id, dir, tag uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.id != id {
+		delete(m.holds.asked, tag)
+		return // it was given to who this was before
+	}
+	m.grant(dir, tag)
+}
+
+// grant is with m.mu held.
+func (m *memory) grant(dir, tag uint64) {
 	h := &m.holds
 	early := h.asked[tag]
 	delete(h.asked, tag)
-	if m.id != id {
-		return // it was given to who this was before
-	}
 	h.dirs[dir] = &held{tag: tag, used: watch.Now()}
 	h.tags[tag] = dir
 	if early {
 		h.dirs[dir].giving = true
-		go m.giveBack(id, tag)
+		go m.giveBack(m.id, tag)
 	}
 }
 
-// want is called for every file made the usual way, and holds the folder when
+// want is called for every file and folder made the usual way, and holds the folder when
 // there are many.
 func (m *memory) want(dir uint64) {
 	m.mu.Lock()
@@ -184,13 +196,7 @@ func (m *memory) giveBack(id, tag uint64) {
 	m.mu.Lock()
 	dir := m.holds.tags[tag]
 	m.mu.Unlock()
-	end := time.Now().Add(holdGive)
-	for try := 0; m.settleDir(m.c.ctx, dir) != nil; try++ {
-		if time.Now().After(end) || wait(m.c.ctx, try) != nil {
-			m.c.log.Warn("others can see a folder before all files made here are in it", "folder", dir)
-			break
-		}
-	}
+	m.settleSoon(dir)
 	m.mu.Lock()
 	if x := m.holds.dirs[dir]; x != nil && x.tag == tag {
 		delete(m.holds.dirs, dir)
@@ -274,7 +280,18 @@ func (c *Client) settle(ctx context.Context, ino uint64) error {
 	if i == nil {
 		return nil
 	}
-	return c.cfg.Settle(ctx, ino)
+	return m.settleDraft(ctx, ino)
+}
+
+// settleDraft saves a file, or a folder without what is in it.
+func (m *memory) settleDraft(ctx context.Context, ino uint64) error {
+	m.mu.Lock()
+	dir := m.draftDir(ino) != nil
+	m.mu.Unlock()
+	if dir {
+		return m.placed(ctx, ino)
+	}
+	return m.c.cfg.Settle(ctx, ino)
 }
 
 func (c *Client) settleName(ctx context.Context, dir uint64, name string) error {
@@ -288,18 +305,21 @@ func (c *Client) settleName(ctx context.Context, dir uint64, name string) error 
 	if ino == 0 {
 		return nil
 	}
-	return c.cfg.Settle(ctx, ino)
+	return m.settleDraft(ctx, ino)
 }
 
-// SettleDir saves all drafts in a folder, and its attributes.
+// SettleDir saves a folder, all drafts in it, and its attributes.
 func (c *Client) SettleDir(ctx context.Context, dir uint64) error { return c.mem.settleDir(ctx, dir) }
 
-// settleDir saves all drafts in a folder, and its attributes.
+// settleDir saves a folder, all drafts in it, and its attributes.
 func (m *memory) settleDir(ctx context.Context, dir uint64) error {
 	if m.noDrafts() {
 		return nil
 	}
-	return errors.Join(m.settleDrafts(ctx, dir), m.settleAttrs(ctx, dir))
+	if err := m.placed(ctx, dir); err != nil {
+		return err
+	}
+	return errors.Join(m.settleDrafts(ctx, dir), m.settleLate(ctx, dir), m.settleAttrs(ctx, dir))
 }
 
 func (m *memory) settleDrafts(ctx context.Context, dir uint64) error {
@@ -309,7 +329,7 @@ func (m *memory) settleDrafts(ctx context.Context, dir uint64) error {
 	if len(l) == 0 {
 		return nil
 	}
-	return each(l, func(ino uint64) error { return m.c.cfg.Settle(ctx, ino) })
+	return each(l, func(ino uint64) error { return m.settleDraft(ctx, ino) })
 }
 
 // Draft makes a file here only. It returns nil when that can't be done, and the
@@ -328,7 +348,7 @@ func (c *Client) Draft(r *meta.Make) *meta.Inode {
 	if ino == 0 {
 		return nil
 	}
-	d := m.over(m.known(r.Parent).i)
+	d := m.over(m.dir(r.Parent))
 	now := time.Now().UnixNano()
 	i := &meta.Inode{Ino: ino, Bucket: d.Bucket, Kind: meta.File, Mode: r.Mode & 07777, UID: r.UID, GID: r.GID,
 		Mtime: now, Ctime: now, Parent: r.Parent, Name: r.Name}
@@ -341,6 +361,9 @@ func (c *Client) Draft(r *meta.Make) *meta.Inode {
 
 // mayDraft says whether a name in a folder is this client's to give. m.mu is held.
 func (m *memory) mayDraft(dir uint64, name string) bool {
+	if m.draftDir(dir) != nil { // nobody else can know of it
+		return m.good() && m.holds.names[dir][name] == 0
+	}
 	x := m.holds.dirs[dir]
 	if x == nil || x.giving || !m.good() {
 		return false
@@ -361,6 +384,12 @@ func (m *memory) putDraft(i *meta.Inode) {
 		h.names[i.Parent] = map[string]uint64{}
 	}
 	h.names[i.Parent][i.Name] = i.Ino
+	if d := m.draftDir(i.Parent); d != nil {
+		x := *d
+		x.Mtime = time.Now().UnixNano()
+		x.Ctime = x.Mtime
+		h.drafts[d.Ino] = &x
+	}
 	m.touch(i.Parent)
 }
 
@@ -375,6 +404,9 @@ func (m *memory) touch(dir uint64) {
 
 func (m *memory) dropDraft(i *meta.Inode) {
 	h := &m.holds
+	if i.Kind == meta.Dir {
+		h.newDirs--
+	}
 	delete(h.drafts, i.Ino)
 	delete(h.tried, i.Ino)
 	delete(h.names[i.Parent], i.Name)
@@ -384,7 +416,8 @@ func (m *memory) dropDraft(i *meta.Inode) {
 	}
 }
 
-// IsDraft says whether a file is one.
+// IsDraft says whether something is a file that is one. Folders that are see to
+// themselves.
 func (c *Client) IsDraft(ino uint64) bool {
 	m := c.mem
 	if m.noDrafts() {
@@ -392,7 +425,8 @@ func (c *Client) IsDraft(ino uint64) bool {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.holds.drafts[ino] != nil
+	i := m.holds.drafts[ino]
+	return i != nil && i.Kind == meta.File
 }
 
 // RenameDraft gives a draft another name, that is free. It says no when that has
@@ -406,7 +440,7 @@ func (c *Client) RenameDraft(ino, dir uint64, name string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	i := m.holds.drafts[ino]
-	if i == nil || m.holds.tried[ino] || !m.mayDraft(dir, name) || m.known(dir).i.Bucket != i.Bucket || !m.touchedNow(dir) || !m.touchedNow(i.Parent) {
+	if i == nil || i.Kind != meta.File || m.holds.tried[ino] || !m.mayDraft(dir, name) || m.dir(dir).Bucket != i.Bucket || !m.touchedNow(dir) || !m.touchedNow(i.Parent) {
 		return false
 	}
 	from := i.Parent
@@ -451,13 +485,16 @@ func (c *Client) SaveDraft(ctx context.Context, ino uint64, spans []Span, mtime 
 	m.mu.Lock()
 	d := m.holds.drafts[ino]
 	again := m.holds.tried[ino]
-	if d != nil {
-		m.holds.tried[ino] = true
-	}
 	m.mu.Unlock()
 	if d == nil {
 		return c.WriteAttrs(ctx, ino, spans, mtime, attrs)
 	}
+	if err := m.placed(ctx, d.Parent); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	m.holds.tried[ino] = true
+	m.mu.Unlock()
 	cs, err := c.ChunkSize(ctx)
 	if err != nil {
 		return nil, err
@@ -532,11 +569,7 @@ func (c *Client) SaveDraft(ctx context.Context, ino uint64, spans []Span, mtime 
 		}
 		// Only after the hold was lost without being called back, as this
 		// machine was cut off: another made one of this name meanwhile. Both stay.
-		short := d.Name[:min(len(d.Name), 200)]
-		for !utf8.ValidString(short) && utf8.ValidString(d.Name) {
-			short = short[:len(short)-1]
-		}
-		r.Name = fmt.Sprintf("%s.conflict-%d", short, ino)
+		r.Name = conflictName(d.Name, ino)
 		c.log.Error("another machine made a file of the same name while this one was cut off: this one's is kept under another",
 			"folder", d.Parent, "name", d.Name, "kept as", r.Name)
 	}
@@ -561,6 +594,14 @@ func (c *Client) SaveDraft(ctx context.Context, ino uint64, spans []Span, mtime 
 	}
 	m.mu.Unlock()
 	return i, nil
+}
+
+func conflictName(name string, ino uint64) string {
+	short := name[:min(len(name), 200)]
+	for !utf8.ValidString(short) && utf8.ValidString(name) {
+		short = short[:len(short)-1]
+	}
+	return fmt.Sprintf("%s.conflict-%d", short, ino)
 }
 
 func set[T any](to *T, v *T) {

@@ -48,6 +48,9 @@ func (c *Client) Lookup(ctx context.Context, parent uint64, name string) (*meta.
 	} else if gone {
 		return nil, &meta.Error{Code: meta.NoEntry, Text: name}
 	}
+	if err := c.mem.placed(ctx, parent); err != nil {
+		return nil, err
+	}
 	if c.mem.lacks(parent) { // with this all its names are known again
 		if _, err := c.Inode(ctx, parent); err != nil {
 			return nil, err
@@ -161,7 +164,7 @@ func (c *Client) DeleteBucket(ctx context.Context, name string) error {
 }
 
 func (c *Client) Make(ctx context.Context, r *meta.Make) (*meta.Inode, error) {
-	if err := errors.Join(c.settleName(ctx, r.Parent, r.Name), c.mem.touching(ctx, r.Parent)); err != nil {
+	if err := errors.Join(c.mem.placed(ctx, r.Parent), c.settleName(ctx, r.Parent, r.Name), c.mem.touching(ctx, r.Parent)); err != nil {
 		return nil, err
 	}
 	i := &meta.Inode{}
@@ -189,7 +192,8 @@ func (c *Client) Make(ctx context.Context, r *meta.Make) (*meta.Inode, error) {
 		if x.hold != 0 {
 			c.mem.granted(x.who, i.Ino, x.hold)
 		}
-	} else if i.Kind == meta.File && !c.mem.noDrafts() {
+	}
+	if (i.Kind == meta.File || i.Kind == meta.Dir) && !c.mem.noDrafts() {
 		c.mem.want(r.Parent)
 	}
 	return i, nil
@@ -204,7 +208,7 @@ func (c *Client) SetAttr(ctx context.Context, r *meta.SetAttr) (*meta.Inode, err
 
 // Remove removes a name from a folder: a folder with dir, anything else without.
 func (c *Client) Remove(ctx context.Context, parent uint64, name string, dir bool) error {
-	if err := c.settleEntry(ctx, parent, name); err != nil {
+	if err := errors.Join(c.mem.placed(ctx, parent), c.settleEntry(ctx, parent, name)); err != nil {
 		return err
 	}
 	if err := c.mem.touching(ctx, parent); err != nil {
@@ -218,7 +222,7 @@ func (c *Client) RemoveObject(ctx context.Context, r *meta.RemoveObject) error {
 }
 
 func (c *Client) Rename(ctx context.Context, r *meta.Rename) (*meta.Inode, error) {
-	if err := errors.Join(c.settleEntry(ctx, r.FromParent, r.FromName), c.settleEntry(ctx, r.ToParent, r.ToName), c.mem.touching(ctx, r.FromParent, r.ToParent)); err != nil {
+	if err := errors.Join(c.mem.placed(ctx, r.FromParent), c.mem.placed(ctx, r.ToParent), c.settleEntry(ctx, r.FromParent, r.FromName), c.settleEntry(ctx, r.ToParent, r.ToName), c.mem.touching(ctx, r.FromParent, r.ToParent)); err != nil {
 		return nil, err
 	}
 	return do[meta.Inode](c, ctx, "rename", r)

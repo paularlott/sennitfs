@@ -70,11 +70,25 @@ func (c *Client) SetSoon(ino uint64, a *meta.Attrs) *meta.Inode {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	h := &m.holds
-	x, k, p := h.dirs[ino], m.known(ino), h.attrs[ino]
-	if x == nil || x.giving || !m.good() || k == nil || k.i.Kind != meta.Dir || p != nil && p.sending != nil || p == nil && len(h.attrs) >= attrsMost {
+	d, x, p := m.draftDir(ino), h.dirs[ino], h.attrs[ino]
+	if d != nil && !h.tried[ino] && p == nil && m.good() { // nobody else sees it
+		n := *d
+		set(&n.Mode, a.Mode)
+		set(&n.UID, a.UID)
+		set(&n.GID, a.GID)
+		n.Mode &= 07777
+		n.Ctime = time.Now().UnixNano()
+		if a.Mtime == nil || len(h.names[ino]) == 0 {
+			set(&n.Mtime, a.Mtime)
+			h.drafts[ino] = &n
+			return m.over(&n)
+		}
+	}
+	i := m.dir(ino)
+	if d == nil && (x == nil || x.giving) || !m.good() || i == nil || p != nil && p.sending != nil || p == nil && len(h.attrs) >= attrsMost {
 		return nil
 	}
-	if mode := m.over(k.i).Mode; mode&06000 != 0 || a.Mode != nil && (*a.Mode&06000 != 0 || mode&^*a.Mode != 0) {
+	if mode := m.over(i).Mode; mode&06000 != 0 || a.Mode != nil && (*a.Mode&06000 != 0 || mode&^*a.Mode != 0) {
 		return nil
 	}
 	if p == nil {
@@ -93,7 +107,7 @@ func (c *Client) SetSoon(ino uint64, a *meta.Attrs) *meta.Inode {
 	if a.Mtime != nil {
 		p.a.Mtime = a.Mtime
 	}
-	return m.over(k.i)
+	return m.over(i)
 }
 
 // touchedNow is called when a folder's content changes here, after which a time
@@ -158,8 +172,8 @@ func (m *memory) settleAttrs(ctx context.Context, dir uint64) error {
 	a := p.a
 	m.mu.Unlock()
 
-	var err error
-	if a.Mtime != nil { // what was made before changes the time as well
+	err := m.placed(ctx, dir)
+	if err == nil && a.Mtime != nil { // what was made before changes the time as well
 		err = m.settleDrafts(ctx, dir)
 	}
 	if err == nil && (a.Mode != nil || a.UID != nil || a.GID != nil || a.Mtime != nil) {
@@ -208,18 +222,26 @@ func (m *memory) saveAttrs() {
 	}
 }
 
-// SettleAll saves the attributes of all folders.
+// SettleAll saves all folders that are drafts, and the attributes of all.
 func (c *Client) SettleAll(ctx context.Context) error {
 	m := c.mem
 	if m.noDrafts() {
 		return nil
 	}
 	m.mu.Lock()
-	var l []uint64
+	var l, made []uint64
 	for dir := range m.holds.attrs {
 		l = append(l, dir)
 	}
+	for ino, i := range m.holds.drafts {
+		if i.Kind == meta.Dir {
+			made = append(made, ino)
+		}
+	}
 	m.mu.Unlock()
+	if err := each(made, func(dir uint64) error { return m.placed(ctx, dir) }); err != nil {
+		return err
+	}
 	return each(l, func(dir uint64) error { return m.settleAttrs(ctx, dir) })
 }
 

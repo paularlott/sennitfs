@@ -110,6 +110,18 @@ The mount asked the master for every 128 KiB where they are, and fetched little 
 
 The mount asked the master for each folder it listed, also when it knew all of it, and for each file of the copy by itself. Now it lists from memory what it knows, asks for a whole folder when a second name in it is looked for, and lists folders ahead for a program that goes through a tree. On the servers it went from 120 s to 10.8 s warm, and to 44 s just after mounting, for 162,687 files.
 
+## Making folders
+
+One `rsync -aW` of 20,000 files of 1 to 31 KiB in 3,369 folders, from one folder of the mount to another, on the Mac in one container with 0.2 ms added to each packet:
+
+| | `b27e83c` | Folders made in memory |
+| --- | --- | --- |
+| From memory to the mount, one run | 17.2 s | **5.0 s** |
+| From the mount to the mount | 15.9, 16.1 and 16.7 s | **6.9, 6.2 and 6.4 s** |
+| 8 at once, one run | 3.8 s | 2.9 s |
+
+Before, 13 s of it was waiting for the masters to make folders, 3.9 ms each and one after another. Now that is 0.01 s in all. What is left is mostly the many calls rsync makes for each file. **Not measured yet on the servers.**
+
 ## What it writes to the disk
 
 `test/wear.sh`, on an ext4 filesystem of 512 GB, counted by the block device.

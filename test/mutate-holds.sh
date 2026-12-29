@@ -1,5 +1,5 @@
 #!/bin/sh
-# Takes about three minutes. Breaks one rule of the metadata cache and of held folders at a time, in a
+# Takes about six minutes. Breaks one rule of the metadata cache and of held folders at a time, in a
 # copy, and expects the tests of package clienttest to notice. A line saying
 # MISSED means they are blind to it.
 #   test/mutate-holds.sh [NAME]
@@ -28,7 +28,7 @@ one query-no-recall watch/hold.go 'h.recall(ctx, dirs, who); err' 'h.recall(ctx,
 one command-no-recall watch/hold.go 'had, err := h.recall(ctx, dirs, who)
 ' 'had, err := h.recall(ctx, nil, who)
 ' &
-one give-back-unsaved client/holding.go 'm.settleDir(m.c.ctx, dir) != nil; try++' 'false; try++' &
+one give-back-unsaved client/draftdirs.go 'm.settleDir(m.c.ctx, dir) != nil; try++' 'false; try++' &
 one draft-without-lease client/holding.go 'x == nil || x.giving || !m.good()' 'x == nil || x.giving' &
 wait
 one draft-while-giving client/holding.go 'x == nil || x.giving || !m.good()' 'x == nil || !m.good()' &
@@ -39,12 +39,24 @@ wait
 one claims-any-time watch/hub.go 'came < h.began+Over && h.add' 'h.add' &
 # A folder's attributes that wait.
 one old-time-kept client/dirattrs.go 'p.a.Mtime = nil' '_ = p.a.Mtime' &
-one attributes-not-given client/holding.go 'm.settleDir(m.c.ctx, dir) != nil; try++' 'm.settleDrafts(m.c.ctx, dir) != nil; try++' &
+one attributes-not-given client/draftdirs.go 'm.settleDir(m.c.ctx, dir) != nil; try++' 'm.settleDrafts(m.c.ctx, dir) != nil; try++' &
 one touched-forgotten client/holding.go 'now, most := watch.Now(), holdIdle
 ' 'now, most := watch.Now(), holdIdle
 	if len(m.holds.touched) > 10_000 { clear(m.holds.touched) }
 ' &
-one time-before-files client/dirattrs.go 'if a.Mtime != nil { // what' 'if false { // what' &
+one time-before-files client/dirattrs.go 'if err == nil && a.Mtime != nil { // what' 'if false { // what' &
+wait
+# Folders that are made here first.
+one file-before-folder client/holding.go 'if err := m.placed(ctx, d.Parent); err != nil {' 'if err := error(nil); err != nil {' &
+one folder-before-above client/draftdirs.go 'err := m.placed(ctx, d.Parent)' 'err := error(nil)' &
+one half-a-folder-seen client/draftdirs.go 'late[ino] = true' '_ = late[ino]' &
+one folder-changed-late client/dirattrs.go 'd != nil && !h.tried[ino] && p == nil' 'd != nil && p == nil' &
+wait
+one folder-not-synced client/holding.go '	if err := m.placed(ctx, dir); err != nil {
+		return err
+	}
+' '' &
+one folder-any-time client/holding.go 'return m.good() && m.holds.names[dir][name] == 0' 'return m.good()' &
 wait
 # Files that are saved in steps, or may have been.
 one large-seen-early client/holding.go 'if err == nil && rest && (' 'if m.mu.Lock(); err == nil && rest { m.dropDraft(d) }; m.mu.Unlock()

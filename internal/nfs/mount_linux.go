@@ -412,6 +412,12 @@ func (m *Mount) make(cancel <-chan struct{}, h *fuse.InHeader, r *meta.Make, out
 
 func (m *Mount) Mkdir(cancel <-chan struct{}, in *fuse.MkdirIn, name string, out *fuse.EntryOut) fuse.Status {
 	defer tMkdir.Since(time.Now())
+	if d := m.ino(in.NodeId); d != rootIno && !m.data.full() {
+		if i := m.c.DraftDir(&meta.Make{Parent: d, Name: name, Kind: meta.Dir, Mode: in.Mode & 07777, UID: in.Uid, GID: in.Gid}); i != nil {
+			m.entry(m.data.attr(i, true), out)
+			return fuse.OK
+		}
+	}
 	return m.make(cancel, &in.InHeader, &meta.Make{Name: name, Kind: meta.Dir, Mode: in.Mode & 07777}, out)
 }
 

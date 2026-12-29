@@ -149,10 +149,18 @@ So a gateway that hangs holds up changes for about a second, and then its lease 
 
 **Making many small files** is what it is best at, and for that it does what CephFS does. A mount that fills a folder **holds** it: nobody else has anything of it in memory then. It makes new files there in its own memory, with their writes, renames and attributes, and saves each complete and in one change about 10 ms after it is closed. If anybody else, over S3, NFS or another mount, asks for anything in that folder, the master first has the mount hand over all it made. So all others see files as soon as they are closed, and never half of one.
 
-What that means for files not saved yet:
+**New folders in a held one are made in memory too**, and saved about 10 ms later. Copying tools make folders one after another, and waiting for the masters each time was most of the time of an rsync. Three rules keep that safe:
 
-- `fsync` of a file, or of its folder, returns only once it is saved.
-- **If the machine with the mount dies, new files closed in about the last 10 ms may be missing**, as with a local disk, where it is up to 30 seconds. If a master or chunk server dies, nothing is.
+- A folder is saved before anything in it, and after the one it is in.
+- It is saved with a hold on it. So whoever finds it still has to wait for what is in it. If the hold can't be had, as when a master dies just then, the folder above isn't handed over until all in the new one is saved.
+- If another machine made the same name while this one was cut off, the folder is kept as `NAME.conflict-NUMBER`, with what is in it.
+
+A mount gives a folder back when it wasn't used for 2 minutes, or 10 seconds with more than 25,000 of them.
+
+What that means for files and folders not saved yet:
+
+- `fsync` of a file, or of its folder, returns only once it is saved, and all folders above it.
+- **If the machine with the mount dies, new files and folders of about the last 10 ms may be missing**, as with a local disk, where it is up to 30 seconds. If a master or chunk server dies, nothing is.
 - With `--sync`, closing a file always waits until the cluster has it. That is slower.
 - If the machine is cut off for over a second, it can't be asked. Others then go on without it. If somebody makes a file of the same name in that time, both are kept, one as `NAME.conflict-NUMBER`, and it is logged.
 

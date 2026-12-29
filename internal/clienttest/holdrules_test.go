@@ -26,6 +26,7 @@ type rules struct {
 	root    uint64
 	on      atomic.Pointer[func(string) error]
 	cut     atomic.Bool // a has no master
+	refills int
 }
 
 // cutOff is the cluster for a client that can lose its masters.

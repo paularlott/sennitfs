@@ -276,7 +276,7 @@ func (m *memory) inode(ino uint64) *meta.Inode {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if i := m.holds.drafts[ino]; i != nil {
-		return i
+		return m.over(i)
 	}
 	if m.good() {
 		if k := m.known(ino); k != nil {
@@ -298,7 +298,13 @@ func (m *memory) lookup(dir uint64, name string) (i *meta.Inode, gone bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if ino := m.holds.names[dir][name]; ino != 0 {
-		return m.holds.drafts[ino], false
+		return m.over(m.holds.drafts[ino]), false
+	}
+	if x := m.draftDir(dir); x != nil {
+		if name != ".." {
+			return nil, true
+		}
+		return m.over(m.dir(x.Parent)), false
 	}
 	if !m.good() {
 		return nil, false

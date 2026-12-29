@@ -93,10 +93,17 @@ for n in range(50):
 for n in range(50):
     open(f"/a/synced/g{n}", "w").write("kept")
 d = os.open("/a/synced", os.O_RDONLY); os.fsync(d)
+# In folders made just now: with a file, or the folder, all above it is synced.
+for n in range(20):
+    os.makedirs(f"/a/deep/f{n}/x/y"); os.makedirs(f"/a/deep/d{n}/x/y")
+    f = os.open(f"/a/deep/f{n}/x/y/z", os.O_CREAT | os.O_WRONLY)
+    os.write(f, b"kept"); os.fsync(f); os.close(f)
+    d = os.open(f"/a/deep/d{n}/x/y", os.O_RDONLY); os.fsync(d); os.close(d)
 EOF
 kill -9 $a; wait $maker || true
 is "a killed mount: all but the last moment is there" "$(python3 check.py /b/kill kill.log 0.5)" good
 is "and all that was synced" "$(cat /b/synced/* | wc -c)" 400
+is "in new folders as well" "$(cat /b/deep/f*/x/y/z | wc -c) $(ls -d /b/deep/d*/x/y | wc -l)" "80 20"
 wait $a 2>/dev/null || true
 up /a; a=$pid
 is "it mounts again over the dead one" "$(ls /a/synced | wc -l)" 100
