@@ -141,6 +141,14 @@ Asking the master for every name and attribute made small files slow. So gateway
 - A new active master answers nobody until all leases given before are over (1.1 s).
 - After a new master took over, a gateway has another number there. A change that is on its way is sent again with the new one. Under the old one the master would take it for somebody else's, and ask the gateway to give up the very folder it is saving to.
 
+What is kept is by when it was used last, and by about how much memory it takes:
+
+- Up to `meta_cache_min_mb` (256) everything stays, however old.
+- Between that and `meta_cache_max_mb` (512), what wasn't used for `meta_cache_age` (30 minutes) is dropped, the oldest first. So what a backup went through is soon gone.
+- There is never more than the most: what wasn't used for the longest time makes room.
+
+They are in the `[nfs]` section, and `--meta-cache-min-mb` and so on for a mount.
+
 So a gateway that hangs holds up changes for about a second, and then its lease is over and it uses nothing from memory. The kernel of a machine with a mount also keeps names and attributes, for at most a second: another machine's change can take that long to be seen there.
 
 ## The mount
@@ -210,9 +218,13 @@ Repair and scrubbing have limits on bytes per second and on how many run at once
 This is where deduplication is dangerous: a chunk nothing uses can be wanted again just as it is deleted. Nothing is deleted without first being **condemned** in the log.
 
 1. Each chunk's record counts its uses, by bucket. The number of copies it needs is the highest target among buckets using it.
-2. At zero uses it waits (24 hours by default). A new use in that time takes it back.
+2. At zero uses it waits (10 minutes by default, `unused_time`). A new use in that time takes it back.
 3. Then an entry condemns its copies, by stamp. When that entry is applied the uses are checked again: any use that came first in the log stops it. Any that comes later is refused and has to upload.
-4. After another wait (1 hour) chunk servers delete the copies with exactly those stamps.
+4. After another wait (10 minutes, `delete_wait`) chunk servers delete the copies with exactly those stamps.
+
+So the space of a file that was overwritten can be used again after 20 to 30 minutes. One that was deleted stays readable for another hour, for who has it open elsewhere (`removed_time`). The waits are for the cases the counts can't cover: after a power cut on all masters the last second of the log can be gone, and the metadata refer again to what was just given up. **Metadata restored from a copy older than these waits can refer to chunks that are gone.** With daily copies to restore from, set `unused_time` to more than a day.
+
+These times are kept in the metadata, so all masters judge alike. A master that becomes active sets them to what it has configured, so to change them, give all masters the same ones and restart them, one after another.
 
 A chunk uploaded again gets a new stamp, even where the old copy is still there, so a delete order for the old stamp can't touch it.
 

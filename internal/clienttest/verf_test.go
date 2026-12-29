@@ -14,7 +14,7 @@ func TestMakeAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.State.Close()
+	defer c.Close()
 	cl := client.New(client.Config{Cluster: c, Gateway: "a", Kind: "nfs"})
 	b, err := cl.CreateBucket(t.Context(), &meta.CreateBucket{Name: "files", Copies: 1})
 	if err != nil {

@@ -22,12 +22,12 @@ For comparison, one rsync of either tree takes about 4 s within the memory of th
 - **400,000 files in under a minute** is reached with several rsyncs at once, and not with one.
 - For CephFS, see [the servers](#on-three-small-servers).
 - One rsync makes some 18 calls for each file, one after another, and that is what limits it. The masters and disks have room to spare, so **several at once are faster**.
-- A mount remembers up to 2 million names and files (`--remember`), which takes up to about 2.6 GB of memory. With fewer than the tree has, rsync is slower: 134 s instead of 82 s for the 400,000 with a limit of 500,000, measured one after the other.
+- These were with room for all metadata in the mount's memory. With too little for the tree, rsync is slower: 134 s instead of 82 s for the 400,000, measured one after the other. See [memory](#memory-of-a-mount).
 - Over a 2.5 Gbps network, all that is written goes out twice, for two copies. For the 3.5 GiB of the first tree that alone is about 25 s.
 
 ## On three small servers
 
-Measured by another session on Paul's own machines in December 2026, the first with commit `9bd83f3`. The client was one of them, a Ryzen 5 5500U, over 2.5 Gbps with a ping of 0.45 ms. **The mount remembered 500,000 names and files at most** (`--remember`), not the 2 million it does by default. Two copies of the real project are about 750,000: 163,000 files and 24,000 folders, each with a name.
+Measured by another session on Paul's own machines in December 2026, the first with commit `9bd83f3`. The client was one of them, a Ryzen 5 5500U, over 2.5 Gbps with a ping of 0.45 ms. The first had too little memory for the metadata of two copies of the real project, which has 163,000 files and 24,000 folders.
 
 | Through the Linux mount | Time |
 | --- | --- |
@@ -48,7 +48,7 @@ Measured by another session on Paul's own machines in December 2026, the first w
 | The same, warm | 150 s | 148 s and 150 s |
 | The same, nothing to copy | 61 s, with `.git` | 120 to 122 s |
 
-**Commit `9f7d2d1`**, the same cluster as for `3743ff0`, the real project without `.git`, 162,687 files, one `rsync -a`, two rounds. The mount remembered 2 million names and files, the default:
+**Commit `9f7d2d1`**, the same cluster as for `3743ff0`, the real project without `.git`, 162,687 files, one `rsync -a`, two rounds. The mount had room for all metadata:
 
 | Through the Linux mount | `3743ff0` | `9f7d2d1` |
 | --- | --- | --- |
@@ -57,7 +57,7 @@ Measured by another session on Paul's own machines in December 2026, the first w
 | Nothing to copy, just after mounting | 120 s | **44 s and 45 s** |
 | The same, warm | 120 to 122 s | **10.8 s**, twice |
 
-- With `--remember 500000`, too few for both copies, nothing to copy took 46 s just after mounting and 41 s and 43 s warm.
+- With too little memory for both copies, nothing to copy took 46 s just after mounting and 41 s and 43 s warm.
 - The mount used at most 1.4 GB of memory for a copy just after mounting and a warm one.
 - All contents were right. **In one of the four copies one folder had the wrong time**, that of the copying: see [testing](testing.md#found-on-the-servers). `b27e83c` mends a cause of that.
 
@@ -121,6 +121,20 @@ One `rsync -aW` of 20,000 files of 1 to 31 KiB in 3,369 folders, from one folder
 | 8 at once, one run | 3.8 s | 2.9 s |
 
 Before, 13 s of it was waiting for the masters to make folders, 3.9 ms each and one after another. Now that is 0.01 s in all. What is left is mostly the many calls rsync makes for each file. **Not measured yet on the servers.**
+
+## Memory of a mount
+
+Empty files made through a mount, 10 in each folder, on the Mac in one container. All of the process's memory:
+
+| | Memory |
+| --- | --- |
+| 400,000 files, the defaults | 590 MB |
+| 900,000 files, the defaults: more than the 512 MB it may keep | 1,049 MB |
+| **The same with Go cleaning up more often, as a mount does now** | **775 MB** |
+| 200,000 files, with 16 MB kept, 64 MB at most and an age of 15 s | 390 MB |
+| The same after 25 s in which one folder was used | 101 MB |
+
+The metadata alone takes some 400 bytes for each file and folder, and 600 once it is known where the content is. The rest is what Go needs besides, and what is on its way to the masters. Making the 900,000 took 67 s, and 69 s with Go cleaning up more often.
 
 ## What it writes to the disk
 

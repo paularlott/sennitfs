@@ -25,6 +25,7 @@ var ops = map[string]struct {
 	fromMaster bool
 }{
 	"init":              {op(doInit), true},
+	"timing":            {op(setTiming), true},
 	"bucket-create":     {op(createBucket), false},
 	"bucket-update":     {op(updateBucket), false},
 	"bucket-delete":     {op(deleteBucket), false},
@@ -146,6 +147,11 @@ func doInit(t *tx, r *Init) (any, *Error) {
 		return nil, errf(Invalid, "chunk size %d", r.ChunkSize)
 	}
 	t.info.ChunkSize = r.ChunkSize
+	t.save(key(kInfo, []byte("timing")), &r.Timing)
+	return nil, nil
+}
+
+func setTiming(t *tx, r *SetTiming) (any, *Error) {
 	t.save(key(kInfo, []byte("timing")), &r.Timing)
 	return nil, nil
 }

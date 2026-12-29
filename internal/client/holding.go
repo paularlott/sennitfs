@@ -369,7 +369,7 @@ func (m *memory) mayDraft(dir uint64, name string) bool {
 		return false
 	}
 	x.used = watch.Now()
-	d, f := m.known(dir), m.folders[dir]
+	d, f := m.known(dir), m.listing(dir)
 	if d == nil || f == nil || m.holds.names[dir][name] != 0 {
 		return false
 	}

@@ -36,7 +36,7 @@ func setup(t *testing.T) (*Cluster, *client.Client, *meta.Bucket) {
 			t.Errorf("state: %s", p)
 		}
 		cl.Close()
-		c.State.Close()
+		c.Close()
 	})
 	return c, cl, b
 }

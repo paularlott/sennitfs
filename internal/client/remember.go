@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -22,8 +23,7 @@ import (
 // each key, for long enough that no answer from before one can come after it is
 // gone.
 type memory struct {
-	c   *Client
-	max int
+	c *Client
 
 	mu      sync.Mutex
 	on      bool          // somebody uses it: keep the lease
@@ -39,11 +39,15 @@ type memory struct {
 	older   map[string]uint64
 	inodes  map[uint64]*known
 	folders map[uint64]*folder
-	names   int
+	size    int64             // about how much memory all that takes
 	forgot  map[uint64]uint64 // folder: what is in it and known only up to before this entry doesn't count
 	servers map[string]string // as last heard: most files' are the same
 	buckets []*meta.Bucket    // nil: not known
 	holds   holds
+
+	recent node  // of all inodes and folders: next is what was used last. See recent.go
+	peak   int64 // the largest size since the maps were made
+	tidyAt time.Duration
 
 	// The folder where a name wasn't known last, how many were found there since,
 	// and how many folders before it had that go well.
@@ -58,12 +62,14 @@ type memory struct {
 }
 
 type known struct {
+	node
 	i      *meta.Inode // never changed
 	at     uint64
 	places *meta.PiecesReply // all of its content, when its inode's Data is i's
 }
 
 type folder struct {
+	node
 	names map[string]entry
 	whole bool // a name that isn't here isn't in the folder
 	asked int  // names that weren't known
@@ -88,8 +94,8 @@ const (
 	listMost = 5000 // names in a folder that is listed from memory
 )
 
-func newMemory(c *Client, max int) *memory {
-	m := &memory{c: c, max: max, kick: make(chan struct{}, 1), holds: newHolds()}
+func newMemory(c *Client) *memory {
+	m := &memory{c: c, kick: make(chan struct{}, 1), holds: newHolds()}
 	m.forget()
 	m.seen, m.older = map[string]uint64{}, map[string]uint64{}
 	m.attempts, m.renumber = context.WithCancel(c.ctx)
@@ -100,7 +106,11 @@ func newMemory(c *Client, max int) *memory {
 // forget drops everything. m.mu is held, but by newMemory.
 func (m *memory) forget() {
 	m.era++
-	m.inodes, m.folders, m.names, m.buckets = map[uint64]*known{}, map[uint64]*folder{}, 0, nil
+	if m.peak >= returnFrom {
+		go debug.FreeOSMemory()
+	}
+	m.inodes, m.folders, m.size, m.buckets = map[uint64]*known{}, map[uint64]*folder{}, 0, nil
+	m.recent.prev, m.recent.next, m.peak = &m.recent, &m.recent, 0
 	m.forgot = map[uint64]uint64{}
 	if f := m.c.cfg.OnForgot; f != nil {
 		f()
@@ -187,23 +197,28 @@ func (m *memory) putInode(i *meta.Inode, at uint64) {
 	}
 	k := m.inodes[i.Ino]
 	if k == nil {
-		k = &known{}
+		k = &known{node: node{ino: i.Ino}}
 		m.inodes[i.Ino] = k
 	} else if k.at > at {
 		return
 	}
+	m.use(&k.node)
 	if k.places != nil && (k.i == nil || k.i.Data != i.Data) {
 		k.places = nil
 	}
 	k.i, k.at = i, at
+	m.weigh(k)
 }
 
 // known returns what is known of a file, nil for nothing. m.mu is held.
 func (m *memory) known(ino uint64) *known {
 	k := m.inodes[ino]
-	if k != nil && m.stale(k) {
-		delete(m.inodes, ino)
-		return nil
+	if k != nil {
+		if m.stale(k) {
+			m.dropInode(ino)
+			return nil
+		}
+		m.use(&k.node)
 	}
 	return k
 }
@@ -213,8 +228,19 @@ func (m *memory) stale(k *known) bool { return k.at < max(m.forgot[k.i.Parent], 
 func (m *memory) folder(ino uint64) *folder {
 	f := m.folders[ino]
 	if f == nil {
-		f = &folder{names: map[string]entry{}}
+		f = &folder{node: node{ino: ino, folder: true, size: folderSize}, names: map[string]entry{}}
 		m.folders[ino] = f
+		m.size += folderSize
+	}
+	m.use(&f.node)
+	return f
+}
+
+// listing returns what is known of a folder's names, nil for nothing.
+func (m *memory) listing(ino uint64) *folder {
+	f := m.folders[ino]
+	if f != nil {
+		m.use(&f.node)
 	}
 	return f
 }
@@ -229,42 +255,9 @@ func (m *memory) putEntry(dir uint64, name string, ino, at uint64) {
 	switch {
 	case had && old.at > at:
 	case ino == 0 && f.whole:
-		if had {
-			delete(f.names, name)
-			m.names--
-		}
+		m.dropName(f, name)
 	default:
-		if !had {
-			m.names++
-		}
-		f.names[name] = entry{ino, at}
-	}
-}
-
-// room makes room, by dropping things without regard. m.mu is held.
-func (m *memory) room() {
-	if len(m.inodes)+m.names <= m.max {
-		return
-	}
-	goal := m.max - m.max/10
-	for ino, k := range m.inodes {
-		if len(m.inodes)+m.names <= goal+m.names/2 {
-			break
-		}
-		// What is older mustn't come back.
-		m.seen[meta.InodeKey(ino)] = max(m.seen[meta.InodeKey(ino)], k.at)
-		delete(m.inodes, ino)
-	}
-	for ino, f := range m.folders {
-		if len(m.inodes)+m.names <= goal {
-			break
-		}
-		for n, e := range f.names {
-			k := meta.EntryKey(ino, n, false)
-			m.seen[k] = max(m.seen[k], e.at)
-		}
-		m.names -= len(f.names)
-		delete(m.folders, ino)
+		m.putName(f, name, entry{ino, at})
 	}
 }
 
@@ -325,7 +318,7 @@ func (m *memory) lookup(dir uint64, name string) (i *meta.Inode, gone bool) {
 		}
 		return nil, false
 	}
-	f := m.folders[dir]
+	f := m.listing(dir)
 	if f == nil {
 		return nil, false
 	}
@@ -350,7 +343,7 @@ func (m *memory) list(dir uint64, after string, most int) *meta.DirPage {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	f := m.folders[dir]
+	f := m.listing(dir)
 	if f == nil || !f.whole || len(f.names) > listMost || len(m.holds.names[dir]) > 0 || !m.good() || m.known(dir) == nil {
 		return nil
 	}
@@ -407,7 +400,7 @@ func (m *memory) missed(dir uint64) bool {
 func (m *memory) has(dir uint64) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	f := m.folders[dir]
+	f := m.listing(dir)
 	return f != nil && f.whole && m.good()
 }
 
@@ -418,7 +411,7 @@ func (m *memory) lacks(dir uint64) bool {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	f := m.folders[dir]
+	f := m.listing(dir)
 	return f != nil && f.whole && m.good() && m.known(dir) == nil
 }
 
@@ -456,8 +449,7 @@ func (m *memory) listed(t token, at, dir uint64, list []*meta.Inode) {
 		}
 		for n := range f.names {
 			if !is[n] {
-				delete(f.names, n)
-				m.names--
+				m.dropName(f, n)
 			}
 		}
 		f.whole = true
@@ -502,14 +494,14 @@ func (m *memory) changed(t token, r *meta.Reply) {
 			case meta.KeyInode:
 				if !made {
 					if k := m.inodes[ino]; k != nil && k.at <= r.Index {
-						delete(m.inodes, ino)
+						m.dropInode(ino)
 					}
 					m.dropFolder(ino)
 					continue
 				}
 				i := &meta.Inode{}
 				if meta.Decode(x.Val, i) != nil {
-					delete(m.inodes, ino)
+					m.dropInode(ino)
 					continue
 				}
 				if keep {
@@ -530,13 +522,6 @@ func (m *memory) changed(t token, r *meta.Reply) {
 	m.room()
 }
 
-func (m *memory) dropFolder(ino uint64) {
-	if f := m.folders[ino]; f != nil {
-		m.names -= len(f.names)
-		delete(m.folders, ino)
-	}
-}
-
 // forgetFolder drops a folder and all in it, as known before an entry. The files
 // go when they are looked at, as looking for them here would take long.
 func (m *memory) forgetFolder(ino, at uint64) {
@@ -545,7 +530,7 @@ func (m *memory) forgetFolder(ino, at uint64) {
 	if len(m.forgot) > 20_000 {
 		for n, k := range m.inodes {
 			if m.stale(k) {
-				delete(m.inodes, n)
+				m.dropInode(n)
 			}
 		}
 		clear(m.forgot)
@@ -587,7 +572,7 @@ func (m *memory) heard(x *meta.Touched) {
 			m.forgetFolder(ino, x.Index)
 		case meta.KeyInode:
 			if k := m.inodes[ino]; k != nil && k.at < x.Index {
-				delete(m.inodes, ino)
+				m.dropInode(ino)
 			}
 		case meta.KeyEntry:
 			f := m.folders[ino]
@@ -597,13 +582,9 @@ func (m *memory) heard(x *meta.Touched) {
 			if e, ok := f.names[name]; ok && e.at >= x.Index {
 				continue
 			} else if f.whole {
-				if !ok {
-					m.names++
-				}
-				f.names[name] = entry{unknown, x.Index}
+				m.putName(f, name, entry{unknown, x.Index})
 			} else if ok {
-				delete(f.names, name)
-				m.names--
+				m.dropName(f, name)
 			}
 		}
 	}
@@ -644,6 +625,7 @@ func (m *memory) putPlaces(r *meta.PiecesReply, at uint64) {
 		x := *r
 		x.Servers = m.servers // one for all takes much less memory
 		k.places = &x
+		m.weigh(k)
 	}
 }
 
@@ -664,10 +646,11 @@ func (m *memory) run() {
 	var claims []meta.Held // what was held when the master didn't know this one any more
 	for try := 0; ; {
 		m.mu.Lock()
-		if watch.Now()-m.used > idleStop {
-			m.on = false
-		}
 		m.idle()
+		m.tidy()
+		if watch.Now()-m.used > idleStop && len(m.inodes)+len(m.folders) == 0 {
+			m.on = false // nothing to keep the lease for
+		}
 		on, r := m.on || len(m.holds.drafts)+len(m.holds.attrs) > 0, &meta.Watch{ID: m.id, Ack: m.ack}
 		if m.id == 0 {
 			r.Holds = claims
@@ -738,5 +721,6 @@ func (m *memory) run() {
 			m.older, m.seen = m.seen, map[string]uint64{}
 		}
 		m.mu.Unlock()
+		m.c.ahead.tidy(m.c.cfg.RememberAge)
 	}
 }

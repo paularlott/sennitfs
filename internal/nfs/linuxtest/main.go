@@ -67,7 +67,7 @@ func run() error {
 			if n == 2 {
 				o.Path = ""
 			}
-			m, cl, err := nfs.StartMount(client.Config{Cluster: k, Gateway: fmt.Sprintf("nfs%d", n+1), Kind: "mount", Logger: log, Remember: 100_000}, o)
+			m, cl, err := nfs.StartMount(client.Config{Cluster: k, Gateway: fmt.Sprintf("nfs%d", n+1), Kind: "mount", Logger: log, Remember: 64 << 20}, o)
 			if err != nil {
 				return err
 			}

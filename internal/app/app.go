@@ -97,7 +97,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		ms, err = master.New(master.Config{ID: c.Name, Masters: peers, Dir: filepath.Join(c.Data, "master"),
 			FlushEvery: flushEvery(mc.FlushEvery), Cache: int64(mc.CacheMB) << 20, Key: c.key, Caller: caller, Logger: log, Recover: f.RecoverMaster, TrustData: f.TrustData,
 			Init: meta.Init{ChunkSize: uint32(or(mc.ChunkSize, 1<<20)), Timing: meta.Timing{
-				Ticket: int64(or(mc.TicketTime, Duration(time.Hour))), Unused: int64(or(mc.UnusedTime, Duration(24*time.Hour))),
+				Ticket: int64(or(mc.TicketTime, Duration(time.Hour))), Unused: int64(or(mc.UnusedTime, Duration(10*time.Minute))),
 				Session: int64(or(mc.SessionTime, Duration(time.Minute))), Removed: int64(or(mc.RemovedTime, Duration(time.Hour))),
 				Build: int64(or(mc.UnfinishedTime, Duration(24*time.Hour)))}},
 			Timing: master.Timing{DownWait: time.Duration(mc.DownWait), DeleteWait: time.Duration(mc.DeleteWait),
@@ -161,11 +161,12 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 
 	// gateway makes the client one role works with.
 	gateway := func(kind string, lost func()) *client.Client {
-		remember := 0
+		cc := client.Config{Cluster: wire.NewRemote(caller, peers), Gateway: c.Name + "/" + kind, Kind: kind, Logger: log, OnSessionLost: lost}
 		if kind == "nfs" {
-			remember = or(c.NFS.Remember, 500_000)
+			cc.Remember, cc.RememberMin = int64(or(c.NFS.MetaCacheMaxMB, metaCacheMax))<<20, int64(or(c.NFS.MetaCacheMinMB, metaCacheMin))<<20
+			cc.RememberAge = time.Duration(c.NFS.MetaCacheAge)
 		}
-		cl := client.New(client.Config{Cluster: wire.NewRemote(caller, peers), Gateway: c.Name + "/" + kind, Kind: kind, Logger: log, OnSessionLost: lost, Remember: remember})
+		cl := client.New(cc)
 		closers = append(closers, func() { cl.Close() })
 		return cl
 	}

@@ -453,7 +453,7 @@ func setupWith(t testing.TB, o Options, patience time.Duration) *site {
 		for _, p := range k.Check() {
 			t.Errorf("state: %s", p)
 		}
-		k.State.Close()
+		k.Close()
 	})
 	return x
 }

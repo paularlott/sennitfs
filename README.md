@@ -56,7 +56,7 @@ For NFSv3 use `vers=3,nolock,proto=tcp,mountproto=tcp,port=7795,mountport=7795`.
 bin/sennit mount --config .dev/m1.toml --path demo /mnt
 ```
 
-Up to 2 million files and names are remembered, in up to 2.6 GB of memory; `--remember` changes that. It runs until it is stopped or `/mnt` is unmounted. The configuration only has to have the masters and the cluster key. If the machine itself dies, new files closed in the last 10 ms or so may be missing; `--sync` prevents that, and is slower. There are no hard links.
+Metadata of files and folders is kept in memory, some 600 bytes for each. Up to 256 MB stays (`--meta-cache-min-mb`), there is never more than 512 MB (`--meta-cache-max-mb`), and between the two, what wasn't used for 30 minutes is dropped (`--meta-cache-age`). With 900,000 files the whole process then took about 770 MB. It runs until it is stopped or `/mnt` is unmounted. The configuration only has to have the masters and the cluster key. If the machine itself dies, new files closed in the last 10 ms or so may be missing; `--sync` prevents that, and is slower. There are no hard links.
 
 To see a failover, find the active master with `status`, pause its process with `kill -STOP`, and go on using the files. (`dev` stops everything if one of its processes ends, so pause it rather than kill it.)
 

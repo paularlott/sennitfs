@@ -99,14 +99,14 @@ func TestSettingsKinds(t *testing.T) {
 	}
 	t.Setenv("SENNIT_CHUNKS_DISKS", "x, /y")
 	t.Setenv("SENNIT_DATA", "") // as good as not there
-	c, err = load(t, f, "--nfs-root-squash=false", "--nfs-remember=-1", "--nfs-allow", "10.0.0.1", "--nfs-allow", "10.0.0.2", "--chunks-scrub-every", "2h")
+	c, err = load(t, f, "--nfs-root-squash=false", "--nfs-meta-cache-max-mb=-1", "--nfs-allow", "10.0.0.1", "--nfs-allow", "10.0.0.2", "--chunks-scrub-every", "2h")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(c.Chunks.Disks, []string{filepath.Join(here, "x"), "/y"}) || c.Data != filepath.Join(filepath.Dir(f), "d") {
 		t.Error(c.Chunks.Disks, c.Data)
 	}
-	if c.NFS.RootSquash || c.NFS.Remember != -1 || len(c.NFS.Allow) != 2 || c.Chunks.ScrubEvery != Duration(2*time.Hour) {
+	if c.NFS.RootSquash || c.NFS.MetaCacheMaxMB != -1 || len(c.NFS.Allow) != 2 || c.Chunks.ScrubEvery != Duration(2*time.Hour) {
 		t.Errorf("%+v %+v", c.NFS, c.Chunks)
 	}
 }

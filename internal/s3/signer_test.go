@@ -171,7 +171,8 @@ func newRig(t *testing.T, chunk uint32) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := &rig{t: t, cluster: cl, c: cl.Client("s3-1")}
+	// With as much patience as a real one has.
+	g := &rig{t: t, cluster: cl, c: client.New(client.Config{Cluster: cl, Gateway: "s3-1", Kind: "s3"})}
 	g.fail(nil)
 	cl.Fail = func(what string) error {
 		if fn := *g.hook.Load(); fn != nil {
@@ -192,7 +193,7 @@ func newRig(t *testing.T, chunk uint32) *rig {
 		for _, p := range cl.Check() {
 			t.Error("state:", p)
 		}
-		cl.State.Close()
+		cl.Close()
 	})
 	return g
 }

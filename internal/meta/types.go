@@ -267,8 +267,8 @@ type Info struct {
 	Now       int64  `msgpack:"t"` // the log's own time, which only goes forward
 }
 
-// Timing is how long things take to be given up. It is fixed when the cluster
-// is made and kept in the state, so all masters judge alike.
+// Timing is how long things take to be given up. It is kept in the state, so all
+// masters judge alike. The active one sets it to what its configuration has.
 type Timing struct {
 	Ticket  int64 `msgpack:"t"` // an upload has to be used within
 	Unused  int64 `msgpack:"u"` // an unused chunk is kept for

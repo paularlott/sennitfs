@@ -15,8 +15,9 @@ import (
 	"github.com/paularlott/sennit/internal/watch"
 )
 
+// remembering has memory for about n files and names.
 func (c *Cluster) remembering(name string, n int) *client.Client {
-	return client.New(client.Config{Cluster: c, Gateway: name, Kind: "test", Patience: 10 * time.Second, Remember: n})
+	return client.New(client.Config{Cluster: c, Gateway: name, Kind: "test", Patience: 10 * time.Second, Remember: int64(n) * 250})
 }
 
 // slot is one name, or one file's attributes. seq is odd while somebody changes
@@ -66,7 +67,7 @@ func testRemembering(t *testing.T, max int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.State.Close()
+	defer c.Close()
 	var asked, quiet atomic.Int64
 	c.Fail = func(what string) error {
 		switch {
@@ -266,7 +267,7 @@ func TestRememberingLeaves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.State.Close()
+	defer c.Close()
 	var cut atomic.Bool
 	c.Fail = func(what string) error {
 		if what == "watch" && cut.Load() {
@@ -328,7 +329,7 @@ func TestRememberingNewMaster(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.State.Close()
+	defer c.Close()
 	var cut atomic.Bool
 	c.Fail = func(what string) error {
 		if what == "watch" && cut.Load() {

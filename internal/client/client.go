@@ -43,10 +43,14 @@ type Config struct {
 	Patience   time.Duration
 	CacheBytes int64 // chunks kept in memory (128 MiB)
 	Uploads    int   // chunks uploaded at once (16)
-	// Remember is how many files' and names' metadata to keep in memory, 0 for
+	// Remember is how many bytes of metadata to keep in memory at most, 0 for
 	// none. It is never out of date, but other servers' changes to files take a
 	// little longer while this one is in use.
-	Remember int
+	Remember int64
+	// While there is more than RememberMin, what wasn't used for RememberAge
+	// (30m) is dropped.
+	RememberMin int64
+	RememberAge time.Duration
 	// OnSessionLost is called when the session ended without Close, and with it
 	// every lock.
 	OnSessionLost func()
@@ -94,6 +98,9 @@ func New(cfg Config) *Client {
 	if cfg.CacheBytes <= 0 {
 		cfg.CacheBytes = 128 << 20
 	}
+	if cfg.RememberAge <= 0 {
+		cfg.RememberAge = 30 * time.Minute
+	}
 	if cfg.Uploads <= 0 {
 		cfg.Uploads = 16
 	}
@@ -104,8 +111,8 @@ func New(cfg Config) *Client {
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	c.large = newLarge(c)
 	if cfg.Remember > 0 {
-		c.mem = newMemory(c, cfg.Remember)
-		c.ahead = newAhead(c)
+		c.ahead = newAhead(c) // before the memory, which tidies it
+		c.mem = newMemory(c)
 	}
 	return c
 }

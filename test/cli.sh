@@ -97,4 +97,18 @@ i=0; until "$s" server list | grep -Eq "^c3 .*DOWN" || [ $i -ge 60 ]; do i=$((i 
 has "server forget, one that is down" "" server forget c3
 out=$("$s" server list); case $out in *c3*) fail "  is gone" ;; *) ok "  is gone" ;; esac
 kill -CONT $c3
+
+# A cluster that is there takes on other times. Stopped first, as dev ends when
+# one of its processes does.
+kill $dev; wait $dev || true; dev=
+for t in 7m 7m; do
+  : >"$tmp/again"
+  for n in 1 2 3; do "$s" run --config "$tmp/dev/m$n.toml" --master-unused-time $t >>"$tmp/again" 2>&1 & dev="$dev $!"; done
+  if has "masters with --master-unused-time $t" active status; then sleep 1; fi
+  echo "$(grep -c 'how long things are kept was changed' "$tmp/again" || true)" >>"$tmp/changed"
+  kill $dev; wait $dev || true; dev=
+done
+out=$(tr '\n' ' ' <"$tmp/changed"); if [ "$out" = "1 0 " ]; then ok "  is changed once"; else fail "  is changed once"; fi
+no "leftover_wait below ticket_time" "leftover_wait" run --config "$c" --master-ticket-time 25h
+no "meta cache, max below min" "meta_cache_max_mb" run --config "$tmp/dev/nfs-1.toml" --nfs-meta-cache-max-mb 100
 exit $bad

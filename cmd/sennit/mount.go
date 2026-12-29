@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/paularlott/cli"
 
@@ -23,7 +26,9 @@ var mountCommand = &cli.Command{
 	Arguments:   []cli.Argument{arg("folder", "where to mount")},
 	Flags: []cli.Flag{
 		&cli.StringFlag{Name: "path", Usage: "a bucket, or a folder in one; all buckets unless given"},
-		&cli.IntFlag{Name: "remember", DefaultValue: 2_000_000, Usage: "how many files' and names' metadata to keep in memory at most"},
+		&cli.IntFlag{Name: "meta-cache-min-mb", DefaultValue: 256, EnvVars: []string{"SENNIT_MOUNT_META_CACHE_MIN_MB"}, Usage: "MB of files' and folders' metadata to keep in memory however old"},
+		&cli.IntFlag{Name: "meta-cache-max-mb", DefaultValue: 512, EnvVars: []string{"SENNIT_MOUNT_META_CACHE_MAX_MB"}, Usage: "MB of it at most, 0 for none"},
+		&cli.DurationFlag{Name: "meta-cache-age", DefaultValue: 30 * time.Minute, EnvVars: []string{"SENNIT_MOUNT_META_CACHE_AGE"}, Usage: "between the two, what wasn't used for this long is dropped"},
 		&cli.BoolFlag{Name: "sync", Usage: "making and closing a new file always waits until the cluster has it"},
 	},
 	Run: mount,
@@ -39,14 +44,22 @@ func mount(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	least, most := int64(cmd.GetInt("meta-cache-min-mb")), int64(cmd.GetInt("meta-cache-max-mb"))
+	if most > 0 && most < least {
+		return errors.New("--meta-cache-max-mb can't be less than --meta-cache-min-mb")
+	}
 	what := strings.Trim(cmd.GetString("path"), "/")
 	remote, err := c.Remote()
 	if err != nil {
 		return err
 	}
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(50) // most of its memory is metadata: a quarter less in all
+	}
 	host, _ := os.Hostname()
 	log := logger(os.Stderr, c.LogLevel).With("mount", at)
-	x, cl, err := nfs.StartMount(client.Config{Cluster: remote, Gateway: host + ":" + at, Kind: "mount", Logger: log, Remember: cmd.GetInt("remember")},
+	x, cl, err := nfs.StartMount(client.Config{Cluster: remote, Gateway: host + ":" + at, Kind: "mount", Logger: log,
+		Remember: most << 20, RememberMin: least << 20, RememberAge: cmd.GetDuration("meta-cache-age")},
 		nfs.MountOptions{At: at, Path: what, Logger: log, Sync: cmd.GetBool("sync")})
 	if err != nil {
 		return fmt.Errorf("%s can't be mounted: %w", at, err)

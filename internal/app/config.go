@@ -82,16 +82,17 @@ type MasterConfig struct {
 	FlushEvery *Duration `toml:"flush_every,omitempty" usage:"how often the log is flushed to the disk, 0s for before each answer" default:"1s"`
 	CacheMB    int       `toml:"cache_mb,omitempty" usage:"memory for what is read, in MB" default:"256"`
 
-	// These are fixed when the cluster is made, by the first active master.
-	ChunkSize      int      `toml:"chunk_size,omitempty" usage:"in bytes. Fixed when the cluster is made" default:"1048576"`
-	TicketTime     Duration `toml:"ticket_time,omitempty" usage:"uploaded chunks have to be used within. Fixed when the cluster is made" default:"1h"`
-	UnusedTime     Duration `toml:"unused_time,omitempty" usage:"an unused chunk is kept for. Fixed when the cluster is made" default:"24h"`
-	SessionTime    Duration `toml:"session_time,omitempty" usage:"a silent gateway loses its locks after. Fixed when the cluster is made" default:"1m"`
-	RemovedTime    Duration `toml:"removed_time,omitempty" usage:"a removed file can be read by who has it open for. Fixed when the cluster is made" default:"1h"`
-	UnfinishedTime Duration `toml:"unfinished_time,omitempty" usage:"an upload left half done is kept for. Fixed when the cluster is made" default:"24h"`
+	// ChunkSize is fixed when the cluster is made, by the first active master.
+	ChunkSize int `toml:"chunk_size,omitempty" usage:"in bytes. Fixed when the cluster is made" default:"1048576"`
+	// The active master's count, so all should have the same.
+	TicketTime     Duration `toml:"ticket_time,omitempty" usage:"uploaded chunks have to be used within" default:"1h"`
+	UnusedTime     Duration `toml:"unused_time,omitempty" usage:"an unused chunk is kept for" default:"10m"`
+	SessionTime    Duration `toml:"session_time,omitempty" usage:"a silent gateway loses its locks after" default:"1m"`
+	RemovedTime    Duration `toml:"removed_time,omitempty" usage:"a removed file can be read by who has it open for" default:"1h"`
+	UnfinishedTime Duration `toml:"unfinished_time,omitempty" usage:"an upload left half done is kept for" default:"24h"`
 
 	DownWait     Duration `toml:"down_wait,omitempty" usage:"before repairing for a missing chunk server" default:"5m"`
-	DeleteWait   Duration `toml:"delete_wait,omitempty" usage:"before a chunk is deleted" default:"1h"`
+	DeleteWait   Duration `toml:"delete_wait,omitempty" usage:"before a chunk is deleted" default:"10m"`
 	LeftoverWait Duration `toml:"leftover_wait,omitempty" usage:"before a chunk that nothing knows is deleted" default:"24h"`
 	ScanEvery    Duration `toml:"scan_every,omitempty" usage:"how often all chunks are gone through" default:"10m"`
 	RepairMBps   int      `toml:"repair_mbps,omitempty" usage:"megabytes a second to repair with, in the whole cluster" default:"100"`
@@ -116,15 +117,21 @@ type S3Config struct {
 	TLSKey  string `toml:"tls_key,omitempty" usage:"its key file" path:"yes"`
 }
 
+// In MB, unless configured.
+const metaCacheMin, metaCacheMax = 256, 512
+
 type NFSConfig struct {
 	Listen string `toml:"listen" usage:"address for NFS"`
 	// Allow lists who may connect, as addresses or networks (this machine only).
 	Allow []string `toml:"allow,omitempty" usage:"addresses or networks that may connect" default:"this machine"`
 	// RootSquash treats a client's root as nobody.
 	RootSquash bool `toml:"root_squash,omitempty" usage:"treat a client's root as nobody"`
-	// Remember is how many files' and names' metadata to keep in memory
-	// (500,000, of some 300 bytes each; negative for none).
-	Remember int `toml:"remember,omitempty" usage:"how many files' and names' metadata to keep in memory, -1 for none" default:"500000"`
+	// Metadata of files and folders is kept in memory, never more than
+	// MetaCacheMaxMB (512; negative for none). While it is more than
+	// MetaCacheMinMB (256), what wasn't used for MetaCacheAge (30m) is dropped.
+	MetaCacheMinMB int      `toml:"meta_cache_min_mb,omitempty" usage:"MB of files' and folders' metadata to keep in memory however old" default:"256"`
+	MetaCacheMaxMB int      `toml:"meta_cache_max_mb,omitempty" usage:"MB of it at most, -1 for none" default:"512"`
+	MetaCacheAge   Duration `toml:"meta_cache_age,omitempty" usage:"between the two, what wasn't used for this long is dropped" default:"30m"`
 }
 
 type UIConfig struct {
@@ -190,6 +197,13 @@ func (c *Config) check() error {
 	// A negative one would never flush.
 	if c.Master != nil && flushEvery(c.Master.FlushEvery) < 0 || c.Chunks != nil && flushEvery(c.Chunks.FlushEvery) < 0 {
 		return errors.New("flush_every can't be negative")
+	}
+	// What was uploaded and isn't used yet looks like a chunk that nothing knows.
+	if m := c.Master; m != nil && or(m.LeftoverWait, Duration(24*time.Hour)) <= or(m.TicketTime, Duration(time.Hour)) {
+		return errors.New("leftover_wait has to be longer than ticket_time")
+	}
+	if n := c.NFS; n != nil && n.MetaCacheMaxMB >= 0 && or(n.MetaCacheMinMB, metaCacheMin) > or(n.MetaCacheMaxMB, metaCacheMax) {
+		return errors.New("meta_cache_max_mb can't be less than meta_cache_min_mb")
 	}
 	c.Data = c.file(c.Data)
 	if c.Chunks != nil {

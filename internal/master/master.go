@@ -44,7 +44,7 @@ type Config struct {
 	// TrustData is the opposite: see mlog.Config.
 	TrustData bool
 
-	Init   meta.Init // for a new cluster
+	Init   meta.Init // for a new cluster. Its times are for any
 	Timing Timing
 }
 
@@ -52,7 +52,7 @@ type Config struct {
 type Timing struct {
 	Up           time.Duration // a chunk server heard from within this is up (8s)
 	DownWait     time.Duration // before repairing for one that is missing (5m)
-	DeleteWait   time.Duration // between condemning a copy and deleting it (1h)
+	DeleteWait   time.Duration // between condemning a copy and deleting it (10m)
 	LeftoverWait time.Duration // before condemning a copy nobody knows of (24h)
 	ScanEvery    time.Duration // looking through all chunks, when nothing happened (10m)
 	RepairRate   int64         // bytes a second in all (100 MB/s)
@@ -68,7 +68,7 @@ func (t *Timing) defaults() {
 	}
 	def(&t.Up, 8*time.Second)
 	def(&t.DownWait, 5*time.Minute)
-	def(&t.DeleteWait, time.Hour)
+	def(&t.DeleteWait, 10*time.Minute)
 	def(&t.LeftoverWait, 24*time.Hour)
 	def(&t.ScanEvery, 10*time.Minute)
 	def(&t.Withdraw, 15*time.Second)

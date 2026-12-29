@@ -63,7 +63,7 @@ func newRig(t *testing.T) *rig {
 			t.Errorf("state: %s", p)
 		}
 		cl.Close()
-		c.State.Close()
+		c.Close()
 	})
 	log := &syncBuffer{}
 	h := New(cl, Options{Password: password, Logger: slog.New(slog.NewTextHandler(log, nil))})

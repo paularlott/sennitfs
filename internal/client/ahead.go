@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/paularlott/sennit/internal/meta"
 )
@@ -22,6 +23,7 @@ type ahead struct {
 	files  map[uint64]spot
 	at     spot // read last
 	streak int  // how many were read in order
+	used   time.Time
 
 	walk walk
 }
@@ -76,6 +78,7 @@ func (a *ahead) listed(dir uint64, more bool, list []*meta.Inode) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.used = time.Now()
 	l := a.dirs[dir]
 	if l != nil && !more {
 		if l == a.at.l {
@@ -103,6 +106,24 @@ func (a *ahead) listed(dir uint64, more bool, list []*meta.Inode) {
 	}
 	for len(a.files) > aheadMost && a.first != a.last {
 		a.drop(a.first)
+	}
+}
+
+// tidy forgets all when nothing was listed for a while.
+func (a *ahead) tidy(after time.Duration) {
+	if a == nil { // not yet
+		return
+	}
+	a.mu.Lock()
+	old := len(a.files) > 0 && time.Since(a.used) > after
+	if old {
+		a.first, a.last, a.dirs, a.files, a.at, a.streak = nil, nil, map[uint64]*listing{}, map[uint64]spot{}, spot{}, 0
+	}
+	a.mu.Unlock()
+	if old {
+		a.walk.mu.Lock()
+		a.walk.below, a.walk.todo, a.walk.streak = map[uint64]bool{}, nil, 0
+		a.walk.mu.Unlock()
 	}
 }
 

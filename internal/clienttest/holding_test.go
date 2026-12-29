@@ -38,7 +38,7 @@ func (c *Cluster) holder(name string, max int) *holder { return holderOf(c, name
 
 func holderOf(c client.Cluster, name string, max int) *holder {
 	h := &holder{files: map[uint64]*draftFile{}}
-	h.Client = client.New(client.Config{Cluster: c, Gateway: name, Kind: "test", Patience: 10 * time.Second, Remember: max, Settle: h.settle})
+	h.Client = client.New(client.Config{Cluster: c, Gateway: name, Kind: "test", Patience: 10 * time.Second, Remember: int64(max) * 250, Settle: h.settle})
 	return h
 }
 

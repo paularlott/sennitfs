@@ -71,6 +71,7 @@ type (
 		ChunkSize uint32 `msgpack:"c"`
 		Timing    Timing `msgpack:"t"`
 	}
+	SetTiming    struct{ Timing Timing }
 	CreateBucket struct {
 		Name     string `msgpack:"n"`
 		Copies   int    `msgpack:"c"`

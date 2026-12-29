@@ -14,7 +14,7 @@ func TestNoRetryAfterSessionLost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.State.Close()
+	defer c.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	cl := client.New(client.Config{Cluster: c, Gateway: "a", Kind: "nfs", OnSessionLost: cancel})
 	b, err := cl.CreateBucket(t.Context(), &meta.CreateBucket{Name: "files", Copies: 1})

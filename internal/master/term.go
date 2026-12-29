@@ -85,14 +85,22 @@ func (t *term) call(addr, path string, limit time.Duration, in, out any) error {
 	return t.m.cfg.Caller.Call(ctx, addr, path, in, out)
 }
 
-// setup makes a new cluster.
+// setup makes a new cluster, or gives one the times that are configured now.
 func (t *term) setup() {
 	for {
 		var i meta.Info
-		if t.view(func(v *meta.View) error { i = v.Info(); return nil }) == nil && i.ChunkSize != 0 {
-			return
-		}
-		if err := t.m.own(t.ctx, "init", &t.m.cfg.Init, nil); err != nil {
+		var have meta.Timing
+		want := t.m.cfg.Init.Timing
+		if t.view(func(v *meta.View) error { i, have = v.Info(), v.Timing(); return nil }) == nil && i.ChunkSize != 0 {
+			if have == want {
+				return
+			}
+			if err := t.m.own(t.ctx, "timing", &meta.SetTiming{Timing: want}, nil); err != nil {
+				t.log.Warn("changing how long things are kept", "error", err)
+			} else {
+				t.log.Info("how long things are kept was changed to what this master has configured")
+			}
+		} else if err := t.m.own(t.ctx, "init", &t.m.cfg.Init, nil); err != nil {
 			t.log.Warn("setting up the cluster", "error", err)
 		}
 		if !sleep(t.ctx, 200*time.Millisecond) {
