@@ -59,9 +59,24 @@ Measured by another session on Paul's own machines in December 2026, the first w
 
 - With `--remember 500000`, too few for both copies, nothing to copy took 46 s just after mounting and 41 s and 43 s warm.
 - The mount used at most 1.4 GB of memory for a copy just after mounting and a warm one.
-- All contents were right. **In one of the four copies one folder had the wrong time**, that of the copying: see [testing](testing.md#found-on-the-servers). The commit after it mends a cause of that.
+- All contents were right. **In one of the four copies one folder had the wrong time**, that of the copying: see [testing](testing.md#found-on-the-servers). `b27e83c` mends a cause of that.
 
-**CephFS takes 149 s (2 min 29 s)** by Paul's measurement, for an rsync of this project from one folder on it to a new one. That isn't the same test: it left out more than `.git` (`.gitignore`, `.htaccess`, `node_modules`, instances and caches), set the owner, and ran on Paul's CephFS. An earlier version of this page had about 180 s, from memory. So Sennit is **about as fast as that just after mounting and some 10% faster warm**, as far as the two can be compared.
+### Beside CephFS and SeaweedFS
+
+Paul's own command for a new version of the project, from one folder on the storage to another: `rsync -ahW --chown 33:33`, leaving out `.git`, `.gitignore`, `.htaccess`, `node_modules`, instances and caches. On the servers that is 123,407 files in 19,428 folders, 1.98 GB.
+
+| | To a new folder | Nothing to copy |
+| --- | --- | --- |
+| **Sennit `b27e83c`**, just after mounting | 105, 108 and 105 s | 36 and 35 s |
+| **Sennit `b27e83c`**, warm | 98, 107 and 103 s | 8.6 and 8.5 s |
+| CephFS, measured by Paul | 149 s | not measured |
+| SeaweedFS 4.59, one filer | stopped after 90 s with 6,658 files: about 28 min, **estimated** | not measured |
+
+- **CephFS:** the number of files it copied isn't known, nor on what hardware, so this isn't a strict comparison.
+- **Sennit:** all six copies had no difference in content, time (of folders too), mode or owner. The servers were being upgraded with something else during some of it. The mount used at most 1.3 GB for a copy just after mounting and a warm one.
+- **SeaweedFS** ran on the same three servers and disks, with two copies, no fsync and the mount's defaults. It isn't slow at everything: 4 GB were written in 18.8 s and read in 10.2 to 11.6 s, where Sennit took 22.0 s and 10.9 s with `3743ff0`.
+- With three filers, each with its own store, it was slower still: 22,637 files took 1,311 s. A filer that doesn't own a path passes the change on, and waits for it to come back.
+- Paul stopped it there. **Not tried:** filers that share a database, which should not have that wait, and any tuning but `-writebackCache`, which took a short trial from 63 to 114 files a second.
 
 With `flush_every = "0s"` for masters and chunk servers and commit `9bd83f3`, the real project without `.git`, one run each, and no difference in content:
 

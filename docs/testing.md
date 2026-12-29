@@ -12,6 +12,7 @@ A mount that makes files in its own memory notes when a folder changed last, as 
 
 - Reproduced in a container with 0.2 ms added to each packet, copies of 9,000 to 12,000 small folders: 580 and 105 wrong folders in two copies without the notes, 16, 0 and 13 in three copies with all dropped above 20, and none in 4 copies with the fix.
 - With the limit of 10,000 as it was, 4 copies of 9,000 folders and 3 of 24,000 without the delay had none. So this is **very likely, but not proven, what happened on the servers**.
+- With the fix, six copies on the servers had no wrong folder. If it really was one in four before, that would still happen by luck in 18 of 100 cases.
 - `TestHoldFolderTimeManyFolders` fails without the fix. The mistake is older than `9f7d2d1`: copies made with earlier commits can have it too. Running `rsync -a` again sets such times right.
 
 ## The failure test
