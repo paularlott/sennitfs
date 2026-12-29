@@ -174,8 +174,14 @@ type (
 	// PutObject gives a path a new file, making the folders above it, and
 	// replaces what file is there. Either Ino, from Build, or Pieces.
 	PutObject struct {
-		Bucket   string    `msgpack:"b"`
-		Path     string    `msgpack:"p"` // ends in "/" for a folder
+		Bucket string `msgpack:"b"`
+		Path   string `msgpack:"p"` // ends in "/" for a folder
+		// Parent is the folder it is put in, when Path is a name in that. Then it
+		// takes the place of Replace, which is 0 if there is to be nothing.
+		Parent  uint64 `msgpack:"pi,omitempty"`
+		Replace uint64 `msgpack:"o,omitempty"`
+		If      *Perm  `msgpack:"if,omitempty"` // of Parent
+
 		Ino      uint64    `msgpack:"i,omitempty"`
 		Pieces   []Piece   `msgpack:"c,omitempty"`
 		Size     uint64    `msgpack:"s"`
@@ -195,7 +201,16 @@ type (
 	Remove struct { // by name, as NFS does
 		Parent uint64 `msgpack:"p"`
 		Name   string `msgpack:"n"`
-		Dir    bool   `msgpack:"d"` // rmdir: NotDir for anything else, and the other way around
+		Dir    bool   `msgpack:"d"`            // rmdir: NotDir for anything else, and the other way around
+		Ino    uint64 `msgpack:"i,omitempty"`  // Changed for another than this, unless 0
+		If     *Perm  `msgpack:"if,omitempty"` // of Parent
+	}
+	// Perm is who may do what with a file or folder. A request that has one is
+	// Denied if it isn't the same any more: who asked was allowed by that.
+	Perm struct {
+		Mode uint32 `msgpack:"m"`
+		UID  uint32 `msgpack:"u"`
+		GID  uint32 `msgpack:"g"`
 	}
 	RemoveObject struct { // by path, as S3 does. No error when it isn't there
 		Bucket  string `msgpack:"b"`
@@ -228,11 +243,14 @@ type (
 		Parent uint64 `msgpack:"p,omitempty"` // in the same bucket for all; can be an earlier item
 		Name   string `msgpack:"n,omitempty"`
 		// From is what it is like, in all but Attrs. Of a folder that doesn't
-		// include what is in it.
-		From uint64 `msgpack:"f,omitempty"`
+		// include what is in it. If Version isn't 0 and it has another, it is
+		// Changed.
+		From    uint64 `msgpack:"f,omitempty"`
+		Version uint64 `msgpack:"v,omitempty"`
 		// Replace is the file or link it takes the place of.
 		Replace uint64 `msgpack:"o,omitempty"`
 		Attrs   *Attrs `msgpack:"a,omitempty"`
+		If      *Perm  `msgpack:"if,omitempty"` // of Parent, or without From of Ino
 	}
 	// Copied names the items that weren't made, with the reason.
 	Copied struct {

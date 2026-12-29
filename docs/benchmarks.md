@@ -179,35 +179,37 @@ The delay there is much larger than between the NUCs, so the gain is too.
 
 2 GB overwritten with other data were given back after 18 to 24 minutes, 3.35 of 4.0 GB on the disks. The rest is probably in packs that aren't worth rewriting yet.
 
-## Copying with sennit cp
+## Copying with sennit clone
+
+The command was called `sennit cp` when these were measured, and it asked the masters itself with the cluster key. For what checking a user's permissions adds, see the end of this section.
 
 39,900 files of 0.3 to 40 KB in 6,370 folders, 480 MiB, from one folder to another on the Mac, in one container with 5 processors and no delay added:
 
 | | Time |
 | --- | --- |
 | `rsync -aW --chown 33:33` through the mount, two runs | 14 and 12 s |
-| `sennit cp --chown 33:33`, three runs | **1.4, 1.2 and 1.3 s** |
-| `sennit cp` again, nothing to copy | 0.3 s |
-| `sennit cp --all` over the copy | 1.6 s |
+| `sennit clone --chown 33:33`, three runs | **1.4, 1.2 and 1.3 s** |
+| `sennit clone` again, nothing to copy | 0.3 s |
+| `sennit clone --all` over the copy | 1.6 s |
 
-rsync found no difference between its own copy and that of `sennit cp`.
+rsync found no difference between its own copy and that of `sennit clone`.
 
 **The real project**, with the excludes of [the servers' runs](#beside-cephfs-and-seaweedfs): 123,407 files in 19,428 folders. Also on the Mac, in the same kind of container:
 
 | | Time |
 | --- | --- |
-| `sennit cp --chown 33:33`, three runs | **4.8, 4.5 and 4.4 s** |
-| `sennit cp` again, nothing to copy | 0.9 s |
+| `sennit clone --chown 33:33`, three runs | **4.8, 4.5 and 4.4 s** |
+| `sennit clone` again, nothing to copy | 0.9 s |
 | `rsync -aW --chown 33:33` through the mount, two runs after those | 42 and 41 s |
 
-rsync found no difference between its copy and those of `sennit cp`, in names, owner, mode and time for one of them, and in content as well for another.
+rsync found no difference between its copy and those of `sennit clone`, in names, owner, mode and time for one of them, and in content as well for another.
 
 **On the three servers** with `8c1107d`, the same project and excludes, two copies of each chunk. The command ran on seawolf, which was also the active master:
 
 | | Time |
 | --- | --- |
-| `sennit cp --chown 33:33`, three runs | **12.8, 11.2 and 11.3 s** |
-| `sennit cp` again, nothing to copy | 3.9 s |
+| `sennit clone --chown 33:33`, three runs | **12.8, 11.2 and 11.3 s** |
+| `sennit clone` again, nothing to copy | 3.9 s |
 | `rsync -aW --chown 33:33`, the mount idle for an hour before | 146 s |
 | The same, straight after | 114 s |
 
@@ -215,6 +217,17 @@ rsync found no difference between its copy and those of `sennit cp`, in names, o
 - No disk space was used for content: the number of chunks was the same before and after.
 - The active master used 22 to 25 s of processor time for a copy, about two processors, the others 7 to 15 s.
 - Not tried there: another machine than that of the active master, `--delete`, and a master failing meanwhile.
+
+**With permissions checked** by the mount, on the Mac, 40,000 files of up to 11 KB in 4,050 folders, 223 MiB, three runs each:
+
+| | Time |
+| --- | --- |
+| Root, through the mount | 1.1, 0.9 and 1.0 s |
+| An ordinary user, through the mount | 0.9, 1.0 and 1.0 s |
+| `demo:s demo:k`, with the cluster key and nothing to check | 0.9, 1.0 and 0.9 s |
+| Again, nothing to copy, either user | 0.2 s |
+
+So checking costs nothing that can be seen here. It hasn't been measured on the servers.
 
 ## Memory of a mount
 

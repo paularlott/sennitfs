@@ -448,6 +448,10 @@ func remove(t *tx, r *Remove) (any, *Error) {
 	switch {
 	case !ok:
 		return nil, errf(NoEntry, "%s", r.Name)
+	case !r.If.is(p):
+		return nil, errf(Denied, "%s", r.Name)
+	case r.Ino != 0 && i.Ino != r.Ino:
+		return nil, errf(Changed, "%s", r.Name)
 	case r.Dir && i.Kind != Dir:
 		return nil, errf(NotDir, "%s", r.Name)
 	case !r.Dir && i.Kind == Dir:
@@ -737,6 +741,9 @@ func (c *copying) item(r *CopyItem) *Error {
 		if !ok || i.Unlinked != 0 {
 			return errf(Stale, "%d", r.Ino)
 		}
+		if !r.If.is(i) {
+			return errf(Denied, "%d", r.Ino)
+		}
 		r.Attrs.applyTo(i)
 		t.changed(i)
 		delete(c.dirs, r.Ino) // as it was before this
@@ -760,9 +767,15 @@ func (c *copying) item(r *CopyItem) *Error {
 	} else if c.uses.bucket != p.Bucket {
 		return errf(Invalid, "copy to several buckets")
 	}
+	if !r.If.is(p) {
+		return errf(Denied, "folder %d", r.Parent)
+	}
 	from, ok := t.inode(r.From)
 	if !ok || from.Unlinked == Building || from.Unlinked > Removed {
 		return errf(Stale, "%d", r.From)
+	}
+	if r.Version != 0 && from.Version != r.Version {
+		return errf(Changed, "%d", r.From)
 	}
 	old, exists := t.lookup(p.Ino, r.Name)
 	if exists && (old.Ino != r.Replace || old.Kind == Dir) {
@@ -835,6 +848,11 @@ func (c *copying) machines(copies []Copy) int {
 	return len(seen)
 }
 
+// is says whether that is what i has. Without any, it is.
+func (p *Perm) is(i *Inode) bool { return p == nil || *p == PermOf(i) }
+
+func PermOf(i *Inode) Perm { return Perm{i.Mode, i.UID, i.GID} }
+
 // applyTo is apply for a file that is like another: setuid and setgid stay.
 func (a *Attrs) applyTo(i *Inode) {
 	if a == nil {
@@ -866,6 +884,17 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 	p, _ := t.inode(b.Root)
 	if p == nil {
 		return nil, errf(Internal, "bucket %s has no root", b.Name)
+	}
+	if r.Parent != 0 {
+		if p, err = t.dir(r.Parent); err != nil {
+			return nil, err
+		}
+		if p.Bucket != b.ID || len(names) != 1 || isDir {
+			return nil, errf(Invalid, "%q in folder %d", r.Path, r.Parent)
+		}
+		if !r.If.is(p) {
+			return nil, errf(Denied, "%s", r.Path)
+		}
 	}
 	there := false // the folder named
 	for k, n := range names {
@@ -908,6 +937,8 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 	switch {
 	case exists && old.Kind == Dir:
 		return nil, errf(IsDir, "%s", r.Path)
+	case r.Parent != 0 && (exists != (r.Replace != 0) || exists && old.Ino != r.Replace):
+		return nil, errf(Exists, "%s", r.Path)
 	case r.IfAbsent && exists:
 		return nil, errf(Changed, "%s exists", r.Path)
 	case r.IfMatch != "" && !exists:

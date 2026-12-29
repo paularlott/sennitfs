@@ -17,79 +17,109 @@ import (
 	"github.com/paularlott/cli"
 
 	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennit/internal/nfs"
 	"github.com/paularlott/sennit/internal/tree"
 )
 
-var cpCommand = &cli.Command{
-	Name:  "cp",
-	Usage: "Copy a folder within the storage",
-	Description: "What is in FROM is then in TO, which is made if it isn't there. No content is read or sent: the new files share the stored chunks of the old ones, and changing one doesn't change the other.\n\n" +
-		"FROM and TO are written as for knot file copy: demo:code is the folder code in the bucket demo, and demo: all of it. Anything without a bucket and a colon is a path on this machine, on Linux and under a Sennit mount. One with a colon in its first name is written with ./ before it.\n\n" +
+var cloneCommand = &cli.Command{
+	Name:  "clone",
+	Usage: "Copy a folder within the storage, without its content being read or sent",
+	Description: "What is in FROM is then in TO, which is made if it isn't there. The new files share the stored chunks of the old ones, and changing one doesn't change the other. They keep their mode, time and, for root, owner.\n\n" +
+		"On Linux, for two folders under one Sennit mount, the mount does it, and nothing else is needed. Everybody can do with it what they could with cp and rm: files they may not read are left out, and the copies belong to them.\n\n" +
+		"demo:code is the folder code in the bucket demo, and demo: all of it, written as for knot file copy. That asks the cluster and needs its key, so it may do everything. Anything without a bucket and a colon is a path on this machine. One with a colon in its first name is written with ./ before it.\n\n" +
 		"Files with the same size and time are left as they are, so an interrupted copy can be run again. Each file is replaced as a whole.",
 	Arguments: []cli.Argument{arg("from", "the folder to copy"), arg("to", "the folder its content goes to")},
 	Flags: []cli.Flag{
 		&cli.StringSliceFlag{Name: "exclude", Usage: "leave out what this matches, as with rsync: a name, *.log, cache/ for folders only, /top for one directly in FROM. Can be given several times"},
 		&cli.StringSliceFlag{Name: "exclude-from", Usage: "a file with one such pattern on each line"},
-		&cli.StringFlag{Name: "chown", Usage: "owner and group of the copy, such as 33:33; as in FROM unless given"},
+		&cli.StringFlag{Name: "chown", Usage: "owner and group of the copy, such as 33:33. Only root can give files to others"},
 		&cli.BoolFlag{Name: "delete", Usage: "delete from TO what isn't in FROM, but for what is excluded"},
 		&cli.BoolFlag{Name: "all", Usage: "also copy files that have the same size and time"},
 		&cli.BoolFlag{Name: "dry-run", Aliases: []string{"n"}, Usage: "only show what would be done"},
 		&cli.BoolFlag{Name: "verbose", Aliases: []string{"v"}, Usage: "show each file and folder"},
 	},
-	Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, w *tabwriter.Writer) error {
-		o := tree.Options{Delete: cmd.GetBool("delete"), All: cmd.GetBool("all"), DryRun: cmd.GetBool("dry-run")}
-		for _, p := range cmd.GetStringSlice("exclude") {
-			if err := o.Exclude.Exclude(p); err != nil {
-				return err
-			}
-		}
-		for _, f := range cmd.GetStringSlice("exclude-from") {
-			b, err := os.ReadFile(f)
-			if err == nil {
-				err = o.Exclude.Lines(string(b))
-			}
-			if err != nil {
-				return fmt.Errorf("--exclude-from %s: %w", f, err)
-			}
-		}
-		var err error
-		if o.UID, o.GID, err = owners(cmd.GetString("chown")); err != nil {
-			return err
-		}
-		from, err := stored(cmd.GetStringArg("from"))
+	Run: clone,
+}
+
+func clone(ctx context.Context, cmd *cli.Command) error {
+	o := nfs.CloneOptions{Exclude: cmd.GetStringSlice("exclude"), Delete: cmd.GetBool("delete"), All: cmd.GetBool("all"), DryRun: cmd.GetBool("dry-run")}
+	for _, f := range cmd.GetStringSlice("exclude-from") {
+		b, err := os.ReadFile(f)
 		if err != nil {
-			return err
+			return fmt.Errorf("--exclude-from: %w", err)
 		}
-		to, err := stored(cmd.GetStringArg("to"))
+		l, err := tree.Patterns(string(b))
 		if err != nil {
+			return fmt.Errorf("--exclude-from %s: %w", f, err)
+		}
+		o.Exclude = append(o.Exclude, l...)
+	}
+	var leave tree.Filter
+	for _, p := range o.Exclude {
+		if err := leave.Exclude(p); err != nil {
 			return err
 		}
-		if o.DryRun || cmd.GetBool("verbose") {
-			o.Say = func(what, path string) { fmt.Fprintf(os.Stdout, "%-6s %s\n", what, path) }
-		}
-		began := time.Now()
-		r, err := tree.Copy(ctx, c, from, to, o)
-		if r != nil {
-			would := ""
-			if o.DryRun {
-				would = "would have "
-			}
-			fmt.Fprintf(w, "%scopied %s files (%s), %s folders and %s links in %.1f s\n", would, humanize.Comma(int64(r.Files)),
-				humanize.IBytes(r.Bytes), humanize.Comma(int64(r.Folders)), humanize.Comma(int64(r.Links)), time.Since(began).Seconds())
-			for _, x := range []struct {
-				n    int
-				what string
-			}{{r.Same, "were there already"}, {r.Changed, "got only another owner, mode or time"}, {r.Deleted, "deleted"}, {r.Gone, "were deleted from the source meanwhile"}} {
-				if x.n > 0 {
-					fmt.Fprintf(w, "%s %s\n", humanize.Comma(int64(x.n)), x.what)
-				}
-			}
-		}
-		if err != nil && r != nil {
-			return fmt.Errorf("not all is copied, run it again to go on: %w", err)
-		}
+	}
+	var err error
+	if o.UID, o.GID, err = owners(cmd.GetString("chown")); err != nil {
 		return err
-	}),
+	}
+	if o.DryRun || cmd.GetBool("verbose") {
+		o.Say = func(what, path string) { fmt.Printf("%-6s %s\n", what, path) }
+	}
+	said := 0
+	o.Failed = func(path, why string) {
+		if said++; said <= 20 || o.Say != nil {
+			fmt.Fprintf(os.Stderr, "not done: %s: %s\n", path, why)
+		} else if said == 21 {
+			fmt.Fprintln(os.Stderr, "and more: --verbose shows all")
+		}
+	}
+	began := time.Now()
+	var r *tree.Result
+	from, to := cmd.GetStringArg("from"), cmd.GetStringArg("to")
+	src, err := stored(from)
+	if err != nil {
+		return err
+	}
+	dst, err := stored(to)
+	if err != nil {
+		return err
+	}
+	_, _, a := inBucket(from)
+	_, _, b := inBucket(to)
+	if !a && !b {
+		r, err = nfs.Clone(ctx, from, to, o)
+	} else {
+		err = ask(func(ctx context.Context, _ *cli.Command, c *client.Client, _ *tabwriter.Writer) (err error) {
+			r, err = tree.Copy(ctx, c, src, dst, tree.Options{Exclude: leave, UID: o.UID, GID: o.GID, Delete: o.Delete, All: o.All, DryRun: o.DryRun, Say: o.Say, Failed: o.Failed})
+			return err
+		})(ctx, cmd)
+	}
+	if r == nil {
+		return err
+	}
+	would := ""
+	if o.DryRun {
+		would = "would have "
+	}
+	fmt.Printf("%scopied %s files (%s), %s folders and %s links in %.1f s\n", would, humanize.Comma(int64(r.Files)),
+		humanize.IBytes(r.Bytes), humanize.Comma(int64(r.Folders)), humanize.Comma(int64(r.Links)), time.Since(began).Seconds())
+	for _, x := range []struct {
+		n    int
+		what string
+	}{{r.Same, "were there already"}, {r.Changed, "got only another owner, mode or time"}, {r.Deleted, "deleted"}, {r.Gone, "were deleted from the source meanwhile"}} {
+		if x.n > 0 {
+			fmt.Printf("%s %s\n", humanize.Comma(int64(x.n)), x.what)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("not all is copied, run it again to go on: %w", err)
+	}
+	if r.Failed > 0 {
+		return fmt.Errorf("%s could not be copied or deleted", humanize.Comma(int64(r.Failed)))
+	}
+	return nil
 }
 
 // owners reads USER:GROUP, either of which can be left out. They are numbers,
@@ -197,34 +227,18 @@ func mounted(info, path string) (string, bool) {
 		if dash+2 >= len(f) {
 			continue
 		}
-		at := unescape(f[4])
+		at := nfs.Unescape(f[4])
 		rest, ok := strings.CutPrefix(path+"/", strings.TrimSuffix(at, "/")+"/")
 		if !ok || len(at) < len(best) {
 			continue
 		}
 		best, found = at, "" // of several at one place the last is on top
-		if src, ok := strings.CutPrefix(unescape(f[dash+2]), "sennit:/"); ok && f[dash+1] == "fuse.sennit" {
-			found = strings.Trim(filepath.Join("/", src, unescape(f[3]), rest), "/")
+		if src, ok := strings.CutPrefix(nfs.Unescape(f[dash+2]), "sennit:/"); ok && f[dash+1] == "fuse.sennit" {
+			found = strings.Trim(filepath.Join("/", src, nfs.Unescape(f[3]), rest), "/")
 			if found == "" {
 				found = "/"
 			}
 		}
 	}
 	return found, found != ""
-}
-
-// unescape undoes how the kernel writes spaces and such, as \040.
-func unescape(s string) string {
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' && i+3 < len(s) {
-			if n, err := strconv.ParseUint(s[i+1:i+4], 8, 8); err == nil {
-				b.WriteByte(byte(n))
-				i += 3
-				continue
-			}
-		}
-		b.WriteByte(s[i])
-	}
-	return b.String()
 }

@@ -2,6 +2,7 @@ package nfs
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"log/slog"
 	"sync/atomic"
@@ -19,6 +20,9 @@ type MountOptions struct {
 	MaxDirty int64 // as in Options
 	// Sync has making and closing a new file always wait for the cluster.
 	Sync bool
+	// other makes a client of its own for Clone, for which what this mount holds
+	// is another's.
+	other func() *client.Client
 }
 
 // StartMount mounts with a client made from c, which is to be closed after the
@@ -29,6 +33,12 @@ func StartMount(c client.Config, o MountOptions) (*Mount, *client.Client, error)
 		if m := p.Load(); m != nil {
 			fn(m)
 		}
+	}
+	x := client.Config{Cluster: c.Cluster, Kind: "clone", Logger: c.Logger}
+	o.other = func() *client.Client {
+		y := x
+		y.Gateway = c.Gateway + ":clone:" + rand.Text() // the same again would end the one before
+		return client.New(y)
 	}
 	c.OnSessionLost = func() { with((*Mount).SessionLost) }
 	c.OnTouched = func(k meta.KeyKind, ino uint64, name string) { with(func(m *Mount) { m.Touched(k, ino, name) }) }

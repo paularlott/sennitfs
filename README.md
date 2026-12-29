@@ -61,14 +61,26 @@ Metadata of files and folders is kept in memory, some 600 bytes for each. Up to 
 **Copying a folder within the storage**, about 10 times as fast as rsync, as no content is read or sent:
 
 ```bash
-bin/sennit cp --config .dev/m1.toml --chown 33:33 --exclude .git --exclude '*.log' /mnt/latest /mnt/3.26283.0
+sennit clone --chown 33:33 --exclude .git --exclude '*.log' /mnt/latest /mnt/3.26283.0
 ```
 
-- It copies what is *in* the first folder into the second, as rsync does with a `/` at the end of the source. Both can also be given as `demo:latest`, bucket and path as in `knot file copy`, on any machine that reaches the cluster. `demo::latest` is the same. Anything without a bucket and a colon is a path on this machine, which has to be under a Sennit mount, on Linux.
+- It copies what is *in* the first folder into the second, as rsync does with a `/` at the end of the source.
 - `--exclude` can be given several times and takes rsync's patterns: `.git` anywhere, `cache/` for folders only, `/tmp` for one directly in the source, `*`, `**`, `?` and `[a-z]`. `--exclude-from FILE` has one on each line. A comma separates patterns, so one with a comma in it has to be in a file. There is no `--include`.
 - Files with the same size and time are left as they are, or copied as well with `--all`. `--delete` deletes what isn't in the source, but not what is excluded. `--dry-run` only shows what would be done.
-- Mode, times, owner and symbolic links are kept. Each file is there whole or not at all, but the copy as a whole isn't one moment of the source. If it is interrupted, run it again.
-- **All masters need a version that has it** before it is used, and can't go back to an older one with the same data afterwards.
+- Mode, times and symbolic links are kept. Each file is there whole or not at all, but the copy as a whole isn't one moment of the source. If it is interrupted, run it again.
+
+**Who may do it:**
+
+| | What is needed | What it may do |
+| --- | --- | --- |
+| Both folders under one Sennit mount, on Linux | Nothing: no configuration, no key | What this user could do with `cp` and `rm` |
+| `demo:latest`, a bucket and path as in `knot file copy` (`demo::latest` is the same) | The cluster key, as for all other commands | Everything |
+
+- **An ordinary user** gets the files they may read, and the copies belong to them, without setuid. What they may not read, replace or delete is left and named, and the command then fails at the end. The group is kept if they are in it.
+- **Root** keeps the owners, and can give the copy to others with `--chown`. In a container that is so for root with the capabilities for it (`CAP_CHOWN`, `CAP_DAC_OVERRIDE` and `CAP_FOWNER`), and not in a user namespace of its own.
+- **If something else is mounted inside one of the folders**, such as a read-only `conf` in a container, it is refused, as the copy would get past that. Leave that folder out with `--exclude`, and it works.
+- Anything without a bucket and a colon is a path on this machine.
+- **All masters need a version that has it** before it is used, and the mount too. They can't go back to an older one with the same data afterwards.
 
 To see a failover, find the active master with `status`, pause its process with `kill -STOP`, and go on using the files. (`dev` stops everything if one of its processes ends, so pause it rather than kill it.)
 

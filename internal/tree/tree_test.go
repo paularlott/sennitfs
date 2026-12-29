@@ -24,7 +24,7 @@ type rig struct {
 	*testing.T
 	c  *clienttest.Cluster
 	s  *client.Client
-	mu sync.Mutex
+	mu *sync.Mutex
 
 	clock int64
 }
@@ -35,7 +35,7 @@ func setup(t *testing.T, servers, copies int) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &rig{T: t, c: c, s: c.Client("cp")}
+	r := &rig{T: t, c: c, s: c.Client("cp"), mu: &sync.Mutex{}}
 	t.Cleanup(func() {
 		c.Fail = nil
 		if p := c.Check(); len(p) > 0 {
@@ -315,6 +315,8 @@ func TestRandomCopies(t *testing.T) {
 				}
 				return nil
 			}
+			blocked := map[string]bool{} // by a folder with something excluded in it
+			o.Failed = func(p, why string) { blocked[p] = true }
 			_, err := tree.Copy(t.Context(), r.s, "demo/src", "demo/dst", o)
 			r.c.Fail = nil
 			dir := func(m map[string]string, k string) bool { return strings.HasPrefix(m[k], "2 ") }
@@ -363,6 +365,18 @@ func TestRandomCopies(t *testing.T) {
 							want[k] = got[k]
 						}
 					}
+				}
+			}
+			for p := range blocked {
+				kept := false
+				for k := range dst {
+					kept = kept || strings.HasPrefix(k, p+"/") && out(dst, k)
+				}
+				if !del || !kept || dir(want, p) || !dir(dst, p) {
+					t.Error("not copied:", p)
+				}
+				for _, m := range []map[string]string{got, want} {
+					maps.DeleteFunc(m, func(k, _ string) bool { return k == p || strings.HasPrefix(k, p+"/") })
 				}
 			}
 			r.same(got, want)

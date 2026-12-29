@@ -21,9 +21,14 @@ type Options struct {
 	Delete   bool    // what isn't in the source, but for what is excluded
 	All      bool    // also files that seem to be the same
 	DryRun   bool    // only Say
+	// As is who copies, if not all is allowed. Their copies belong to them.
+	As *Who
 	// Say is called for each thing that is copied, changed or deleted, by one at
 	// a time.
 	Say func(what, path string)
+	// Failed is called in the same way for what couldn't be copied or deleted.
+	// The rest goes on.
+	Failed func(path, why string)
 }
 
 type Result struct {
@@ -33,6 +38,7 @@ type Result struct {
 	Changed               int // that got other attributes only
 	Deleted               int
 	Gone                  int // from the source meanwhile
+	Failed                int
 }
 
 const (
@@ -41,14 +47,16 @@ const (
 	copies   = 8   // of up to batch items each
 	batch    = 200
 	inoBlock = 4096
+	page     = 2000      // of a folder's list; those with more are copied one at a time
+	most     = 1_000_000 // in a folder, for what isn't root
+	longest  = 4096      // path
 )
 
 type copier struct {
-	c    *client.Client
-	o    Options
-	cs   uint64
-	to   string // bucket copied to
-	base string // path in that
+	c  *client.Client
+	o  Options
+	cs uint64
+	to *meta.Bucket // copied to
 
 	mu       sync.Mutex
 	r        Result
@@ -61,17 +69,16 @@ type folder struct {
 	src  *meta.Inode
 	dst  *meta.Inode // nil when it is to be made, and has ino only
 	ino  uint64
+	// gid is the group of what is made in it, if one above has the setgid bit.
+	gid *uint32
+	big bool // copied by itself, for the memory its list takes
 }
 
 // Copy makes the folder to have what is in from. Both are a bucket and a path.
 // What is there with the same size and time is left, as rsync does. If it ends
 // early, doing it again goes on.
 func Copy(ctx context.Context, c *client.Client, from, to string, o Options) (*Result, error) {
-	cs, err := c.ChunkSize(ctx)
-	if err != nil {
-		return nil, err
-	}
-	k := &copier{c: c, o: o, cs: uint64(cs)}
+	k := &copier{c: c, o: o}
 	src, rest, err := k.find(ctx, from)
 	if err != nil {
 		return nil, err
@@ -82,7 +89,46 @@ func Copy(ctx context.Context, c *client.Client, from, to string, o Options) (*R
 	if err != nil {
 		return nil, err
 	}
-	k.to, k.base, _ = strings.Cut(clean(to), "/")
+	return k.run(ctx, src, dst, rest, shown(from), shown(to))
+}
+
+// Inside is Copy for folders by their numbers, and for names in to that are to
+// be made.
+func Inside(ctx context.Context, c *client.Client, from, to uint64, names []string, o Options) (*Result, error) {
+	k := &copier{c: c, o: o}
+	src, err := c.Inode(ctx, from)
+	if err != nil {
+		return nil, fmt.Errorf("the source: %w", err)
+	}
+	dst, err := c.Inode(ctx, to)
+	if err != nil {
+		return nil, fmt.Errorf("the destination: %w", err)
+	}
+	if src.Kind != meta.Dir || dst.Kind != meta.Dir {
+		return nil, errors.New("only folders can be copied")
+	}
+	return k.run(ctx, src, dst, names, "the source", "the destination")
+}
+
+func (k *copier) run(ctx context.Context, src, dst *meta.Inode, rest []string, from, to string) (*Result, error) {
+	c, o := k.c, k.o
+	cs, err := c.ChunkSize(ctx)
+	if err != nil {
+		return nil, err
+	}
+	k.cs = uint64(cs)
+	all, err := c.Buckets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range all {
+		if b.ID == dst.Bucket {
+			k.to = b
+		}
+	}
+	if k.to == nil {
+		return nil, errors.New("the bucket was deleted")
+	}
 	in, err := k.within(ctx, dst, src)
 	if err == nil && !in && len(rest) == 0 {
 		in, err = k.within(ctx, src, dst)
@@ -90,14 +136,17 @@ func Copy(ctx context.Context, c *client.Client, from, to string, o Options) (*R
 	if err != nil {
 		return nil, err
 	} else if in {
-		return nil, fmt.Errorf("one of %s and %s is in the other", shown(from), shown(to))
+		return nil, fmt.Errorf("one of %s and %s is in the other", from, to)
 	}
 	first := &folder{src: src, dst: dst}
 	if len(rest) > 0 {
 		first.dst = nil
 	}
+	if len(rest) > 0 && !o.As.may(dst, 3) {
+		return nil, errors.New("permission denied for the folder to make it in")
+	}
 	for n, name := range rest {
-		k.say("make", path.Join("/", to))
+		k.say("make", strings.Join(rest, "/"))
 		if o.DryRun {
 			break
 		}
@@ -111,6 +160,12 @@ func Copy(ctx context.Context, c *client.Client, from, to string, o Options) (*R
 	todo := []*folder{first}
 	for len(todo) > 0 {
 		n := max(len(todo)-folders, 0)
+		for i := len(todo) - 1; i >= n; i-- {
+			if todo[i].big { // by itself, once those after it are done
+				n = min(i+1, len(todo)-1)
+				break
+			}
+		}
 		some := slices.Clone(todo[n:])
 		more, err := k.some(ctx, some)
 		if err != nil {
@@ -123,7 +178,7 @@ func Copy(ctx context.Context, c *client.Client, from, to string, o Options) (*R
 
 func clean(p string) string { return strings.Trim(path.Clean("/"+p), "/") }
 
-// shown is a path as it is given to sennit cp.
+// shown is a path as it is given to sennit clone.
 func shown(p string) string {
 	bucket, rest, _ := strings.Cut(clean(p), "/")
 	return bucket + ":" + rest
@@ -180,6 +235,17 @@ func (k *copier) say(what, p string) {
 	}
 }
 
+func (k *copier) fail(p, why string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.r.Failed++
+	if k.o.Failed != nil {
+		k.o.Failed(p, why)
+	}
+}
+
+const denied = "permission denied"
+
 func (k *copier) add(fn func(r *Result)) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -231,6 +297,7 @@ type item struct {
 	meta.CopyItem
 	path string
 	like *meta.Inode
+	gid  *uint32 // as in folder
 }
 
 // found is what is to be done in a folder.
@@ -250,6 +317,10 @@ func (k *copier) some(ctx context.Context, l []*folder) (more []*folder, err err
 	}
 	if err := each(ctx, lists, nr, func(ctx context.Context, n int) (err error) {
 		at[n], err = k.look(ctx, l[n])
+		if err == errBig {
+			l[n].big = true
+			at[n], err = &found{folders: []*folder{l[n]}}, nil
+		}
 		return err
 	}); err != nil {
 		return nil, err
@@ -257,7 +328,7 @@ func (k *copier) some(ctx context.Context, l []*folder) (more []*folder, err err
 	var items, last []item
 	for n, f := range at {
 		if err := each(ctx, lists, f.remove, func(ctx context.Context, i *meta.Inode) error {
-			_, err := k.remove(ctx, l[n].dst.Ino, i, path.Join(l[n].path, i.Name))
+			_, err := k.remove(ctx, l[n].dst, i, path.Join(l[n].path, i.Name))
 			return err
 		}); err != nil {
 			return nil, err
@@ -274,13 +345,22 @@ func (k *copier) some(ctx context.Context, l []*folder) (more []*folder, err err
 	return more, k.send(ctx, last)
 }
 
-func (k *copier) list(ctx context.Context, ino uint64) (l []*meta.Inode, err error) {
+var errBig = errors.New("the folder has more than one page")
+
+// list has all in a folder, or errBig unless big is said.
+func (k *copier) list(ctx context.Context, ino uint64, big bool) (l []*meta.Inode, err error) {
 	for after := ""; ; {
-		p, err := k.c.ReadDir(ctx, ino, after, 2000)
+		p, err := k.c.ReadDir(ctx, ino, after, page)
 		if err != nil {
 			return nil, err
 		}
 		l = append(l, p.List...)
+		if p.More && !big {
+			return nil, errBig
+		}
+		if len(l) > most && k.o.As != nil {
+			return nil, fmt.Errorf("a folder has more than %d files, which only root can copy", most)
+		}
 		if !p.More || len(p.List) == 0 {
 			return l, nil
 		}
@@ -290,8 +370,15 @@ func (k *copier) list(ctx context.Context, ino uint64) (l []*meta.Inode, err err
 
 // attrs is what a copy is to have that differs from what is there. there is nil
 // for a new one.
-func (k *copier) attrs(src, there *meta.Inode) *meta.Attrs {
+func (k *copier) attrs(src, there *meta.Inode, gid *uint32) *meta.Attrs {
 	a := &meta.Attrs{UID: k.o.UID, GID: k.o.GID}
+	if k.o.As != nil {
+		a = k.o.As.own(src, k.o.GID, gid)
+		src = &meta.Inode{Kind: src.Kind, Mode: *a.Mode, Mtime: src.Mtime}
+		if there == nil {
+			return a
+		}
+	}
 	if there == nil {
 		if a.UID == nil && a.GID == nil {
 			return nil
@@ -316,10 +403,29 @@ func (k *copier) attrs(src, there *meta.Inode) *meta.Attrs {
 
 // look compares a folder with what is there.
 func (k *copier) look(ctx context.Context, f *folder) (*found, error) {
-	src, err := k.list(ctx, f.src.Ino)
+	who := k.o.As
+	if !who.may(f.src, 5) || f.dst != nil && !who.may(f.dst, 5) {
+		k.fail(path.Join("/", f.path), denied)
+		return &found{}, nil
+	}
+	if len(f.path) > longest {
+		k.fail(f.path[:100]+"...", "the path is too long")
+		return &found{}, nil
+	}
+	gid := f.gid
+	can := true // put things in it, and take them away
+	if f.dst != nil {
+		can = who.may(f.dst, 3)
+		if gid = nil; f.dst.Mode&02000 != 0 {
+			gid = &f.dst.GID
+		}
+	}
+	src, err := k.list(ctx, f.src.Ino, f.big)
 	if meta.CodeOf(err) == meta.Stale {
 		k.add(func(r *Result) { r.Gone++ })
 		return &found{}, nil
+	} else if err == errBig {
+		return nil, err
 	} else if err != nil {
 		return nil, fmt.Errorf("listing %s in the source: %w", path.Join("/", f.path), err)
 	}
@@ -327,8 +433,10 @@ func (k *copier) look(ctx context.Context, f *folder) (*found, error) {
 	ino := f.ino
 	if f.dst != nil {
 		ino = f.dst.Ino
-		l, err := k.list(ctx, ino)
-		if err != nil {
+		l, err := k.list(ctx, ino, f.big)
+		if err == errBig {
+			return nil, err
+		} else if err != nil {
 			return nil, fmt.Errorf("listing %s: %w", path.Join("/", f.path), err)
 		}
 		for _, i := range l {
@@ -338,17 +446,29 @@ func (k *copier) look(ctx context.Context, f *folder) (*found, error) {
 	out := &found{}
 	in := map[string]bool{}
 	put := false
+	into := k.guard(f.dst)
 	for _, s := range src {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		p := path.Join(f.path, s.Name)
 		if k.o.Exclude.Out(p, s.Kind == meta.Dir) {
 			continue
 		}
 		in[s.Name] = true
+		if s.Kind == meta.File && !who.may(s, 4) || s.Kind == meta.Dir && !who.may(s, 5) {
+			k.fail(p, denied)
+			continue
+		}
 		d := there[s.Name]
 		if d != nil && (d.Kind == meta.Dir) != (s.Kind == meta.Dir) {
 			if d.Kind == meta.Dir {
 				if !k.o.Delete {
 					return nil, fmt.Errorf("%s is a folder, and something else in the source: --delete would replace it", p)
+				}
+				if !can || !who.takes(f.dst, d) {
+					k.fail(p, denied)
+					continue
 				}
 				out.remove = append(out.remove, d)
 				put, d = true, nil
@@ -359,47 +479,71 @@ func (k *copier) look(ctx context.Context, f *folder) (*found, error) {
 			continue
 		}
 		if d != nil && d.Kind == s.Kind && !k.o.All && d.Size == s.Size && d.Target == s.Target && (d.Mtime == s.Mtime || s.Kind == meta.Symlink) {
-			if a := k.attrs(s, d); a != nil {
-				out.items = append(out.items, item{meta.CopyItem{Ino: d.Ino, Attrs: a}, p, s})
+			if a := k.attrs(s, d, gid); a != nil && who.owns(d) {
+				out.items = append(out.items, item{meta.CopyItem{Ino: d.Ino, Attrs: a, If: k.guard(d)}, p, s, nil})
 			} else {
 				k.add(func(r *Result) { r.Same++ })
 			}
+			continue
+		}
+		if !can || d != nil && !who.takes(f.dst, d) {
+			k.fail(p, denied)
 			continue
 		}
 		n, err := k.number(ctx)
 		if err != nil {
 			return nil, err
 		}
-		x := item{meta.CopyItem{Ino: n, Parent: ino, Name: s.Name, From: s.Ino, Attrs: k.attrs(s, nil)}, p, s}
+		x := item{meta.CopyItem{Ino: n, Parent: ino, Name: s.Name, From: s.Ino, Attrs: k.attrs(s, nil, gid), If: into}, p, s, gid}
+		if who != nil && s.Kind == meta.File {
+			x.Version = s.Version // they were allowed to read that
+		}
 		if d != nil {
 			x.Replace = d.Ino
 		}
 		out.items = append(out.items, x)
 		put = true
 		if s.Kind == meta.Dir {
-			out.folders = append(out.folders, &folder{path: p, src: s, ino: n})
+			out.folders = append(out.folders, &folder{path: p, src: s, ino: n, gid: gid})
 		}
 	}
 	if k.o.Delete {
 		for _, name := range slices.Sorted(mapKeys(there)) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if d := there[name]; !in[name] && !k.o.Exclude.Out(path.Join(f.path, name), d.Kind == meta.Dir) {
+				if !can || !who.takes(f.dst, d) {
+					k.fail(path.Join(f.path, name), denied)
+					continue
+				}
 				out.remove = append(out.remove, d)
 				put = true
 			}
 		}
 	}
 	// What is put in a folder changes its time.
-	a := k.attrs(f.src, &meta.Inode{Mtime: f.src.Mtime - 1})
+	a := k.attrs(f.src, &meta.Inode{Mtime: f.src.Mtime - 1}, gid)
 	if f.dst != nil && !put {
-		a = k.attrs(f.src, f.dst)
+		a = k.attrs(f.src, f.dst, gid)
 	}
-	if a != nil {
-		out.last = &item{meta.CopyItem{Ino: ino, Attrs: a}, "", f.src}
-		if f.dst != nil && k.attrs(f.src, f.dst) != nil {
-			out.last.path = path.Join("/", f.path)
+	if a != nil && (f.dst == nil || who.owns(f.dst)) {
+		out.last = &item{meta.CopyItem{Ino: ino, Attrs: a, If: into}, "", f.src, nil}
+		if f.dst != nil && k.attrs(f.src, f.dst, gid) != nil {
+			out.last.path = f.path // not said for the one that all is in
 		}
 	}
 	return out, nil
+}
+
+// guard has a request refused if who may do what there has changed since, for a
+// user for whom that counts.
+func (k *copier) guard(i *meta.Inode) *meta.Perm {
+	if k.o.As == nil || i == nil {
+		return nil
+	}
+	p := meta.PermOf(i)
+	return &p
 }
 
 func mapKeys(m map[string]*meta.Inode) func(func(string) bool) {
@@ -414,9 +558,17 @@ func mapKeys(m map[string]*meta.Inode) func(func(string) bool) {
 
 // remove deletes something with all in it but what is excluded, and says
 // whether all is gone.
-func (k *copier) remove(ctx context.Context, parent uint64, i *meta.Inode, p string) (bool, error) {
+func (k *copier) remove(ctx context.Context, parent, i *meta.Inode, p string) (bool, error) {
+	if !k.o.As.takes(parent, i) || i.Kind == meta.Dir && !k.o.As.may(i, 7) {
+		k.fail(p, denied)
+		return false, nil
+	}
+	if len(p) > longest {
+		k.fail(p[:100]+"...", "the path is too long")
+		return false, nil
+	}
 	if i.Kind == meta.Dir {
-		l, err := k.list(ctx, i.Ino)
+		l, err := k.list(ctx, i.Ino, true)
 		if err != nil {
 			return false, fmt.Errorf("listing %s: %w", p, err)
 		}
@@ -427,7 +579,7 @@ func (k *copier) remove(ctx context.Context, parent uint64, i *meta.Inode, p str
 			gone := false
 			var err error
 			if !k.o.Exclude.Out(q, x.Kind == meta.Dir) {
-				gone, err = k.remove(ctx, i.Ino, x, q)
+				gone, err = k.remove(ctx, i, x, q)
 			}
 			mu.Lock()
 			defer mu.Unlock()
@@ -446,14 +598,22 @@ func (k *copier) remove(ctx context.Context, parent uint64, i *meta.Inode, p str
 			return false, err
 		}
 	}
+	if !k.o.DryRun {
+		err := k.c.Do(ctx, "remove", &meta.Remove{Parent: parent.Ino, Name: i.Name, Dir: i.Kind == meta.Dir, Ino: i.Ino, If: k.guard(parent)}, nil)
+		switch meta.CodeOf(err) {
+		case meta.OK, meta.NoEntry:
+		case meta.Denied:
+			k.fail(p, denied)
+			return false, nil
+		case meta.Changed, meta.NotEmpty:
+			k.fail(p, "it was changed meanwhile")
+			return false, nil
+		default:
+			return false, fmt.Errorf("deleting %s: %w", p, err)
+		}
+	}
 	k.say("delete", p)
 	k.add(func(r *Result) { r.Deleted++ })
-	if k.o.DryRun {
-		return true, nil
-	}
-	if err := k.c.Remove(ctx, parent, i.Name, i.Kind == meta.Dir); err != nil && meta.CodeOf(err) != meta.NoEntry {
-		return false, fmt.Errorf("deleting %s: %w", p, err)
-	}
 	return true, nil
 }
 
@@ -495,7 +655,9 @@ func (k *copier) part(ctx context.Context, l []item) error {
 	}
 	for n, x := range l {
 		if x.From == 0 { // attributes only
-			if x.path != "" && not[n] == meta.OK {
+			if not[n] == meta.Denied {
+				k.fail(path.Join("/", x.like.Name), denied)
+			} else if x.path != "" && not[n] == meta.OK {
 				k.say("change", x.path)
 				k.add(func(r *Result) { r.Changed++ })
 			}
@@ -504,7 +666,16 @@ func (k *copier) part(ctx context.Context, l []item) error {
 		i := x.like
 		if c := not[n]; c != meta.OK {
 			var err error
-			if i, err = k.single(ctx, &x, c); err != nil {
+			if i, err = k.single(ctx, &x, c); meta.CodeOf(err) == meta.Exists || meta.CodeOf(err) == meta.IsDir {
+				k.fail(x.path, "something else is there")
+				continue
+			} else if meta.CodeOf(err) == meta.NoEntry {
+				k.fail(x.path, "the folder it is to be in isn't there")
+				continue
+			} else if meta.CodeOf(err) == meta.Denied {
+				k.fail(x.path, denied)
+				continue
+			} else if err != nil {
 				return fmt.Errorf("copying %s: %w", x.path, err)
 			} else if i == nil {
 				k.add(func(r *Result) { r.Gone++ })
@@ -534,14 +705,8 @@ func (k *copier) single(ctx context.Context, x *item, why meta.Code) (*meta.Inod
 	switch {
 	case why == meta.Stale:
 		return nil, nil
-	case why == meta.NoEntry:
-		return nil, errors.New("the folder it is to be in was deleted meanwhile")
-	case x.like.Kind != meta.File:
-		return nil, fmt.Errorf("%w: another made it meanwhile", meta.Err(why))
-	}
-	b, err := k.c.Bucket(ctx, k.to)
-	if err != nil {
-		return nil, err
+	case why == meta.NoEntry || why == meta.Denied || x.like.Kind != meta.File:
+		return nil, meta.Err(why)
 	}
 	for try := 0; ; try++ {
 		i, err := k.c.Inode(ctx, x.From)
@@ -550,23 +715,43 @@ func (k *copier) single(ctx context.Context, x *item, why meta.Code) (*meta.Inod
 		} else if err != nil {
 			return nil, err
 		}
-		made, err := k.c.Join(ctx, b, []uint64{x.From})
+		if !k.o.As.may(i, 4) {
+			return nil, meta.Err(meta.Denied)
+		}
+		made, err := k.c.Join(ctx, k.to, []uint64{x.From})
 		if meta.CodeOf(err) == meta.Changed && try < 5 {
 			continue
 		} else if err != nil {
 			return nil, err
 		}
+		if now, err := k.c.Inode(ctx, x.From); err != nil || now.Version != i.Version { // what was joined may be newer
+			k.c.Discard(made)
+			if meta.CodeOf(err) == meta.Stale {
+				return nil, nil
+			} else if err == nil && try >= 5 {
+				err = fmt.Errorf("it changes all the time: %w", meta.Err(meta.Changed))
+			}
+			if err != nil {
+				return nil, err
+			}
+			continue
+		}
 		a := &meta.Attrs{Mode: &i.Mode, UID: &i.UID, GID: &i.GID, Mtime: &i.Mtime, Meta: i.Meta}
 		if i.Type != "" {
 			a.Type = &i.Type
 		}
-		if k.o.UID != nil {
-			a.UID = k.o.UID
+		if x := k.attrs(i, nil, x.gid); x != nil {
+			if x.UID != nil {
+				a.UID = x.UID
+			}
+			if x.GID != nil {
+				a.GID = x.GID
+			}
+			if x.Mode != nil {
+				a.Mode = x.Mode
+			}
 		}
-		if k.o.GID != nil {
-			a.GID = k.o.GID
-		}
-		_, err = k.c.Put(ctx, &meta.PutObject{Bucket: k.to, Path: path.Join(k.base, x.path), ETag: i.ETag, Attrs: *a}, made)
+		_, err = k.c.Put(ctx, &meta.PutObject{Bucket: k.to.Name, Parent: x.Parent, Path: x.Name, Replace: x.Replace, If: x.If, ETag: i.ETag, Attrs: *a}, made)
 		if err != nil {
 			k.c.Discard(made)
 			return nil, err

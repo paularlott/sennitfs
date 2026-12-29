@@ -68,11 +68,10 @@ func TestExclude(t *testing.T) {
 			t.Errorf("%q is taken", p)
 		}
 	}
-	var f Filter
-	if err := f.Lines("# a comment\n\n.git\r\n- *.log\n"); err != nil || len(f) != 2 || !f.Out("x.log", false) || !f.Out(".git", true) {
-		t.Error("lines:", f, err)
+	if l, err := Patterns("# a comment\n\n.git\r\n- *.log\n"); err != nil || !slices.Equal(l, []string{".git", "*.log"}) {
+		t.Error("lines:", l, err)
 	}
-	if err := f.Lines("+ x\n"); err == nil {
+	if _, err := Patterns("+ x\n"); err == nil {
 		t.Error("includes are taken")
 	}
 }

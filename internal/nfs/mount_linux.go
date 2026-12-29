@@ -54,6 +54,14 @@ type Mount struct {
 	err    error
 	id     string // of this mount, as the owner of locks
 
+	other  func() *client.Client
+	jobs   chan struct{}      // room for those of users at once
+	roots  chan struct{}      // and those of root
+	theirs map[uint32]*theirs // the jobs of each user
+	// targets are the folders that users showed they can write in, for Clone.
+	targets map[string]target
+	dev     string // as in mountinfo
+
 	next    atomic.Uint64
 	handles sync.Map // number: *handle
 
@@ -62,6 +70,8 @@ type Mount struct {
 	pages map[uint64]uint64
 	tell  map[note]bool // for the kernel, which has to forget them
 	told  chan struct{}
+	// telling is set while it is told what was in tell.
+	telling bool
 }
 
 type note struct {
@@ -83,6 +93,10 @@ type handle struct {
 	list []gonfs.DirEntry
 	from uint64 // the cookie before the first of list
 	eof  bool
+
+	made uint64 // the folder it made its file in
+	word string // for the folder, in targets
+	job  *job
 }
 
 var (
@@ -123,7 +137,7 @@ func newMount(c *client.Client, o MountOptions, ready func(*Mount)) (*Mount, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Mount{RawFileSystem: fuse.NewDefaultRawFileSystem(), c: c, log: o.Logger, ctx: ctx, cancel: cancel,
-		at: o.At, id: "mount " + strconv.FormatInt(time.Now().UnixNano(), 36), pages: map[uint64]uint64{}, tell: map[note]bool{}, told: make(chan struct{}, 1)}
+		at: o.At, id: "mount " + strconv.FormatInt(time.Now().UnixNano(), 36), pages: map[uint64]uint64{}, tell: map[note]bool{}, other: o.other, jobs: make(chan struct{}, 4), roots: make(chan struct{}, 4), theirs: map[uint32]*theirs{}, targets: map[string]target{}, told: make(chan struct{}, 1)}
 	m.locks = newLocks(ctx, c, o.Logger)
 	m.data = newStore(ctx, c, o.Logger, o.MaxDirty, m.locks.held)
 	m.data.saved = m.saved
@@ -142,7 +156,7 @@ func newMount(c *client.Client, o MountOptions, ready func(*Mount)) (*Mount, err
 	m.srv, err = fuse.NewServer(m, o.At, &fuse.MountOptions{
 		AllowOther: true, DirectMount: true, FsName: "sennit:/" + o.Path, Name: "sennit",
 		Options: []string{"default_permissions"}, EnableLocks: true, DisableXAttrs: true, DisableSplice: true,
-		MaxWrite: 1 << 20, MaxBackground: 64, ExtraCapabilities: fuse.CAP_READDIRPLUS_AUTO,
+		MaxWrite: 1 << 20, MaxBackground: 64, ExtraCapabilities: fuse.CAP_READDIRPLUS_AUTO | fuse.CAP_IOCTL_DIR,
 		Logger: slog.NewLogLogger(o.Logger.Handler(), slog.LevelWarn),
 	})
 	if err != nil {
@@ -183,6 +197,9 @@ func (m *Mount) readAhead() {
 	var st unix.Stat_t
 	err := unix.Stat(m.at, &st)
 	if err == nil {
+		m.mu.Lock()
+		m.dev = fmt.Sprintf("%d:%d", unix.Major(uint64(st.Dev)), unix.Minor(uint64(st.Dev)))
+		m.mu.Unlock()
 		err = os.WriteFile(fmt.Sprintf("/sys/class/bdi/%d:%d/read_ahead_kb", unix.Major(uint64(st.Dev)), unix.Minor(uint64(st.Dev))), []byte("1024"), 0)
 	}
 	if err != nil {
@@ -266,6 +283,7 @@ func (m *Mount) notify() {
 		m.mu.Lock()
 		l := m.tell
 		m.tell = map[note]bool{}
+		m.telling = true
 		m.mu.Unlock()
 		for n := range l {
 			if n.name != "" {
@@ -274,6 +292,9 @@ func (m *Mount) notify() {
 				m.srv.InodeNotify(m.node(n.ino), 0, 0)
 			}
 		}
+		m.mu.Lock()
+		m.telling = false
+		m.mu.Unlock()
 	}
 }
 
@@ -634,6 +655,7 @@ func (m *Mount) Create(cancel <-chan struct{}, in *fuse.CreateIn, name string, o
 			f := m.data.draft(i.Ino)
 			m.entry(m.data.attr(i, true), &out.EntryOut)
 			m.open(i.Ino, &out.OpenOut)
+			m.handle(out.Fh).made = d
 			m.data.unuse(f)
 			return fuse.OK
 		}
@@ -642,7 +664,9 @@ func (m *Mount) Create(cancel <-chan struct{}, in *fuse.CreateIn, name string, o
 		st := m.make(cancel, &in.InHeader, &meta.Make{Name: name, Kind: meta.File, Mode: in.Mode & 07777}, &out.EntryOut)
 		if st == fuse.OK {
 			m.open(m.ino(out.NodeId), &out.OpenOut)
-			f := m.handle(out.Fh).f
+			h := m.handle(out.Fh)
+			f := h.f
+			h.made = m.ino(in.NodeId)
 			if i := m.c.Remembered(f.ino); i != nil {
 				m.fresh(i)
 			}
@@ -766,6 +790,7 @@ func (m *Mount) Release(_ <-chan struct{}, in *fuse.ReleaseIn) {
 		return
 	}
 	h := x.(*handle)
+	m.stop(h)
 	h.mu.Lock()
 	l := h.owner
 	h.owner = nil
@@ -920,7 +945,12 @@ func (m *Mount) OpenDir(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenO
 	return fuse.OK
 }
 
-func (m *Mount) ReleaseDir(in *fuse.ReleaseIn) { m.handles.Delete(in.Fh) }
+func (m *Mount) ReleaseDir(in *fuse.ReleaseIn) {
+	if h := m.handle(in.Fh); h != nil {
+		m.stop(h)
+	}
+	m.handles.Delete(in.Fh)
+}
 
 // FsyncDir saves the files that were made in a folder and aren't in the cluster.
 func (m *Mount) FsyncDir(cancel <-chan struct{}, in *fuse.FsyncIn) fuse.Status {

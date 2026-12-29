@@ -24,6 +24,9 @@ type rule struct {
 //     those.
 //   - "/" at the end is for folders only.
 func (f *Filter) Exclude(pattern string) error {
+	if len(pattern) > 1024 || strings.Count(pattern, "**") > 8 {
+		return fmt.Errorf("exclude %.40q...: too long, or too many ** in it", pattern)
+	}
 	p := pattern
 	var r rule
 	for _, end := range []string{"/***", "/"} { // "***" is a folder and all in it, which goes with it
@@ -59,9 +62,9 @@ func (f *Filter) Exclude(pattern string) error {
 	return nil
 }
 
-// Lines adds the patterns of a file for --exclude-from: one on each line, but
-// for empty ones and those that begin with "#" or ";".
-func (f *Filter) Lines(text string) error {
+// Patterns are those in a file for --exclude-from: one on each line, but for
+// empty ones and those that begin with "#" or ";".
+func Patterns(text string) (out []string, err error) {
 	for n, l := range strings.Split(text, "\n") {
 		l = strings.TrimSuffix(l, "\r")
 		if l == "" || l[0] == '#' || l[0] == ';' {
@@ -69,13 +72,14 @@ func (f *Filter) Lines(text string) error {
 		}
 		l = strings.TrimPrefix(l, "- ")
 		if strings.HasPrefix(l, "+ ") {
-			return fmt.Errorf("line %d: %q includes, and only excluding is possible", n+1, l)
+			return nil, fmt.Errorf("line %d: %q includes, and only excluding is possible", n+1, l)
 		}
-		if err := f.Exclude(l); err != nil {
-			return fmt.Errorf("line %d: %w", n+1, err)
+		if err := new(Filter).Exclude(l); err != nil {
+			return nil, fmt.Errorf("line %d: %w", n+1, err)
 		}
+		out = append(out, l)
 	}
-	return nil
+	return out, nil
 }
 
 // Out says whether something is left out. path is that below the folder copied.

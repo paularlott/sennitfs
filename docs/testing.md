@@ -32,7 +32,7 @@ A mount that makes files in its own memory notes when a folder changed last, as 
 
 Faults: other masters and the active one killed, paused, cut off in one or both directions, brought back with old data (7) or none (7); all masters killed at once (5); chunk servers killed, paused, cut off, brought back with old data (4) or none (8); a disk lost (8); chunks damaged on the disk (1); all chunk servers killed (1).
 
-Since then 56 more runs after changes to the mount and for `sennit cp`: all passed, 0 of 2,525,182 acknowledged writes lost.
+Since then 64 more runs after changes to the mount and for `sennit clone`: all passed, 0 of 2,909,860 acknowledged writes lost.
 
 **Before the storage was changed** from Badger to packs, Pebble and a log of its own, 75 other runs had 1,059,985 acknowledged writes and lost none. One of them failed because a scan took chunks just written for missing. The scan was put right, not the test.
 
@@ -59,9 +59,10 @@ Since then 56 more runs after changes to the mount and for `sennit cp`: all pass
 - **Killing the active master while a mount saves** made a save wait 30 s on real servers, with nothing lost. Reproduced here in 4 of 4 containers. After the fix, in 12 kills in 6 containers, the longest wait was 3.2 to 4.3 s, and there is a test that fails without it.
 - **`test/tree.sh`** compared copies of up to 400,000 files with the originals. This found one real mistake, since put right: files a little over 32 MiB lost the time that rsync had set.
 
-## sennit cp
+## sennit clone
 
 - **`go test ./internal/tree`**, against a cluster in memory: random folders copied over others with and without `--delete` and excludes, while one in four requests or answers is lost; a copy that is stopped again and again and goes on; a source that others change and delete meanwhile, where each copied file was one whole version. No content was read or stored for a copy in the same bucket.
+- **What a user may do**: the rules in `go test ./internal/tree`, and `test/clone.sh` with a real mount: root, ordinary users, a group, sticky and setgid folders, root without capabilities, a user namespace, folders mounted read-only or by themselves, and requests made by hand that go around the command. It found that an answer could have parts of another user's in it, that an owner set just before didn't count, and that several at once ended each other. All three were put right before it was used anywhere. A separate review of the code then found nine more, such as getting at folders hidden from a container and holding a copy up until permissions had changed. Those were put right too, and so was a way around the first of them, by `chroot`. The main ones have tests: `TestChangedMeanwhile`, `TestMountsIn` and parts of `test/clone.sh`.
 - **Excludes** were compared with rsync 3 itself. The last long run, 3,370 random patterns, had no difference. Left out of it: `**/***` and patterns with `\/`, which do differ. For rsync `é` is two characters, and here one.
 - **`test/mount.sh`** copies files just made through a mount, and compares with a copy by rsync and through a second mount. Eight copies while the active master was frozen and another took over all came out right.
 
