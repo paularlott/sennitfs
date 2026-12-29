@@ -145,7 +145,23 @@ Before, 13 s of it was waiting for the masters to make folders, 3.9 ms each and 
 - **Most of a warm copy isn't spent in the mount's own code**: 38 of 107 s. A copy is 3 million requests of rsync to the file system, 25 for each file, and the way of each through the kernel and back costs more than answering it. The disks were 1 to 2% busy, and the network had 10 MB/s.
 - On the Mac the real project went from 121 to 92 s just after mounting, one run each, side by side.
 
-Writing all files again over a copy took about 7 minutes, once. Each waited for the masters twice or more. That version was a70088d; since then files are replaced in the mount's memory first. On the Mac, one container with the whole cluster, one run each:
+### Writing all files again over a copy
+
+31efc6c replaces files in the mount's memory first. The same 123,407 files over the copy that was there, with rsync's `--ignore-times`, on the same cluster:
+
+| | a70088d | 31efc6c |
+| --- | --- | --- |
+| Just after mounting | not run | 138.3 s |
+| Again, same mount | 426.5 s | 145.1 and 145.5 s |
+| Copy to a new folder, just after mounting | 153.2, 114.5 and 117.7 s | 103.6 s |
+| The same, warm | 108.7, 106.9 and 107.2 s | 102.6 s |
+
+- All copies were right: content, times, modes and owners compared, no file missing or left over.
+- What was written was the same as before, so the chunk servers had all of it already. With other content there is more to store, with either version.
+- The active master was on another machine with 31efc6c than with a70088d, so the figures for new copies don't show that those got faster, only that they didn't get slower.
+- The mount's memory grew with each of the three: 669, 903 and 1,171 MB at most. On the Mac, with 10,000 files and a metadata cache of 16 MB at most, it grew from 89 to 166 MB in the first 12 and by 2 MB in the next 8. So it levels off there. Where it does with the defaults and this many files wasn't measured.
+
+On the Mac, one container with the whole cluster, one run each:
 
 | 5,000 files of 1 to 31 KiB written again | Before | After |
 | --- | --- | --- |
@@ -157,7 +173,7 @@ Writing all files again over a copy took about 7 minutes, once. Each waited for 
 | Just after copying them | 34.4 s | 0.6 s |
 | Just after mounting | 39.4 s | 4.8 s |
 
-The delay there is much larger than between the NUCs, so the gain is too. It wasn't run on the NUCs yet.
+The delay there is much larger than between the NUCs, so the gain is too.
 
 **Fewer requests for each file** were tried as well: 4 of about 19 that rsync waits for can be left out. A copy took about 2% less time, which is within what runs differ by, and one of the changes made closing a file no longer wait for its locks to be given up. So it was left as it is.
 
