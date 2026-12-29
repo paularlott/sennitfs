@@ -112,8 +112,12 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 	var cs *chunkd.Server
 	if cc := c.Chunks; cc != nil {
 		roles = append(roles, "chunks")
+		disks, limits, err := cc.disks()
+		if err != nil {
+			return err
+		}
 		cs, err = chunkd.New(chunkd.Config{Name: c.Name, Machine: or(cc.Machine, c.Name), Addr: advertise, State: filepath.Join(c.Data, "chunks"),
-			Disks: cc.Disks, FlushEvery: flushEvery(cc.FlushEvery), MinFree: uint64(cc.MinFreeMB) << 20, Remote: remote, Logger: log,
+			Disks: disks, Limits: limits, FlushEvery: flushEvery(cc.FlushEvery), MinFree: uint64(cc.MinFreeMB) << 20, Remote: remote, Logger: log,
 			Scrub: int64(cc.ScrubMBps) * 1e6, ScrubEvery: time.Duration(cc.ScrubEvery), NewDisks: f.NewDisks})
 		if err != nil {
 			return fmt.Errorf("chunk server: %w", err)

@@ -154,3 +154,27 @@ func TestSettingsKeyFile(t *testing.T) {
 		t.Error(env)
 	}
 }
+
+func TestDiskLimits(t *testing.T) {
+	f := write(t, "[chunks]\ndisks = [\"a=30GB\", \"/b=1.5TB\", \"/c\"]\n")
+	c, err := load(t, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disks, limits, err := c.Chunks.disks()
+	if err != nil || !reflect.DeepEqual(disks, []string{filepath.Join(filepath.Dir(f), "a"), "/b", "/c"}) || !reflect.DeepEqual(limits, []uint64{30e9, 1.5e12, 0}) {
+		t.Error(disks, limits, err)
+	}
+	c, err = load(t, f, "--chunks-disks", "/x=30GiB", "--chunks-disks", "/y=100GB")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disks, limits, _ = c.Chunks.disks(); !reflect.DeepEqual(disks, []string{"/x", "/y"}) || !reflect.DeepEqual(limits, []uint64{30 << 30, 100e9}) {
+		t.Error(disks, limits)
+	}
+	for _, bad := range []string{"/x=", "/x=much", "/x=30", "/x=-1GB"} {
+		if _, err := load(t, f, "--chunks-disks", bad); err == nil {
+			t.Error("taken:", bad)
+		}
+	}
+}

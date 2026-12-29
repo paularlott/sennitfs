@@ -84,7 +84,7 @@ type Info struct {
 
 // Usage is how full a disk is.
 type Usage struct {
-	Total, Free uint64 // of the filesystem, Free without Options.MinFree
+	Total, Free uint64 // of the filesystem without Options.MinFree, or of Options.Limit if that is less
 	Used        uint64 // bytes of live chunk data, each chunk counted once
 	Chunks      int64  // different chunks, however many stamps they have
 }
@@ -100,6 +100,10 @@ type Options struct {
 	// MinFree is the space to leave free: Put returns ErrFull rather than go
 	// below it. 0 means 1 GiB, or 2% of the filesystem if that is less.
 	MinFree uint64
+	// Limit is the most space to take of the filesystem, with all that is needed
+	// besides chunks, 0 for no limit. Put returns ErrFull a little below it, so
+	// that there is room for compacting. What is there already stays.
+	Limit uint64
 	// PackSize is about how large each pack gets (512 MiB).
 	PackSize int64
 }

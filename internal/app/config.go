@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/dustin/go-humanize"
 
 	"github.com/paularlott/sennit/internal/wire"
 )
@@ -100,7 +101,9 @@ type MasterConfig struct {
 }
 
 type ChunksConfig struct {
-	Disks []string `toml:"disks" usage:"folders to keep chunks in, one for each disk" path:"yes"`
+	// Disks are folders, each with the most to use of it if there is to be a
+	// limit: "/mnt/ssd1=100GB".
+	Disks []string `toml:"disks" usage:"folders to keep chunks in, one for each disk, with how much of it to use if not all: /mnt/ssd1=100GB" path:"yes"`
 	// Machine this runs on: copies are kept on different ones (name).
 	Machine string `toml:"machine,omitempty" usage:"the machine this is on: copies are kept on different ones" default:"--name"`
 	// FlushEvery is as for masters.
@@ -108,6 +111,23 @@ type ChunksConfig struct {
 	MinFreeMB  int       `toml:"min_free_mb,omitempty" usage:"MB to leave free on each disk" default:"2% of it, at most 1024"`
 	ScrubMBps  int       `toml:"scrub_mbps,omitempty" usage:"megabytes a second to check chunks with, -1 for none" default:"20"`
 	ScrubEvery Duration  `toml:"scrub_every,omitempty" usage:"how often all chunks are checked" default:"168h"`
+}
+
+// disks returns the folders, and the most to use of each, 0 for no limit.
+func (c *ChunksConfig) disks() (folders []string, limits []uint64, err error) {
+	for _, d := range c.Disks {
+		folder, size, ok := strings.Cut(d, "=")
+		var n uint64
+		if ok {
+			if n, err = humanize.ParseBytes(size); err != nil {
+				return nil, nil, fmt.Errorf("disk %q: what is after = has to be a size, like 100GB", d)
+			} else if n < 1e9 {
+				return nil, nil, fmt.Errorf("disk %q: 1GB is the least to use of a disk", d)
+			}
+		}
+		folders, limits = append(folders, folder), append(limits, n)
+	}
+	return folders, limits, nil
 }
 
 type S3Config struct {
@@ -209,6 +229,9 @@ func (c *Config) check() error {
 	if c.Chunks != nil {
 		for i := range c.Chunks.Disks {
 			c.Chunks.Disks[i] = c.file(c.Chunks.Disks[i])
+		}
+		if _, _, err := c.Chunks.disks(); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -443,6 +443,101 @@ func TestFull(t *testing.T) {
 	wantGet(t, s, h, ErrNotFound)
 }
 
+// A limit is kept, also while much is stored at once and packs are compacted,
+// and what is deleted makes room again.
+func TestLimit(t *testing.T) {
+	o := options()
+	o.Limit = 8 << 20
+	dir := t.TempDir()
+	s := open(t, dir, o)
+	size := func() (n int64) {
+		check(t, filepath.Walk(dir, func(_ string, i os.FileInfo, err error) error {
+			if err == nil && !i.IsDir() {
+				n += i.Size()
+			}
+			return nil // compacting removes some meanwhile
+		}))
+		return n
+	}
+	var mu sync.Mutex
+	all := map[Hash]Stamp{}
+	fill := func() {
+		t.Helper()
+		var full atomic.Bool
+		var wg sync.WaitGroup
+		for range 16 {
+			wg.Go(func() {
+				for !full.Load() {
+					b, h := random(20_000)
+					st, err := s.Put(h, b)
+					if errors.Is(err, ErrFull) {
+						full.Store(true)
+						return
+					} else if err != nil {
+						t.Error(err)
+						return
+					}
+					mu.Lock()
+					all[h] = st
+					mu.Unlock()
+				}
+			})
+		}
+		wg.Wait()
+	}
+	fill()
+	u, err := s.Usage()
+	check(t, err)
+	if n := size(); n > int64(o.Limit) || u.Used < o.Limit*6/10 || u.Total != o.Limit || u.Free > 100_000 {
+		t.Errorf("%d bytes of %d taken, %+v", n, o.Limit, u)
+	}
+	for round := range 5 {
+		k := 0
+		for h, st := range all {
+			if k++; k%3 != 0 {
+				check(t, s.Delete(h, st))
+				delete(all, h)
+			}
+		}
+		if u, _ = s.Usage(); u.Free < o.Limit*3/10 {
+			t.Errorf("round %d: %+v after deleting most", round, u)
+		}
+		done := make(chan error)
+		go func() { done <- s.Reclaim(context.Background()) }()
+		most := int64(0)
+		for on := true; on; {
+			select {
+			case err := <-done:
+				check(t, err)
+				on = false
+			default:
+				most = max(most, size())
+			}
+		}
+		fill()
+		if most = max(most, size()); most > int64(o.Limit) {
+			t.Errorf("round %d: %d bytes taken, with a limit of %d", round, most, o.Limit)
+		}
+	}
+	for h := range all {
+		wantGet(t, s, h, nil)
+	}
+	// With less than there is nothing goes, and nothing is added.
+	check(t, s.Close())
+	o.Limit = 1 << 20
+	s = open(t, dir, o)
+	b, h := random(10)
+	if _, err := s.Put(h, b); !errors.Is(err, ErrFull) {
+		t.Error("stored over the limit:", err)
+	}
+	if u, err := s.Usage(); err != nil || u.Free != 0 {
+		t.Errorf("%+v %v", u, err)
+	}
+	for h := range all {
+		wantGet(t, s, h, nil)
+	}
+}
+
 // TestConcurrent reads, stores and deletes while packs are compacted.
 func TestConcurrent(t *testing.T) {
 	s := open(t, t.TempDir(), options())

@@ -74,7 +74,7 @@ listen = "10.0.0.1:7700"             # TCP for Sennit, UDP and TCP for gossip
 [master]                             # only on those listed above
 
 [chunks]
-disks = ["/mnt/ssd1", "/mnt/ssd2"]
+disks = ["/mnt/ssd1=30GB", "/mnt/ssd2=100GB"]  # how much to use of each, or without =: all but a little
 # flush_every = "0s"                 # flush to disk before each answer, not once a second.
                                      # Also in [master]. See "Writing to disk" in docs/design.md
 
@@ -108,6 +108,7 @@ Leave out the sections a machine shouldn't do. `sennit run --help` lists all set
 
 - **Which roles run is up to the file:** a role runs when its section is there. An environment variable for another role does nothing, and a flag for one is an error.
 - **The cluster key and the UI's password** can only be given this way as files, `--cluster-key-file` and `--ui-password-file`, as others on the machine can see a command line.
+- **The size after a disk's folder** (`30GB`, `1.5TB`) is the most Sennit takes there, with all it needs besides content. New chunks go to the disks in proportion to what is left on each. A smaller one than is in use deletes and moves nothing: that disk just gets no new chunks until enough was deleted. A change needs a restart of that chunk server.
 - **Folders and files** in the configuration are relative to it, and otherwise to where Sennit is started.
 - `status`, `bucket`, `user`, `server` and `mount` take `--masters`, `--cluster-key-file` and `--log-level`, and with the first two need no file.
 - `sennit dev` doesn't pass these variables on to its processes.

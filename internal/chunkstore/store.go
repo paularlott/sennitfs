@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -83,6 +84,9 @@ type store struct {
 	spaceAt time.Time
 	spaceT  uint64
 	spaceF  uint64
+	spaceI  uint64 // that the index takes
+
+	coming atomic.Int64 // bytes of chunks on their way to the writer
 }
 
 // op is something for the writer to do.
@@ -837,8 +841,11 @@ func (s *store) Put(h Hash, data []byte) (Stamp, error) {
 	defer s.closeM.RUnlock()
 	if _, free, err := s.space(); err != nil {
 		return Stamp{}, err
-	} else if free < s.o.MinFree+uint64(len(data)) {
+	} else if n := int64(len(data)); free < s.coming.Add(n) {
+		s.coming.Add(-n)
 		return Stamp{}, ErrFull
+	} else {
+		defer s.coming.Add(-n)
 	}
 	o := &op{kind: opPut, hash: h, data: data, stamp: newStamp()}
 	// Content that is there already has to be good to be relied on.
@@ -931,16 +938,32 @@ func (s *store) List(after Hash, max int) (list []Info, err error) {
 	return list, err
 }
 
-func (s *store) space() (total, free uint64, err error) {
+// space returns how much there is for chunks in all, and how much is left. That
+// is less than nothing if what is to be left free isn't.
+func (s *store) space() (total uint64, free int64, err error) {
 	s.spaceM.Lock()
 	defer s.spaceM.Unlock()
 	if time.Since(s.spaceAt) > 500*time.Millisecond {
 		if s.spaceT, s.spaceF, err = diskSpace(s.dir); err != nil {
 			return 0, 0, err
 		}
+		if s.o.Limit > 0 {
+			s.spaceI = s.db.Metrics().DiskSpaceUsage()
+		}
 		s.spaceAt = time.Now()
 	}
-	return s.spaceT, s.spaceF, nil
+	total, free = s.spaceT, int64(s.spaceF)-int64(s.o.MinFree)
+	if limit := s.o.Limit; limit > 0 {
+		used := int64(s.spaceI)
+		s.mu.RLock()
+		for _, p := range s.packs {
+			used += p.size
+		}
+		s.mu.RUnlock()
+		// Compacting writes what is needed of a pack before that goes.
+		total, free = min(total, limit), min(free, int64(limit-min(uint64(s.o.PackSize), limit/10))-used)
+	}
+	return total, free, nil
 }
 
 func (s *store) Usage() (u Usage, err error) {
@@ -948,7 +971,8 @@ func (s *store) Usage() (u Usage, err error) {
 		return u, err
 	}
 	defer s.closeM.RUnlock()
-	if u.Total, u.Free, err = s.space(); err != nil {
+	var free int64
+	if u.Total, free, err = s.space(); err != nil {
 		return u, err
 	}
 	s.mu.RLock()
@@ -957,10 +981,10 @@ func (s *store) Usage() (u Usage, err error) {
 	// What only compacting gives back is as good as free.
 	for _, p := range s.packs {
 		if p != s.cur {
-			u.Free += uint64(max(p.size-s.needed(p), 0))
+			free += max(p.size-s.needed(p), 0)
 		}
 	}
-	u.Free -= min(u.Free, s.o.MinFree)
+	u.Free = uint64(max(free, 0))
 	return u, s.broken
 }
 

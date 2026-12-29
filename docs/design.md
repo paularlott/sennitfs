@@ -195,6 +195,8 @@ Chunks are never changed in place.
 
 In the log, not only in the chunk servers' reports. A new active master then knows at once where everything is, and "are there enough copies left?" is decided in one order rather than from what one master believes. The cost is a log entry for each batch of repairs. Reports are used to correct it: when a chunk server starts it lists what it has. Copies it should have but doesn't are asked about again by stamp, then struck off and repaired. Ones nobody knows are leftovers.
 
+A disk can have a limit. It stops taking chunks a little below that (512 MiB, or a tenth of the limit if that is less), so that compacting, which writes before it deletes, has room as well.
+
 A disk is known by a number written on it, so a replaced disk is a new one, and its old copies are missing. A chunk server remembers which disk was where. If it finds an empty folder instead, it doesn't use it, as most likely the disk isn't mounted. `--accept-new-disks` says it was replaced.
 
 After every start of a chunk server its copies are compared with the records once. Until then they don't count as "already stored", as a power loss may have taken some. If a chunk is stored again on a machine that has it, the record takes the new copy and the old one is condemned, because only the new one is known to be there.

@@ -32,6 +32,7 @@ type Config struct {
 	Addr       string // where others reach it
 	State      string // folder for the little it keeps besides chunks
 	Disks      []string
+	Limits     []uint64      // for each of Disks, or none: see chunkstore.Options
 	FlushEvery time.Duration // see chunkstore.Options
 	MinFree    uint64
 	Remote     *wire.Remote
@@ -48,12 +49,13 @@ type Config struct {
 }
 
 type disk struct {
-	path string
-	mu   sync.RWMutex
-	st   chunkstore.Store // nil when it can't be used
-	id   string
-	err  error
-	bad  atomic.Int32 // failures in a row
+	path  string
+	limit uint64
+	mu    sync.RWMutex
+	st    chunkstore.Store // nil when it can't be used
+	id    string
+	err   error
+	bad   atomic.Int32 // failures in a row
 }
 
 type Server struct {
@@ -98,8 +100,11 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	var wg sync.WaitGroup
-	for _, p := range cfg.Disks {
+	for n, p := range cfg.Disks {
 		d := &disk{path: p}
+		if n < len(cfg.Limits) {
+			d.limit = cfg.Limits[n]
+		}
 		s.disks = append(s.disks, d)
 		wg.Go(func() { s.open(d) })
 	}
@@ -139,7 +144,7 @@ func (s *Server) open(d *disk) {
 		d.id, d.err = was, err
 		return
 	}
-	st, err := chunkstore.Open(d.path, chunkstore.Options{FlushEvery: s.cfg.FlushEvery, Logger: s.log, MinFree: s.cfg.MinFree})
+	st, err := chunkstore.Open(d.path, chunkstore.Options{FlushEvery: s.cfg.FlushEvery, Logger: s.log, MinFree: s.cfg.MinFree, Limit: d.limit})
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.st, d.err = st, err; err != nil {
