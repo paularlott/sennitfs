@@ -120,7 +120,19 @@ One `rsync -aW` of 20,000 files of 1 to 31 KiB in 3,369 folders, from one folder
 | From the mount to the mount | 15.9, 16.1 and 16.7 s | **6.9, 6.2 and 6.4 s** |
 | 8 at once, one run | 3.8 s | 2.9 s |
 
-Before, 13 s of it was waiting for the masters to make folders, 3.9 ms each and one after another. Now that is 0.01 s in all. What is left is mostly the many calls rsync makes for each file. **Not measured yet on the servers.**
+Before, 13 s of it was waiting for the masters to make folders, 3.9 ms each and one after another. Now that is 0.01 s in all. What is left is mostly the many calls rsync makes for each file.
+
+**On the servers it didn't help.** `a70088d` with the project as for `b27e83c`, 123,407 files, on a new and empty cluster. All six copies were right.
+
+| Through the Linux mount | `b27e83c` | `a70088d` |
+| --- | --- | --- |
+| To a new folder, just after mounting | 105, 108 and 105 s | **144, 150 and 115 s** |
+| The same, warm | 98, 107 and 103 s | 113, 108 and 109 s |
+| Nothing to copy, just after mounting | 36 and 35 s | **24 and 23 s** |
+| The same, warm | 8.6 and 8.5 s | 8.7 and 8.9 s |
+| Most memory of the mount | 1.2 to 1.3 GB | 0.9 to 1.0 GB |
+
+Why isn't known. On the Mac the real project went from 121 to 92 s just after mounting, one run each, side by side. The two runs on the servers weren't on the same cluster, so it can be the cluster and not the mount.
 
 ## Memory of a mount
 
