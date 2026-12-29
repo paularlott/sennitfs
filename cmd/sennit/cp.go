@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -23,7 +24,7 @@ var cpCommand = &cli.Command{
 	Name:  "cp",
 	Usage: "Copy a folder within the storage",
 	Description: "What is in FROM is then in TO, which is made if it isn't there. No content is read or sent: the new files share the stored chunks of the old ones, and changing one doesn't change the other.\n\n" +
-		"FROM and TO are a bucket or a folder in one, such as demo/code. One that begins with / or . is a path on this machine, on Linux and under a Sennit mount.\n\n" +
+		"FROM and TO are written as for knot file copy: demo:code is the folder code in the bucket demo, and demo: all of it. Anything without a bucket and a colon is a path on this machine, on Linux and under a Sennit mount. One with a colon in its first name is written with ./ before it.\n\n" +
 		"Files with the same size and time are left as they are, so an interrupted copy can be run again. Each file is replaced as a whole.",
 	Arguments: []cli.Argument{arg("from", "the folder to copy"), arg("to", "the folder its content goes to")},
 	Flags: []cli.Flag{
@@ -129,11 +130,35 @@ func owners(s string) (uid, gid *uint32, err error) {
 	return uid, gid, errors.Join(err, err2)
 }
 
-// stored returns the bucket and path for what was given to a command. One on
-// this machine has to be under a mount.
+// bucketRef is what can be before the colon, as in knot.
+var bucketRef = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{1,61}[A-Za-z0-9]$`)
+
+// inBucket splits bucket:path, by how it is written alone. Two colons are
+// taken as one.
+func inBucket(p string) (bucket, path string, ok bool) {
+	bucket, path, ok = strings.Cut(p, ":")
+	if !ok || !bucketRef.MatchString(bucket) {
+		return "", "", false
+	}
+	return bucket, strings.Trim(strings.TrimPrefix(path, ":"), "/"), true
+}
+
+// stored returns the bucket and path, with a / between, for what was given to
+// a command. One on this machine has to be under a mount.
 func stored(p string) (string, error) {
-	if !strings.HasPrefix(p, "/") && !strings.HasPrefix(p, ".") {
-		return p, nil
+	if p == "" {
+		return "", errors.New("a path is empty")
+	}
+	if bucket, path, ok := inBucket(p); ok {
+		if path == "" {
+			return bucket, nil
+		}
+		for name := range strings.SplitSeq(path, "/") {
+			if name == "" || name == "." || name == ".." {
+				return "", fmt.Errorf("%s: no empty, . or .. names in a bucket's path", p)
+			}
+		}
+		return bucket + "/" + path, nil
 	}
 	abs, err := filepath.Abs(p)
 	if err != nil {
@@ -150,11 +175,11 @@ func stored(p string) (string, error) {
 	}
 	info, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
-		return "", fmt.Errorf("%s: paths on this machine work on Linux only. Give a bucket and path, such as demo/code", p)
+		return "", fmt.Errorf("%s: paths on this machine work on Linux only. For one in a bucket write BUCKET:PATH, such as demo:code", p)
 	}
 	s, ok := mounted(string(info), abs)
 	if !ok {
-		return "", fmt.Errorf("%s isn't under a Sennit mount. Give a path that is, or a bucket and path such as demo/code", p)
+		return "", fmt.Errorf("%s isn't under a Sennit mount. For one in a bucket write BUCKET:PATH, such as demo:code", p)
 	}
 	return s, nil
 }

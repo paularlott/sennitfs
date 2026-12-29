@@ -69,17 +69,19 @@ has "  changed" "^one +3 " bucket list
 no "bucket copies, no number" "missing required argument: copies" bucket copies one
 no "bucket copies, not a number" "invalid integer" bucket copies one many
 has "bucket for copies" "" bucket create cps
-has "cp, dry run" "would have copied 0 files" cp -n demo cps/new
-has "cp" "^copied 0 files .* 0 folders" cp demo cps/new --chown 33:34 --exclude .git --exclude "*.log"
+has "cp, dry run" "would have copied 0 files" cp -n demo: cps:new
+has "cp" "^copied 0 files .* 0 folders" cp demo: cps:new --chown 33:34 --exclude .git --exclude "*.log"
 has "  is there" "^cps +2 +1 " bucket list
-has "cp again, verbose" "^copied 0 files" cp -v --delete --all demo cps/new
-no "cp, into itself" "in the other" cp cps cps/new/x
-no "cp, no such folder" "isn't there" cp cps/none cps/x
-no "cp, one name" "missing required argument: to" cp cps
-no "cp, wrong pattern" "without its \\]" cp demo cps --exclude "[a"
-no "cp, no such file of patterns" "exclude-from" cp demo cps --exclude-from /nowhere
-no "cp, no such user" "chown" cp demo cps --chown nobody-like-this
-no "cp, not a mount" "path" cp /tmp cps
+has "cp again, verbose" "^copied 0 files" cp -v --delete --all demo: cps:new
+no "cp, into itself" "in the other" cp cps: cps:new/x
+no "cp, no such folder" "isn't there" cp cps:none cps:x
+no "cp, one name" "missing required argument: to" cp cps:
+no "cp, wrong pattern" "without its \\]" cp demo: cps: --exclude "[a"
+no "cp, no such file of patterns" "exclude-from" cp demo: cps: --exclude-from /nowhere
+no "cp, no such user" "chown" cp demo: cps: --chown nobody-like-this
+has "cp, two colons" "^copied 0 files" cp demo:: cps::new
+no "cp, no colon is a path here" "write BUCKET:PATH" cp demo cps/new
+no "cp, not a mount" "path" cp /tmp cps:
 has "bucket delete" "" bucket delete one
 no "bucket delete, again" "." bucket delete one
 

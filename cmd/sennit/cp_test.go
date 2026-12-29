@@ -20,3 +20,16 @@ func TestMounted(t *testing.T) {
 		}
 	}
 }
+
+func TestStored(t *testing.T) {
+	for p, want := range map[string]string{
+		"demo:": "demo", "demo:a/b/": "demo/a/b", "demo:/a": "demo/a", "demo::a": "demo/a", "demo::": "demo", "my.bucket-1:a:b": "my.bucket-1/a:b",
+		"demo:../x": "", "demo:a//b": "", "": "",
+		// On this machine, and under no mount.
+		"demo": "", "demo/a": "", "./demo:a": "", "/demo:a": "", "ab:c": "", "a/bcd:e": "", ":a": "", "..": "",
+	} {
+		if got, err := stored(p); got != want || (err == nil) != (want != "") {
+			t.Errorf("%q is %q, not %q: %v", p, got, want, err)
+		}
+	}
+}

@@ -76,7 +76,7 @@ func Copy(ctx context.Context, c *client.Client, from, to string, o Options) (*R
 	if err != nil {
 		return nil, err
 	} else if len(rest) > 0 {
-		return nil, fmt.Errorf("%s isn't there", from)
+		return nil, fmt.Errorf("%s isn't there", shown(from))
 	}
 	dst, rest, err := k.find(ctx, to)
 	if err != nil {
@@ -90,7 +90,7 @@ func Copy(ctx context.Context, c *client.Client, from, to string, o Options) (*R
 	if err != nil {
 		return nil, err
 	} else if in {
-		return nil, fmt.Errorf("one of %s and %s is in the other", from, to)
+		return nil, fmt.Errorf("one of %s and %s is in the other", shown(from), shown(to))
 	}
 	first := &folder{src: src, dst: dst}
 	if len(rest) > 0 {
@@ -123,6 +123,12 @@ func Copy(ctx context.Context, c *client.Client, from, to string, o Options) (*R
 
 func clean(p string) string { return strings.Trim(path.Clean("/"+p), "/") }
 
+// shown is a path as it is given to sennit cp.
+func shown(p string) string {
+	bucket, rest, _ := strings.Cut(clean(p), "/")
+	return bucket + ":" + rest
+}
+
 // find returns the last folder of a path that is there, and the names after it.
 func (k *copier) find(ctx context.Context, p string) (*meta.Inode, []string, error) {
 	names := strings.Split(clean(p), "/")
@@ -142,10 +148,10 @@ func (k *copier) find(ctx context.Context, p string) (*meta.Inode, []string, err
 		if meta.CodeOf(err) == meta.NoEntry {
 			return i, names[n+1:], nil
 		} else if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", p, err)
+			return nil, nil, fmt.Errorf("%s: %w", shown(p), err)
 		}
 		if next.Kind != meta.Dir {
-			return nil, nil, fmt.Errorf("%s isn't a folder", strings.Join(names[:n+2], "/"))
+			return nil, nil, fmt.Errorf("%s isn't a folder", shown(strings.Join(names[:n+2], "/")))
 		}
 		i = next
 	}

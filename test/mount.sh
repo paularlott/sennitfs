@@ -173,6 +173,7 @@ echo more >/a/cp1/x/more; echo other >/a/cp1/x/big
 is "again with --delete" "$(rsync -acni --delete /a/cp2/ /a/cp1/ 2>&1)" ""
 is "both mounts see it" "$(cat /a/cp1/x/big | md5sum)$(ls /a/cp1/x)" "$(cat /b/cp/x/big | md5sum)$(ls /b/cp2/x)"
 is "a path elsewhere is refused" "$(/t/sennit cp /data /a/cp3 2>&1 | grep -c "isn't under")" 1
+is "without a colon it is a path here" "$(cd /a && /t/sennit cp cp1 demo:cp5 >/dev/null && rsync -acni --delete cp1/ cp5/ 2>&1)" ""
 unset SENNIT_CONFIG
 
 # Stopped while programs use it: what was closed is saved before it ends.
@@ -190,7 +191,7 @@ up /a; a=$pid
 python3 make.py /a/m1 14 >m1.log & x=$!
 python3 make.py /b/m2 14 >m2.log & y=$!
 sleep 3
-(for i in 1 2 3 4 5 6 7 8; do /t/sennit cp --config /data/dev/c1.toml demo/cp1 demo/cp4/$i || echo "copy failed"; sleep 0.5; done) >cp.log 2>&1 & z=$!
+(for i in 1 2 3 4 5 6 7 8; do /t/sennit cp --config /data/dev/c1.toml demo:cp1 demo:cp4/$i || echo "copy failed"; sleep 0.5; done) >cp.log 2>&1 & z=$!
 active=$(SENNIT_CONFIG=/data/dev/c1.toml /t/sennit status | awk '$3 == "active" {print $1; exit}')
 pid=$(pgrep -f "run --config /data/dev/$active.toml"); echo "pausing $active"
 kill -STOP $pid; sleep 7; kill -CONT $pid # it learns only now that it isn't any more
