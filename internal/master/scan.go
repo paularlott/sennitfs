@@ -495,7 +495,7 @@ func (t *term) repair(h meta.Hash) {
 			return
 		}
 		var cp meta.Copy
-		if err := t.call(s.Addr, "/chunks/pull", time.Minute, &wire.Pull{Epoch: t.epoch, Hash: h, From: from}, &cp); err != nil {
+		if err := t.call(s.Addr, "/chunks/pull", time.Minute, p.pull(t.epoch, h, from, s), &cp); err != nil {
 			t.log.Warn("making a copy", "chunk", h, "to", s.ID, "error", err)
 			for _, x := range c.Copies {
 				t.reportBad(&wire.Bad{Hash: h, Copy: x}) // perhaps it is the source
@@ -506,6 +506,24 @@ func (t *term) repair(h meta.Hash) {
 			t.count(func(s *meta.RepairStatus) { s.CopiesMade++ })
 		}
 	}
+}
+
+// pull is the request for a server to fetch a chunk. The second network is used
+// if both have it.
+func (p *place) pull(epoch uint64, h meta.Hash, from []meta.Address, to *server) *wire.Pull {
+	r := &wire.Pull{Epoch: epoch, Hash: h, From: from}
+	if to.second == "" {
+		return r
+	}
+	for _, a := range from {
+		if s := p.servers[a.ID]; s != nil && s.second != "" {
+			if r.Second == nil {
+				r.Second = map[string]string{}
+			}
+			r.Second[a.ID] = s.second
+		}
+	}
+	return r
 }
 
 // lacks says where the copies that a chunk lacks can be made now, and from

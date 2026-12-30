@@ -150,6 +150,11 @@ func (c *Client) read(ctx context.Context, p meta.Place, servers map[string]stri
 // pieces returns where part of a file's content is. What is remembered can be
 // wrong about that, though not about what the content is: then ask with fresh.
 func (c *Client) pieces(ctx context.Context, ino, first uint64, count int, fresh bool) (r *meta.PiecesReply, remembered bool, err error) {
+	return c.piecesNear(ctx, ino, first, count, fresh, true)
+}
+
+// piecesNear is pieces, and near says to ask about others in the folder as well.
+func (c *Client) piecesNear(ctx context.Context, ino, first uint64, count int, fresh, near bool) (r *meta.PiecesReply, remembered bool, err error) {
 	if err := c.settle(ctx, ino); err != nil {
 		return nil, false, err
 	}
@@ -159,7 +164,13 @@ func (c *Client) pieces(ctx context.Context, ino, first uint64, count int, fresh
 		}
 	}
 	r = &meta.PiecesReply{}
-	t, at, err := c.query(ctx, "pieces", &meta.QPieces{Ino: ino, First: first, Count: count}, r)
+	q := &meta.QPieces{Ino: ino, First: first, Count: count}
+	if near && first == 0 && !fresh {
+		var done func()
+		q.Also, done = c.mem.near(ino)
+		defer done()
+	}
+	t, at, err := c.query(ctx, "pieces", q, r)
 	if err != nil {
 		return nil, false, err
 	}
@@ -169,7 +180,11 @@ func (c *Client) pieces(ctx context.Context, ino, first uint64, count int, fresh
 		} else {
 			c.mem.putInode(r.Inode, at)
 		}
+		for _, f := range r.Also {
+			c.mem.putPlaces(&meta.PiecesReply{Inode: f.Inode, ChunkSize: r.ChunkSize, Places: f.Places, Servers: r.Servers}, at)
+		}
 	})
+	r.Also = nil
 	return r, false, nil
 }
 

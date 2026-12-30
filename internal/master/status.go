@@ -93,7 +93,7 @@ func (t *term) status() (*meta.Status, error) {
 	t.mu.Lock()
 	for i := range s.Servers {
 		if l := t.live[s.Servers[i].ID]; l != nil {
-			s.Servers[i].DiskStats = l.hello.Disks
+			s.Servers[i].DiskStats, s.Servers[i].Second = l.hello.Disks, l.hello.Second
 			if !s.Servers[i].Up {
 				for k := range s.Servers[i].DiskStats {
 					s.Servers[i].DiskStats[k].Up = false

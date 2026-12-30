@@ -139,6 +139,14 @@ password_file = "/etc/sennit/ui-password"
 sennit run --config /etc/sennit/node1.toml
 ```
 
+**A second network for copies** is optional. With this in `[chunks]`, chunk servers fetch chunks from each other over it, for the copies beyond the write copies and for repairs:
+
+```toml
+replication_listen = "10.1.0.1:7710"     # this machine's address on the second network, any free port
+```
+
+Clients and masters go on using `listen`. If the second network fails, or one of the two servers isn't on it, the first is used. `sennit status` lists who is on it. The masters need the version that has it as well.
+
 Leave out the sections a machine shouldn't do. `sennit run --help` lists all settings.
 
 **Each setting can also be given by a flag or in the environment.** A flag goes before the environment, and that before the file:
@@ -173,6 +181,7 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/mutate-mlog.sh` | Breaks each safety rule of the log in turn, to see that a test notices |
 | `test/mutate-holds.sh` | The same for the rules by which a mount makes files in its own memory |
 | `test/fault/run.sh 8 4 -chunks 4` | **The failure test:** 8 runs, 4 at once. Real processes are killed, paused, cut off and brought back with old data during writes |
+| `test/network.sh` | Three machines on two networks: what goes over which, with the second one down, and after a lost disk |
 | `test/copies.sh` | Copies made after the write, with a chunk server down and the active master killed |
 | `test/clone.sh` | Who may do what with `sennit clone` |
 | `test/nfs.sh 4` | A whole cluster in a container, mounted over NFSv4.0 (or `3`) and used over S3 as well, also during a failover |

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/paularlott/sennit/internal/client"
 	"github.com/paularlott/sennit/internal/clienttest"
@@ -494,5 +495,104 @@ func TestChangingSource(t *testing.T) {
 		if len(got) < 51 {
 			t.Error("only", len(got))
 		}
+	}
+}
+
+// Whatever is done to a copy or to its source afterwards, the other stays as it
+// is, also once what only the changed one used has been cleared away.
+func TestCopyStaysApart(t *testing.T) {
+	r := setup(t, 2, 2)
+	now := time.Now()
+	r.c.Now = func() time.Time { return now }
+	const cs = 4096
+	names := []string{"patch", "append", "cut", "grow", "attrs", "replace", "remove", "rename", "same"}
+	fill := func(dir string) {
+		r.make(dir, meta.Dir, "")
+		r.make(dir+"/sub", meta.Dir, "")
+		for n, name := range names {
+			r.make(dir+"/"+name, meta.File, strings.Repeat(fmt.Sprint(name, n, " "), 1500))
+		}
+		r.make(dir+"/sub/f", meta.File, "below")
+	}
+	change := func(dir string) {
+		at := func(n string) *meta.Inode { return r.at(dir + "/" + n) }
+		put := func(n string, off int64, b string) {
+			_, err := r.s.WriteAt(t.Context(), at(n).Ino, []client.Span{{Off: off, Data: []byte(b)}}, 5)
+			r.must(err)
+		}
+		size := func(n string, to int64) {
+			_, err := r.s.Truncate(t.Context(), at(n).Ino, to, 5)
+			r.must(err)
+		}
+		put("patch", cs+10, "soon replaced, and then used by nobody")
+		put("patch", cs+10, "XYZ")
+		put("append", int64(at("append").Size), "more")
+		size("cut", cs/2)
+		size("grow", 100*cs)
+		mode, uid := uint32(0777), uint32(99)
+		_, err := r.s.SetAttr(t.Context(), &meta.SetAttr{Ino: at("attrs").Ino, Attrs: meta.Attrs{Mode: &mode, UID: &uid}})
+		r.must(err)
+		r.make(dir+"/new", meta.File, "new content")
+		d := r.at(dir).Ino
+		_, err = r.s.Rename(t.Context(), &meta.Rename{FromParent: d, FromName: "new", ToParent: d, ToName: "replace"})
+		r.must(err)
+		_, err = r.s.Rename(t.Context(), &meta.Rename{FromParent: d, FromName: "rename", ToParent: at("sub").Ino, ToName: "renamed"})
+		r.must(err)
+		r.must(r.s.Remove(t.Context(), d, "remove", false))
+	}
+	// clear does what the active master does over the next days.
+	clear := func() {
+		now = now.Add(48 * time.Hour)
+		var gone []uint64
+		var unused []meta.Hash
+		view := func(fn func(v *meta.View)) {
+			r.must(r.c.State.View(func(v *meta.View) error { fn(v); return nil }))
+		}
+		view(func(v *meta.View) { gone = v.ToPurge(now.UnixNano(), 1000) })
+		if len(gone) == 0 {
+			t.Error("nothing to purge")
+		}
+		for _, i := range gone {
+			r.c.Apply(meta.NewCommand("purge", &meta.Purge{Ino: i}))
+		}
+		now = now.Add(48 * time.Hour)
+		view(func(v *meta.View) {
+			for _, c := range v.Chunks(nil, 10000) {
+				unused = append(unused, c.Hash) // those in use are refused
+			}
+		})
+		r.c.Apply(meta.NewCommand("condemn-unused", &meta.CondemnUnused{Hashes: unused}))
+		view(func(v *meta.View) {
+			left := v.Chunks(nil, 10000)
+			if len(left) == len(unused) {
+				t.Error("no chunk was let go")
+			}
+			for _, c := range left {
+				if len(c.Copies) != 2 || slices.ContainsFunc(c.Copies, v.IsCondemned) {
+					t.Error("a chunk in use has lost copies:", c)
+				}
+			}
+		})
+		// One that has nothing in memory.
+		r.s.Close()
+		r.s = r.c.Client(fmt.Sprint("after", now.Unix()))
+	}
+	for _, changed := range []string{"copy", "source"} {
+		src, dst := "demo/s-"+changed, "demo/d-"+changed
+		fill(src)
+		r.cp(src, dst, tree.Options{})
+		want := r.all(src)
+		r.same(r.all(dst), want)
+		one, other := dst, src
+		if changed == "source" {
+			one, other = src, dst
+		}
+		change(one)
+		r.same(r.all(other), want)
+		if after := r.all(one); after["patch"] == want["patch"] || after["same"] != want["same"] {
+			t.Error("the changes weren't made")
+		}
+		clear()
+		r.same(r.all(other), want)
 	}
 }

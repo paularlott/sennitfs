@@ -12,6 +12,9 @@ type (
 		Server   meta.Server
 		Instance string // another one each time the process starts
 		Disks    []meta.DiskStatus
+		// Second is where other chunk servers can reach it on a network of
+		// their own, if there is one.
+		Second string
 	}
 	Welcome struct{ Epoch uint64 }
 
@@ -58,6 +61,8 @@ type (
 		Hash  meta.Hash
 		From  []meta.Address
 		Soon  bool // it was just written: don't let everything else go first
+		// Second has addresses to try before those in From, by server.
+		Second map[string]string
 	}
 )
 

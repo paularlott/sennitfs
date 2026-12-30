@@ -184,3 +184,54 @@ func BenchmarkCall(b *testing.B) {
 		}
 	})
 }
+
+// Connections that nobody uses are closed, and made again when needed. One that
+// waits for an answer isn't unused.
+func TestMuxIdle(t *testing.T) {
+	t.Parallel()
+	k := NewClusterKey()
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /slow", func(w http.ResponseWriter, r *http.Request) { time.Sleep(3 * time.Second); w.Write([]byte("done")) })
+	mux.HandleFunc("PUT /x", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("x")) })
+	c, addr := caller(t, k).Idle(time.Second), serve(t, k, mux)
+	defer c.Close()
+	open := func() (n int) {
+		ls := c.pool.to(addr)
+		ls.mu.Lock()
+		defer ls.mu.Unlock()
+		for _, l := range ls.list {
+			if l != nil {
+				n++
+			}
+		}
+		return n
+	}
+	for range 3 {
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				if _, err := c.Bytes(t.Context(), http.MethodPut, addr, "/x", make([]byte, 100<<10)); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		if open() == 0 {
+			t.Error("closed while in use")
+		}
+		time.Sleep(2 * time.Second)
+		if n := open(); n != 0 {
+			t.Error(n, "connections are open, unused")
+		}
+	}
+	if b, err := c.Bytes(t.Context(), http.MethodPost, addr, "/slow", nil); err != nil || string(b) != "done" {
+		t.Error("a slow answer:", string(b), err)
+	}
+	// Requests just when they are being closed all get their answer.
+	for n := range 40 {
+		time.Sleep(time.Duration(950+n*15) * time.Millisecond / 10 * time.Duration(1+n%2*9))
+		if _, err := c.Bytes(t.Context(), http.MethodPut, addr, "/x", nil); err != nil {
+			t.Error(n, err)
+		}
+	}
+}

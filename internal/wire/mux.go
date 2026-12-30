@@ -298,8 +298,23 @@ func (l *link) read() {
 	}
 }
 
-// watch gives up a connection that has gone silent.
-func (l *link) watch() {
+var errIdle = errors.New("closed, as it wasn't used")
+
+// unused closes a connection that nobody uses. Taking one and this are both
+// done with ls.mu held, so it can't be taken meanwhile.
+func (l *link) unused(ls *links, at int) bool {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if l.busy.Load() > 0 || ls.list[at] != l {
+		return false
+	}
+	ls.list[at] = nil
+	l.fail(errIdle)
+	return true
+}
+
+// watch gives up a connection that has gone silent, or wasn't used for idle.
+func (l *link) watch(ls *links, at int, idle time.Duration) {
 	t := time.NewTicker(pingAfter / 3)
 	defer t.Stop()
 	var due int64 // since when an answer is due without a sign of life
@@ -313,6 +328,9 @@ func (l *link) watch() {
 		now := since()
 		if !waits {
 			due = 0
+			if now-l.last.Load() > int64(idle) && l.unused(ls, at) {
+				return
+			}
 			continue
 		}
 		if last := l.last.Load(); due == 0 || last > due {
@@ -365,6 +383,7 @@ const bulkLinks = 4
 
 type pool struct {
 	dial func(ctx context.Context, addr string) (net.Conn, error)
+	idle time.Duration // then an unused connection is closed
 	mu   sync.Mutex
 	m    map[string]*links
 }
@@ -445,7 +464,7 @@ func (p *pool) link(ctx context.Context, addr string, bulk bool) (*link, error) 
 					l.last.Store(since())
 					ls.list[at] = l
 					go l.read()
-					go l.watch()
+					go l.watch(ls, at, p.idle)
 				}
 				ls.dialing[at] = nil
 				close(ch)

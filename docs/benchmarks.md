@@ -99,6 +99,36 @@ One file of 1,000 MB read through a mount on the Mac, everything in one containe
 
 The mount asked the master for every 128 KiB where they are, and fetched little at once. Now it asks for 256 pieces at once, keeps the answer until the file changes, and fetches up to 8 chunks ahead when a file is read in order. On the servers it made reading 4 GB about 3.7 times as fast.
 
+## Many small files, read for the first time
+
+20,000 files of 0.3 to 16 KB in 1,000 folders, on the Mac in one container without added delay, through a new mount and with the kernel's cache emptied:
+
+| | Before | Now |
+| --- | --- | --- |
+| All files of 60 folders, in random order, one after another | 0.21 ms a file | **0.16 ms** |
+| Questions where 1,200 files are | 1,200 | 180 |
+| The whole tree in order | 1.94 s | 1.91 s |
+| 500 files in as many folders | as before | as before |
+
+A file read for the first time takes about one round trip for its name, one for where it is, and one for its content. The second one is now mostly saved. So on a network it is worth more: about 40% less time where a round trip took 3 ms. Averages of 5 runs, and 8 for the tree. Not measured on the servers. Read again, files come from memory.
+
+All 20,000 in random order, 16 at once, took 1.0 s. One file of 400 MB took 0.3 to 1.0 s with an added delay, and the three chunk servers sent 142, 156 and 121 MB of it.
+
+## Moving, deleting
+
+The same tree through a mount, on the Mac, no added delay: moving it to another name in the bucket took 2 to 4 ms, however much is in it. `sennit clone` took 0.5 s, `cp -a` 4.4 to 5.0 s, and `rm -rf` 3.6 to 4.6 s: 0.2 ms a file, each waited for. On a network each takes two round trips more.
+
+## What compression would save
+
+There is none yet. The project's 162,687 files without `.git`, 3.7 GB, in chunks as Sennit makes them, on one core of the Mac:
+
+| | zstd, fastest | s2 |
+| --- | --- | --- |
+| Chunks up to 64 KB, 591 MB | to 36%, 406 MB/s | to 45%, 1,185 MB/s |
+| Larger ones, 3,104 MB | to 57%, 1,039 MB/s | to 61%, 2,353 MB/s |
+
+With zstd that is about 2.0 GB in all. Reading it back is 2 to 4 times as fast as that.
+
 ## Waiting for some of the copies
 
 A bucket with 3 copies can let a write wait for 2, with the third made by the chunk servers after it. On the Mac in one container, with the mount behind a link of 1 Gbit/s and nothing to hold up the servers among themselves, `--sync`, two runs each:

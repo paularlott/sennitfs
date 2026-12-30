@@ -98,12 +98,21 @@ func NewCaller(tlsConf *tls.Config) *Caller {
 	conf := tlsConf.Clone()
 	conf.NextProtos = []string{protoMux}
 	td := &tls.Dialer{NetDialer: d, Config: conf}
-	p := &pool{m: map[string]*links{}, dial: func(ctx context.Context, addr string) (net.Conn, error) {
+	p := &pool{idle: 5 * time.Minute, m: map[string]*links{}, dial: func(ctx context.Context, addr string) (net.Conn, error) {
 		return td.DialContext(ctx, "tcp", addr)
 	}}
 	return &Caller{pool: p, http: &http.Client{Transport: &http.Transport{DialContext: d.DialContext, TLSClientConfig: tlsConf,
 		TLSHandshakeTimeout: 3 * time.Second, MaxIdleConns: 512, MaxIdleConnsPerHost: 64, IdleConnTimeout: 60 * time.Second,
 		DisableCompression: true, ReadBufferSize: 64 << 10, WriteBufferSize: 64 << 10}}}
+}
+
+// Idle sets how long a connection is kept without use, if d is more than 0. It
+// is to be called before the first request.
+func (c *Caller) Idle(d time.Duration) *Caller {
+	if d > 0 {
+		c.pool.idle = d
+	}
+	return c
 }
 
 // With returns a caller that sends a header with every request.
@@ -165,10 +174,19 @@ func (c *Caller) Bytes(ctx context.Context, method, addr, path string, body []by
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, failure(addr+path, status, b)
+		return nil, answered{failure(addr+path, status, b)}
 	}
 	return b, nil
 }
+
+// answered is an error that the other side answered with.
+type answered struct{ error }
+
+func (a answered) Unwrap() error { return a.error }
+
+// Answered says whether an error came from the other side, so that the way there
+// works.
+func Answered(err error) bool { return errors.As(err, new(answered)) }
 
 // Call sends in and decodes the answer into out, which may be nil.
 func (c *Caller) Call(ctx context.Context, addr, path string, in, out any) error {

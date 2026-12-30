@@ -38,7 +38,7 @@ func (c *Config) Remote() (*wire.Remote, error) {
 	if err != nil {
 		return nil, err
 	}
-	return wire.NewRemote(wire.NewCaller(cl), peers), nil
+	return wire.NewRemote(wire.NewCaller(cl).Idle(time.Duration(c.IdleTime)), peers), nil
 }
 
 func or[T comparable](v, def T) T {
@@ -71,7 +71,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 	if err != nil {
 		return err
 	}
-	caller := wire.NewCaller(clientTLS)
+	caller := wire.NewCaller(clientTLS).Idle(time.Duration(c.IdleTime))
 	remote := wire.NewRemote(caller, peers)
 	advertise := or(c.Advertise, c.Listen)
 	gossip := or(c.Gossip, next(c.Listen))
@@ -116,7 +116,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		if err != nil {
 			return err
 		}
-		cs, err = chunkd.New(chunkd.Config{Name: c.Name, Machine: or(cc.Machine, c.Name), Addr: advertise, State: filepath.Join(c.Data, "chunks"),
+		cs, err = chunkd.New(chunkd.Config{Name: c.Name, Machine: or(cc.Machine, c.Name), Addr: advertise, Second: or(cc.ReplicationAdvertise, cc.ReplicationListen), State: filepath.Join(c.Data, "chunks"),
 			Disks: disks, Limits: limits, FlushEvery: flushEvery(cc.FlushEvery), MinFree: uint64(cc.MinFreeMB) << 20, Remote: remote, Logger: log,
 			Scrub: int64(cc.ScrubMBps) * 1e6, ScrubEvery: time.Duration(cc.ScrubEvery), NewDisks: f.NewDisks})
 		if err != nil {
@@ -124,6 +124,16 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		}
 		closers = append(closers, cs.Close)
 		cs.Register(mux)
+		if cc.ReplicationListen != "" {
+			l, err := net.Listen("tcp", cc.ReplicationListen)
+			if err != nil {
+				return fmt.Errorf("replication_listen: %w", err)
+			}
+			own := http.NewServeMux()
+			cs.Register(own)
+			srv := wire.Serve(l, own, serverTLS, log)
+			closers = append(closers, func() { srv.Close() })
+		}
 	}
 
 	l, err := net.Listen("tcp", c.Listen)
@@ -169,6 +179,10 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		if kind == "nfs" {
 			cc.Remember, cc.RememberMin = int64(or(c.NFS.MetaCacheMaxMB, metaCacheMax))<<20, int64(or(c.NFS.MetaCacheMinMB, metaCacheMin))<<20
 			cc.RememberAge = time.Duration(c.NFS.MetaCacheAge)
+			cc.CacheBytes = int64(c.NFS.ContentCacheMB) << 20
+		}
+		if kind == "s3" {
+			cc.CacheBytes = int64(c.S3.ContentCacheMB) << 20
 		}
 		cl := client.New(cc)
 		closers = append(closers, func() { cl.Close() })

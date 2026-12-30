@@ -175,6 +175,7 @@ type server struct {
 	disks    map[string]meta.DiskStatus // that work
 	unnamed  bool                       // a disk is broken and can't say which it is
 	free     uint64
+	second   string // see wire.Hello
 }
 
 func (t *term) places() (*place, error) {
@@ -189,7 +190,7 @@ func (t *term) places() (*place, error) {
 	for _, s := range list {
 		x := &server{Server: *s, since: t.begun, disks: map[string]meta.DiskStatus{}}
 		if l := t.live[s.ID]; l != nil {
-			x.since, x.checked, x.instance = l.seen, l.checked, l.hello.Instance
+			x.since, x.checked, x.instance, x.second = l.seen, l.checked, l.hello.Instance, l.hello.Second
 			for _, d := range l.hello.Disks {
 				if d.Up {
 					x.disks[d.ID] = d
@@ -382,7 +383,11 @@ func (t *term) reachable(b []byte) ([]byte, error) {
 			r.Servers[id] = addr
 		}
 	}
-	for _, x := range r.Places {
+	places := r.Places
+	for _, f := range r.Also {
+		places = append(places[:len(places):len(places)], f.Places...)
+	}
+	for _, x := range places {
 		if !slices.ContainsFunc(x.Copies, func(c meta.Copy) bool { at, _ := p.of(c); return at == up }) {
 			for _, c := range x.Copies {
 				if a, ok := all[c.Server]; ok {

@@ -47,6 +47,9 @@ type Config struct {
 	// Join lists gossip addresses to start from: the masters' unless given.
 	Join []string `toml:"join,omitempty" usage:"gossip addresses to start from" default:"those of the masters"`
 
+	// IdleTime is how long connections to other parts are kept without use.
+	IdleTime Duration `toml:"idle_time,omitempty" usage:"connections to other parts that weren't used for this long are closed" default:"5m"`
+
 	LogLevel string `toml:"log_level,omitempty" usage:"debug, info, warn or error" default:"info"`
 
 	Master *MasterConfig `toml:"master,omitempty"`
@@ -107,6 +110,10 @@ type ChunksConfig struct {
 	Disks []string `toml:"disks" usage:"folders to keep chunks in, one for each disk, with how much of it to use if not all: /mnt/ssd1=100GB" path:"yes"`
 	// Machine this runs on: copies are kept on different ones (name).
 	Machine string `toml:"machine,omitempty" usage:"the machine this is on: copies are kept on different ones" default:"--name"`
+	// ReplicationListen is an address on a second network, over which chunk
+	// servers fetch chunks from each other if both have one.
+	ReplicationListen    string `toml:"replication_listen,omitempty" usage:"address on a second network, for chunk servers to copy chunks from each other" default:"none, --listen is used"`
+	ReplicationAdvertise string `toml:"replication_advertise,omitempty" usage:"address they use for that, when it is another" default:"that of --chunks-replication-listen"`
 	// FlushEvery is as for masters.
 	FlushEvery *Duration `toml:"flush_every,omitempty" usage:"how often chunks are flushed to the disks, 0s for before each answer" default:"1s"`
 	MinFreeMB  int       `toml:"min_free_mb,omitempty" usage:"MB to leave free on each disk" default:"2% of it, at most 1024"`
@@ -131,11 +138,31 @@ func (c *ChunksConfig) disks() (folders []string, limits []uint64, err error) {
 	return folders, limits, nil
 }
 
+// second checks the addresses on the second network.
+func (c *ChunksConfig) second() error {
+	if c.ReplicationListen == "" {
+		if c.ReplicationAdvertise != "" {
+			return errors.New("replication_advertise needs replication_listen")
+		}
+		return nil
+	}
+	h, _, err := net.SplitHostPort(or(c.ReplicationAdvertise, c.ReplicationListen))
+	if err != nil {
+		return fmt.Errorf("replication_listen and replication_advertise are host:port: %w", err)
+	}
+	if ip, err := netip.ParseAddr(h); h == "" || err == nil && ip.IsUnspecified() {
+		return errors.New("replication_listen is for all addresses: say which one others use with replication_advertise")
+	}
+	return nil
+}
+
 type S3Config struct {
 	Listen  string `toml:"listen" usage:"address for S3"`
 	Region  string `toml:"region,omitempty" usage:"S3 region"`
 	TLSCert string `toml:"tls_cert,omitempty" usage:"certificate file for S3" path:"yes"`
 	TLSKey  string `toml:"tls_key,omitempty" usage:"its key file" path:"yes"`
+	// ContentCacheMB is the memory for files' content.
+	ContentCacheMB int `toml:"content_cache_mb,omitempty" usage:"MB of files' content to keep in memory" default:"128"`
 }
 
 // In MB, unless configured.
@@ -153,6 +180,8 @@ type NFSConfig struct {
 	MetaCacheMinMB int      `toml:"meta_cache_min_mb,omitempty" usage:"MB of files' and folders' metadata to keep in memory however old" default:"256"`
 	MetaCacheMaxMB int      `toml:"meta_cache_max_mb,omitempty" usage:"MB of it at most, -1 for none" default:"512"`
 	MetaCacheAge   Duration `toml:"meta_cache_age,omitempty" usage:"between the two, what wasn't used for this long is dropped" default:"30m"`
+	// ContentCacheMB is the memory for files' content.
+	ContentCacheMB int `toml:"content_cache_mb,omitempty" usage:"MB of files' content to keep in memory" default:"128"`
 }
 
 type UIConfig struct {
@@ -161,6 +190,20 @@ type UIConfig struct {
 	PasswordFile string `toml:"password_file,omitempty" usage:"file with its password" path:"yes"`
 	TLSCert      string `toml:"tls_cert,omitempty" usage:"certificate file for the web UI" path:"yes"`
 	TLSKey       string `toml:"tls_key,omitempty" usage:"its key file" path:"yes"`
+}
+
+func (c *S3Config) cache() int {
+	if c == nil {
+		return 0
+	}
+	return c.ContentCacheMB
+}
+
+func (c *NFSConfig) cache() int {
+	if c == nil {
+		return 0
+	}
+	return c.ContentCacheMB
 }
 
 // Load reads a configuration and checks it.
@@ -226,12 +269,20 @@ func (c *Config) check() error {
 	if n := c.NFS; n != nil && n.MetaCacheMaxMB >= 0 && or(n.MetaCacheMinMB, metaCacheMin) > or(n.MetaCacheMaxMB, metaCacheMax) {
 		return errors.New("meta_cache_max_mb can't be less than meta_cache_min_mb")
 	}
+	for _, n := range []int{c.S3.cache(), c.NFS.cache()} {
+		if n != 0 && n < 16 {
+			return errors.New("content_cache_mb can't be less than 16")
+		}
+	}
 	c.Data = c.file(c.Data)
 	if c.Chunks != nil {
 		for i := range c.Chunks.Disks {
 			c.Chunks.Disks[i] = c.file(c.Chunks.Disks[i])
 		}
 		if _, _, err := c.Chunks.disks(); err != nil {
+			return err
+		}
+		if err := c.Chunks.second(); err != nil {
 			return err
 		}
 	}

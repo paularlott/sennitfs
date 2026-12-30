@@ -736,11 +736,19 @@ func TestHoldNotByRepeating(t *testing.T) {
 		}
 		return nil
 	})
-	for n := range holdAfter {
+	// Those made before the client has heard from the master don't count.
+	n := 0
+	eventually(t, "that the folder is asked for", func() bool {
 		_, err := r.a.Make(t.Context(), &meta.Make{Parent: d, Name: fmt.Sprint("m", n), Kind: meta.File, Mode: 0644})
 		r.must(err)
-	}
-	<-begun
+		n++
+		select {
+		case <-begun:
+			return true
+		default:
+			return false
+		}
+	})
 	r.c.NewMaster()
 	eventually(t, "that it knows the folder", func() bool {
 		r.rem.Inode(t.Context(), d)

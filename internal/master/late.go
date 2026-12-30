@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/wire"
 )
 
 // A write counts once a bucket's write copies are there. The active master
@@ -156,7 +155,7 @@ func (t *term) finishing() {
 				return
 			}
 			t.wg.Go(func() {
-				m := t.fetch(w.lateChunk, from, to)
+				m := t.fetch(p, w.lateChunk, from, to)
 				<-t.late.slots
 				select {
 				case t.late.made <- m:
@@ -195,12 +194,14 @@ func sources(from []meta.Address, host string) {
 	slices.SortStableFunc(from, func(a, b meta.Address) int { return last(a) - last(b) })
 }
 
-func (t *term) fetch(x lateChunk, from []meta.Address, to []*server) madeCopies {
+func (t *term) fetch(p *place, x lateChunk, from []meta.Address, to []*server) madeCopies {
 	m := madeCopies{lateChunk: x}
 	sources(from, x.host)
 	for _, s := range to {
 		var cp meta.Copy
-		if err := t.call(s.Addr, "/chunks/pull", 20*time.Second, &wire.Pull{Epoch: t.epoch, Hash: x.h, From: from, Soon: true}, &cp); err != nil {
+		r := p.pull(t.epoch, x.h, from, s)
+		r.Soon = true
+		if err := t.call(s.Addr, "/chunks/pull", 20*time.Second, r, &cp); err != nil {
 			m.failed = true
 			if x.try+1 >= lateTries {
 				t.log.Warn("making a copy of what was written", "chunk", x.h, "to", s.ID, "error", err)

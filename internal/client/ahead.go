@@ -177,7 +177,7 @@ func (a *ahead) fetch(ino uint64) {
 	c := a.c
 	ctx, cancel := c.patience(c.ctx)
 	defer cancel()
-	r, _, err := c.pieces(ctx, ino, 0, 4, false)
+	r, _, err := c.piecesNear(ctx, ino, 0, 4, false, false) // others are fetched at the same time
 	if err != nil || r.Inode.Size > aheadSize {
 		return
 	}

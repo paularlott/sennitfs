@@ -34,12 +34,20 @@ type (
 	QPieces struct { // "pieces" -> PiecesReply
 		Ino, First uint64
 		Count      int
+		// Also are other files that are likely to be read next. Those that
+		// have become large or are gone are left out of the answer.
+		Also []uint64
 	}
 	PiecesReply struct {
 		Inode     *Inode
 		ChunkSize uint32
 		Places    []Place
 		Servers   map[string]string // address of each chunk server that is up
+		Also      []FilePlaces
+	}
+	FilePlaces struct { // where all of a small file is
+		Inode  *Inode
+		Places []Place
 	}
 	QBucket     struct{ Name string }   // "bucket" -> Bucket
 	QBuckets    struct{}                // "buckets" -> []*Bucket
@@ -120,6 +128,7 @@ type (
 		Up        bool
 		DownFor   float64 // seconds
 		DiskStats []DiskStatus
+		Second    string // its address on the chunk servers' own network
 	}
 	DiskStatus struct {
 		ID, Path, Error           string
@@ -229,6 +238,9 @@ func ParseKey(k []byte) (kind KeyKind, ino uint64, name string) {
 // EntryIno is the value of an entry's key.
 func EntryIno(v []byte) uint64 { return be8u(v) }
 
+// MaxAlso is how many other files' content can be asked for with one's.
+const MaxAlso = 16
+
 var queries = map[string]func(v *View, body []byte) (any, error){
 	"inode":  query(func(v *View, q *QInode) (any, error) { return v.Inode(q.Ino) }),
 	"lookup": query(func(v *View, q *QLookup) (any, error) { return v.Lookup(q.Parent, q.Name) }),
@@ -248,6 +260,12 @@ var queries = map[string]func(v *View, body []byte) (any, error){
 		r := &PiecesReply{Inode: i, ChunkSize: v.Info().ChunkSize, Places: places, Servers: map[string]string{}}
 		for _, s := range v.Servers() {
 			r.Servers[s.ID] = s.Addr
+		}
+		for _, ino := range q.Also[:min(len(q.Also), MaxAlso)] {
+			i, places, err := v.Pieces(ino, 0, 1)
+			if err == nil && i.Parent == r.Inode.Parent && i.Size <= uint64(r.ChunkSize) {
+				r.Also = append(r.Also, FilePlaces{i, places})
+			}
 		}
 		return r, nil
 	}),

@@ -44,6 +44,7 @@ type memory struct {
 	servers map[string]string // as last heard: most files' are the same
 	buckets []*meta.Bucket    // nil: not known
 	holds   holds
+	nearby  map[uint64]bool // files whose places are being asked for with another's
 
 	recent node  // of all inodes and folders: next is what was used last. See recent.go
 	peak   int64 // the largest size since the maps were made
@@ -73,6 +74,7 @@ type folder struct {
 	names map[string]entry
 	whole bool // a name that isn't here isn't in the folder
 	asked int  // names that weren't known
+	read  int  // files whose places weren't known
 }
 
 type entry struct {
@@ -92,10 +94,11 @@ const (
 	idleStop = 10 * time.Second
 	missRuns = 8
 	listMost = 5000 // names in a folder that is listed from memory
+	nearLook = 200  // names to go through for files to ask about with another
 )
 
 func newMemory(c *Client) *memory {
-	m := &memory{c: c, kick: make(chan struct{}, 1), holds: newHolds()}
+	m := &memory{c: c, kick: make(chan struct{}, 1), holds: newHolds(), nearby: map[uint64]bool{}}
 	m.forget()
 	m.seen, m.older = map[string]uint64{}, map[string]uint64{}
 	m.attempts, m.renumber = context.WithCancel(c.ctx)
@@ -613,6 +616,55 @@ func (m *memory) places(ino uint64) *meta.PiecesReply {
 	r := *k.places
 	r.Inode = k.i
 	return &r
+}
+
+// near returns small files in the same folder as one that is about to be read,
+// whose places aren't known either: from the second file on that is read there,
+// as the others are likely to follow. done is to be called after the answer.
+func (m *memory) near(ino uint64) (l []uint64, done func()) {
+	done = func() {}
+	if m == nil {
+		return nil, done
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.good() {
+		return nil, done
+	}
+	k := m.inodes[ino]
+	if k == nil || m.stale(k) {
+		return nil, done
+	}
+	f := m.folders[k.i.Parent]
+	if f == nil {
+		return nil, done
+	}
+	if f.read++; f.read < 2 {
+		return nil, done
+	}
+	looked := 0
+	for _, e := range f.names {
+		if looked++; looked > nearLook || len(l) == meta.MaxAlso {
+			break
+		}
+		if e.ino == ino || m.nearby[e.ino] || m.holds.drafts[e.ino] != nil {
+			continue
+		}
+		x := m.inodes[e.ino] // not known(), which would count as using it
+		if x == nil || m.stale(x) || x.i.Kind != meta.File || x.i.Size == 0 || x.i.Size > aheadSize ||
+			x.places != nil && x.places.Inode.Data == x.i.Data {
+			continue
+		}
+		l = append(l, e.ino)
+		m.nearby[e.ino] = true
+	}
+	return l, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		for _, i := range l {
+			delete(m.nearby, i)
+		}
+	}
 }
 
 // putPlaces keeps where a file's content is, if r has all of it.

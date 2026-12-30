@@ -160,6 +160,10 @@ They are in the `[nfs]` section, and `--meta-cache-min-mb` and so on for a mount
 
 So a gateway that hangs holds up changes for about a second, and then its lease is over and it uses nothing from memory. The kernel of a machine with a mount also keeps names and attributes, for at most a second: another machine's change can take that long to be seen there.
 
+**Where small files' content is** is remembered as well, and belongs to one version of a file: when that changes it isn't used any more. From the second file on that is read in a folder, the client asks about up to 16 others there in the same request.
+
+**Content** is kept by its hash (128 MB, `--content-cache-mb`, or `content_cache_mb` in `[s3]` and `[nfs]`), so it can't be out of date: changed content has another hash. The kernel's own cache of a mount is dropped for files that another machine changed. Each chunk is read from one of the machines that have it, at random.
+
 ## The mount
 
 `sennit mount` talks to masters and chunk servers directly. The kernel checks permissions. `flock` and `fcntl` locks work between machines.
@@ -266,6 +270,10 @@ Secrets are stored encrypted (AES-256-GCM) with a key derived from the cluster k
 All use mutual TLS 1.3. The certificate's key is derived from the **cluster key**, one 32-byte secret in each machine's configuration, and each side accepts only that key. This proves both ends belong to the cluster and encrypts what they say. Gossip is encrypted with another key derived from the same secret. Anyone with the cluster key can do anything.
 
 NFS clients aren't authenticated. NFS servers accept only listed addresses, loopback by default, and believe the uid a client gives.
+
+**Connections are kept.** Between two processes there is one for short requests and up to four for content, each carrying many requests at once, so no request waits for a new connection. One that wasn't used for 5 minutes is closed (`idle_time`), and one that gives no sign of life for 4 seconds while an answer is due is given up.
+
+**A second network** can be used between chunk servers (`replication_listen`). Each tells the active master its address there. The master puts the addresses into its requests to fetch a chunk if both sides have one, and doesn't store them. The server that fetches tries that way first. If it doesn't work it uses the first network, and doesn't try the second again for 30 seconds. Writes from clients, and what masters send each other, stay on the first.
 
 ## Would CRDTs do for the file metadata?
 
