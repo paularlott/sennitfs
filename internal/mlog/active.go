@@ -757,15 +757,16 @@ func (n *Node) RemoveMaster(ctx context.Context, id string) error {
 		return ErrNotActive
 	}
 	k := n.known().newest()
-	n.mu.Unlock()
 	m, ok := k.named(id)
+	self := ok && n.in(Set{Members: []Member{m}})
+	n.mu.Unlock()
 	if !ok {
 		return n.settled(ctx, t)
 	}
 	if len(k.Members) == 1 {
 		return fmt.Errorf("%s is the only master", id)
 	}
-	if n.in(Set{Members: []Member{m}}) {
+	if self {
 		return ErrSelf
 	}
 	return n.changeTo(ctx, t, k, slices.DeleteFunc(slices.Clone(k.Members), func(x Member) bool { return x == m }), k.Next)
