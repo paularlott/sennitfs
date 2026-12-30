@@ -206,7 +206,7 @@ func TestDoor(t *testing.T) {
 func TestRules(t *testing.T) {
 	may := map[Role]string{
 		RoleChunks: "GET / | POST /master/masters | POST /master/hello | POST /master/bad | POST /master/journals | GET /chunk/ | PUT /passed/",
-		RoleS3:     "GET / | POST /master/masters | POST /master/command | POST /master/query | POST /master/watch | POST /master/bad | GET /chunk/ | PUT /chunk/",
+		RoleS3:     "GET / | POST /master/masters | POST /master/command | POST /master/query | POST /master/watch | POST /master/bad | GET /chunk/ | PUT /chunk/ | POST /chunks/used",
 	}
 	may[RoleNFS], may[RoleMount], may[RoleUI] = may[RoleS3], may[RoleS3], may[RoleS3]
 	may[RoleAdmin] = may[RoleS3] + " | POST /master/change | POST /master/ping | POST /master/check | GET /master/copy | POST /master/damaged | GET /copies | PUT /copies/"

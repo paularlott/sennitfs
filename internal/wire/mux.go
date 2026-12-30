@@ -148,33 +148,40 @@ func serveMux(_ *http.Server, conn *tls.Conn, h http.Handler) {
 	var mu sync.Mutex
 	running := map[uint64]context.CancelFunc{}
 	r := bufio.NewReaderSize(conn, 64<<10)
-	for {
-		kind, id, body, err := readFrame(r)
-		if err != nil {
-			return
-		}
-		switch kind {
-		case framePing:
-			// Not here: the other side may not be reading, and this has to go on.
-			go f.send(framePong, id)
-		case frameCancel:
-			mu.Lock()
-			if c := running[id]; c != nil {
-				c()
-			}
-			mu.Unlock()
-		case frameRequest:
-			req, err := parseRequest(body)
+	over := make(chan struct{})
+	// Whoever read a request answers it, and has another go on with reading. The
+	// other way round each request would wait until another thread has woken up.
+	var read func()
+	read = func() {
+		for {
+			kind, id, body, err := readFrame(r)
 			if err != nil {
+				close(over)
 				return
 			}
-			req.RemoteAddr, req.TLS = conn.RemoteAddr().String(), &cs
-			slots <- struct{}{}
-			ctx, cancel := context.WithCancel(all)
-			mu.Lock()
-			running[id] = cancel
-			mu.Unlock()
-			go func() {
+			switch kind {
+			case framePing:
+				// Not here: the other side may not be reading, and this has to go on.
+				go f.send(framePong, id)
+			case frameCancel:
+				mu.Lock()
+				if c := running[id]; c != nil {
+					c()
+				}
+				mu.Unlock()
+			case frameRequest:
+				req, err := parseRequest(body)
+				if err != nil {
+					close(over)
+					return
+				}
+				req.RemoteAddr, req.TLS = conn.RemoteAddr().String(), &cs
+				slots <- struct{}{}
+				ctx, cancel := context.WithCancel(all)
+				mu.Lock()
+				running[id] = cancel
+				mu.Unlock()
+				go read()
 				defer func() {
 					<-slots
 					mu.Lock()
@@ -191,9 +198,12 @@ func serveMux(_ *http.Server, conn *tls.Conn, h http.Handler) {
 				var st [2]byte
 				binary.BigEndian.PutUint16(st[:], uint16(max(a.status, http.StatusOK)))
 				f.send(frameAnswer, id, st[:], b)
-			}()
+				return
+			}
 		}
 	}
+	go read()
+	<-over
 }
 
 // handleOne runs a handler, and answers for one that panics.

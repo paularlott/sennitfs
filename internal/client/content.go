@@ -31,8 +31,9 @@ type chunkCache struct {
 }
 
 type cached struct {
-	h blockOf
-	b []byte
+	h    blockOf
+	b    []byte
+	used time.Time
 }
 
 // blockOf is a block of a chunk, or with whole all of it.
@@ -119,7 +120,9 @@ func (c *chunkCache) block(h meta.Hash, n int) []byte {
 	defer c.mu.Unlock()
 	if e, ok := c.m[blockOf{h, n}]; ok {
 		c.lru.MoveToFront(e)
-		return e.Value.(*cached).b
+		x := e.Value.(*cached)
+		x.used = time.Now()
+		return x.b
 	}
 	return nil
 }
@@ -134,13 +137,42 @@ func (c *chunkCache) putBlock(h meta.Hash, n int, b []byte) {
 	if cap(b) > len(b)+len(b)/8 {
 		b = slices.Clone(b) // or it would hold on to more than is counted
 	}
-	c.m[k] = c.lru.PushFront(&cached{k, b})
+	c.m[k] = c.lru.PushFront(&cached{k, b, time.Now()})
 	c.size += int64(len(b)) + cachedRoom
 	for c.size > c.max {
-		e := c.lru.Back()
-		x := c.lru.Remove(e).(*cached)
-		delete(c.m, x.h)
-		c.size -= int64(len(x.b)) + cachedRoom
+		c.dropOldest()
+	}
+}
+
+// dropOldest is with c.mu held.
+func (c *chunkCache) dropOldest() {
+	x := c.lru.Remove(c.lru.Back()).(*cached)
+	delete(c.m, x.h)
+	c.size -= int64(len(x.b)) + cachedRoom
+}
+
+// tidy drops what wasn't used for a time, until ctx ends. The memory goes back
+// to the system by itself.
+func (c *chunkCache) tidy(ctx context.Context, age time.Duration) {
+	t := time.NewTicker(max(age/30, time.Millisecond))
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			return
+		}
+		for more := true; more; { // some at a time, as readers wait meanwhile
+			c.mu.Lock()
+			for n := 0; n < 1000 && more; n++ {
+				if e := c.lru.Back(); e != nil && time.Since(e.Value.(*cached).used) > age {
+					c.dropOldest()
+				} else {
+					more = false
+				}
+			}
+			c.mu.Unlock()
+		}
 	}
 }
 

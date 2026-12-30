@@ -65,7 +65,7 @@ type Config struct {
 	// little longer while this one is in use.
 	Remember int64
 	// While there is more than RememberMin, what wasn't used for RememberAge
-	// (30m) is dropped.
+	// (30m) is dropped. The same goes for all content in memory.
 	RememberMin int64
 	RememberAge time.Duration
 	// OnSessionLost is called when the session ended without Close, and with it
@@ -102,6 +102,7 @@ type Client struct {
 	folds *folds
 	slots chan struct{} // for uploads
 	here  here
+	near  *direct
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -166,6 +167,7 @@ func New(cfg Config) *Client {
 	}
 	c := &Client{cfg: cfg, log: cfg.Logger, cache: newChunkCache(cfg.CacheBytes), slots: make(chan struct{}, cfg.Uploads)}
 	c.ctx, c.cancel = context.WithCancel(context.Background())
+	go c.cache.tidy(c.ctx, cfg.RememberAge)
 	if cfg.DiskCache != "" {
 		folder, size, err := ParseCache(cfg.DiskCache)
 		if err == nil {
@@ -175,7 +177,7 @@ func New(cfg Config) *Client {
 			c.log.Error("there is no disk cache", "error", err)
 		}
 	}
-	c.large, c.folds = newLarge(c), newFolds(c)
+	c.large, c.folds, c.near = newLarge(c), newFolds(c), newDirect(c)
 	if cfg.Remember > 0 {
 		c.ahead = newAhead(c) // before the memory, which tidies it
 		c.mem = newMemory(c)

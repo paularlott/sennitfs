@@ -278,7 +278,7 @@ So a gateway that hangs holds up changes for about a second, and then its lease 
 
 **Where small files' content is** is remembered as well, and belongs to one version of a file: when that changes it isn't used any more. From the second file on that is read in a folder, the client asks about up to 16 others there in the same request.
 
-**Content** is kept by its hash (128 MB, `--content-cache-mb`, or `content_cache_mb` in `[s3]` and `[nfs]`), so it can't be out of date: changed content has another hash. The kernel's own cache of a mount is dropped for files that another machine changed. How chunks are read is [below](#reading).
+**Content** is kept by its hash (128 MB, `--content-cache-mb`, or `content_cache_mb` in `[s3]` and `[nfs]`), so it can't be out of date: changed content has another hash. What wasn't used for 30 minutes is dropped. The kernel's own cache of a mount is dropped for files that another machine changed. How chunks are read is [below](#reading).
 
 ## The mount
 
@@ -337,7 +337,7 @@ Deleting only makes a note. When enough of a pack is garbage, what is left is co
 Mounts and gateways compress each chunk with **S2**, a faster successor of Snappy, before they send it. That happens once for all copies. So the network, the disks and the copies between chunk servers all have the smaller one, and chunk servers never compress anything.
 
 - **What doesn't get at least a sixteenth smaller is stored as it is.** S2 finds that out by itself: it takes longer steps while it finds nothing, and is through 1 MB of a photo or an archive in about 0.1 ms.
-- **Each 64 KiB are compressed by themselves**, so that a part can be read without unpacking the rest. In tests that made chunks 2 to 5% larger. Put together they are still one block of S2, so nothing about how chunks are stored changed. In those stored before 0.3.0, 64 KiB can refer to what came before, and all of the chunk is unpacked for a part.
+- **Each 16 KiB are compressed by themselves**, so that a part can be read without unpacking the rest. In tests that made chunks some 5 to 9% larger than with 64 KiB, as it was until the end of 2026; those chunks are read as they are. Put together they are still one block of S2, so nothing about how chunks are stored changed. In those stored before 0.3.0, any part can refer to what came before, and all of the chunk is unpacked for a part.
 - **A chunk's name is the hash of its content before compression.** So the same content is the same chunk, whether it was compressed or not. It is checked against that where it is stored, where it is read, and by the regular look through all chunks.
 - `compression = "off"` in `[s3]` or `[nfs]`, or `--compression off` for a mount, turns it off for what is written there from then on. All read both kinds.
 - What was stored before stays as it is until it is written again.
@@ -377,6 +377,13 @@ Chunks are never changed in place.
 - The checksums take about 1.3 KB for a chunk of 1 MiB. Up to 64 MB of them are kept for each disk (`sums_mb` in `[chunks]`), which is enough for some 50 GB. For what is read here and there beyond that, chunks are read whole more often on the chunk server's disk, though not over the network. They aren't stored, so after a restart they are made again.
 - A client relies on the chunk server for what a block's checksum is. When it gets a whole chunk it relies on nobody.
 - With a disk cache, a chunk of which 8 parts were read is fetched whole, as that cache has only whole ones.
+
+**What is on the same machine is read without asking for each block.** The client asks the chunk server once how a chunk is stored: in which pack and where, its checksums, and where each 16 KiB begin. With that comes the pack, as an open file that can only be read. From then on the client reads the blocks from there itself and checks them against the checksums. That takes some 30 µs instead of 500, and the network and the chunk server have nothing to do with it.
+
+- **A block that isn't right is never used.** The chunk may have been moved, deleted or damaged since. Then the client asks again, and if that doesn't help it reads as from any other machine, which reports the damage too.
+- These blocks aren't kept in the client's memory unless more than half of that is free, as the kernel has them. So there is more room for those from other machines.
+- **Only who could read the file anyway gets it:** root or the user the chunk server runs as, and without the cluster key only with the same file systems, so not from within a container. The question goes the usual way, so the key has to be good, and the file is only given for a ticket from the answer that lasts 10 seconds. All others read as before. It is for Linux only.
+- An open pack that was deleted would go on taking room, so clients look every second and close it. They also tell the server every second what they read, for its counts and for which chunks are idle.
 
 **Small files are fetched ahead** when a program reads the files of a folder in the order they were listed in: up to 64 files, also in the folders listed after that one. Where they are is asked of the master for up to 17 at once. It goes by folder, so several programs, or one with several threads, can each read in another one.
 

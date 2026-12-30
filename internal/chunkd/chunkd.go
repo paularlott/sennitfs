@@ -80,7 +80,8 @@ type Server struct {
 	started                                         time.Time
 	read, reads, written, writes, copied, copiesHad atomic.Uint64
 
-	idle *reads // when chunks were read, if that matters
+	idle   *reads // when chunks were read, if that matters
+	passer *wire.Passer
 
 	mu    sync.Mutex
 	epoch uint64
@@ -112,6 +113,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s.idle = newReads(readsFile(cfg.State))
+	s.passer = wire.NewPasser(s.openPack, s.log)
 	var err error
 	if s.known, err = openKnown(cfg.State); err != nil {
 		return nil, err
@@ -221,6 +223,7 @@ func (s *Server) Start() {
 
 func (s *Server) Close() {
 	s.cancel()
+	s.passer.Close()
 	s.wg.Wait()
 	for _, d := range s.disks {
 		d.mu.Lock()
@@ -599,6 +602,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 		wire.AnswerPart(w, p)
 	})
 	s.registerCopies(mux)
+	s.registerDirect(mux)
 	s.registerJournals(mux)
 	wire.Handle(mux, "/chunks/list", func(_ context.Context, r *wire.ListChunks) (any, error) {
 		d := s.disk(r.Disk)

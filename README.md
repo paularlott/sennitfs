@@ -62,7 +62,7 @@ bin/sennit mount --config .dev/mount.toml --path demo /mnt
 
 Metadata of files and folders is kept in memory, some 600 bytes for each. Up to 256 MB stays (`--meta-cache-min-mb`), there is never more than 512 MB (`--meta-cache-max-mb`), and between the two, what wasn't used for 30 minutes is dropped (`--meta-cache-age`). With 900,000 files the whole process then took about 770 MB. It runs until it is stopped or `/mnt` is unmounted. The configuration only has to have the masters and a [key](#keys) for mounts. If the machine itself dies, new files closed in the last 10 ms or so may be missing; `--sync` prevents that, and is slower.
 
-**Content in memory, or on a disk of this machine.** What was read or written last stays in memory, 128 MB of it (`--content-cache-mb`), besides what the kernel keeps. For more, give it a folder on a local disk and a size:
+**Content in memory, or on a disk of this machine.** What was read or written last stays in memory, 128 MB of it (`--content-cache-mb`), besides what the kernel keeps. What wasn't used for 30 minutes is dropped (`--meta-cache-age`). For more, give it a folder on a local disk and a size:
 
 ```bash
 bin/sennit mount --config .dev/m1.toml --disk-cache /var/cache/sennit=10GB /mnt

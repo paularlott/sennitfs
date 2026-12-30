@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"time"
 )
 
@@ -134,6 +135,10 @@ type Store interface {
 	// GetPart returns the blocks that n bytes from off on are in, checked as Get
 	// does. What is beyond the end is left out.
 	GetPart(h Hash, off, n int) (*Part, error)
+	// Direct says how another process can read a chunk by itself, from the pack
+	// that OpenPack opens.
+	Direct(h Hash) (*Direct, error)
+	OpenPack(id uint32) (*os.File, error)
 	// Has reports whether the copy with that stamp is there. It doesn't read
 	// the content.
 	Has(h Hash, s Stamp) (bool, error)

@@ -968,7 +968,11 @@ func (s *store) Delete(h Hash, st Stamp) error {
 		return err
 	}
 	defer s.closeM.RUnlock()
-	return s.do(&op{kind: opDel, hash: h, stamp: st})
+	err := s.do(&op{kind: opDel, hash: h, stamp: st})
+	if e, _ := s.lookup(s.db, h); e == nil {
+		s.sums.forget(h) // or parts were still read from where it was
+	}
+	return err
 }
 
 func (s *store) List(after Hash, max int) (list []Info, err error) {

@@ -57,3 +57,21 @@ func TestCacheBlocks(t *testing.T) {
 		t.Errorf("%d blocks in memory", n)
 	}
 }
+
+func TestCacheAge(t *testing.T) {
+	c := newChunkCache(1 << 20)
+	go c.tidy(t.Context(), 300*time.Millisecond)
+	c.putBlock(meta.Hash{1}, 0, make([]byte, 4096))
+	c.putBlock(meta.Hash{2}, 0, make([]byte, 4096))
+	for range 30 { // the second one is in use
+		time.Sleep(20 * time.Millisecond)
+		if c.block(meta.Hash{2}, 0) == nil {
+			t.Fatal("what was used just now is gone")
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.m) != 1 || c.lru.Len() != 1 || c.size != 4096+cachedRoom {
+		t.Fatalf("%d are left, %d bytes", len(c.m), c.size)
+	}
+}

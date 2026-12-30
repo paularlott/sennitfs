@@ -1,12 +1,14 @@
 package chunkstore
 
 import (
+	"bytes"
 	"container/list"
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
 	"os"
 	"sync"
+	"sync/atomic"
 
 	"github.com/klauspost/compress/s2"
 )
@@ -21,7 +23,10 @@ const (
 	// BlockSize is what parts of chunks are made of.
 	BlockSize = 4 << 10
 	// segment is how much is compressed by itself, see Pack.
-	segment = 64 << 10
+	// Longer ones take 5 to 9% less room, but all of one is unpacked for each 4 KB.
+	segment = 16 << 10
+	// segmentWas is what it was until the end of 2026.
+	segmentWas = 64 << 10
 	// sumsKept is the default of Options.SumsBytes.
 	sumsKept = 64 << 20
 )
@@ -69,9 +74,19 @@ func Blocks(off, n, size int) (from, to int) {
 	return off &^ (BlockSize - 1), min((off+n+BlockSize-1)&^(BlockSize-1), size)
 }
 
-// cuts returns where in what Pack made each segment begins, and the end. It is
-// nil if they can't be unpacked one by one, as in chunks stored before 0.4.0.
-func cuts(b []byte) []uint32 {
+// cuts returns where in what Pack made each segment begins, and the
+// end, and how long a segment is. It is nil if they can't be unpacked one by one,
+// as in chunks stored before 0.4.0.
+func cuts(b []byte) ([]uint32, int) {
+	for _, segment := range []int{segment, segmentWas} {
+		if l := cutsOf(b, segment); l != nil {
+			return l, segment
+		}
+	}
+	return nil, 0
+}
+
+func cutsOf(b []byte, segment int) []uint32 {
 	size, s := binary.Uvarint(b)
 	if s <= 0 || size > MaxSize {
 		return nil
@@ -157,17 +172,19 @@ func cuts(b []byte) []uint32 {
 
 // known is what is remembered of a stored chunk to read parts of it.
 type known struct {
-	size   int // of the content
-	sums   []uint32
-	stored uint32
-	packed bool
-	cuts   []uint32
+	size    int // of the content
+	sums    []uint32
+	stored  uint32
+	packed  bool
+	cuts    []uint32
+	segment int
+	at      atomic.Pointer[place] // where it was last, so that the index needn't be asked
 }
 
 func know(h Hash, data, b []byte, packed bool) *known {
 	k := &known{size: len(data), sums: blockSums(h, data), stored: uint32(len(b)), packed: packed}
 	if packed {
-		k.cuts = cuts(b)
+		k.cuts, k.segment = cuts(b)
 	}
 	return k
 }
@@ -211,6 +228,12 @@ func (s *sums) drop(h Hash) {
 	}
 }
 
+func (s *sums) forget(h Hash) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.drop(h)
+}
+
 func (s *sums) put(h Hash, k *known) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -243,17 +266,27 @@ func (s *store) GetPart(h Hash, off, n int) (*Part, error) {
 			return p, err
 		}
 	}
-	data, b, packed, _, err := s.read(h)
+	k, data, err := s.look(h)
 	if err != nil {
 		return nil, err
 	}
-	k := know(h, data, b, packed)
-	s.sums.put(h, k)
 	from, to := Blocks(off, n, k.size)
 	if from >= to {
 		return nil, ErrRange
 	}
 	return k.part(from, append(make([]byte, 0, to-from), data[from:to]...)), nil
+}
+
+// look reads and checks all of a chunk, and remembers what parts need.
+func (s *store) look(h Hash) (*known, []byte, error) {
+	data, b, packed, at, err := s.read(h)
+	if err != nil {
+		return nil, nil, err
+	}
+	k := know(h, data, b, packed)
+	k.at.Store(&at)
+	s.sums.put(h, k)
+	return k, data, nil
 }
 
 // ErrRange is for a part that is beyond the end of its chunk.
@@ -281,49 +314,102 @@ func (s *store) part(h Hash, k *known, off, n int) (*Part, error) {
 		return nil, ErrRange
 	}
 	var b []byte
-	first := 0                          // the segment that b begins with
-	at, end := uint32(from), uint32(to) // of what is stored
+	at, end, first := k.where(from, to)
 	if k.packed {
-		if at, end = 0, k.stored; k.cuts != nil {
-			first = from / segment
-			at, end = k.cuts[first], k.cuts[(to+segment-1)/segment]
+		buf := segmentBufs.Get().(*[]byte)
+		defer segmentBufs.Put(buf)
+		if cap(*buf) < int(end-at) {
+			*buf = make([]byte, end-at)
+		}
+		b = (*buf)[:end-at]
+	} else {
+		b = make([]byte, end-at)
+	}
+	// Mostly it is where it was. If it isn't, what is there now fails the check.
+	if was := k.at.Load(); was != nil && s.readAt(*was, b, int64(at)) {
+		if p := k.unpack(h, b, at, first, from, to); p != nil {
+			return p, nil
 		}
 	}
+	same := false
 	e, err := s.stored(h, func(e *entry, f *os.File) error {
-		if e.size != k.stored || e.packed != k.packed {
+		if same = e.size == k.stored && e.packed == k.packed; !same {
 			return nil
 		}
-		b = make([]byte, end-at)
+		k.at.Store(&place{e.pack, int64(e.at)})
 		_, err := f.ReadAt(b, int64(e.at)+int64(at))
 		return err
 	})
 	if e == nil {
 		return nil, err // it isn't there at all
 	}
-	if err != nil || b == nil {
+	if err != nil || !same {
 		return nil, nil
 	}
+	return k.unpack(h, b, at, first, from, to), nil
+}
+
+// where returns what of a stored chunk is needed for the blocks between two
+// places of its content, and the segment that begins with.
+func (k *known) where(from, to int) (at, end uint32, first int) {
+	switch {
+	case !k.packed:
+		return uint32(from), uint32(to), 0
+	case k.cuts == nil:
+		return 0, k.stored, 0
+	}
+	first = from / k.segment
+	return k.cuts[first], k.cuts[(to+k.segment-1)/k.segment], first
+}
+
+// readAt reads from a pack, off bytes after a place, if the pack is still there.
+func (s *store) readAt(at place, b []byte, off int64) bool {
+	s.mu.RLock()
+	p := s.packs[at.pack]
+	s.mu.RUnlock()
+	if p == nil {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.gone {
+		return false
+	}
+	_, err := p.f.ReadAt(b, at.at+off)
+	return err == nil
+}
+
+// unpack returns the blocks between two places of the content, of which b is what
+// is stored from at on, beginning with a segment. It is nil if they aren't good.
+func (k *known) unpack(h Hash, b []byte, at uint32, first, from, to int) *Part {
 	if k.packed {
 		if k.cuts == nil {
+			var err error
 			if b, err = Unpack(b); err != nil || len(b) != k.size {
-				return nil, nil
+				return nil
 			}
 			b = b[from:to:to]
 		} else {
-			start := first * segment
-			out := make([]byte, min((to+segment-1)/segment*segment, k.size)-start)
+			segment, start := k.segment, first*k.segment
+			buf := segmentBufs.Get().(*[]byte)
+			defer segmentBufs.Put(buf)
+			n := min((to+segment-1)/segment*segment, k.size) - start
+			if cap(*buf) < n {
+				*buf = make([]byte, n)
+			}
+			out := (*buf)[:n]
 			for i := first; i*segment < to; i++ {
 				if !unpackSegment(out[i*segment-start:min((i+1)*segment-start, len(out))], b[k.cuts[i]-at:k.cuts[i+1]-at]) {
-					return nil, nil
+					return nil
 				}
 			}
-			b = out[from-start : to-start]
+			b = bytes.Clone(out[from-start : to-start])
 		}
 	}
 	if p := k.part(from, b); p.Good(h) {
-		return p, nil
+		return p
 	}
-	return nil, nil
+	return nil
 }
 
 var segmentBufs = sync.Pool{New: func() any { return new([]byte) }}
