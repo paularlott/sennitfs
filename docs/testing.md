@@ -52,6 +52,16 @@ Since then 80 more runs after changes to the mount, for `sennit clone` and for w
 - 2,800 runs on the present code: about 2.3 million changes acknowledged, some 780 cuts of all and 6,100 of one, and none lost that shouldn't be.
 - `test/mutate-mlog.sh` breaks eleven safety rules one at a time, and a test notices each.
 
+## All masters lost
+
+- **`test/rescue.sh`** passed. A real cluster of three masters and four chunk servers, used through a mount and S3: a copy of the metadata is made, more is written, changed and deleted, all masters' data is deleted, and the cluster is started again from a copy on the chunk servers. All 4,125 files and links were as at the copy: content, owner, mode and time, and so were buckets, S3 users and S3 metadata. It took writes 3 s after the masters started. A chunk server that was away joined with nothing damaged, and an old master's disk was refused.
+- **`TestRescue`, `TestRescueDamaged`**: chunk servers that go on running through it, content that was deleted after the copy is noticed and named, chunks from after the copy are kept, and two old masters, a majority, stop. One in three runs of the log's simulation is a rescued cluster.
+- `test/mutate-rescue.sh` breaks 15 rules one at a time, and a test notices each.
+- **Found by the container and not by the first unit test:** nobody was active after a rescue, as gossip elects nobody until a majority is ready.
+- **One million small files** in a container with 4 cores for everything: a copy has 126 MiB and takes 1.3 to 1.8 s. Making files went on at 3,800 to 5,700 a second with one copy after another without a pause, against 4,900 to 6,200 without, as the machine was busy with other tests too. In one round of five it was only 2,000. So a daily copy isn't slowed down on purpose. A rescue took 2.2 s, and a master was active 4 s after they were started.
+
+Not tried: copies between versions of Sennit, a chunk server's disk that is full, machines that are really apart, more than 2.1 million files, and old masters starting while the new ones can't be reached, which is a known gap.
+
 ## The mount
 
 - **A client in a test cluster** that makes files in its own memory, against others that ask for them at any moment, with answers lost and masters changing: `go test ./internal/clienttest`. `test/mutate-holds.sh` breaks thirty-four rules of this one at a time, and a test notices each.
