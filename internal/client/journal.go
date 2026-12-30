@@ -15,11 +15,10 @@ import (
 // Journal is a file's journal that this client has: see docs/journals.md. Its
 // user keeps what it adds until that is saved by WriteAttrs with By.
 type Journal struct {
-	c    *Client
-	ino  uint64
-	id   meta.JournalID
-	to   []meta.Address
-	sess uint64
+	c   *Client
+	ino uint64
+	id  meta.JournalID
+	to  []meta.Address
 	// At is the log's entry that made it.
 	At   uint64
 	n    atomic.Uint64 // the last change that has a number
@@ -44,12 +43,11 @@ func (c *Client) OpenJournal(ctx context.Context, ino uint64) (*Journal, error) 
 	ctx, cancel := context.WithTimeout(ctx, openWithin)
 	defer cancel()
 	var o meta.JournalOpened
-	x := &extra{}
-	_, at, err := c.do(ctx, "journal-open", &meta.OpenJournal{Ino: ino}, &o, x)
+	_, at, err := c.do(ctx, "journal-open", &meta.OpenJournal{Ino: ino}, &o, nil)
 	if err != nil {
 		return nil, err
 	}
-	return &Journal{c: c, ino: ino, id: o.ID, to: o.Servers, sess: x.sess, At: at}, nil
+	return &Journal{c: c, ino: ino, id: o.ID, to: o.Servers, At: at}, nil
 }
 
 // Leased says whether this client is told of what others change.
@@ -62,6 +60,15 @@ func (c *Client) Leased() bool {
 	return c.mem.id != 0 && watch.Now() < c.mem.until
 }
 
+// Forget has what is known of a file asked for again.
+func (c *Client) Forget(ino uint64) {
+	if c.mem != nil {
+		c.mem.mu.Lock()
+		c.mem.dropInode(ino)
+		c.mem.mu.Unlock()
+	}
+}
+
 // Next is the number for the next change.
 func (j *Journal) Next() uint64 { return j.n.Add(1) }
 
@@ -70,6 +77,10 @@ func (j *Journal) Last() uint64 { return j.n.Load() }
 
 // Add sends a change to all of the journal's chunk servers, and returns nil once
 // all have it: then it is as good as saved. Changes are added one after another.
+// That needs no master, and no lease: a chunk server that takes it wasn't told
+// that the journal is sealed, and is asked for all it has before anybody else sees
+// the file or gets its locks.
+//
 // After an error nothing more can be added, and whether this one is in the
 // journal isn't known.
 func (j *Journal) Add(ctx context.Context, n uint64, mtime int64, l []Span) error {
@@ -85,10 +96,6 @@ func (j *Journal) Add(ctx context.Context, n uint64, mtime int64, l []Span) erro
 	err := j.c.cfg.Cluster.AddJournal(ctx, j.to[0], j.id, n, upto, b)
 	for range j.to[1:] {
 		err = errors.Join(err, <-errs)
-	}
-	if err == nil && (!j.c.Leased() || j.c.sessionNow() != j.sess) {
-		// Others may have the locks that this was written under.
-		err = errors.New("the session or the lease ended")
 	}
 	return err
 }

@@ -38,8 +38,8 @@ func TestRecent(t *testing.T) {
 		data := []byte(fmt.Sprint("content ", index))
 		h := Hash(sha256.Sum256(data))
 		var l []Receipt
-		for _, n := range on {
-			l = append(l, Receipt{Hash: h, Copy: Copy{Server: fmt.Sprint("node", n), Disk: disk(n)}})
+		for k, n := range on {
+			l = append(l, Receipt{Hash: h, Copy: Copy{Server: fmt.Sprint("node", n), Disk: disk(n + 10*k), Stamp: Stamp{byte(n), byte(k)}}})
 		}
 		return entry(index, "put-object", &PutObject{Receipts: l, Ticket: now, Bucket: "files", Path: fmt.Sprint("f", index), Pieces: []Piece{{Hash: h, Size: uint32(len(data))}}, Size: uint64(len(data))})
 	}
@@ -55,6 +55,17 @@ func TestRecent(t *testing.T) {
 			}
 		}
 	}
+	// With both copies on one machine it is refused, once all servers were looked through.
+	refused := func(s *State, e mlog.Entry) {
+		t.Helper()
+		l, err := s.Apply([]mlog.Entry{e})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e := l[0].(*Reply).Err; e == nil || e.Code != NeedChunks {
+			t.Fatal(e)
+		}
+	}
 	hour := int64(time.Hour)
 	setup := &Init{ChunkSize: 1 << 20, Timing: Timing{Ticket: hour, Unused: hour, Session: hour, Removed: hour, Build: hour}}
 	a := open()
@@ -62,8 +73,9 @@ func TestRecent(t *testing.T) {
 	apply(a, server(4, 1))
 	apply(a, write(5, 0, 1))
 	apply(a, write(6, 0, 1), server(7, 2), write(8, 1, 2)) // in the same batch
-	apply(a, server(9, 1))
-	apply(a, write(10, 0, 2)) // in a later one
+	refused(a, write(9, 1, 1))
+	apply(a, server(10, 1), write(11, 1, 2))
+	refused(a, write(12, 1, 1)) // in a later one
 	if len(a.recent.servers) != 3 {
 		t.Fatalf("the servers aren't kept, so this tests nothing: %d", len(a.recent.servers))
 	}

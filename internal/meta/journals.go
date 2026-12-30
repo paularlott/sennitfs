@@ -197,6 +197,7 @@ func (t *tx) seal(j *Journal) {
 	t.save(journalKey(j.Ino), j)
 	if i, ok := t.inode(j.Ino); ok {
 		t.in(i.Bucket)
+		t.saveInode(i) // as it is: the owner knew more, and now has to ask as well
 	}
 	t.held = append(t.held, journalKey(j.Ino))
 }

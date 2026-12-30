@@ -571,13 +571,23 @@ func journalModel(t *testing.T, n int) {
 		if err != nil {
 			return
 		}
+		// One whose session ended may not know yet, and believe that it has the lock.
+		// What it reads is of no use to it, and what it writes is dropped.
+		x.ending.RLock()
+		if m.lost.Load() != gen || !x.hasSession(m) {
+			x.ending.RUnlock()
+			return
+		}
 		file.Lock()
+		x.ending.RUnlock()
 		if err := file.settle(got); err != nil {
+			x.log.Error("THE LOSS", "machine", m.name, "safe", file.safe, "next", file.next)
 			bad("%s, with the lock: %v", m.name, err)
 		}
 		file.turn++
 		turn := file.turn
 		file.Unlock()
+		x.log.Info("turn", "machine", m.name, "turn", turn, "bytes", len(got), "gen", gen)
 		for range 1 + rand.IntN(60) {
 			if m.lost.Load() != gen || ctx.Err() != nil || m.ctx.Err() != nil {
 				return
@@ -640,6 +650,7 @@ func journalModel(t *testing.T, n int) {
 				return
 			}
 			steps.Add(1)
+			x.log.Info("safe", "machine", m.name, "num", num, "journal", m.hasJournal(x.ino))
 			if m.hasJournal(x.ino) {
 				inJournal.Add(1)
 			}
@@ -779,6 +790,7 @@ func journalModel(t *testing.T, n int) {
 func (x *journalTest) endSession(gateway string) {
 	x.ending.Lock()
 	defer x.ending.Unlock()
+	x.log.Info("ending the session", "machine", gateway)
 	var id uint64
 	x.c.State.View(func(v *meta.View) error {
 		for _, s := range v.Sessions() {

@@ -59,11 +59,10 @@ one keeps-what-was-taken nfs/journal.go '	s.trim(f, f.jn.upto)
 ' '' &
 one seal-not-heard client/remember.go '				f(ino, x.Index)
 ' '' &
-one doubt-ignored nfs/journal.go '	f.jn.over, f.retry = true, time.Time{}' '	_ = f' &
+one doubt-ignored nfs/journal.go 'f.dirty() && (f.jn.doubt > 0 || !s.c.Leased())' 'false' &
 wait
-one without-a-lease client/journal.go 'if err == nil && (!j.c.Leased() || j.c.sessionNow() != j.sess)' 'if false' &
 one only-the-new nfs/journal.go '		if uint64(k) >= from {
-			l' '		if false {
+			l' '		if uint64(k) >= from && x.Off < 0 {
 			l' &
 one upto-too-early nfs/store.go '		saved = j.Last() // all' '		saved = j.Last() + 1 // all' &
 wait

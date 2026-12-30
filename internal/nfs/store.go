@@ -382,7 +382,7 @@ func (s *store) saveHeld(f *file) error {
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
-	saved := uint64(0)
+	saved, doubt := uint64(0), f.jn.doubt
 	if j != nil {
 		saved = j.Last() // all of it is in saving
 		ctx = j.By(ctx, saved)
@@ -430,7 +430,11 @@ func (s *store) saveHeld(f *file) error {
 	}
 	if err == nil {
 		if j != nil {
-			if j.Saved(saved); last && f.jn.j == j {
+			j.Saved(saved)
+			if f.jn.j == j && f.jn.doubt == doubt {
+				f.jn.doubt = 0
+			}
+			if f.jn.j == j && last {
 				s.closeJournal(f)
 			}
 		}
@@ -499,7 +503,7 @@ func (s *store) drop(f *file) {
 // closeJournal gives a file's journal up, once all is saved. s.mu is held.
 func (s *store) closeJournal(f *file) {
 	j := f.jn.j
-	f.jn.j, f.jn.over = nil, false
+	f.jn.j, f.jn.over, f.jn.doubt = nil, false, 0
 	s.ending.Go(func() {
 		if err := j.Close(s.ctx); err != nil {
 			s.log.Debug("giving up a journal", "file", f.ino, "error", err)
@@ -641,7 +645,9 @@ func (s *store) lost(was func(ino uint64) bool) {
 	defer s.mu.Unlock()
 	for _, f := range s.files {
 		if f.jn.j != nil {
-			s.taken(f) // which was the first thing done when the session ended
+			// That was the first thing done when the session ended.
+			s.taken(f)
+			s.c.Forget(f.ino)
 		}
 		if !f.dirty() || !f.locked && !was(f.ino) && !s.locked(f.ino) {
 			continue
@@ -679,7 +685,7 @@ func (s *store) run(ctx context.Context) {
 				}
 				continue
 			}
-			due := now.Sub(f.since) >= saveAfter || f.bytes >= saveSize || s.total > s.max/2
+			due := now.Sub(f.since) >= saveAfter || f.jn.doubt > 0 || f.bytes >= saveSize || s.total > s.max/2
 			if f.draft {
 				due = due && len(f.spans) > 0 || now.Sub(f.made) >= saveAfter
 			} else if len(f.spans) == 0 {

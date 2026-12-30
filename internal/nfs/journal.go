@@ -35,8 +35,12 @@ type journaled struct {
 	// over is set when nothing more may be added. The next save, which still is by
 	// the journal, is then its end.
 	over bool
-	base uint64 // how much of what was ever written, in spans, is no longer here
-	upto uint64 // what is in the journal, counted the same way
+	// doubt is set when it may have been taken away, unnoticed. Then what is held
+	// doesn't count before the next save, which finds out. Adding goes on: that is
+	// refused if it was.
+	doubt uint64
+	base  uint64 // how much of what was ever written, in spans, is no longer here
+	upto  uint64 // what is in the journal, counted the same way
 
 	steps  int // since first
 	first  time.Time
@@ -88,7 +92,7 @@ func (s *store) lock() {
 	if doubt {
 		for _, f := range s.files {
 			if f.jn.j != nil {
-				f.jn.over, f.retry = true, time.Time{} // the next save finds out
+				f.jn.doubt, f.retry = s.doubted, time.Time{}
 			}
 		}
 	}
@@ -98,7 +102,7 @@ func (s *store) lock() {
 // it. s.mu is held.
 func (s *store) taken(f *file) {
 	s.trim(f, f.jn.upto)
-	f.jn.j, f.jn.over = nil, false
+	f.jn.j, f.jn.over, f.jn.doubt = nil, false, 0
 	s.later(f)
 }
 
@@ -179,10 +183,13 @@ func (s *store) journal(ctx context.Context, f *file) bool {
 		return false
 	}
 	// It is in the journal. If that was taken away meanwhile, or ended with a save,
-	// it is in the file, or will be before anybody sees that.
+	// it is in the file, or will be before anybody sees that. But then it may also
+	// be on its way there once more, without a journal. That has to be over before
+	// others may change the file, so the caller has to wait for it.
 	f.jn.upto = max(f.jn.upto, upto)
 	if f.jn.j != j {
 		s.trim(f, upto)
+		return false
 	}
 	return true
 }
@@ -247,7 +254,7 @@ func (s *store) openJournal(ctx context.Context, f *file) bool {
 		go j.Close(s.ctx)
 		return false
 	}
-	f.jn.j, f.jn.over, f.jn.upto, f.jn.step = j, false, f.jn.base, time.Now()
+	f.jn.j, f.jn.over, f.jn.doubt, f.jn.upto, f.jn.step = j, false, 0, f.jn.base, time.Now()
 	return true
 }
 
@@ -259,10 +266,7 @@ func (f *file) endJournal() { f.jn.over = f.jn.j != nil }
 func (s *store) sure(ino uint64) error {
 	s.lock()
 	f := s.files[ino]
-	doubt := f != nil && f.jn.j != nil && (f.jn.over || !s.c.Leased())
-	if doubt {
-		f.jn.over = true
-	}
+	doubt := f != nil && f.jn.j != nil && f.dirty() && (f.jn.doubt > 0 || !s.c.Leased())
 	s.mu.Unlock()
 	if !doubt {
 		return nil

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Switches off the mount that databases write on, alone and together with a chunk
-# server or the active master, and has them checked on another mount. About two
+# server or the active master, and has them checked on another mount. About five
 # minutes, in a container with a whole cluster.
 #   test/journal.sh [SENNIT]    a Linux binary made already
 set -eu
@@ -13,7 +13,7 @@ if [ "${1:-}" != inside ]; then
 		CGO_ENABLED=0 GOOS=linux GOARCH=$(docker version -f '{{.Server.Arch}}') go build -o "$tmp/sennit" ./cmd/sennit
 	fi
 	cp test/journal.sh test/apart.sh "$tmp/"
-	timeout 280 docker run --rm --privileged --memory 6g --name $name -v "$tmp:/t:ro" -v /data alpine:latest sh /t/journal.sh inside
+	timeout 580 docker run --rm --privileged --memory 6g --name $name -v "$tmp:/t:ro" -v /data alpine:latest sh /t/journal.sh inside
 	exit
 fi
 
@@ -38,6 +38,7 @@ on() { # a or b
 off() { eval "kill -9 \$p$1"; umount -l /m/$1 2>/dev/null || true; }
 daemon() { pgrep -f "run --config /data/dev/$1.toml"; }
 start() { /t/sennit run --config /data/dev/$1.toml >>/data/dev/$1.log 2>&1 & }
+journals() { find /data/dev -path '*/journals/*' -name boot | wc -l; } # on any chunk server
 cat >lite.py <<'EOF'
 import sqlite3, sys
 c = sqlite3.connect(sys.argv[1], isolation_level=None)
@@ -48,7 +49,8 @@ while True:
     n += 1
     c.execute("insert into t values(?, ?)", (n, "x" * 200)); print(n, flush=True)
 EOF
-look='import sqlite3,sys;c=sqlite3.connect(sys.argv[1]);print(c.execute("pragma integrity_check").fetchone()[0],c.execute("select count(*)>=%s and count(*)=max(id) from t"%sys.argv[2]).fetchone()[0])'
+# The locks of a mount that is gone stay until its session ends.
+look='import sqlite3,sys;c=sqlite3.connect(sys.argv[1],timeout=120);print(c.execute("pragma integrity_check").fetchone()[0],c.execute("select count(*)>=%s and count(*)=max(id) from t"%sys.argv[2]).fetchone()[0])'
 on b
 round=0
 for with in nothing chunks master nothing chunks; do
@@ -62,13 +64,15 @@ for with in nothing chunks master nothing chunks; do
 	chunks) victim=c$((1 + round % 3)) ;;
 	master) victim=$(s status | awk '/active/{print $1; exit}') ;;
 	esac
-	had=$(grep -c "journal" mount-a.log || true)
+	is "$round: both have a journal" "$([ $(journals) -ge 3 ] && echo yes)" yes # for WAL, the log and now and then more
 	[ -z "$victim" ] || kill -9 $(daemon $victim)
 	off a
 	kill -9 $wal $delete 2>/dev/null || true; wait $wal $delete 2>/dev/null || true
+	from=$(date +%s)
 	for mode in wal delete; do
 		is "SQLite $mode, $round, mount and ${victim:-nothing} killed at $(tail -1 $mode.out)" "$(python3 -c "$look" /m/b/$mode.db $(tail -1 $mode.out) 2>&1 | tail -1)" "ok 1"
 	done
+	echo "$(($(date +%s) - from)) s until both could be read"
 	[ -z "$victim" ] || { start $victim; sleep 3; }
 done
 up() { mariadbd --no-defaults --user=mysql --datadir=$1 --socket=/run/mysqld/s --skip-networking --innodb-buffer-pool-size=64M >>my.log 2>&1 & my=$!
@@ -83,7 +87,8 @@ for round in 1 2 3; do
 	while [ $((w += 1)) -le 4 ]; do
 		( i=$(q "select coalesce(max(id),0) from a.k where w=$w"); while i=$((i + 1)); do q "insert into a.k values($w,$i,repeat('x',150))" 2>/dev/null || break; echo $i; done >my$w.out ) & ps="$ps $!"
 	done
-	sleep 4; off a; kill -9 $my; wait $ps $my 2>/dev/null || true
+	sleep 4; is "MariaDB, round $round: has a journal" "$([ $(journals) -ge 2 ] && echo yes)" yes
+	off a; kill -9 $my; wait $ps $my 2>/dev/null || true
 	up /m/b/my
 	w=0; while [ $((w += 1)) -le 4 ]; do last=$(tail -1 my$w.out)
 		is "MariaDB, round $round, writer $w: all $last there" "$(q "select count(*)>=$last and count(*)=max(id) from a.k where w=$w")" 1
@@ -93,9 +98,9 @@ for round in 1 2 3; do
 	on a; up /m/a/my
 done
 mariadb-admin -S /run/mysqld/s shutdown; wait $my || true
-echo "journals made: $(cat /data/dev/m*.log | grep -c "a journal was taken in" || true)"
-for i in $(seq 60); do s check >check.out 2>&1 && break; sleep 1; done
-is "the masters' records" "$(tail -1 check.out)" "$(tail -1 check.out)"
+for i in $(seq 60); do [ $(journals) = 0 ] && break; sleep 0.5; done
+is "journals left" "$(journals)" 0
+is "files that can't be used" "$(s status | grep -c "CAN'T BE USED" || true)" 0
 grep -h "level=ERROR\|panic" mount-?.log /data/dev/*.log | head -10
 pkill sennit || true; wait || true
 [ $fails = 0 ] && echo PASSED
