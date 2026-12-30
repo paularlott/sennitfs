@@ -56,9 +56,15 @@ func (u *uses) chunk(h Hash) *Chunk {
 	if c, ok := u.chunks[h]; ok {
 		return c
 	}
-	c, ok := u.t.chunk(h)
-	if !ok {
-		c = &Chunk{Hash: h}
+	c := &Chunk{Hash: h}
+	if _, came := u.t.carry[h]; came || len(u.receipts[h]) > 0 {
+		// It was stored for this, as nobody had it, or mostly so.
+		if b, ok := u.t.getNew(chunkKey(h)); ok {
+			c = unpack[Chunk](b)
+			c.Hash = h
+		}
+	} else if x, ok := u.t.chunk(h); ok {
+		c = x
 	}
 	u.chunks[h] = c
 	u.order = append(u.order, h)

@@ -105,6 +105,28 @@ func (t *tx) get(k []byte) ([]byte, bool) {
 	return v, true
 }
 
+// getNew is get for a key that most likely isn't there. That is known from the
+// filters in memory alone, for which Pebble has to be asked in this way: Get
+// reads the last level, where most is, without them.
+func (t *tx) getNew(k []byte) ([]byte, bool) {
+	if v, ok := t.dirty[string(k)]; ok {
+		return v, v != nil
+	}
+	it, err := t.b.NewIter(&pebble.IterOptions{UseL6Filters: true})
+	if err != nil {
+		panic(storeError{err})
+	}
+	var v []byte
+	ok := it.SeekPrefixGE(k)
+	if ok {
+		v = append([]byte{}, it.Value()...)
+	}
+	if err := it.Close(); err != nil { // that of the seek too
+		panic(storeError{err})
+	}
+	return v, ok
+}
+
 func (t *tx) put(k, v []byte) {
 	t.changes(k)
 	if v == nil {
@@ -154,11 +176,15 @@ func load[T any](t *tx, k []byte) (*T, bool) {
 	if !ok {
 		return nil, false
 	}
+	return unpack[T](b), true
+}
+
+func unpack[T any](b []byte) *T {
 	v := new(T)
 	if err := msgpack.Unmarshal(b, v); err != nil {
 		panic(storeError{err})
 	}
-	return v, true
+	return v
 }
 
 func (t *tx) save(k []byte, v any) {
