@@ -195,7 +195,7 @@ dialog::backdrop { background: rgb(8 12 18 / .55); }
 .login .brand { justify-content: center; font-size: 24px; margin-bottom: 20px; }
 .login .brand img { width: 40px; height: 40px; }
 
-@media (width < 1000px) { .tiles { grid-template-columns: repeat(6, minmax(0, 1fr)); } .tile { grid-column: span 2; } .tile:nth-child(n+4) { grid-column: span 3; } }
+@media (width < 1200px) { .tiles { grid-template-columns: repeat(6, minmax(0, 1fr)); } .tile { grid-column: span 2; } .tile:nth-child(n+4) { grid-column: span 3; } }
 @media (width < 760px) {
   .page { padding: 14px 12px 40px; }
   .charts, .grid3 { grid-template-columns: minmax(0, 1fr); }

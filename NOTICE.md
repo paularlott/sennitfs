@@ -16,15 +16,15 @@ Before Sennit gets an open licence, Paul has to decide that this code may be und
 
 ## In the web pages
 
-- `internal/ui/assets/alpine.min.js`: [Alpine.js](https://github.com/alpinejs/alpine), CSP build 3.15.12, MIT. See `web/ALPINE-LICENSE`.
+- `internal/ui/assets/alpine.min.js`: [Alpine.js](https://github.com/alpinejs/alpine), CSP build 3.17.6, MIT. See `web/ALPINE-LICENSE`.
 
 ## Go modules in the binary
 
 | Licence | Modules |
 | --- | --- |
-| Apache 2.0 | cockroachdb (crlib, errors, logtags, redact, swiss, tokenbucket), go-git/go-billy, matttproud/golang_protobuf_extensions, minio/minlz, prometheus (client_golang, client_model, common, procfs), RaduBerinde (axisds, btreemap) |
-| MIT | beorn7/perks, BurntSushi/toml, cespare/xxhash, dustin/go-humanize, getsentry/sentry-go, kr/pretty, kr/text, paularlott/cli, paularlott/gossip, paularlott/logger, shamaton/msgpack |
-| BSD | **cockroachdb/pebble**, fsnotify/fsnotify, gogo/protobuf, golang (protobuf, snappy, x/exp, x/sys, x/text), google/uuid, **hanwen/go-fuse** (Linux only), klauspost/compress (parts Apache 2.0 and MIT), pkg/errors, rogpeppe/go-internal, vmihailenco/msgpack, vmihailenco/tagparser, willscott/go-nfs-client, google.golang.org/protobuf |
+| Apache 2.0 | cockroachdb (crlib, errors, logtags, redact, swiss, tokenbucket), go-git/go-billy, minio/minlz, prometheus (client_golang, client_model, common, procfs), RaduBerinde (axisds, btreemap) |
+| MIT | beorn7/perks, BurntSushi/toml, cespare/xxhash, dustin/go-humanize, getsentry/sentry-go, klauspost/cpuid, kr/pretty, kr/text, pandatix/go-abnf, paularlott/cli, paularlott/gossip, paularlott/logger, shamaton/msgpack |
+| BSD | **cockroachdb/pebble**, fsnotify/fsnotify, gogo/protobuf, golang (snappy, x/exp, x/sys, x/text), google/uuid, **hanwen/go-fuse** (Linux only), klauspost/compress (parts Apache 2.0 and MIT), munnerz/goautoneg, pkg/errors, rogpeppe/go-internal, vmihailenco/msgpack, vmihailenco/tagparser, willscott/go-nfs-client, zeebo/xxh3, google.golang.org/protobuf |
 | ISC | rasky/go-xdr |
 
 Most of these come with Pebble, the store for metadata. `sentry-go` is one of them: Pebble's error package can use it to report crashes to a server. Sennit never sets that up, so it sends nothing.

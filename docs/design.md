@@ -30,7 +30,7 @@ Paul's `gossip` library is used by all of them to find each other, and its `lead
 
 ## Why the leader alone isn't enough, and what makes it safe
 
-`gossip/leader` (v0.32.1) gives a leader elected by a majority with a lease. From its source:
+`gossip/leader` (v0.34.0) gives a leader elected by a majority with a lease. From its source:
 
 - The vote request has no field saying how recent the candidate's data is, so a stale master can win.
 - Votes are kept in memory only. A restarted voter waits out a lease before voting, which prevents two leaders but not a stale one.
