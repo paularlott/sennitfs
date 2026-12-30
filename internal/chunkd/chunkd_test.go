@@ -31,7 +31,7 @@ func TestChunksAreSpread(t *testing.T) {
 		for i := range 300 {
 			b := fmt.Appendf(nil, "chunk %d", i)
 			h := meta.Hash(chunkstore.Sum(b))
-			cp, err := s.put(h, b)
+			cp, err := s.put(h, b, false)
 			if err != nil {
 				t.Fatal(err)
 			}

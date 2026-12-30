@@ -4,6 +4,7 @@
 package clienttest
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -323,12 +324,17 @@ func (c *Cluster) allocate(q *meta.QAllocate) ([]byte, error) {
 
 func (c *Cluster) Elsewhere() {}
 
-func (c *Cluster) PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data []byte) (meta.Copy, error) {
+func (c *Cluster) PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data, packed []byte) (meta.Copy, error) {
 	if err := c.check("put:" + to.ID); err != nil {
 		return meta.Copy{}, err
 	}
 	if chunkstore.Sum(data) != h {
 		return meta.Copy{}, errors.New("content doesn't match its hash")
+	}
+	if packed != nil {
+		if b, err := chunkstore.Unpack(packed); err != nil || !bytes.Equal(b, data) {
+			return meta.Copy{}, errors.New("what is compressed isn't the content")
+		}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

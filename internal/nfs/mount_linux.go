@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -61,6 +63,9 @@ type Mount struct {
 	// targets are the folders that users showed they can write in, for Clone.
 	targets map[string]target
 	dev     string // as in mountinfo
+	// starting is while this process looks into its own mount. If it had to wait
+	// for a master there, nothing could end it, not even SIGKILL.
+	starting atomic.Bool
 
 	next    atomic.Uint64
 	handles sync.Map // number: *handle
@@ -152,7 +157,11 @@ func newMount(c *client.Client, o MountOptions, ready func(*Mount)) (*Mount, err
 	if err := unix.Access(o.At, unix.F_OK); errors.Is(err, unix.ENOTCONN) {
 		unix.Unmount(o.At, unix.MNT_DETACH)
 	}
+	if real, err := filepath.EvalSymlinks(o.At); err == nil {
+		m.at = real // as mountinfo has it
+	}
 	ready(m)
+	m.starting.Store(true)
 	m.srv, err = fuse.NewServer(m, o.At, &fuse.MountOptions{
 		AllowOther: true, DirectMount: true, FsName: "sennit:/" + o.Path, Name: "sennit",
 		Options: []string{"default_permissions"}, EnableLocks: true, DisableXAttrs: true, DisableSplice: true,
@@ -183,7 +192,9 @@ func newMount(c *client.Client, o MountOptions, ready func(*Mount)) (*Mount, err
 		m.srv.Serve()
 		close(m.gone)
 	}()
-	if err := m.srv.WaitMount(); err != nil {
+	err = m.srv.WaitMount()
+	m.starting.Store(false)
+	if err != nil {
 		m.Close()
 		return nil, err
 	}
@@ -194,17 +205,34 @@ func newMount(c *client.Client, o MountOptions, ready func(*Mount)) (*Mount, err
 // readAhead has the kernel ask for more at once when a file is read in order,
 // 1 MiB and not 128 KiB. It works without, only slower.
 func (m *Mount) readAhead() {
-	var st unix.Stat_t
-	err := unix.Stat(m.at, &st)
+	dev, err := deviceAt(m.at)
 	if err == nil {
 		m.mu.Lock()
-		m.dev = fmt.Sprintf("%d:%d", unix.Major(uint64(st.Dev)), unix.Minor(uint64(st.Dev)))
+		m.dev = dev
 		m.mu.Unlock()
-		err = os.WriteFile(fmt.Sprintf("/sys/class/bdi/%d:%d/read_ahead_kb", unix.Major(uint64(st.Dev)), unix.Minor(uint64(st.Dev))), []byte("1024"), 0)
+		err = os.WriteFile("/sys/class/bdi/"+dev+"/read_ahead_kb", []byte("1024"), 0)
 	}
 	if err != nil {
 		m.log.Info("the kernel's read-ahead stays as it is", "error", err)
 	}
+}
+
+// deviceAt returns the number of the device that is mounted at a path, without
+// asking the file system there.
+func deviceAt(at string) (dev string, err error) {
+	b, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return "", err
+	}
+	for l := range strings.Lines(string(b)) {
+		if f := strings.Fields(l); len(f) > 5 && Unescape(f[4]) == at {
+			dev = f[2] // of several the last is on top
+		}
+	}
+	if dev == "" {
+		return "", fmt.Errorf("%s isn't in the list of mounts", at)
+	}
+	return dev, nil
 }
 
 // Wait returns when it was unmounted.
@@ -519,6 +547,10 @@ func (m *Mount) Rename(cancel <-chan struct{}, in *fuse.RenameIn, from, to strin
 
 func (m *Mount) GetAttr(cancel <-chan struct{}, in *fuse.GetAttrIn, out *fuse.AttrOut) fuse.Status {
 	defer tGetAttr.Since(time.Now())
+	if m.starting.Load() && in.NodeId == fuse.FUSE_ROOT_ID {
+		out.Attr = fuse.Attr{Ino: in.NodeId, Mode: syscall.S_IFDIR | 0755, Nlink: 2} // not to be kept
+		return fuse.OK
+	}
 	return m.do(cancel, func() error {
 		a, err := m.b.GetAttr(m.ctx, m.ino(in.NodeId))
 		if err == nil {

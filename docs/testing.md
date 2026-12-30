@@ -70,6 +70,12 @@ Since then 80 more runs after changes to the mount, for `sennit clone` and for w
 
 ## The disk
 
+**Compressed chunks** go through the same tests of the chunk store as others: random work against a model, power cuts, killed processes, damage. Half of what `test/fault/run.sh` writes gets smaller. A folder with 110,937 files came back the same.
+
+**A cluster of the version before numbers** was started again with 0.1.0: its data was read, compared and changed. Old and new refused each other, and the old one refused the new one's disks.
+
+**A mount could not be ended, not even by SIGKILL,** if no master was active as it started: it waited in the kernel for its own answer. It is put right, and was tried with no master and with one of three.
+
 Race detection found one mistake in the chunk store that could have ended a chunk server while it compacted. It is put right.
 
 ## S3 and NFS

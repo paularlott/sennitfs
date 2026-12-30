@@ -14,6 +14,7 @@ import (
 
 	"github.com/paularlott/cli"
 
+	"github.com/paularlott/sennit/internal/app"
 	"github.com/paularlott/sennit/internal/client"
 	"github.com/paularlott/sennit/internal/nfs"
 	"github.com/paularlott/sennit/internal/timing"
@@ -30,6 +31,7 @@ var mountCommand = &cli.Command{
 		&cli.IntFlag{Name: "meta-cache-max-mb", DefaultValue: 512, EnvVars: []string{"SENNIT_MOUNT_META_CACHE_MAX_MB"}, Usage: "MB of it at most, 0 for none"},
 		&cli.DurationFlag{Name: "meta-cache-age", DefaultValue: 30 * time.Minute, EnvVars: []string{"SENNIT_MOUNT_META_CACHE_AGE"}, Usage: "between the two, what wasn't used for this long is dropped"},
 		&cli.IntFlag{Name: "content-cache-mb", DefaultValue: 128, EnvVars: []string{"SENNIT_MOUNT_CONTENT_CACHE_MB"}, Usage: "MB of files' content to keep in memory, besides what the kernel keeps"},
+		&cli.StringFlag{Name: "compression", DefaultValue: "s2", EnvVars: []string{"SENNIT_MOUNT_COMPRESSION"}, Usage: "compress what is stored, where that helps: s2 or off"},
 		&cli.BoolFlag{Name: "sync", Usage: "making and closing a new file always waits until the cluster has it"},
 	},
 	Run: mount,
@@ -53,6 +55,10 @@ func mount(ctx context.Context, cmd *cli.Command) error {
 	if content < 16 {
 		return errors.New("--content-cache-mb can't be less than 16")
 	}
+	plain, err := app.Plain(cmd.GetString("compression"))
+	if err != nil {
+		return err
+	}
 	what := strings.Trim(cmd.GetString("path"), "/")
 	remote, err := c.Remote()
 	if err != nil {
@@ -63,8 +69,14 @@ func mount(ctx context.Context, cmd *cli.Command) error {
 	}
 	host, _ := os.Hostname()
 	log := logger(os.Stderr, c.LogLevel).With("mount", at)
+	if err := remote.Reach(ctx, func(err error) { log.Warn("waiting for a master", "error", err) }); err != nil {
+		if ctx.Err() != nil {
+			return nil // stopped
+		}
+		return err
+	}
 	x, cl, err := nfs.StartMount(client.Config{Cluster: remote, Gateway: host + ":" + at, Kind: "mount", Logger: log,
-		Remember: most << 20, RememberMin: least << 20, RememberAge: cmd.GetDuration("meta-cache-age"), CacheBytes: int64(content) << 20},
+		Remember: most << 20, RememberMin: least << 20, RememberAge: cmd.GetDuration("meta-cache-age"), CacheBytes: int64(content) << 20, Plain: plain},
 		nfs.MountOptions{At: at, Path: what, Logger: log, Sync: cmd.GetBool("sync")})
 	if err != nil {
 		return fmt.Errorf("%s can't be mounted: %w", at, err)

@@ -91,14 +91,15 @@ type store struct {
 
 // op is something for the writer to do.
 type op struct {
-	kind  byte
-	hash  Hash
-	data  []byte
-	stamp Stamp
-	fresh bool  // the content that is there is no good
-	from  place // of a chunk to be moved, or lost
-	err   error
-	done  chan struct{}
+	kind   byte
+	hash   Hash
+	data   []byte
+	packed bool // data is compressed
+	stamp  Stamp
+	fresh  bool  // the content that is there is no good
+	from   place // of a chunk to be moved, or lost
+	err    error
+	done   chan struct{}
 }
 
 const (
@@ -274,7 +275,7 @@ func (s *store) recover() error {
 		}
 		end, skipped, err := scan(p.f, id, at, func(at int64, r *record) error {
 			records++
-			if r.kind == kindData {
+			if r.hasData() {
 				seen[place{id, at + r.length() - int64(r.size)}] = from != place{}
 			}
 			if err := b.replay(place{id, at}, r, !(place{id, at}).before(known)); err != nil {
@@ -405,11 +406,11 @@ func (b *batch) replay(at place, r *record, isNew bool) error {
 		return err
 	}
 	switch r.kind {
-	case kindData:
+	case kindData, kindPacked:
 		for i := range r.stamps {
 			r.stamps[i].pack = at.pack
 		}
-		b.now[r.hash] = &entry{pack: at.pack, at: uint32(at.at + r.length() - int64(r.size)), size: r.size, stamps: r.stamps}
+		b.now[r.hash] = &entry{pack: at.pack, at: uint32(at.at + r.length() - int64(r.size)), size: r.size, packed: r.kind == kindPacked, stamps: r.stamps}
 	case kindStamp:
 		if e != nil {
 			r.stamps[0].pack = at.pack
@@ -625,7 +626,7 @@ func (s *store) write(ops []*op) error {
 	add := func(r *record) error {
 		buf = r.appendHead(buf, p.id)
 		at += r.length()
-		if r.kind != kindData {
+		if !r.hasData() {
 			return nil
 		}
 		if len(r.data) < 128<<10 {
@@ -653,8 +654,11 @@ func (s *store) write(ops []*op) error {
 				stamps[i].pack = p.id
 			}
 			r := &record{kind: kindData, hash: o.hash, size: uint32(len(o.data)), stamps: stamps, data: o.data}
+			if o.packed {
+				r.kind = kindPacked
+			}
 			err := add(r)
-			b.now[o.hash] = &entry{pack: p.id, at: uint32(at - int64(r.size)), size: r.size, stamps: stamps}
+			b.now[o.hash] = &entry{pack: p.id, at: uint32(at - int64(r.size)), size: r.size, packed: o.packed, stamps: stamps}
 			return err
 		}
 		switch o.kind {
@@ -828,11 +832,15 @@ func (s *store) enter() error {
 
 func (s *store) ID() string { return s.id }
 
-func (s *store) Put(h Hash, data []byte) (Stamp, error) {
+func (s *store) Put(h Hash, data []byte) (Stamp, error) { return s.put(h, data, false) }
+
+func (s *store) PutPacked(h Hash, b []byte) (Stamp, error) { return s.put(h, b, true) }
+
+func (s *store) put(h Hash, data []byte, packed bool) (Stamp, error) {
 	if len(data) > MaxSize {
 		return Stamp{}, ErrTooLarge
 	}
-	if Sum(data) != h {
+	if c, err := content(data, packed); err != nil || Sum(c) != h {
 		return Stamp{}, ErrMismatch
 	}
 	if err := s.enter(); err != nil {
@@ -847,9 +855,9 @@ func (s *store) Put(h Hash, data []byte) (Stamp, error) {
 	} else {
 		defer s.coming.Add(-n)
 	}
-	o := &op{kind: opPut, hash: h, data: data, stamp: newStamp()}
+	o := &op{kind: opPut, hash: h, data: data, packed: packed, stamp: newStamp()}
 	// Content that is there already has to be good to be relied on.
-	switch _, at, err := s.read(h); {
+	switch _, _, _, at, err := s.read(h); {
 	case errors.Is(err, ErrCorrupt):
 		o.fresh, o.from = true, at
 	case err != nil && !errors.Is(err, ErrNotFound):
@@ -858,17 +866,18 @@ func (s *store) Put(h Hash, data []byte) (Stamp, error) {
 	return o.stamp, s.do(o)
 }
 
-func (s *store) read(h Hash) (data []byte, at place, err error) {
+// read returns a chunk's content, and what is stored for it.
+func (s *store) read(h Hash) (data, b []byte, packed bool, at place, err error) {
 	for {
 		e, err := s.lookup(s.db, h)
 		if err != nil {
-			return nil, at, err
+			return nil, nil, false, at, err
 		}
 		if e == nil {
-			return nil, at, ErrNotFound
+			return nil, nil, false, at, ErrNotFound
 		}
 		if at = (place{e.pack, int64(e.at)}); e.pack == 0 {
-			return nil, at, ErrCorrupt
+			return nil, nil, false, at, ErrCorrupt
 		}
 		s.mu.RLock()
 		p := s.packs[e.pack]
@@ -881,16 +890,16 @@ func (s *store) read(h Hash) (data []byte, at place, err error) {
 			p.mu.RUnlock()
 			continue
 		}
-		b := make([]byte, e.size)
+		b = make([]byte, e.size, e.size+1)
 		_, err = p.f.ReadAt(b, int64(e.at))
 		p.mu.RUnlock()
 		if err != nil {
-			return nil, at, fmt.Errorf("%w: %v", ErrCorrupt, err)
+			return nil, nil, false, at, fmt.Errorf("%w: %v", ErrCorrupt, err)
 		}
-		if Sum(b) != h {
-			return nil, at, ErrCorrupt
+		if data, err = content(b, e.packed); err != nil || Sum(data) != h {
+			return nil, nil, false, at, ErrCorrupt
 		}
-		return b, at, nil
+		return data, b, e.packed, at, nil
 	}
 }
 
@@ -899,8 +908,17 @@ func (s *store) Get(h Hash) ([]byte, error) {
 		return nil, err
 	}
 	defer s.closeM.RUnlock()
-	b, _, err := s.read(h)
+	b, _, _, _, err := s.read(h)
 	return b, err
+}
+
+func (s *store) GetPacked(h Hash) (b []byte, packed bool, err error) {
+	if err := s.enter(); err != nil {
+		return nil, false, err
+	}
+	defer s.closeM.RUnlock()
+	_, b, packed, _, err = s.read(h)
+	return b, packed, err
 }
 
 func (s *store) Has(h Hash, st Stamp) (bool, error) {
@@ -1086,7 +1104,7 @@ func (s *store) compact(ctx context.Context, p *pack) error {
 			return err
 		}
 		switch r.kind {
-		case kindData:
+		case kindData, kindPacked:
 			from := place{p.id, at + r.length() - int64(r.size)}
 			e, err := s.lookup(s.db, r.hash)
 			if err != nil {
@@ -1095,8 +1113,8 @@ func (s *store) compact(ctx context.Context, p *pack) error {
 			if e == nil || (place{e.pack, int64(e.at)}) != from {
 				return nil
 			}
-			o := &op{kind: opMove, hash: r.hash, data: slices.Clone(r.data), from: from}
-			if Sum(o.data) != r.hash {
+			o := &op{kind: opMove, hash: r.hash, data: slices.Clone(r.data), packed: r.kind == kindPacked, from: from}
+			if c, err := content(o.data, o.packed); err != nil || Sum(c) != r.hash {
 				o.kind = opLose
 			}
 			ops, size = append(ops, o), size+len(o.data)

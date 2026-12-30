@@ -26,7 +26,8 @@ type Cluster interface {
 	// Elsewhere tells it that the last answer was no good, so the next attempt
 	// looks for another master.
 	Elsewhere()
-	PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data []byte) (meta.Copy, error)
+	// PutChunk stores data. packed is the same compressed, or nil.
+	PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data, packed []byte) (meta.Copy, error)
 	// GetChunk returns a chunk that has been checked against its hash.
 	GetChunk(ctx context.Context, from meta.Address, h meta.Hash) ([]byte, error)
 	// ReportBad tells the active master that a copy couldn't be read.
@@ -43,6 +44,7 @@ type Config struct {
 	Patience   time.Duration
 	CacheBytes int64 // chunks kept in memory (128 MiB)
 	Uploads    int   // chunks uploaded at once (16)
+	Plain      bool  // chunks are not to be compressed
 	// Remember is how many bytes of metadata to keep in memory at most, 0 for
 	// none. It is never out of date, but other servers' changes to files take a
 	// little longer while this one is in use.

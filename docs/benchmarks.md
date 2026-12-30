@@ -118,16 +118,30 @@ All 20,000 in random order, 16 at once, took 1.0 s. One file of 400 MB took 0.3 
 
 The same tree through a mount, on the Mac, no added delay: moving it to another name in the bucket took 2 to 4 ms, however much is in it. `sennit clone` took 0.5 s, `cp -a` 4.4 to 5.0 s, and `rm -rf` 3.6 to 4.6 s: 0.2 ms a file, each waited for. On a network each takes two round trips more.
 
-## What compression would save
+## Compression
 
-There is none yet. The project's 162,687 files without `.git`, 3.7 GB, in chunks as Sennit makes them, on one core of the Mac:
+The project's folder without `.git` and some large parts, 110,937 files with 815 MB, on the Mac in one container with 2 copies, the mount behind a link of 2.5 Gbit/s. Two runs each:
 
-| | zstd, fastest | s2 |
+| | without | with S2 |
+| --- | --- | --- |
+| Copy the folder in | 18.4 and 18.3 s | 17.7 and 18.2 s |
+| Read it all, nothing cached | 15.5 and 15.7 s | 14.9 and 16.4 s |
+| Write 300 MB of code in one file | 2.2 and 2.2 s | **1.4 and 1.4 s** |
+| Read that | 1.0 and 1.0 s | **0.7 and 0.7 s** |
+| Write 300 MB of noise | 2.1 and 2.1 s | 2.1 and 2.1 s |
+| Read that | 1.0 and 1.0 s | 1.0 and 1.0 s |
+| On the disks for the folder, both copies | 1,490 MB | **652 MB** |
+
+Small files take as long as before, as it isn't the network that holds them up. Large ones that get smaller gain about a third.
+
+Before choosing, all 162,687 files of the project, 3.7 GB, in chunks as Sennit makes them, on one core of the Mac:
+
+| | zstd, fastest | S2 |
 | --- | --- | --- |
 | Chunks up to 64 KB, 591 MB | to 36%, 406 MB/s | to 45%, 1,185 MB/s |
 | Larger ones, 3,104 MB | to 57%, 1,039 MB/s | to 61%, 2,353 MB/s |
 
-With zstd that is about 2.0 GB in all. Reading it back is 2 to 4 times as fast as that.
+zstd would save about 0.2 GB more of the 3.7, at less than half the speed.
 
 ## Waiting for some of the copies
 

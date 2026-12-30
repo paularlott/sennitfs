@@ -405,8 +405,9 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 	ctx, cancel := c.patience(ctx)
 	defer cancel()
 	type job struct {
-		want meta.Want
-		data []byte
+		want   meta.Want
+		data   []byte
+		packed func() []byte // compressed when it is first needed, for all copies
 	}
 	var jobs []*job
 	out := &stored{servers: map[string]string{}}
@@ -423,7 +424,13 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 				continue
 			}
 			quick = quick && !force[b.hash] && len(b.data) <= small
-			jobs = append(jobs, &job{want: meta.Want{Hash: b.hash, Size: uint32(len(b.data)), Force: force[b.hash]}, data: b.data})
+			jobs = append(jobs, &job{want: meta.Want{Hash: b.hash, Size: uint32(len(b.data)), Force: force[b.hash]}, data: b.data, packed: sync.OnceValue(func() []byte {
+				if c.cfg.Plain {
+					return nil
+				}
+				defer timing.Of("compress").Since(time.Now())
+				return chunkstore.Pack(b.data)
+			})})
 		}
 	}
 	var mu sync.Mutex
@@ -472,8 +479,9 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 				go func() {
 					defer wg.Done()
 					defer func() { <-c.slots }()
+					packed := j.packed()
 					began := time.Now()
-					cp, err := c.cfg.Cluster.PutChunk(ctx, to, j.want.Hash, j.data)
+					cp, err := c.cfg.Cluster.PutChunk(ctx, to, j.want.Hash, j.data, packed)
 					timing.Of("chunk put").Since(began)
 					mu.Lock()
 					defer mu.Unlock()

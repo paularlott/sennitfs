@@ -130,6 +130,12 @@ func TestSettingsRefused(t *testing.T) {
 			t.Error("taken:", a)
 		}
 	}
+	f = write(t, "[s3]\nlisten = \":1\"\n")
+	for v, ok := range map[string]bool{"s2": true, "off": true, "zip": false} {
+		if _, err := load(t, f, "--s3-compression="+v); (err == nil) != ok {
+			t.Errorf("compression %s: %v", v, err)
+		}
+	}
 }
 
 // A key file given goes before the key in the file, which stays as it is.

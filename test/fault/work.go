@@ -165,6 +165,11 @@ func random(r *rand.Rand, n int) []byte {
 	for i := range b {
 		b[i] = byte(r.Uint32())
 	}
+	if r.IntN(2) == 0 { // some that is stored compressed
+		for i := 100; i < n; i++ {
+			b[i] = b[i%100]
+		}
+	}
 	return b
 }
 

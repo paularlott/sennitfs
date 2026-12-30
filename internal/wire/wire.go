@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/version"
 )
 
 // ClusterKey is the secret all parts of one cluster share.
@@ -54,11 +55,15 @@ func (k ClusterKey) Derive(purpose string) []byte {
 const serverName = "sennit"
 
 // TLS returns the settings for both sides. Each side accepts only the one key
-// made from the cluster key, so neither names nor authorities matter.
-func (k ClusterKey) TLS() (server, client *tls.Config, err error) {
+// made from the cluster key, so neither names nor authorities matter. The
+// certificate also has the version, and each side refuses one it doesn't work
+// with.
+func (k ClusterKey) TLS() (server, client *tls.Config, err error) { return k.tls(version.Version) }
+
+func (k ClusterKey) tls(ver string) (server, client *tls.Config, err error) {
 	priv := ed25519.NewKeyFromSeed(k.Derive("tls"))
 	pub := priv.Public().(ed25519.PublicKey)
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: serverName}, DNSNames: []string{serverName},
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: serverName, SerialNumber: ver}, DNSNames: []string{serverName},
 		NotBefore: time.Unix(0, 0), NotAfter: time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
@@ -73,6 +78,9 @@ func (k ClusterKey) TLS() (server, client *tls.Config, err error) {
 			}
 			if p, ok := cs.PeerCertificates[0].PublicKey.(ed25519.PublicKey); !ok || !p.Equal(pub) {
 				return errors.New("the other side has another cluster key")
+			}
+			if v := cs.PeerCertificates[0].Subject.SerialNumber; !version.Works(v) {
+				return version.Refusal(v)
 			}
 			return nil
 		}}

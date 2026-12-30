@@ -199,6 +199,15 @@ Chunks are added to the end of **packs**, files of up to 512 MiB. All that arriv
 
 Deleting only makes a note. When enough of a pack is garbage, what is left is copied to the current pack, flushed, and then the old one is deleted. That goes on by itself.
 
+### Compression
+
+Mounts and gateways compress each chunk with **S2**, a faster successor of Snappy, before they send it. That happens once for all copies. So the network, the disks and the copies between chunk servers all have the smaller one, and chunk servers never compress anything.
+
+- **What doesn't get at least a sixteenth smaller is stored as it is.** S2 finds that out by itself: it takes longer steps while it finds nothing, and is through 1 MB of a photo or an archive in about 15 µs.
+- **A chunk's name is the hash of its content before compression.** So the same content is the same chunk, whether it was compressed or not. It is checked against that where it is stored, where it is read, and by the regular look through all chunks.
+- `compression = "off"` in `[s3]` or `[nfs]`, or `--compression off` for a mount, turns it off for what is written there from then on. All read both kinds.
+- What was stored before stays as it is until it is written again.
+
 ### Writing
 
 1. The gateway chooses chunk servers on different machines for each chunk, by advice that the active master gave with a dated **ticket**. For small files that saves asking each time. For chunks it thinks are stored already it says so.
@@ -274,6 +283,8 @@ NFS clients aren't authenticated. NFS servers accept only listed addresses, loop
 **Connections are kept.** Between two processes there is one for short requests and up to four for content, each carrying many requests at once, so no request waits for a new connection. One that wasn't used for 5 minutes is closed (`idle_time`), and one that gives no sign of life for 4 seconds while an answer is due is given up.
 
 **A second network** can be used between chunk servers (`replication_listen`). Each tells the active master its address there. The master puts the addresses into its requests to fetch a chunk if both sides have one, and doesn't store them. The server that fetches tries that way first. If it doesn't work it uses the first network, and doesn't try the second again for 30 seconds. Writes from clients, and what masters send each other, stay on the first.
+
+**Versions.** All parts have to be of versions with the same first two numbers: 0.1.0 works with 0.1.5, not with 0.2.0. The version is in the certificate and in gossip, and each side refuses another one and says why. The second number goes up when anything changes in what is stored or said, so between those the whole cluster is stopped and started again with the new version. There is only a way up: each part notes its version in its data folder, and an older one refuses to start there.
 
 **The web UI's graphs** come from counters: chunk servers count what clients read and write and what they fetch from each other, and tell the active master with the rest of their state. The UI asks for the status every 5 seconds and keeps the figures itself, in memory: an hour of them, and a day by the minute. So they go on when another master takes over, and start anew when that UI is restarted. Each UI has its own.
 

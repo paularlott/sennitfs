@@ -10,6 +10,7 @@ import (
 
 	"github.com/paularlott/sennit/internal/chunkstore"
 	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/version"
 )
 
 // Peer is a master as configured.
@@ -48,6 +49,38 @@ func (r *Remote) master() (Peer, int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.masters[r.cur], r.cur
+}
+
+// Reach waits until a master answers, whatever it says. It returns an error when
+// ctx ends, or when one is of a version this one doesn't work with. waiting is
+// called when it has to wait.
+func (r *Remote) Reach(ctx context.Context, waiting func(error)) error {
+	for told := false; ; {
+		var last error
+		for _, m := range r.masters {
+			one, cancel := context.WithTimeout(ctx, 3*time.Second)
+			_, err := r.Caller.Bytes(one, http.MethodGet, m.Addr, "/", nil)
+			cancel()
+			if err == nil || Answered(err) {
+				return nil
+			}
+			if last = fmt.Errorf("master %s: %w", m.ID, err); errors.Is(err, version.ErrOther) {
+				return last
+			}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !told {
+			told = true
+			waiting(last)
+		}
+		select {
+		case <-time.After(500 * time.Millisecond):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // Elsewhere does nothing: failed has already moved on, from the master that
@@ -117,8 +150,13 @@ func (r *Remote) Watch(ctx context.Context, w *meta.Watch) (*meta.Watched, error
 	return a, nil
 }
 
-func (r *Remote) PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data []byte) (cp meta.Copy, err error) {
-	b, err := r.Caller.Bytes(ctx, http.MethodPut, to.Addr, "/chunk/"+h.String(), data)
+// PutChunk stores data, which can come with what chunkstore.Pack made of it.
+func (r *Remote) PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data, packed []byte) (cp meta.Copy, err error) {
+	path := "/chunk/" + h.String()
+	if packed != nil {
+		path, data = path+"/packed", packed
+	}
+	b, err := r.Caller.Bytes(ctx, http.MethodPut, to.Addr, path, data)
 	if err != nil {
 		return cp, err
 	}
@@ -132,23 +170,44 @@ func (r *Remote) PutChunk(ctx context.Context, to meta.Address, h meta.Hash, dat
 }
 
 func (r *Remote) GetChunk(ctx context.Context, from meta.Address, h meta.Hash) ([]byte, error) {
-	return FetchChunk(ctx, r.Caller, from.Addr, h)
+	data, _, err := FetchChunk(ctx, r.Caller, from.Addr, h)
+	return data, err
 }
 
-// FetchChunk gets a chunk and checks it.
 // Copying is a header of requests by a chunk server for a chunk it is to have a
 // copy of, so that they aren't counted as reads.
 const Copying = "Sennit-Copying"
 
-func FetchChunk(ctx context.Context, c *Caller, addr string, h meta.Hash) ([]byte, error) {
+// FetchChunk gets a chunk and checks it. If the other side has it compressed,
+// it comes like that, and packed is what came.
+func FetchChunk(ctx context.Context, c *Caller, addr string, h meta.Hash) (data, packed []byte, err error) {
 	b, err := c.Bytes(ctx, http.MethodGet, addr, "/chunk/"+h.String(), nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if chunkstore.Sum(b) != h {
-		return nil, chunkstore.ErrCorrupt
+	if len(b) == 0 {
+		return nil, nil, chunkstore.ErrCorrupt
 	}
-	return b, nil
+	if data = b[:len(b)-1]; b[len(b)-1] == 1 { // see AnswerChunk
+		packed = data
+		if data, err = chunkstore.Unpack(packed); err != nil {
+			return nil, nil, err
+		}
+	}
+	if chunkstore.Sum(data) != h {
+		return nil, nil, chunkstore.ErrCorrupt
+	}
+	return data, packed, nil
+}
+
+// AnswerChunk answers a request for a chunk as it is stored, with a last byte
+// that says whether that is compressed.
+func AnswerChunk(w http.ResponseWriter, b []byte, packed bool) {
+	last := byte(0)
+	if packed {
+		last = 1
+	}
+	Answer(w, append(b, last))
 }
 
 func (r *Remote) ReportBad(h meta.Hash, c meta.Copy) {

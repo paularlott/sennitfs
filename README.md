@@ -147,7 +147,9 @@ sennit run --config /etc/sennit/node1.toml
 replication_listen = "10.1.0.1:7710"     # this machine's address on the second network, any free port
 ```
 
-Clients and masters go on using `listen`. If the second network fails, or one of the two servers isn't on it, the first is used. `sennit status` lists who is on it. The masters need the version that has it as well.
+Clients and masters go on using `listen`. If the second network fails, or one of the two servers isn't on it, the first is used. `sennit status` lists who is on it.
+
+**What is stored is compressed** with S2 where that helps, by the mount or gateway that writes it. `compression = "off"` in `[s3]` or `[nfs]`, or `--compression off` for a mount, turns that off.
 
 Leave out the sections a machine shouldn't do. `sennit run --help` lists all settings.
 
@@ -169,6 +171,7 @@ Leave out the sections a machine shouldn't do. `sennit run --help` lists all set
 
 - **A master restored from a backup:** start it once with `--recover-master`.
 - **All machines lost power:** the cluster starts by itself once every master is back. If one never will be, start the others once with `--trust-master-data`.
+- **A new version:** those with the same first two numbers (0.1.0 and 0.1.5) work together, so machines can be updated one after another. Others refuse each other: unmount, stop all, and start all with the new one. There is no way back to an older one, as it can't read what the new one stored. `sennit --version` says which it is.
 - **A disk that was replaced:** start its chunk server once with `--accept-new-disks`.
 - **A new bucket's top folder** belongs to root with mode 0755 unless you say otherwise, so ordinary NFS users can't write there until you `chown` it.
 

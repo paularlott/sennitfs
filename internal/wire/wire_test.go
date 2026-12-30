@@ -2,11 +2,13 @@ package wire
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/paularlott/sennit/internal/client"
 	"github.com/paularlott/sennit/internal/meta"
 	"github.com/paularlott/sennit/internal/mlog"
+	"github.com/paularlott/sennit/internal/version"
 )
 
 var quietLog = slog.New(slog.DiscardHandler)
@@ -148,6 +151,49 @@ func TestFindsTheActiveMaster(t *testing.T) {
 		wg.Wait()
 		if m := slices.Max(took); m > 700*time.Millisecond {
 			t.Errorf("round %d: %v to find it", round, m)
+		}
+	}
+}
+
+// Both sides refuse another version, and say so, over either protocol.
+func TestOtherVersion(t *testing.T) {
+	k := NewClusterKey()
+	for ver, ok := range map[string]bool{version.Version: true, "0.1.77": true, "0.0.1": false, "99.0.0": false, "": false} {
+		sc, _, err := k.tls(ver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, cc, _ := k.TLS()
+		_, other, _ := k.tls(ver)
+		mine, _, _ := k.TLS()
+		for name, c := range map[string][2]*tls.Config{"server": {sc, cc}, "client": {mine, other}} {
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /x", func(w http.ResponseWriter, r *http.Request) { Answer(w, []byte("y")) })
+			s := Serve(l, mux, c[0], slog.New(slog.DiscardHandler))
+			call := NewCaller(c[1])
+			_, err = call.Bytes(t.Context(), http.MethodGet, l.Addr().String(), "/x", nil)
+			r, err2 := call.Do(t.Context(), http.MethodGet, l.Addr().String(), "/x", nil)
+			if err2 == nil {
+				r.Body.Close()
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			reach := NewRemote(call, []Peer{{ID: "m", Addr: l.Addr().String()}}).Reach(ctx, func(error) {})
+			cancel()
+			if ok != (reach == nil) || !ok && name == "server" && !errors.Is(reach, version.ErrOther) {
+				t.Errorf("another %s with version %q can be reached: %v", name, ver, reach)
+			}
+			if (err == nil) != ok || (err2 == nil) != ok {
+				t.Errorf("another %s with version %q: %v, %v", name, ver, err, err2)
+			}
+			if !ok && name == "server" && !strings.Contains(err.Error(), "this is "+version.Version) {
+				t.Errorf("the reason isn't given: %v", err)
+			}
+			call.Close()
+			s.Close()
 		}
 	}
 }

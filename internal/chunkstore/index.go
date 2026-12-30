@@ -23,9 +23,13 @@ import (
 type entry struct {
 	pack   uint32 // 0 when its content was lost
 	at     uint32 // of the data
-	size   uint32
+	size   uint32 // of what is stored
+	packed bool   // that is compressed
 	stamps []stamped
 }
+
+// packedBit is set in the size of what is compressed. No chunk is that large.
+const packedBit = 1 << 31
 
 func (e *entry) has(s Stamp) bool {
 	for _, x := range e.stamps {
@@ -47,7 +51,11 @@ func (e *entry) encode() []byte {
 	b := make([]byte, 0, 12+len(e.stamps)*(stampSize+4))
 	b = binary.BigEndian.AppendUint32(b, e.pack)
 	b = binary.BigEndian.AppendUint32(b, e.at)
-	b = binary.BigEndian.AppendUint32(b, e.size)
+	size := e.size
+	if e.packed {
+		size |= packedBit
+	}
+	b = binary.BigEndian.AppendUint32(b, size)
 	for _, s := range e.stamps {
 		b = append(b, s.stamp[:]...)
 		b = binary.BigEndian.AppendUint64(b, uint64(s.at))
@@ -62,6 +70,7 @@ func decodeEntry(b []byte) (*entry, error) {
 	}
 	e := &entry{pack: binary.BigEndian.Uint32(b), at: binary.BigEndian.Uint32(b[4:]), size: binary.BigEndian.Uint32(b[8:]),
 		stamps: make([]stamped, 0, (len(b)-12)/(stampSize+4))}
+	e.packed, e.size = e.size&packedBit != 0, e.size&^packedBit
 	for b = b[12:]; len(b) > 0; b = b[stampSize+4:] {
 		x := stamped{at: int64(binary.BigEndian.Uint64(b[16:])), pack: binary.BigEndian.Uint32(b[24:])}
 		copy(x.stamp[:], b)

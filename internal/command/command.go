@@ -9,12 +9,14 @@ import (
 	"runtime/debug"
 
 	"github.com/paularlott/cli"
+
+	"github.com/paularlott/sennit/internal/version"
 )
 
 // Main runs the command that the arguments name, and ends the program if that
 // fails.
 func Main(ctx context.Context, root *cli.Command) {
-	root.Version = version()
+	root.Version = number()
 	root.Suggestions = true
 	if err := root.Execute(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", root.Name, err)
@@ -40,10 +42,10 @@ func oneDash(args []string) string {
 	return ""
 }
 
-// version is made of the commit this was built from.
-func version() string {
+// number is the version, with the commit this was built from.
+func number() string {
 	if b, ok := debug.ReadBuildInfo(); ok && b.Main.Version != "" {
-		return b.Main.Version
+		return version.Version + " (" + b.Main.Version + ")"
 	}
-	return "unknown"
+	return version.Version
 }

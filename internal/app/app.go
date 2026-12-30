@@ -18,6 +18,7 @@ import (
 	"github.com/paularlott/sennit/internal/members"
 	"github.com/paularlott/sennit/internal/meta"
 	"github.com/paularlott/sennit/internal/ui"
+	"github.com/paularlott/sennit/internal/version"
 	"github.com/paularlott/sennit/internal/wire"
 )
 
@@ -63,6 +64,9 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		return err
 	}
 	defer unlock()
+	if err := version.Keep(c.Data); err != nil {
+		return err
+	}
 	serverTLS, clientTLS, err := c.key.TLS()
 	if err != nil {
 		return err
@@ -180,9 +184,11 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 			cc.Remember, cc.RememberMin = int64(or(c.NFS.MetaCacheMaxMB, metaCacheMax))<<20, int64(or(c.NFS.MetaCacheMinMB, metaCacheMin))<<20
 			cc.RememberAge = time.Duration(c.NFS.MetaCacheAge)
 			cc.CacheBytes = int64(c.NFS.ContentCacheMB) << 20
+			cc.Plain, _ = Plain(c.NFS.Compression) // checked by Load
 		}
 		if kind == "s3" {
 			cc.CacheBytes = int64(c.S3.ContentCacheMB) << 20
+			cc.Plain, _ = Plain(c.S3.Compression)
 		}
 		cl := client.New(cc)
 		closers = append(closers, func() { cl.Close() })

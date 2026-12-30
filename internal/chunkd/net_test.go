@@ -1,10 +1,13 @@
 package chunkd
 
 import (
+	"bytes"
+	"crypto/rand"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -46,7 +49,7 @@ func TestDisksWriteAtOnce(t *testing.T) {
 		for i := range 90 {
 			wg.Go(func() {
 				b := fmt.Appendf(nil, "chunk %d", i)
-				if _, err := s.put(meta.Hash(chunkstore.Sum(b)), b); err != nil {
+				if _, err := s.put(meta.Hash(chunkstore.Sum(b)), b, false); err != nil {
 					t.Error(err)
 				}
 			})
@@ -102,12 +105,12 @@ func TestSecondNetwork(t *testing.T) {
 		n++
 		data := fmt.Appendf(nil, "chunk %d", n)
 		h := meta.Hash(chunkstore.Sum(data))
-		if _, err := a.put(h, data); err != nil {
+		if _, err := a.put(h, data, false); err != nil {
 			t.Fatal(err)
 		}
 		n1.Store(0)
 		n2.Store(0)
-		got, err := b.fetch(t.Context(), h, meta.Address{ID: "a", Addr: first}, second)
+		got, _, err := b.fetch(t.Context(), h, meta.Address{ID: "a", Addr: first}, second)
 		if err != nil || string(got) != string(data) {
 			t.Fatalf("%q %v", got, err)
 		}
@@ -120,7 +123,7 @@ func TestSecondNetwork(t *testing.T) {
 	fetch(second, 0, 1)
 	fetch("", 1, 0) // a isn't
 	// What isn't there is no fault of the network.
-	if _, err := b.fetch(t.Context(), meta.Hash{1}, meta.Address{ID: "a", Addr: first}, second); err == nil {
+	if _, _, err := b.fetch(t.Context(), meta.Hash{1}, meta.Address{ID: "a", Addr: first}, second); err == nil {
 		t.Error("got what isn't there")
 	}
 	fetch(second, 0, 1)
@@ -145,13 +148,99 @@ func TestSecondNetwork(t *testing.T) {
 	}
 	data := []byte("read by a client")
 	h := meta.Hash(chunkstore.Sum(data))
-	if _, err := wire.NewRemote(caller, nil).PutChunk(t.Context(), meta.Address{ID: "a", Addr: first}, h, data); err != nil {
+	if _, err := wire.NewRemote(caller, nil).PutChunk(t.Context(), meta.Address{ID: "a", Addr: first}, h, data, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := wire.FetchChunk(t.Context(), caller, first, h); err != nil {
+	if _, _, err := wire.FetchChunk(t.Context(), caller, first, h); err != nil {
 		t.Fatal(err)
 	}
 	if x, n := a.traffic(), uint64(len(data)); x.Reads != 1 || x.Read != n || x.Writes != 1 || x.Written != n || x.Instance == "" || x.Uptime <= 0 {
 		t.Errorf("%+v", x)
 	}
+}
+
+// Compressed chunks stay so on the way between servers and to clients.
+func TestPackedOnTheWay(t *testing.T) {
+	k := wire.NewClusterKey()
+	sc, cc, err := k.TLS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := func(name string) (*Server, string) {
+		call := wire.NewCaller(cc)
+		t.Cleanup(call.Close)
+		c := config(t)
+		c.Name, c.Remote = name, wire.NewRemote(call, nil)
+		s, err := New(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+		mux := http.NewServeMux()
+		s.Register(mux)
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := wire.Serve(l, mux, sc, slog.New(slog.DiscardHandler))
+		t.Cleanup(func() { w.Close() })
+		return s, l.Addr().String()
+	}
+	a, addrA := server("a")
+	b, _ := server("b")
+	caller := wire.NewCaller(cc)
+	defer caller.Close()
+	remote := wire.NewRemote(caller, nil)
+
+	n := 0
+	chunk := func() (meta.Hash, []byte, []byte) {
+		n++
+		data := []byte(strings.Repeat(fmt.Sprintf("chunk %d ", n), 500))
+		return meta.Hash(chunkstore.Sum(data)), data, chunkstore.Pack(data)
+	}
+	stored := func(s *Server, h meta.Hash, want bool) {
+		t.Helper()
+		if _, packed, err := s.get(h); err != nil || packed != want {
+			t.Errorf("%s has it compressed: %v, %v", s.cfg.Name, packed, err)
+		}
+	}
+	same := func(from *Server, addr string, h meta.Hash, want []byte) {
+		t.Helper()
+		if got, err := remote.GetChunk(t.Context(), meta.Address{ID: from.cfg.Name, Addr: addr}, h); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("read from %s: %d bytes, %v", from.cfg.Name, len(got), err)
+		}
+	}
+	copyTo := func(to, from *Server, addr string, h meta.Hash) {
+		t.Helper()
+		got, packed, err := to.fetch(t.Context(), h, meta.Address{ID: from.cfg.Name, Addr: addr}, "")
+		if err == nil {
+			_, err = to.put(h, got, packed)
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}
+
+	h, data, packed := chunk()
+	if _, err := remote.PutChunk(t.Context(), meta.Address{ID: "a", Addr: addrA}, h, data, packed); err != nil {
+		t.Fatal(err)
+	}
+	stored(a, h, true)
+	same(a, addrA, h, data)
+	if x := a.traffic(); x.Written != uint64(len(packed)) || x.Read != uint64(len(packed)) {
+		t.Errorf("%d written and %d read, for %d compressed", x.Written, x.Read, len(packed))
+	}
+	copyTo(b, a, addrA, h)
+	stored(b, h, true)
+	// One that doesn't get smaller is sent and kept as it is.
+	noise := make([]byte, 5000)
+	rand.Read(noise)
+	h = meta.Hash(chunkstore.Sum(noise))
+	if _, err := remote.PutChunk(t.Context(), meta.Address{ID: "a", Addr: addrA}, h, noise, chunkstore.Pack(noise)); err != nil {
+		t.Fatal(err)
+	}
+	stored(a, h, false)
+	same(a, addrA, h, noise)
+	copyTo(b, a, addrA, h)
+	stored(b, h, false)
 }

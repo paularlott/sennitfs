@@ -78,14 +78,14 @@ func parseHex(dst []byte, s, what string) error {
 type Info struct {
 	Hash     Hash
 	Stamp    Stamp
-	Size     uint32
-	StoredAt int64 // Unix milliseconds
+	Size     uint32 // as stored
+	StoredAt int64  // Unix milliseconds
 }
 
 // Usage is how full a disk is.
 type Usage struct {
 	Total, Free uint64 // of the filesystem without Options.MinFree, or of Options.Limit if that is less
-	Used        uint64 // bytes of live chunk data, each chunk counted once
+	Used        uint64 // bytes of live chunk data as stored, each chunk counted once
 	Chunks      int64  // different chunks, however many stamps they have
 }
 
@@ -114,9 +114,14 @@ type Store interface {
 	ID() string
 	// Put stores data, which must hash to h, and returns a new stamp for it.
 	Put(h Hash, data []byte) (Stamp, error)
+	// PutPacked is Put for what Pack made of the data. It is stored like that.
+	PutPacked(h Hash, b []byte) (Stamp, error)
 	// Get returns a chunk after checking it against h. It returns ErrNotFound,
 	// or ErrCorrupt if the chunk is there but can't be read back intact.
 	Get(h Hash) ([]byte, error)
+	// GetPacked is Get, but returns what was stored: if packed, Unpack makes the
+	// content of it. There is room for one more byte behind it.
+	GetPacked(h Hash) (b []byte, packed bool, err error)
 	// Has reports whether the copy with that stamp is there. It doesn't read
 	// the content.
 	Has(h Hash, s Stamp) (bool, error)

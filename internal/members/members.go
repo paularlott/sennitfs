@@ -17,6 +17,7 @@ import (
 	"github.com/paularlott/logger"
 
 	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/version"
 	"github.com/paularlott/sennit/internal/wire"
 )
 
@@ -48,6 +49,7 @@ func Start(c Config) (*Members, error) {
 	gc.NodeID = uuid.Must(uuid.FromBytes(id[:16])).String()
 	gc.BindAddr, gc.AdvertiseAddr = c.Listen, c.Advertise
 	gc.EncryptionKey, gc.Cipher = c.Key.Derive("gossip"), aes.New()
+	gc.ApplicationVersion, gc.ApplicationVersionCheck = version.Version, version.Works
 	gc.MsgCodec = shamaton.New()
 	gc.Logger = logAdapter{c.Logger.With("part", "gossip")}
 	gc.Transport = gossip.NewSocketTransport(gc)

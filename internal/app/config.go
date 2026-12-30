@@ -163,6 +163,8 @@ type S3Config struct {
 	TLSKey  string `toml:"tls_key,omitempty" usage:"its key file" path:"yes"`
 	// ContentCacheMB is the memory for files' content.
 	ContentCacheMB int `toml:"content_cache_mb,omitempty" usage:"MB of files' content to keep in memory" default:"128"`
+	// Compression is "s2" or "off". What is stored can be read either way.
+	Compression string `toml:"compression,omitempty" usage:"compress what is stored, where that helps: s2 or off" default:"s2"`
 }
 
 // In MB, unless configured.
@@ -182,6 +184,8 @@ type NFSConfig struct {
 	MetaCacheAge   Duration `toml:"meta_cache_age,omitempty" usage:"between the two, what wasn't used for this long is dropped" default:"30m"`
 	// ContentCacheMB is the memory for files' content.
 	ContentCacheMB int `toml:"content_cache_mb,omitempty" usage:"MB of files' content to keep in memory" default:"128"`
+	// Compression is "s2" or "off". What is stored can be read either way.
+	Compression string `toml:"compression,omitempty" usage:"compress what is stored, where that helps: s2 or off" default:"s2"`
 }
 
 type UIConfig struct {
@@ -204,6 +208,31 @@ func (c *NFSConfig) cache() int {
 		return 0
 	}
 	return c.ContentCacheMB
+}
+
+func (c *S3Config) compression() string {
+	if c == nil {
+		return ""
+	}
+	return c.Compression
+}
+
+func (c *NFSConfig) compression() string {
+	if c == nil {
+		return ""
+	}
+	return c.Compression
+}
+
+// Plain reads a setting for compression, and says whether there is to be none.
+func Plain(v string) (bool, error) {
+	switch v {
+	case "", "s2":
+		return false, nil
+	case "off":
+		return true, nil
+	}
+	return false, fmt.Errorf("compression is %q, but can only be s2 or off", v)
 }
 
 // Load reads a configuration and checks it.
@@ -272,6 +301,11 @@ func (c *Config) check() error {
 	for _, n := range []int{c.S3.cache(), c.NFS.cache()} {
 		if n != 0 && n < 16 {
 			return errors.New("content_cache_mb can't be less than 16")
+		}
+	}
+	for _, v := range []string{c.S3.compression(), c.NFS.compression()} {
+		if _, err := Plain(v); err != nil {
+			return err
 		}
 	}
 	c.Data = c.file(c.Data)

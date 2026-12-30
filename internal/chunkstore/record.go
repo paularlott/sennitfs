@@ -19,6 +19,7 @@ const (
 	stampSize = 24 // with when it was stored
 
 	kindData   = 'D' // a chunk, with all stamps it has
+	kindPacked = 'Z' // the same, compressed. size is what it takes
 	kindStamp  = 'S' // one more stamp for a chunk stored before
 	kindDelete = 'X' // a stamp is gone. size is the pack the chunk was in
 )
@@ -42,9 +43,12 @@ type record struct {
 	data   []byte
 }
 
+// hasData says whether a record is a chunk, rather than something about one.
+func (r *record) hasData() bool { return r.kind == kindData || r.kind == kindPacked }
+
 func (r *record) length() int64 {
 	n := int64(headSize + len(r.stamps)*stampSize)
-	if r.kind == kindData {
+	if r.hasData() {
 		n += int64(r.size)
 	}
 	return n
@@ -178,7 +182,7 @@ func (r *reader) next(pack uint32) (*record, error) {
 	rec := &record{kind: b[4], size: binary.BigEndian.Uint32(b[8:])}
 	stamps := int(binary.BigEndian.Uint16(b[6:]))
 	n := headSize + stamps*stampSize
-	if rec.kind == kindData {
+	if rec.hasData() {
 		if rec.size > MaxSize {
 			return nil, errRecord
 		}

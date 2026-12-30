@@ -368,7 +368,7 @@ func (s *Server) hello() {
 // put stores a chunk on one of the disks. Which one follows from the chunk's
 // hash, so storing it again finds the same disk, with a chance in proportion to
 // the space left on each.
-func (s *Server) put(h meta.Hash, data []byte) (cp meta.Copy, err error) {
+func (s *Server) put(h meta.Hash, data []byte, packed bool) (cp meta.Copy, err error) {
 	type choice struct {
 		d     *disk
 		score float64
@@ -387,7 +387,11 @@ func (s *Server) put(h meta.Hash, data []byte) (cp meta.Copy, err error) {
 	err = errNoDisk
 	for _, c := range l {
 		if err = c.d.use(func(st chunkstore.Store) error {
-			stamp, err := st.Put(h, data)
+			put := st.Put
+			if packed {
+				put = st.PutPacked
+			}
+			stamp, err := put(h, data)
 			cp = meta.Copy{Server: s.cfg.Name, Disk: st.ID(), Stamp: stamp}
 			return err
 		}); err == nil {
@@ -408,44 +412,49 @@ func score(h meta.Hash, disk string, free uint64) float64 {
 	return float64(free) / -math.Log(u)
 }
 
-func (s *Server) get(h meta.Hash) (b []byte, err error) {
+// get returns a chunk as it is stored, which can be compressed.
+func (s *Server) get(h meta.Hash) (b []byte, packed bool, err error) {
 	err = chunkstore.ErrNotFound
 	for _, d := range s.disks {
-		e := d.use(func(st chunkstore.Store) (e error) { b, e = st.Get(h); return e })
+		e := d.use(func(st chunkstore.Store) (e error) { b, packed, e = st.GetPacked(h); return e })
 		if e == nil {
-			return b, nil
+			return b, packed, nil
 		}
 		if !errors.Is(e, chunkstore.ErrNotFound) {
 			err = e
 		}
 	}
-	return nil, err
+	return nil, false, err
 }
 
 // Register adds this server's requests to mux.
 func (s *Server) Register(mux *http.ServeMux) {
-	mux.HandleFunc("PUT /chunk/{hash}", func(w http.ResponseWriter, r *http.Request) {
-		s.busy.Add(1)
-		defer s.busy.Add(-1)
-		h, err := chunkstore.ParseHash(r.PathValue("hash"))
-		if err != nil {
-			wire.Fail(w, err)
-			return
+	put := func(packed bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			s.busy.Add(1)
+			defer s.busy.Add(-1)
+			h, err := chunkstore.ParseHash(r.PathValue("hash"))
+			if err != nil {
+				wire.Fail(w, err)
+				return
+			}
+			b, err := wire.ReadBody(w, r, chunkstore.MaxSize)
+			if err != nil {
+				wire.Fail(w, err)
+				return
+			}
+			cp, err := s.put(h, b, packed)
+			if err != nil {
+				wire.Fail(w, err)
+				return
+			}
+			s.written.Add(uint64(len(b)))
+			s.writes.Add(1)
+			wire.Answer(w, meta.Encode(&cp))
 		}
-		b, err := wire.ReadBody(w, r, chunkstore.MaxSize)
-		if err != nil {
-			wire.Fail(w, err)
-			return
-		}
-		cp, err := s.put(h, b)
-		if err != nil {
-			wire.Fail(w, err)
-			return
-		}
-		s.written.Add(uint64(len(b)))
-		s.writes.Add(1)
-		wire.Answer(w, meta.Encode(&cp))
-	})
+	}
+	mux.HandleFunc("PUT /chunk/{hash}", put(false))
+	mux.HandleFunc("PUT /chunk/{hash}/packed", put(true))
 	mux.HandleFunc("GET /chunk/{hash}", func(w http.ResponseWriter, r *http.Request) {
 		s.busy.Add(1)
 		defer s.busy.Add(-1)
@@ -454,7 +463,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 			wire.Fail(w, err)
 			return
 		}
-		b, err := s.get(h)
+		b, packed, err := s.get(h)
 		if err != nil {
 			wire.Fail(w, err)
 			return
@@ -463,7 +472,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 			s.read.Add(uint64(len(b)))
 			s.reads.Add(1)
 		}
-		wire.Answer(w, b)
+		wire.AnswerChunk(w, b, packed)
 	})
 	wire.Handle(mux, "/chunks/list", func(_ context.Context, r *wire.ListChunks) (any, error) {
 		d := s.disk(r.Disk)
@@ -509,10 +518,11 @@ func (s *Server) Register(mux *http.ServeMux) {
 		err := errors.New("nowhere to fetch it from")
 		for _, from := range r.From {
 			var b []byte
-			if b, err = s.fetch(ctx, r.Hash, from, r.Second[from.ID]); err != nil {
+			var packed bool
+			if b, packed, err = s.fetch(ctx, r.Hash, from, r.Second[from.ID]); err != nil {
 				continue
 			}
-			cp, err := s.put(r.Hash, b)
+			cp, err := s.put(r.Hash, b, packed)
 			if err != nil {
 				return nil, err
 			}
@@ -525,17 +535,24 @@ func (s *Server) Register(mux *http.ServeMux) {
 }
 
 // fetch gets a chunk from another chunk server, over the second network if both
-// are on it and it works.
-func (s *Server) fetch(ctx context.Context, h meta.Hash, from meta.Address, second string) ([]byte, error) {
+// are on it and it works. It is as the other one has it, perhaps compressed.
+func (s *Server) fetch(ctx context.Context, h meta.Hash, from meta.Address, second string) ([]byte, bool, error) {
+	get := func(call *wire.Caller, addr string) ([]byte, bool, error) {
+		data, packed, err := wire.FetchChunk(ctx, call, addr, h)
+		if packed != nil {
+			return packed, true, err
+		}
+		return data, false, err
+	}
 	call := s.cfg.Remote.Caller.With(wire.Copying, "1")
 	if second != "" && s.cfg.Second != "" {
 		s.mu.Lock()
 		skip := time.Now().Before(s.without[second])
 		s.mu.Unlock()
 		if !skip {
-			b, err := wire.FetchChunk(ctx, call, second, h)
+			b, packed, err := get(call, second)
 			if err == nil {
-				return b, nil
+				return b, packed, nil
 			}
 			if !wire.Answered(err) && !errors.Is(err, chunkstore.ErrCorrupt) && ctx.Err() == nil {
 				s.mu.Lock()
@@ -548,7 +565,7 @@ func (s *Server) fetch(ctx context.Context, h meta.Hash, from meta.Address, seco
 			}
 		}
 	}
-	return wire.FetchChunk(ctx, call, from.Addr, h)
+	return get(call, from.Addr)
 }
 
 func (s *Server) verify(i wire.Item, look bool) wire.CopyState {

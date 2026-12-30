@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/klauspost/compress/s2"
 )
 
 func options() Options { return Options{PackSize: 200 << 10, FlushEvery: time.Hour, MinFree: 1} }
@@ -48,6 +50,14 @@ func put(t testing.TB, s Store, data []byte) Stamp {
 		t.Fatal(err)
 	}
 	return st
+}
+
+// putEither stores half of what it gets compressed, always the same half.
+func putEither(s Store, h Hash, data []byte) (Stamp, error) {
+	if h[0]&1 == 0 {
+		return s.Put(h, data)
+	}
+	return s.PutPacked(h, s2.Encode(nil, data))
 }
 
 func check(t testing.TB, err error) {
@@ -182,7 +192,9 @@ func (m model) same(t testing.TB, s *store, data map[Hash][]byte) {
 	want, used := 0, uint64(0)
 	for h, st := range m {
 		want += len(st)
-		used += uint64(len(data[h]))
+		if used += uint64(len(data[h])); h[0]&1 == 1 { // see putEither
+			used += uint64(len(s2.Encode(nil, data[h])) - len(data[h]))
+		}
 		wantGet(t, s, h, nil)
 	}
 	l := listAll(t, s, 7)
@@ -227,7 +239,8 @@ func TestAgainstModel(t *testing.T) {
 						h = hashes[r.IntN(len(hashes))]
 						b = data[h]
 					}
-					st := put(t, s, b)
+					st, err := putEither(s, h, b)
+					check(t, err)
 					if m[h] == nil {
 						m[h] = map[Stamp]bool{}
 						hashes = append(hashes, h)
@@ -296,7 +309,9 @@ func TestPowerCut(t *testing.T) {
 			var mark place
 			for i := range 300 {
 				b, h := random(r.IntN(5000))
-				x := made{h, put(t, s, b)}
+				st, err := putEither(s, h, b)
+				check(t, err)
+				x := made{h, st}
 				all = append(all, x)
 				if r.IntN(4) == 0 {
 					v := all[r.IntN(len(all))]
@@ -469,7 +484,7 @@ func TestLimit(t *testing.T) {
 			wg.Go(func() {
 				for !full.Load() {
 					b, h := random(20_000)
-					st, err := s.Put(h, b)
+					st, err := putEither(s, h, b)
 					if errors.Is(err, ErrFull) {
 						full.Store(true)
 						return
@@ -655,7 +670,7 @@ func TestKill(t *testing.T) {
 			go func() {
 				for i := 0; ; i++ {
 					b, h := random(rand.IntN(9000))
-					st, err := s.Put(h, b)
+					st, err := putEither(s, h, b)
 					if err != nil {
 						os.Exit(1)
 					}
