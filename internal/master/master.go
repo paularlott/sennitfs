@@ -379,6 +379,7 @@ func (m *Master) Register(mux *http.ServeMux) {
 			return nil, err
 		}
 		w := t.welcome(h, draining)
+		w.ReceiptKey, w.Now = m.cfg.Key.Derive(meta.ReceiptPurpose(h.Server.ID)), time.Now().UnixNano()
 		if k := m.state.Keys(); !bytes.Equal(k.Sum, h.KeysSum) {
 			w.Keys = &wire.GoodKeys{IDs: k.IDs}
 		}
