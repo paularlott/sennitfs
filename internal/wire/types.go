@@ -81,12 +81,18 @@ type (
 		Items []Item
 		// Look only sees whether the copy is listed, without reading it.
 		Look bool
+		// Sync first makes all that is stored on the disks of these durable. The
+		// answer has Synced if that was done.
+		Sync bool
 	}
 	Item struct {
 		Hash meta.Hash
 		Copy meta.Copy
 	}
-	Verified struct{ States []CopyState }
+	Verified struct {
+		States []CopyState
+		Synced bool
+	}
 
 	// DeleteChunks deletes condemned copies. /chunks/delete -> Verified, with
 	// Missing for those that are gone.
@@ -104,9 +110,6 @@ type (
 		Second map[string]string
 		// Disk to store it on, "" for any.
 		Disk string
-		// Sync: it is on the disk, not only in memory, before the answer. For a
-		// copy that another is condemned for.
-		Sync bool
 	}
 )
 

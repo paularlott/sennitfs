@@ -22,7 +22,8 @@ import (
 
 const (
 	balanceTick = 3 * time.Second
-	moveBatch   = 32                      // chunks copied at once are noted in one entry
+	moveBatch   = 256                     // chunks that are flushed, checked and noted together
+	moveBytes   = 64 << 20                // and how much they are at most
 	planAge     = 5 * time.Second         // then the numbers are read again
 	heard       = 1500 * time.Millisecond // for a server's numbers to include a change
 	refuseFor   = 30 * time.Second        // a disk that a copy couldn't be made on
@@ -85,7 +86,6 @@ func (t *term) evenNow(on bool) {
 	t.bal.mu.Lock()
 	defer t.bal.mu.Unlock()
 	t.bal.asked = on
-	t.bal.moving = t.bal.moving || on // as it will be in a moment
 }
 
 func (t *term) askedFor() bool {
@@ -220,11 +220,12 @@ func (t *term) even(evening *bool) (moved int, again, walked bool) {
 
 	built := time.Now()
 	var batch []*move
+	var bytes int
 	flush := func() bool {
 		if len(batch) > 0 {
 			n := t.moveAll(batch)
 			moved, again = moved+n, again || n < len(batch)
-			batch = nil
+			batch, bytes = nil, 0
 		}
 		if time.Since(built) < planAge {
 			return true
@@ -302,7 +303,7 @@ func (t *term) even(evening *bool) (moved int, again, walked bool) {
 			}
 			batch = append(batch, &move{h: c.Hash, size: c.Size, from: from.key, to: to.key,
 				within: from.machine == to.machine, drain: drain != nil})
-			if len(batch) >= moveBatch && !flush() {
+			if bytes += int(c.Size); (len(batch) >= moveBatch || bytes >= moveBytes) && !flush() {
 				return moved, false, false
 			}
 		}
@@ -431,6 +432,7 @@ func (t *term) moveAll(l []*move) (moved int) {
 		m.ok = true
 	}
 	t.each(l, t.copyFor)
+	t.settle(l)
 
 	add := &meta.AddCopies{}
 	for _, m := range l {
@@ -451,20 +453,7 @@ func (t *term) moveAll(l []*move) (moved int) {
 
 	// Between disks of one machine that was all. Between machines the old
 	// copy goes now, as one too many.
-	var mu sync.Mutex
-	drop := &meta.Condemn{}
-	t.each(l, func(m *move) {
-		if m.within {
-			return
-		}
-		keep, old := t.keepers(m)
-		if keep == nil {
-			return
-		}
-		mu.Lock()
-		drop.Items = append(drop.Items, meta.CondemnItem{Hash: m.h, Drop: old, Keep: keep, Extra: true})
-		mu.Unlock()
-	})
+	drop := &meta.Condemn{Items: t.keepers(l)}
 	var within, between []*move
 	for _, m := range l {
 		switch {
@@ -531,12 +520,16 @@ func (t *term) copyFor(m *move) {
 		return
 	}
 	r := p.pull(t.epoch, m.h, from, to)
-	r.Disk, r.Sync = m.to.disk, true
-	err = t.call(to.Addr, "/chunks/pull", time.Minute, r, &m.cp)
-	if err == nil && t.verify(to, m.h, m.cp) == wire.Good {
+	r.Disk = m.to.disk
+	if err = t.call(to.Addr, "/chunks/pull", time.Minute, r, &m.cp); err == nil {
 		m.ok = true
 		return
 	}
+	t.refuse(m, err)
+}
+
+// refuse leaves a disk alone for a while that a copy couldn't be made on.
+func (t *term) refuse(m *move, err error) {
 	t.bal.mu.Lock()
 	first := time.Now().After(t.bal.refused[m.to])
 	t.bal.refused[m.to] = time.Now().Add(refuseFor)
@@ -546,40 +539,130 @@ func (t *term) copyFor(m *move) {
 	}
 }
 
-// keepers reads the copies that are to stay once the old one of a move goes. It
-// returns none if they aren't enough.
-func (t *term) keepers(m *move) (keep []meta.Stamp, old meta.Stamp) {
+// settle has the new copies flushed, once for each disk and not for each chunk,
+// which is what consumer SSDs are slow at. Then they are read back.
+func (t *term) settle(l []*move) {
+	p, err := t.places()
+	by := map[string][]*move{}
+	for _, m := range l {
+		if m.ok {
+			by[m.to.server] = append(by[m.to.server], m)
+		}
+	}
+	var wg sync.WaitGroup
+	for id, l := range by {
+		wg.Go(func() {
+			var v *wire.Verified
+			var s *server
+			if err == nil {
+				s = p.servers[id]
+			}
+			if s != nil {
+				var items []wire.Item
+				for _, m := range l {
+					items = append(items, wire.Item{Hash: m.h, Copy: m.cp})
+				}
+				v = t.verifyAll(s, items, true)
+			}
+			for i, m := range l {
+				if m.ok = v != nil && v.States[i] == wire.Good; !m.ok {
+					t.refuse(m, nil)
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// verifyAll has a server read copies, and with sync flush the disks they are on
+// before. It returns nil if that can't be relied on.
+func (t *term) verifyAll(s *server, l []wire.Item, sync bool) *wire.Verified {
+	var v wire.Verified
+	if err := t.call(s.Addr, "/chunks/verify", time.Minute, &wire.Verify{Items: l, Sync: sync}, &v); err != nil || len(v.States) != len(l) || v.Synced != sync {
+		return nil
+	}
+	return &v
+}
+
+// keepers reads the copies that are to stay once the old ones of these moves
+// go, and says what can be condemned: the old copy of each move between machines
+// for which enough others are good.
+func (t *term) keepers(l []*move) (out []meta.CondemnItem) {
 	p, err := t.places()
 	if err != nil {
-		return nil, old
+		return nil
 	}
-	c, need := t.chunk(m.h)
-	if c == nil {
-		return nil, old
+	type stay struct {
+		drop meta.CondemnItem
+		bad  bool
 	}
-	machines := map[string]bool{}
-	found := false
-	for _, x := range c.Copies {
-		if x.Server == m.from.server && x.Disk == m.from.disk {
-			old, found = x.Stamp, true
+	type look struct {
+		of *stay
+		c  wire.Item
+	}
+	var all []*stay
+	by := map[string][]look{}
+	for _, m := range l {
+		if !m.ok || m.within {
 			continue
 		}
-		at, s := p.of(x)
-		if at != up || s.Draining || machines[s.Machine] || len(machines) >= need {
+		c, need := t.chunk(m.h)
+		if c == nil {
 			continue
 		}
-		// The new one was read just now.
-		if x.Stamp != m.cp.Stamp && (!t.bal.pace.take(t.ctx, int(c.Size)) || t.verify(s, m.h, x) != wire.Good) {
-			t.reportBad(&wire.Bad{Hash: m.h, Copy: x})
+		x := &stay{drop: meta.CondemnItem{Hash: m.h, Extra: true}}
+		machines, found := map[string]bool{}, false
+		var looks []look
+		for _, cp := range c.Copies {
+			if cp.Server == m.from.server && cp.Disk == m.from.disk {
+				x.drop.Drop, found = cp.Stamp, true
+				continue
+			}
+			at, s := p.of(cp)
+			if at != up || s.Draining || machines[s.Machine] || len(machines) >= need {
+				continue
+			}
+			machines[s.Machine] = true
+			x.drop.Keep = append(x.drop.Keep, cp.Stamp)
+			if cp.Stamp != m.cp.Stamp { // the new one was read just now
+				looks = append(looks, look{x, wire.Item{Hash: m.h, Copy: cp}})
+			}
+		}
+		if !found || len(machines) < need {
 			continue
 		}
-		machines[s.Machine] = true
-		keep = append(keep, x.Stamp)
+		all = append(all, x)
+		for _, k := range looks {
+			by[k.c.Copy.Server] = append(by[k.c.Copy.Server], k)
+		}
 	}
-	if !found || len(machines) < need {
-		return nil, old
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for id, looks := range by {
+		wg.Go(func() {
+			var items []wire.Item
+			for _, k := range looks {
+				items = append(items, k.c)
+			}
+			v := t.verifyAll(p.servers[id], items, false)
+			for i, k := range looks {
+				if v != nil && v.States[i] == wire.Good {
+					continue
+				}
+				mu.Lock()
+				k.of.bad = true
+				mu.Unlock()
+				t.reportBad(&wire.Bad{Hash: k.c.Hash, Copy: k.c.Copy})
+			}
+		})
 	}
-	return keep, old
+	wg.Wait()
+	for _, x := range all {
+		if !x.bad {
+			out = append(out, x.drop)
+		}
+	}
+	return out
 }
 
 // forgive takes a server's disks into use again that a copy couldn't be made on.
@@ -594,7 +677,7 @@ func (t *term) balanced(s *meta.Status) {
 	t.bal.mu.Lock()
 	defer t.bal.mu.Unlock()
 	b := &s.Balance
-	b.Off, b.Asked, b.Moving, b.Left, b.Moved = t.m.cfg.Timing.NoBalance, t.bal.asked, t.bal.moving, t.bal.left, t.bal.moved
+	b.Off, b.Asked, b.Moving, b.Left, b.Moved = t.m.cfg.Timing.NoBalance, t.bal.asked, t.bal.moving || t.bal.asked, t.bal.left, t.bal.moved
 	for _, x := range s.Servers {
 		add := func(disk, path string) {
 			n, known := t.bal.drains[diskKey{x.ID, disk}]

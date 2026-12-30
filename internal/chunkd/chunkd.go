@@ -505,9 +505,32 @@ func (s *Server) Register(mux *http.ServeMux) {
 	})
 	wire.Handle(mux, "/chunks/verify", func(_ context.Context, r *wire.Verify) (any, error) {
 		v := &wire.Verified{}
-		for _, i := range r.Items {
-			v.States = append(v.States, s.verify(i, r.Look))
+		if r.Sync {
+			done := map[string]bool{}
+			for _, i := range r.Items {
+				if done[i.Copy.Disk] {
+					continue
+				}
+				done[i.Copy.Disk] = true
+				if d := s.disk(i.Copy.Disk); d == nil {
+					return nil, errNoDisk
+				} else if err := d.use(chunkstore.Store.Sync); err != nil {
+					return nil, err
+				}
+			}
+			v.Synced = true
 		}
+		v.States = make([]wire.CopyState, len(r.Items))
+		slots := make(chan struct{}, 8)
+		var wg sync.WaitGroup
+		for n, i := range r.Items {
+			slots <- struct{}{}
+			wg.Go(func() {
+				defer func() { <-slots }()
+				v.States[n] = s.verify(i, r.Look)
+			})
+		}
+		wg.Wait()
 		return v, nil
 	})
 	wire.Handle(mux, "/chunks/delete", func(_ context.Context, r *wire.DeleteChunks) (any, error) {
@@ -552,13 +575,6 @@ func (s *Server) Register(mux *http.ServeMux) {
 			cp, err := s.put(r.Hash, b, packed, r.Disk)
 			if err != nil {
 				return nil, err
-			}
-			if r.Sync {
-				if d := s.disk(cp.Disk); d == nil {
-					return nil, errNoDisk
-				} else if err := d.use(chunkstore.Store.Sync); err != nil {
-					return nil, err
-				}
 			}
 			s.copied.Add(uint64(len(b)))
 			s.copiesHad.Add(1)
