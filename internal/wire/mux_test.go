@@ -138,7 +138,7 @@ func TestMuxServerGoes(t *testing.T) {
 	mux.HandleFunc("POST /wait", func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	conf, _, _ := k.TLS()
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
-	s := Serve(l, mux, conf, quietLog)
+	s := Serve(l, mux, conf, nil, quietLog)
 	c := caller(t, k)
 	if _, err := c.Bytes(t.Context(), http.MethodPost, l.Addr().String(), "/x", nil); err != nil {
 		t.Fatal(err)
@@ -152,7 +152,7 @@ func TestMuxServerGoes(t *testing.T) {
 	if err != nil {
 		t.Skip(err)
 	}
-	s2 := Serve(l2, mux, conf, quietLog)
+	s2 := Serve(l2, mux, conf, nil, quietLog)
 	defer s2.Close()
 	if _, err := c.Bytes(t.Context(), http.MethodPost, l.Addr().String(), "/x", nil); err != nil {
 		t.Fatal("after a restart:", err)
@@ -165,7 +165,7 @@ func BenchmarkCall(b *testing.B) {
 	mux.HandleFunc("POST /x", func(w http.ResponseWriter, r *http.Request) { b, _ := ReadBody(w, r, 1<<20); Answer(w, b) })
 	sc, cc, _ := k.TLS()
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
-	s := Serve(l, mux, sc, quietLog)
+	s := Serve(l, mux, sc, nil, quietLog)
 	defer s.Close()
 	c, body := NewCaller(cc), make([]byte, 200)
 	b.Run("frames", func(b *testing.B) {

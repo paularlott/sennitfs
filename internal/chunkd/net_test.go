@@ -91,7 +91,7 @@ func TestSecondNetwork(t *testing.T) {
 		if l, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
 			t.Fatal(err)
 		}
-		s := wire.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { n.Add(1); mux.ServeHTTP(w, r) }), sc, slog.New(slog.DiscardHandler))
+		s := wire.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { n.Add(1); mux.ServeHTTP(w, r) }), sc, nil, slog.New(slog.DiscardHandler))
 		return l.Addr().String(), func() { s.Close() }
 	}
 	var n1, n2 atomic.Int32
@@ -182,7 +182,7 @@ func TestPackedOnTheWay(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		w := wire.Serve(l, mux, sc, slog.New(slog.DiscardHandler))
+		w := wire.Serve(l, mux, sc, nil, slog.New(slog.DiscardHandler))
 		t.Cleanup(func() { w.Close() })
 		return s, l.Addr().String()
 	}

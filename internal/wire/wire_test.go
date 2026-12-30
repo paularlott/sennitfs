@@ -32,7 +32,7 @@ func serve(t *testing.T, k ClusterKey, mux *http.ServeMux) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := Serve(l, mux, conf, slog.New(slog.DiscardHandler))
+	s := Serve(l, mux, conf, nil, slog.New(slog.DiscardHandler))
 	t.Cleanup(func() { s.Close() })
 	return l.Addr().String()
 }
@@ -221,7 +221,7 @@ func TestOtherVersion(t *testing.T) {
 			}
 			mux := http.NewServeMux()
 			mux.HandleFunc("GET /x", func(w http.ResponseWriter, r *http.Request) { Answer(w, []byte("y")) })
-			s := Serve(l, mux, c[0], slog.New(slog.DiscardHandler))
+			s := Serve(l, mux, c[0], nil, slog.New(slog.DiscardHandler))
 			call := NewCaller(c[1])
 			_, err = call.Bytes(t.Context(), http.MethodGet, l.Addr().String(), "/x", nil)
 			r, err2 := call.Do(t.Context(), http.MethodGet, l.Addr().String(), "/x", nil)

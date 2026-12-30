@@ -108,7 +108,7 @@ func (l *lab) serve(addr string, mux *http.ServeMux) *http.Server {
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	return wire.Serve(ln, mux, server, l.log)
+	return wire.Serve(ln, mux, server, nil, l.log)
 }
 
 func (l *lab) caller() *wire.Caller {

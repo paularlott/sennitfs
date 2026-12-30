@@ -150,7 +150,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 			}
 			own := http.NewServeMux()
 			cs.Register(own)
-			srv := wire.Serve(l, own, serverTLS, log)
+			srv := wire.Serve(l, own, serverTLS, nil, log)
 			closers = append(closers, func() { srv.Close() })
 		}
 	}
@@ -159,7 +159,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 	if err != nil {
 		return err
 	}
-	srv := wire.Serve(l, mux, serverTLS, log)
+	srv := wire.Serve(l, mux, serverTLS, nil, log)
 	closers = append(closers, func() { srv.Close() })
 
 	for _, r := range []struct {
