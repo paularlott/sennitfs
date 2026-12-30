@@ -83,6 +83,8 @@ type tx struct {
 	filled  map[uint64]bool    // folders, by this entry
 	carry   map[Hash][]byte    // content that came with it
 	carryOn int                // how many machines have that
+	recent  *recent            // of the state, nil to have all read from b
+	before  map[string][]byte  // with recent: what entries before this one in b changed
 	saw     func(uint64)       // if set, is told of each folder that is looked at, or into
 }
 
@@ -93,8 +95,12 @@ func (t *tx) get(k []byte) ([]byte, bool) {
 			return v, v != nil
 		}
 	}
+	if v, ok := t.getRecent(k); ok {
+		return v, v != nil
+	}
 	v, c, err := t.b.Get(k)
 	if errors.Is(err, pebble.ErrNotFound) {
+		t.remember(k, nil)
 		return nil, false
 	}
 	if err != nil {
@@ -102,6 +108,7 @@ func (t *tx) get(k []byte) ([]byte, bool) {
 	}
 	v = append([]byte{}, v...)
 	c.Close()
+	t.remember(k, v)
 	return v, true
 }
 
@@ -153,6 +160,7 @@ func (t *tx) changes(k []byte) {
 func (t *tx) flush(w pebble.Writer) error {
 	for _, k := range t.order {
 		v := t.dirty[k]
+		t.changedBefore(k, v)
 		var err error
 		if v == nil {
 			err = w.Delete([]byte(k), nil)
@@ -198,6 +206,14 @@ func (t *tx) save(k []byte, v any) {
 // scan walks the keys with a prefix from after start on, as they were before
 // this entry, until fn returns false. Values are only valid during fn.
 func (t *tx) scan(prefix, start []byte, values bool, fn func(k, v []byte) bool) {
+	if t.recent != nil && start == nil && string(prefix) == string(kServer) && !t.serversChanged() {
+		t.scanServers(fn)
+		return
+	}
+	t.scanStored(prefix, start, values, fn)
+}
+
+func (t *tx) scanStored(prefix, start []byte, values bool, fn func(k, v []byte) bool) {
 	it := t.iter(prefix)
 	defer closeIter(it)
 	if start == nil {

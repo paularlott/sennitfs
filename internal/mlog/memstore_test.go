@@ -193,13 +193,14 @@ func (s *memStorage) Witness(p string) (Witness, bool) {
 // memState is a set of the changes applied, and a check, shared by all
 // masters, that they all apply the same ones in the same order.
 type memState struct {
-	mu   sync.Mutex
-	at   Position
-	ids  map[string]bool
-	set  Stated
-	orac *oracle
-	dead bool
-	disk *memState // what a power cut leaves
+	mu    sync.Mutex
+	at    Position
+	ids   map[string]bool
+	set   Stated
+	orac  *oracle
+	dead  bool
+	disk  *memState // what a power cut leaves
+	ahead []Entry   // worked on ahead
 }
 
 func (s *memState) powerCut() *memState {
@@ -218,6 +219,8 @@ type oracle struct {
 	mu      sync.Mutex
 	entries map[uint64]Entry
 	bad     []string
+	ahead   int // how often what was worked out ahead was used
+	vain    int // and how often it wasn't
 }
 
 func (o *oracle) check(e Entry) {
@@ -252,11 +255,40 @@ func (s *memState) Sync() error {
 	s.mu.Unlock()
 	return nil
 }
+
+// WorkAhead only sees that it is asked for what comes next. That its outcome is
+// forgotten if others come instead is for tests of the state itself.
+func (s *memState) WorkAhead(es []Entry) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dead {
+		return errDead
+	}
+	for i, e := range es {
+		if e.Index != s.at.Index+1+uint64(i) {
+			s.orac.mu.Lock()
+			s.orac.bad = append(s.orac.bad, fmt.Sprintf("working ahead on entry %d after %v", e.Index, s.at))
+			s.orac.mu.Unlock()
+		}
+	}
+	s.ahead = es
+	return nil
+}
 func (s *memState) Apply(es []Entry) ([]any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.dead {
 		return nil, errDead
+	}
+	if s.ahead != nil {
+		s.orac.mu.Lock()
+		if slices.EqualFunc(s.ahead, es, func(a, b Entry) bool { return a.pos() == b.pos() }) {
+			s.orac.ahead++
+		} else {
+			s.orac.vain++
+		}
+		s.orac.mu.Unlock()
+		s.ahead = nil
 	}
 	res := make([]any, len(es))
 	for i, e := range es {

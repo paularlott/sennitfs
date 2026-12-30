@@ -103,9 +103,9 @@ func (t *tx) run(c *Command) *Reply {
 		if s, ok = load[Session](t, key(kSession, be8(c.Session))); !ok {
 			return t.refuse(errf(NoSession, "session %d has ended", c.Session))
 		}
-		if a, ok := load[Reply](t, key(kAnswer, be8(c.Session), be8(c.Seq))); ok {
+		if b, ok := t.getNew(key(kAnswer, be8(c.Session), be8(c.Seq))); ok {
 			t.again = true
-			return a // asked before
+			return unpack[Reply](b) // asked before
 		}
 		if c.Seq <= s.Done {
 			return t.refuse(errf(Internal, "request %d was answered long ago", c.Seq))

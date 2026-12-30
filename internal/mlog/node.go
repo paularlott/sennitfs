@@ -97,6 +97,9 @@ type Node struct {
 	applyMu  sync.Mutex // held while the state machine changes
 	applied  atomic.Uint64
 	applyCh  chan struct{}
+	aheadCh  chan struct{} // there are new entries to work on ahead
+	ahead    uint64        // the last one that was, with applyMu
+	noAhead  int           // this many times not, as it was for nothing
 	waitMu   sync.Mutex
 	waiters  map[uint64]*waiter
 	applyBus chan struct{} // closed and replaced whenever applied moves
@@ -163,7 +166,7 @@ func New(cfg Config) (*Node, error) {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
 	n := &Node{cfg: cfg, log: cfg.Logger, begun: time.Now(), heard: map[string]Member{}, moved: map[uint32]string{}, rejoin: make(chan struct{}, 1),
-		applyCh: make(chan struct{}, 1), waiters: map[uint64]*waiter{}, applyBus: make(chan struct{})}
+		applyCh: make(chan struct{}, 1), aheadCh: make(chan struct{}, 1), waiters: map[uint64]*waiter{}, applyBus: make(chan struct{})}
 	seen := map[string]bool{}
 	for _, m := range cfg.Founders {
 		if seen[m.ID] {

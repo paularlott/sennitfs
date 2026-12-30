@@ -377,6 +377,7 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/cli.sh` | Every command but `mount`, on a small cluster of its own |
 | `test/keys.sh` | A key for each part: what mounts and S3 servers held to some buckets can't do, also with requests made by hand, and what is left of a revoked key |
 | `test/mutate-mlog.sh` | Breaks each safety rule of the log in turn, to see that a test notices |
+| `test/mutate-ahead.sh` | The same for working on changes ahead, and for the records that masters keep in memory |
 | `test/mutate-holds.sh` | The same for the rules by which a mount makes files in its own memory |
 | `test/mutate-sync.sh` | The same for the locks that a mount gives out by itself, and for small changes that the masters have |
 | `test/fault/run.sh 8 4 -chunks 4` | **The failure test:** 8 runs, 4 at once. Real processes are killed, paused, cut off and brought back with old data during writes |

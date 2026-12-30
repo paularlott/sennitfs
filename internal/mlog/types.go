@@ -121,6 +121,15 @@ type StateMachine interface {
 	Sync() error
 }
 
+// WorksAhead is a StateMachine that can work out what entries change before a
+// majority of the masters has them, while they are on their way. It keeps that
+// to itself. Apply may then get the same entries next, or others, even with the
+// same index, as what isn't on a majority can be replaced. It is never called
+// concurrently with Apply or Restore.
+type WorksAhead interface {
+	WorkAhead(entries []Entry) error
+}
+
 // Transport carries requests to other masters. An error means the request may
 // or may not have been handled.
 type Transport interface {

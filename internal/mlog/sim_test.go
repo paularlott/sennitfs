@@ -814,6 +814,10 @@ func simulate(t *testing.T, seed uint64, logs bool, total map[string]int) {
 			}
 		}
 		w.stats["acked"] += len(w.acked)
+		w.orac.mu.Lock()
+		w.stats["worked ahead"] += w.orac.ahead
+		w.stats["in vain"] += w.orac.vain
+		w.orac.mu.Unlock()
 		for _, m := range w.members {
 			w.nodes[m].n.Stop()
 		}

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mrand "math/rand/v2"
 	"os"
 	"slices"
 	"strconv"
@@ -34,6 +35,7 @@ type Cluster struct {
 
 	mu      sync.Mutex
 	index   uint64
+	before  []byte                          // the last command
 	chunks  map[string]map[meta.Hash][]byte // by server
 	secrets map[string]string
 	// Fail, when set, is asked before each request ("command:patch",
@@ -54,6 +56,8 @@ type Cluster struct {
 // Timing used unless Init is given another.
 var Timing = meta.Timing{Ticket: int64(time.Hour), Unused: int64(24 * time.Hour), Session: int64(time.Minute),
 	Removed: int64(time.Hour), Build: int64(24 * time.Hour)}
+
+func init() { meta.CheckRecent = true }
 
 // New makes a cluster in dir with servers s1, s2... each on its own machine.
 func New(dir string, servers int, chunkSize uint32) (*Cluster, error) {
@@ -134,7 +138,23 @@ func (c *Cluster) Apply(cmd *meta.Command) (*meta.Reply, error) {
 	x := *cmd
 	x.Rely, x.Watcher = nil, 0
 	x.Now = c.Now().UnixNano()
-	res, err := c.State.Apply([]mlog.Entry{{Index: c.index + 1, Epoch: 1, Data: meta.Encode(&x)}})
+	es := []mlog.Entry{{Index: c.index + 1, Epoch: 1, Data: meta.Encode(&x)}}
+	// As a master does while the others are sent it, or were to be sent another
+	// one that didn't count in the end.
+	switch mrand.IntN(3) {
+	case 0:
+		if err := c.State.WorkAhead(es); err != nil {
+			return nil, err
+		}
+	case 1:
+		if c.before != nil {
+			if err := c.State.WorkAhead([]mlog.Entry{{Index: c.index + 1, Epoch: 0, Data: c.before}}); err != nil {
+				return nil, err
+			}
+		}
+	}
+	c.before = es[0].Data
+	res, err := c.State.Apply(es)
 	if err != nil {
 		return nil, err
 	}

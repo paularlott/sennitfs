@@ -578,6 +578,10 @@ func (n *Node) propose(t *term) {
 		t.kickAll()
 		n.advanceLocked(t)
 		n.mu.Unlock()
+		select {
+		case n.aheadCh <- struct{}{}:
+		default:
+		}
 	}
 }
 

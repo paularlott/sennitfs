@@ -41,6 +41,10 @@ type State struct {
 	mu sync.RWMutex // held for writing by Apply
 	at mlog.Position
 
+	// Only for who may call Apply:
+	ahead  *worked // by WorkAhead, nil if nothing
+	recent recent
+
 	keys atomic.Pointer[Keys]
 
 	// OnChange, if set, is told what is about to change of what gateways may
@@ -185,6 +189,8 @@ func readApplied(db pebble.Reader) (p mlog.Position, err error) {
 func (s *State) Close() error {
 	s.use.Lock()
 	defer s.use.Unlock()
+	s.ahead.drop()
+	s.ahead = nil
 	return errors.Join(s.db.Flush(), s.db.Close())
 }
 
@@ -226,13 +232,83 @@ type Short struct {
 }
 
 // Apply applies entries, all together with the position they reach.
-func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
+func (s *State) Apply(entries []mlog.Entry) ([]any, error) {
 	s.use.RLock()
 	defer s.use.RUnlock()
+	w := s.ahead
+	s.ahead = nil
+	if w == nil || !w.of(s.at, entries) {
+		w.drop()
+		var err error
+		if w, err = s.work(entries); err != nil {
+			return nil, err
+		}
+	}
+	defer w.drop()
 	s.mu.Lock() // at changes with the data
 	defer s.mu.Unlock()
+	if s.OnChange != nil {
+		s.OnChange(w.touched)
+	}
+	if err := s.db.Apply(w.b, pebble.NoSync); err != nil {
+		return nil, err
+	}
+	s.recent.applied(w.changed)
+	last := entries[len(entries)-1]
+	s.at = mlog.Position{Epoch: last.Epoch, Index: last.Index}
+	if w.newKeys {
+		if err := s.readKeys(s.db); err != nil {
+			return nil, err
+		}
+	}
+	if s.OnShort != nil && len(w.short) > 0 {
+		s.OnShort(w.short)
+	}
+	return w.res, nil
+}
+
+// WorkAhead works out what entries change that may never count, so that Apply
+// has less to do if it gets just these next. Until then nobody sees any of it,
+// and what isn't wanted after all is forgotten.
+func (s *State) WorkAhead(entries []mlog.Entry) error {
+	s.use.RLock()
+	defer s.use.RUnlock()
+	s.ahead.drop()
+	var err error
+	s.ahead, err = s.work(entries)
+	return err
+}
+
+// worked is what entries change, not yet in the state.
+type worked struct {
+	after   mlog.Position // the state they were worked out from
+	entries []mlog.Position
+	b       *pebble.Batch
+	res     []any
+	touched []Touched
+	short   []Short
+	newKeys bool
+	changed map[string][]byte // for recent
+}
+
+// of says whether it is of these entries, on top of that state. Entries with the
+// same position are the same: see package mlog.
+func (w *worked) of(after mlog.Position, entries []mlog.Entry) bool {
+	return w.after == after && slices.EqualFunc(w.entries, entries, func(p mlog.Position, e mlog.Entry) bool {
+		return p.Index == e.Index && p.Epoch == e.Epoch
+	})
+}
+
+func (w *worked) drop() {
+	if w != nil {
+		w.b.Close()
+	}
+}
+
+// work changes nothing but the batch it returns.
+func (s *State) work(entries []mlog.Entry) (_ *worked, err error) {
 	b := s.db.NewIndexedBatch()
-	defer b.Close()
+	w := &worked{after: s.at, b: b, changed: map[string][]byte{}}
 	defer func() {
 		if p := recover(); p != nil {
 			se, ok := p.(storeError)
@@ -241,11 +317,12 @@ func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
 			}
 			err = se.err
 		}
+		if err != nil {
+			b.Close()
+		}
 	}()
-	var touched []Touched
-	var short []Short
-	newKeys := false
 	for _, e := range entries {
+		w.entries = append(w.entries, mlog.Position{Epoch: e.Epoch, Index: e.Index})
 		var rep *Reply
 		if e.Set {
 			if err := b.Set(kSet, slices.Concat(be8(e.Epoch), be8(e.Index), e.Data), nil); err != nil {
@@ -256,7 +333,7 @@ func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
 			if err := Decode(e.Data, &c); err != nil {
 				return nil, fmt.Errorf("entry %d: %w", e.Index, err)
 			}
-			t := &tx{b: b, dirty: map[string][]byte{}, index: e.Index}
+			t := &tx{b: b, dirty: map[string][]byte{}, index: e.Index, recent: &s.recent, before: w.changed}
 			rep = t.run(&c)
 			if err := t.flush(b); err != nil {
 				return nil, err
@@ -270,7 +347,7 @@ func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
 			}
 			if rep.Err == nil {
 				for _, h := range t.short {
-					short = append(short, Short{h, c.Session})
+					w.short = append(w.short, Short{h, c.Session})
 				}
 				for _, k := range t.held {
 					rep.Changes = append(rep.Changes, Change{Key: k})
@@ -278,42 +355,27 @@ func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
 				}
 			}
 			for _, k := range t.order {
-				newKeys = newKeys || k[0] == kKey
+				w.newKeys = w.newKeys || k[0] == kKey
 				if watched(k) && !t.filling {
 					rep.Changes = append(rep.Changes, Change{[]byte(k), t.dirty[k]})
 					x.Keys = append(x.Keys, []byte(k))
 				}
 			}
 			if len(x.Keys) > 0 {
-				touched = append(touched, x)
+				w.touched = append(w.touched, x)
 			}
 			if rep.Err == nil && !t.again && (c.Op == "key-revoke" || c.Op == "key-allow") {
 				// What gateways have in memory they may have no right to now.
-				touched = append(touched, Touched{Index: e.Index, All: true, Keyed: true})
+				w.touched = append(w.touched, Touched{Index: e.Index, All: true, Keyed: true})
 			}
 		}
-		res = append(res, rep)
+		w.res = append(w.res, rep)
 	}
 	last := entries[len(entries)-1]
 	if err := b.Set(kApplied, append(be8(last.Epoch), be8(last.Index)...), nil); err != nil {
 		return nil, err
 	}
-	if s.OnChange != nil {
-		s.OnChange(touched)
-	}
-	if err := s.db.Apply(b, pebble.NoSync); err != nil {
-		return nil, err
-	}
-	s.at = mlog.Position{Epoch: last.Epoch, Index: last.Index}
-	if newKeys {
-		if err := s.readKeys(s.db); err != nil {
-			return nil, err
-		}
-	}
-	if s.OnShort != nil && len(short) > 0 {
-		s.OnShort(short)
-	}
-	return res, nil
+	return w, nil
 }
 
 const snapMagic = "sennit-state-1\n"
@@ -481,6 +543,8 @@ func (s *State) Restore(r io.Reader) error {
 	if err := s.setCurrent(name); err != nil {
 		return err
 	}
+	s.ahead.drop()
+	s.ahead, s.recent = nil, recent{}
 	old := s.db
 	s.db, s.at, ok = db, at, true
 	if err := s.readKeys(db); err != nil {

@@ -38,6 +38,8 @@ func (s *State) Rescue(now, made int64, id, addr string) (at mlog.Position, hs m
 	defer s.use.RUnlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ahead.drop()
+	s.ahead, s.recent = nil, recent{}
 	if s.at.Index == 0 {
 		return at, hs, errors.New("there is nothing in the copy")
 	}

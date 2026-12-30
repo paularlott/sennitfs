@@ -62,6 +62,10 @@ Any acknowledged write is on a majority, two majorities always share a master, s
 
 **Writing.** The active master writes the entry to its log and then sends it to the others. The order matters for recovery, below. When a majority has saved it, it is committed, applied, and the client gets its answer. An entry is accepted only if the one before it matches (same index and epoch), so logs can't have gaps or diverge unseen. Entries on a follower that conflict with the active master's are replaced in one transaction.
 
+**The active master works on a change while the others are being sent it.** It works out what the change does, and keeps that to itself: nobody can read it, and nobody is told. Once a majority has the entry, it only has to be taken in. If another entry gets its place in the end, what was worked out is thrown away. So who waits for a change waits for the network or for the work, whichever takes longer, and no longer for both. The order of changes and the rule for when one counts are as before.
+
+**The records that nearly every change needs** (the session, the bucket, the last files and folders used, the list of servers) are also kept in memory by each master, at most some 16 MB. Changes go through one place only, which keeps these up to date, so they are never older than the state on disk.
+
 An entry from an earlier epoch is never counted as committed by its copies alone, only through a later entry in the current epoch (step 5). Without that rule an entry that a majority holds can still be replaced (Raft paper, figure 8).
 
 **Reading.** An active master that has been cut off doesn't know it. Before answering a read it confirms with a majority that no higher epoch was promised. Reads arriving together share one check. No clocks are involved.
@@ -284,7 +288,7 @@ So a gateway that hangs holds up changes for about a second, and then its lease 
 
 **A file that replaces another** is renamed over it in memory too, as rsync does with a new version. The old one stays as it is in the cluster until the new one is saved, and one change then does both. So whoever looks, also after this machine crashed, finds the old file or the new one, each whole. A large file is saved in steps under a name of its own (`.NAME.new-NUMBER`) and renamed at the end; after a crash that one can be left over. If another machine replaced the same file while this one was cut off, both are kept.
 
-A folder is held after three files were made in it. When that went well with the last four folders, as when a program goes through all of a tree, the next is held before its first file. It stops when others want one of them back.
+A folder is held after three files were made or removed in it within ten seconds. When that went well with the last four folders, as when a program goes through all of a tree, the next is held before its first file. It stops when others want one of them back.
 
 **New folders in a held one are made in memory too**, and saved about 10 ms later. Copying tools make folders one after another, and waiting for the masters each time was most of the time of an rsync. Three rules keep that safe:
 

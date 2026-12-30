@@ -7,11 +7,15 @@ import (
 	"time"
 )
 
+// aheadPause is how many times workAhead does nothing after it was in vain.
+const aheadPause = 16
+
 // applyLoop applies committed entries, in order, on every master.
 func (n *Node) applyLoop() {
 	for {
 		select {
 		case <-n.applyCh:
+		case <-n.aheadCh:
 		case <-n.ctx.Done():
 			return
 		}
@@ -27,7 +31,44 @@ func (n *Node) applyLoop() {
 				break
 			}
 		}
+		if err := n.workAhead(); err != nil {
+			n.log.Warn("working on changes ahead", "error", err)
+		}
 	}
+}
+
+// workAhead has the active master work out what the entries do that the others
+// are being sent. That takes about as long as it takes them to answer, and those
+// who wait for a change only wait for the longer of the two. Nothing else
+// changes: an entry counts when a majority has it, and is applied then.
+func (n *Node) workAhead() error {
+	s, ok := n.cfg.State.(WorksAhead)
+	if !ok {
+		return nil
+	}
+	n.applyMu.Lock()
+	defer n.applyMu.Unlock()
+	from := n.applied.Load() + 1
+	n.mu.Lock()
+	active, commit, last := n.mode == modeActive, n.commit, n.cfg.Storage.Last().Index
+	n.mu.Unlock()
+	if !active || commit >= from || last < from || n.ahead >= from {
+		return nil
+	}
+	if n.noAhead > 0 {
+		n.noAhead--
+		return nil
+	}
+	// These may be replaced while they are read, or have been. Apply sees that.
+	entries, err := n.cfg.Storage.Read(from, n.cfg.BatchBytes)
+	if err != nil || len(entries) == 0 || entries[0].Index != from {
+		return nil
+	}
+	if err := s.WorkAhead(entries); err != nil {
+		return err
+	}
+	n.ahead = entries[len(entries)-1].Index
+	return nil
 }
 
 func (n *Node) applySome() (more bool, err error) {
@@ -53,6 +94,16 @@ func (n *Node) applySome() (more bool, err error) {
 			entries = entries[:i]
 			break
 		}
+	}
+	if n.ahead >= from {
+		if worked := n.ahead - from + 1; worked <= uint64(len(entries)) {
+			entries = entries[:worked]
+		} else {
+			// Only some of them count yet, so it was in vain. That happens when
+			// there is much to do, which isn't the time to do things twice.
+			n.noAhead = aheadPause
+		}
+		n.ahead = 0
 	}
 	results, err := n.cfg.State.Apply(entries)
 	if err != nil {
@@ -128,6 +179,7 @@ func (n *Node) takeSnapshot(ctx context.Context, peer Member) error {
 	defer r.Close()
 	n.applyMu.Lock()
 	defer n.applyMu.Unlock()
+	n.ahead = 0
 	if err := n.cfg.State.Restore(r); err != nil {
 		return err
 	}
