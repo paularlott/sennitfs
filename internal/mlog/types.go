@@ -107,7 +107,7 @@ type StateMachine interface {
 	Applied() Position
 	// Set is the last set of masters applied and where it was, nil for none. It
 	// is part of the state, and so of a snapshot.
-	Set() (Position, []byte)
+	Set() (Position, []byte, error)
 	// Apply applies entries in order as one step and returns a result for each.
 	Apply(entries []Entry) ([]any, error)
 	// Snapshot writes a consistent copy of the state, which includes Applied.
@@ -239,6 +239,8 @@ var (
 	// with the same request id.
 	ErrUnknown = errors.New("outcome unknown: the master stopped being active")
 	ErrStopped = errors.New("stopped")
+	// ErrLater means that the masters can't be changed just now.
+	ErrLater = errors.New("not just now")
 	// ErrSelf means that the active master can't be removed by itself.
 	ErrSelf = errors.New("the active master has to hand over first")
 

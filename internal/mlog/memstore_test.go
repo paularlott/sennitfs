@@ -237,13 +237,13 @@ func (s *memState) copy() *memState {
 }
 func (s *memState) kill()             { s.mu.Lock(); s.dead = true; s.mu.Unlock() }
 func (s *memState) Applied() Position { s.mu.Lock(); defer s.mu.Unlock(); return s.at }
-func (s *memState) Set() (Position, []byte) {
+func (s *memState) Set() (Position, []byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.set.Set.Members == nil {
-		return Position{}, nil
+		return Position{}, nil, nil
 	}
-	return s.set.At, s.set.Set.encode()
+	return s.set.At, s.set.Set.encode(), nil
 }
 func (s *memState) Sync() error {
 	c := s.copy()

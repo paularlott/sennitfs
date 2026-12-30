@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -24,31 +25,48 @@ type Bad struct {
 
 // Remote reaches the cluster over the network. It implements client.Cluster.
 type Remote struct {
-	Caller  *Caller
-	masters []Peer
+	Caller *Caller
+	dir    *Directory
 
 	mu  sync.Mutex
-	cur int // the one to ask
+	cur Peer // the one to ask
 
 	bad chan Bad
 }
 
-func NewRemote(c *Caller, masters []Peer) *Remote {
-	r := &Remote{Caller: c, masters: masters, bad: make(chan Bad, 64)}
+// refreshEvery is how often a process that runs asks who the masters are, when
+// nothing makes it do so before.
+const refreshEvery = 30 * time.Second
+
+func NewRemote(c *Caller, dir *Directory) *Remote {
+	r := &Remote{Caller: c, dir: dir, bad: make(chan Bad, 64)}
 	go func() {
-		for b := range r.bad {
+		t := time.NewTicker(refreshEvery)
+		defer t.Stop()
+		for {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			r.Ask(ctx, "/master/bad", &b, nil)
+			select {
+			case <-t.C:
+				if dir != nil { // one that only moves chunks has none
+					dir.Refresh(ctx)
+				}
+			case b := <-r.bad:
+				r.Ask(ctx, "/master/bad", &b, nil)
+			}
 			cancel()
 		}
 	}()
 	return r
 }
 
-func (r *Remote) master() (Peer, int) {
+func (r *Remote) master() (Peer, *Caller) {
+	l, c := r.dir.Masters()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.masters[r.cur], r.cur
+	if !slices.Contains(l, r.cur) {
+		r.cur = l[0]
+	}
+	return r.cur, c
 }
 
 // Reach waits until a master answers, whatever it says. It returns an error when
@@ -57,7 +75,8 @@ func (r *Remote) master() (Peer, int) {
 func (r *Remote) Reach(ctx context.Context, waiting func(error)) error {
 	for told := false; ; {
 		var last error
-		for _, m := range r.masters {
+		masters, _ := r.dir.Masters()
+		for _, m := range masters {
 			one, cancel := context.WithTimeout(ctx, 3*time.Second)
 			_, err := r.Caller.Bytes(one, http.MethodGet, m.Addr, "/", nil)
 			cancel()
@@ -71,6 +90,7 @@ func (r *Remote) Reach(ctx context.Context, waiting func(error)) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		r.dir.Refresh(ctx)
 		if !told {
 			told = true
 			waiting(last)
@@ -90,38 +110,46 @@ func (r *Remote) Elsewhere() {}
 
 // failed chooses another master to ask, if the one that was asked is no good:
 // the one it named as active, or the next.
-func (r *Remote) failed(err error, at int) {
+func (r *Remote) failed(ctx context.Context, err error, at Peer) {
 	if errors.Is(err, context.Canceled) {
 		return // by who asked: that says nothing about the master
 	}
-	next := (at + 1) % len(r.masters)
+	name := ""
 	var e *meta.Error
 	if errors.As(err, &e) {
 		switch e.Code {
 		case meta.NotActive:
-			for i, m := range r.masters {
-				if m.ID == e.Text && i != at {
-					next = i
-				}
-			}
+			name = e.Text
 		case meta.Unavailable:
 		default:
 			return // an answer
 		}
 	}
+	masters, _ := r.dir.Masters()
+	named := func(m Peer) bool { return m.ID == name }
+	if name != "" && !slices.ContainsFunc(masters, named) {
+		r.dir.Refresh(ctx) // it was added
+		masters, _ = r.dir.Masters()
+	} else if name == "" {
+		go r.dir.Refresh(context.Background())
+	}
+	next := slices.IndexFunc(masters, named)
+	if next < 0 || masters[next] == at {
+		next = (slices.Index(masters, at) + 1) % len(masters)
+	}
 	r.mu.Lock()
 	if r.cur == at {
-		r.cur = next
+		r.cur = masters[next]
 	}
 	r.mu.Unlock()
 }
 
 // Ask makes one attempt at a request to the active master.
 func (r *Remote) Ask(ctx context.Context, path string, in, out any) error {
-	m, at := r.master()
-	err := r.Caller.Call(ctx, m.Addr, path, in, out)
+	m, c := r.master()
+	err := c.Call(ctx, m.Addr, path, in, out)
 	if err != nil {
-		r.failed(err, at)
+		r.failed(ctx, err, m)
 	}
 	return err
 }

@@ -19,9 +19,6 @@ type Config struct {
 	// the same order on each. Otherwise it is only whom to ask: who the masters
 	// are is in the log.
 	Founders []Member
-	// OnSet is told of each set of masters that is committed. It must not block
-	// nor call the node.
-	OnSet func(Set)
 
 	Storage   Storage
 	State     StateMachine

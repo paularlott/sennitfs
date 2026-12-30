@@ -2,9 +2,6 @@ package wire
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
 	"io"
 	"net/http"
 
@@ -12,54 +9,36 @@ import (
 	"github.com/paularlott/sennit/internal/mlog"
 )
 
-const headerMasters = "X-Sennit-Masters"
-
-// digest identifies a list of masters. Majorities of different lists needn't
-// have a master in common, so masters talk only to those with the same one.
-func digest(masters []Peer) string {
-	h := sha256.New()
-	for _, m := range masters {
-		fmt.Fprintf(h, "%q ", m.ID)
-	}
-	return hex.EncodeToString(h.Sum(nil)[:16])
-}
+// headerCluster carries the cluster that whoever asks a master belongs to.
+const headerCluster = "X-Sennit-Cluster"
 
 // LogTransport carries the log's requests to other masters.
-type LogTransport struct {
-	c    *Caller
-	addr map[string]string
-}
+type LogTransport struct{ c *Caller }
 
-func NewLogTransport(c *Caller, masters []Peer) *LogTransport {
-	t := &LogTransport{c: c.With(headerMasters, digest(masters)), addr: map[string]string{}}
-	for _, m := range masters {
-		t.addr[m.ID] = m.Addr
-	}
-	return t
-}
+func NewLogTransport(c *Caller) *LogTransport { return &LogTransport{c} }
 
-func send[Out any](t *LogTransport, ctx context.Context, peer, what string, in any) (*Out, error) {
+func send[Out any](t *LogTransport, ctx context.Context, peer mlog.Member, what string, in any) (*Out, error) {
 	out := new(Out)
-	return out, t.c.Call(ctx, t.addr[peer], "/log/"+what, in, out)
+	return out, t.c.Call(ctx, peer.Addr, "/log/"+what, in, out)
 }
 
-func (t *LogTransport) Prepare(ctx context.Context, peer string, r *mlog.PrepareReq) (*mlog.PrepareResp, error) {
+func (t *LogTransport) Prepare(ctx context.Context, peer mlog.Member, r *mlog.PrepareReq) (*mlog.PrepareResp, error) {
 	return send[mlog.PrepareResp](t, ctx, peer, "prepare", r)
 }
-func (t *LogTransport) Append(ctx context.Context, peer string, r *mlog.AppendReq) (*mlog.AppendResp, error) {
+func (t *LogTransport) Append(ctx context.Context, peer mlog.Member, r *mlog.AppendReq) (*mlog.AppendResp, error) {
 	return send[mlog.AppendResp](t, ctx, peer, "append", r)
 }
-func (t *LogTransport) Fetch(ctx context.Context, peer string, r *mlog.FetchReq) (*mlog.FetchResp, error) {
+func (t *LogTransport) Fetch(ctx context.Context, peer mlog.Member, r *mlog.FetchReq) (*mlog.FetchResp, error) {
 	return send[mlog.FetchResp](t, ctx, peer, "fetch", r)
 }
-func (t *LogTransport) Confirm(ctx context.Context, peer string, r *mlog.ConfirmReq) (*mlog.ConfirmResp, error) {
+func (t *LogTransport) Confirm(ctx context.Context, peer mlog.Member, r *mlog.ConfirmReq) (*mlog.ConfirmResp, error) {
 	return send[mlog.ConfirmResp](t, ctx, peer, "confirm", r)
 }
-func (t *LogTransport) Ask(ctx context.Context, peer string, r *mlog.AskReq) (*mlog.AskResp, error) {
+func (t *LogTransport) Ask(ctx context.Context, peer mlog.Member, r *mlog.AskReq) (*mlog.AskResp, error) {
 	return send[mlog.AskResp](t, ctx, peer, "ask", r)
 }
-func (t *LogTransport) Snapshot(ctx context.Context, peer string) (io.ReadCloser, error) {
-	r, err := t.c.Do(ctx, http.MethodGet, t.addr[peer], "/log/snapshot", nil)
+func (t *LogTransport) Snapshot(ctx context.Context, peer mlog.Member) (io.ReadCloser, error) {
+	r, err := t.c.Do(ctx, http.MethodGet, peer.Addr, "/log/snapshot", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -67,8 +46,7 @@ func (t *LogTransport) Snapshot(ctx context.Context, peer string) (io.ReadCloser
 }
 
 // ServeLog answers other masters' requests. node is nil until it has started.
-func ServeLog(mux *http.ServeMux, masters []Peer, node func() *mlog.Node, state mlog.StateMachine) {
-	want := digest(masters)
+func ServeLog(mux *http.ServeMux, node func() *mlog.Node, state mlog.StateMachine) {
 	in := http.NewServeMux()
 	Handle(in, "/log/prepare", func(_ context.Context, r *mlog.PrepareReq) (any, error) { return node().HandlePrepare(r) })
 	Handle(in, "/log/append", func(_ context.Context, r *mlog.AppendReq) (any, error) { return node().HandleAppend(r) })
@@ -80,14 +58,23 @@ func ServeLog(mux *http.ServeMux, masters []Peer, node func() *mlog.Node, state 
 		state.Snapshot(w)
 	})
 	mux.HandleFunc("/log/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get(headerMasters) != want {
-			Fail(w, &meta.Error{Code: meta.Denied, Text: "this master is configured with another list of masters"})
-			return
-		}
 		if node() == nil {
 			Fail(w, &meta.Error{Code: meta.Unavailable, Text: "starting"})
 			return
 		}
 		in.ServeHTTP(w, r)
+	})
+}
+
+// OfCluster refuses requests of those that belong to another cluster than this
+// master: one that lost its data and was started as a new cluster by mistake
+// must not have chunks deleted that it doesn't know of.
+func OfCluster(cluster func() string, h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if theirs, ours := r.Header.Get(headerCluster), cluster(); theirs != "" && ours != "" && theirs != ours {
+			Fail(w, &meta.Error{Code: meta.Unavailable, Text: "this master is of another cluster"})
+			return
+		}
+		h.ServeHTTP(w, r)
 	})
 }

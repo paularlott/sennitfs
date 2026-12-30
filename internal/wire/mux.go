@@ -513,5 +513,5 @@ func headerOf(path string) string {
 	if strings.HasPrefix(path, "/chunk/") {
 		return Copying
 	}
-	return headerMasters
+	return headerCluster
 }

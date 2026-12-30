@@ -432,7 +432,8 @@ func (w *world) change(ctx context.Context) {
 		if _, ok := n.Active(); !ok {
 			continue
 		}
-		s, _, _ := n.Masters()
+		k, _ := n.Masters()
+		s := k.Set
 		id := w.members[w.rnd(len(w.members))]
 		had, in := s.named(id)
 		w.mu.Lock()

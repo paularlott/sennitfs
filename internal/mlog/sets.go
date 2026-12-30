@@ -208,7 +208,11 @@ func (n *Node) noteSets(entries []Entry) error {
 func (n *Node) loadSets() error {
 	st, store := n.cfg.State, n.cfg.Storage
 	n.sets = nil
-	if at, b := st.Set(); len(b) > 0 {
+	at, b, err := st.Set()
+	if err != nil {
+		return err
+	}
+	if len(b) > 0 {
 		s, err := decodeSet(b)
 		if err != nil {
 			return err
@@ -256,9 +260,6 @@ func (n *Node) settle() {
 	if !n.in(n.sets[0].Set) && n.hs.Numbered && n.mode != modeOutside {
 		n.leave()
 	}
-	if n.cfg.OnSet != nil {
-		n.cfg.OnSet(n.sets[0].Set)
-	}
 }
 
 // in says whether this master is in a set. The name counts too: a number that
@@ -275,17 +276,15 @@ func (n *Node) leave() {
 	n.enter(modeOutside)
 }
 
-// Masters returns who the masters are, as far as is known here, and whether
-// that is known at all. Committed is false while the last change may still be
-// undone.
-func (n *Node) Masters() (s Set, committed, ok bool) {
+// Masters returns the newest set of masters that is certain, and false if none
+// is known here.
+func (n *Node) Masters() (s Stated, ok bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	k := n.known()
-	if len(k) == 0 {
-		return s, false, false
+	if k := n.known(); len(k) > 0 {
+		return k[0], true
 	}
-	return k.newest(), len(k) == 1, true
+	return s, false
 }
 
 // canLead says why this master can't become active, nil if it can. One that is
@@ -307,4 +306,6 @@ func (n *Node) canLead() error {
 	return nil
 }
 
-func newID() string { return rand.Text() }
+// newID names a cluster. Those that are begun again from a copy of the metadata
+// sort after the ones before.
+func newID() string { return fmt.Sprintf("%016x-%s", 0, rand.Text()) }

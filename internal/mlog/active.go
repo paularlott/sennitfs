@@ -293,8 +293,9 @@ func (n *Node) copyLog(ctx context.Context, t *term, peer Member, best Position)
 	}
 	for {
 		rctx, cancel := context.WithTimeout(ctx, n.cfg.RequestTimeout)
-		req.Prev = prev
-		r, err := n.cfg.Transport.Fetch(rctx, peer, req)
+		q := *req // one that was given up may still be read
+		q.Prev = prev
+		r, err := n.cfg.Transport.Fetch(rctx, peer, &q)
 		cancel()
 		if err != nil {
 			return err
@@ -565,10 +566,10 @@ func (n *Node) change(t *term, members []Member, next uint32) (*waiter, error) {
 	k := n.known()
 	if n.commit < t.start {
 		// Raft's rule: what earlier epochs left has to be settled first.
-		return nil, errors.New("this master has only just become active: try again")
+		return nil, fmt.Errorf("%w: this master has only just become active", ErrLater)
 	}
 	if len(k) > 1 {
-		return nil, errors.New("another change of the masters isn't done yet: try again")
+		return nil, fmt.Errorf("%w: another change of the masters isn't done", ErrLater)
 	}
 	s := k.newest()
 	s.Members, s.Next = members, next
@@ -709,7 +710,7 @@ func (n *Node) changeTo(ctx context.Context, t *term, from Set, members []Member
 	}
 	if !slices.Equal(n.known().newest().Members, from.Members) {
 		n.mu.Unlock()
-		return errors.New("the masters were changed meanwhile: try again")
+		return fmt.Errorf("%w: the masters were changed meanwhile", ErrLater)
 	}
 	w, err := n.change(t, members, next)
 	n.mu.Unlock()

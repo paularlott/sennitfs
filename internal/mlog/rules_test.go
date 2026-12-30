@@ -449,8 +449,8 @@ func TestSettledSetIsRemembered(t *testing.T) {
 	n.commitLocked(1)
 	n.mu.Unlock()
 	n = testNode(t, "m1", d.copy(), "m1", "m2")
-	if s, committed, ok := n.Masters(); !ok || !committed || len(s.Members) != 3 {
-		t.Fatalf("%+v %v %v", s, committed, ok)
+	if s, ok := n.Masters(); !ok || len(s.Set.Members) != 3 || len(n.known()) != 1 {
+		t.Fatalf("%+v %v", s, ok)
 	}
 }
 

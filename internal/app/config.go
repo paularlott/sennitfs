@@ -8,7 +8,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,9 +30,10 @@ type Config struct {
 	// that has it.
 	ClusterKey     string `toml:"cluster_key,omitempty"`
 	ClusterKeyFile string `toml:"cluster_key_file,omitempty" usage:"file with the cluster key" path:"yes"`
-	// Masters lists all masters as "name=host:port", the same on every machine
-	// and in the same order.
-	Masters []string `toml:"masters" usage:"all masters as name=host:port, the same everywhere and in the same order"`
+	// Masters lists masters as "name=host:port". Those of a new cluster begin it
+	// with this list, which has to be the same for each. After that it is only
+	// whom to ask: the cluster itself knows who its masters are.
+	Masters []string `toml:"masters" usage:"masters to ask, as name=host:port. A new cluster begins with these, and then the list has to be the same on each"`
 	// Data is the folder for what this process keeps, except chunks.
 	Data string `toml:"data" usage:"folder for what this process keeps, except chunks" path:"yes"`
 
@@ -284,12 +284,8 @@ func (c *Config) check() error {
 	if c.key, err = wire.ParseClusterKey(s); err != nil {
 		return err
 	}
-	peers, err := c.Peers()
-	if err != nil {
+	if _, err := c.Peers(); err != nil {
 		return err
-	}
-	if c.Master != nil && !slices.ContainsFunc(peers, func(p wire.Peer) bool { return p.ID == c.Name }) {
-		return fmt.Errorf("this process has a [master] section, but %q isn't in masters", c.Name)
 	}
 	// A negative one would never flush.
 	if c.Master != nil && flushEvery(c.Master.FlushEvery) < 0 || c.Chunks != nil && flushEvery(c.Chunks.FlushEvery) < 0 {
