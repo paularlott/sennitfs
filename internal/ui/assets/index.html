@@ -176,6 +176,7 @@
             <div><dt>Repairing now</dt><dd x-text="number(status.repair.repairing)"></dd></div>
           </dl>
           <p class="dim pad" x-text="checkedText()"></p>
+          <p class="pad" x-show="movingText()" x-text="movingText()"></p>
           <div class="pad" x-show="status.repair.lostExamples.length">
             <span class="bad-text">Some of the lost chunks:</span>
             <ul><template x-for="h in status.repair.lostExamples" :key="h"><li class="mono any" x-text="h"></li></template></ul>

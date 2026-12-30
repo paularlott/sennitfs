@@ -503,6 +503,17 @@ document.addEventListener('alpine:init', () => {
         (r.waiting ? ' ' + this.number(r.waiting) + ' chunks just written get their other copies now.' : '');
     },
 
+    // Chunks on their way between disks, and disks being emptied.
+    movingText() {
+      const b = this.status.balance;
+      const t = b.moving ? ['Moving chunks to even out disks, about ' + this.bytes(b.left) + ' left.'] : [];
+      for (const d of b.drains) {
+        const what = d.server + (d.disk ? ' ' + d.disk : '');
+        t.push('Draining ' + what + ': ' + (!d.known ? 'being counted.' : d.left ? this.number(d.left) + ' chunks left.' : 'empty, can be taken away.'));
+      }
+      return t.join(' ');
+    },
+
     masterClass(m) {
       if (!m.reachable) return 'pill-bad';
       if (m.mode === 'active') return 'pill-good';

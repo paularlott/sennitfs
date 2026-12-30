@@ -26,6 +26,8 @@ type term struct {
 	wg     sync.WaitGroup
 
 	hub *watch.Hub // those told of changes
+	// own makes a change as the active master: m.own, but for tests.
+	own func(ctx context.Context, op string, body, out any) error
 
 	mu      sync.Mutex
 	live    map[string]*live
@@ -39,6 +41,7 @@ type term struct {
 	jobsMu sync.Mutex
 	jobs   map[meta.Hash]bool // chunks being worked on; true if to be looked at again after
 	late   late
+	bal    balance
 	hosts  map[uint64]string // by session, where it asks from
 
 	statMu sync.Mutex
@@ -58,8 +61,10 @@ type live struct {
 func (m *Master) startTerm(epoch uint64) {
 	t := &term{m: m, log: m.log.With("epoch", epoch), epoch: epoch, begun: time.Now(), hub: watch.NewHub(), live: map[string]*live{},
 		scan: make(chan struct{}, 1), bad: make(chan wire.Bad, 1000), repairs: make(chan struct{}, m.cfg.Timing.Repairs),
-		jobs: map[meta.Hash]bool{}, late: newLate(m.cfg.Timing.LateCopies), hosts: map[uint64]string{}, pace: pace{rate: float64(m.cfg.Timing.RepairRate)}}
+		jobs: map[meta.Hash]bool{}, late: newLate(m.cfg.Timing.LateCopies), hosts: map[uint64]string{}, pace: pace{rate: float64(m.cfg.Timing.RepairRate)},
+		bal: balance{pace: pace{rate: float64(m.cfg.Timing.BalanceRate)}, refused: map[diskKey]time.Time{}}}
 	t.ctx, t.cancel = context.WithCancel(m.ctx)
+	t.own = m.own
 	m.term.Store(t)
 	t.wg.Go(t.setup)
 	t.wg.Go(t.sessions)
@@ -69,6 +74,7 @@ func (m *Master) startTerm(epoch uint64) {
 	t.wg.Go(t.checkBad)
 	t.wg.Go(t.finishing)
 	t.wg.Go(t.recording)
+	t.wg.Go(t.balancing)
 }
 
 func (m *Master) stopTerm() {
@@ -114,9 +120,9 @@ func (t *term) setup() {
 }
 
 // hello takes in what a chunk server says of itself.
-func (t *term) hello(ctx context.Context, h *wire.Hello) error {
+func (t *term) hello(ctx context.Context, h *wire.Hello) (draining []string, err error) {
 	if h.Server.ID == "" || h.Server.Machine == "" {
-		return &meta.Error{Code: meta.Invalid, Text: "a chunk server needs a name and a machine"}
+		return nil, &meta.Error{Code: meta.Invalid, Text: "a chunk server needs a name and a machine"}
 	}
 	var known *meta.Server
 	if err := t.view(func(v *meta.View) error {
@@ -127,17 +133,17 @@ func (t *term) hello(ctx context.Context, h *wire.Hello) error {
 		}
 		return nil
 	}); err != nil {
-		return err
+		return nil, err
 	}
 	rec := h.Server
 	if known == nil {
 		rec.Instance = h.Instance // nothing to compare
 	} else {
-		rec.Instance, rec.Draining = known.Instance, known.Draining
+		rec.Instance, rec.Draining, rec.DrainDisks = known.Instance, known.Draining, known.DrainDisks
 	}
 	if known == nil || !reflect.DeepEqual(&rec, known) {
 		if err := t.m.own(ctx, "server-put", &meta.PutServer{Server: rec}, nil); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	t.mu.Lock()
@@ -149,7 +155,7 @@ func (t *term) hello(ctx context.Context, h *wire.Hello) error {
 		t.log.Info("chunk server is up", "server", h.Server.ID, "addr", h.Server.Addr, "checked", l.checked)
 	}
 	l.hello, l.seen = *h, time.Now()
-	return nil
+	return rec.DrainDisks, nil
 }
 
 // where says what can be expected of a copy.
@@ -194,7 +200,9 @@ func (t *term) places() (*place, error) {
 			for _, d := range l.hello.Disks {
 				if d.Up {
 					x.disks[d.ID] = d
-					x.free = max(x.free, d.Free)
+					if !slices.Contains(x.DrainDisks, d.ID) {
+						x.free = max(x.free, d.Free)
+					}
 				} else if d.ID == "" {
 					x.unnamed = true
 				}
@@ -230,7 +238,8 @@ func (p *place) of(c meta.Copy) (where, *server) {
 // takers are the servers that chunks can be put on now.
 func (p *place) takers() (l []meta.Taker) {
 	for _, s := range p.servers {
-		if s.where == up && !s.Draining && s.free >= 64<<20 {
+		// free is that of the disks that may be given chunks.
+		if s.where == up && !s.Draining && s.free >= margin {
 			l = append(l, meta.Taker{Address: meta.Address{ID: s.ID, Addr: s.Addr}, Machine: s.Machine, Free: s.free})
 		}
 	}
@@ -493,8 +502,10 @@ func (t *term) deleteOn(s *server) {
 		}
 		after = &list[len(list)-1].Stamp
 		req := &wire.DeleteChunks{Epoch: t.epoch}
+		sizes := map[meta.Stamp]uint32{}
 		for _, c := range list {
 			if now-c.At >= int64(t.m.cfg.Timing.DeleteWait) {
+				sizes[c.Stamp] = c.Size
 				req.Items = append(req.Items, wire.Item{Hash: c.Hash, Copy: meta.Copy{Server: s.ID, Disk: c.Disk, Stamp: c.Stamp}})
 			}
 		}
@@ -516,6 +527,15 @@ func (t *term) deleteOn(s *server) {
 			if err := t.m.own(t.ctx, "deleted", done, nil); err != nil {
 				return
 			}
+			t.bal.mu.Lock()
+			for _, x := range done.Copies {
+				t.bal.went = append(t.bal.went, change{diskKey{s.ID, x.Copy.Disk}, float64(sizes[x.Copy.Stamp]), time.Now()})
+			}
+			// With evening out not running, nothing else empties it.
+			if len(t.bal.went) > 1_000_000 {
+				t.bal.went = nil
+			}
+			t.bal.mu.Unlock()
 		}
 	}
 }

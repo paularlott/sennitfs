@@ -180,6 +180,9 @@ type Condemned struct {
 	Hash   Hash   `msgpack:"h"`
 	Disk   string `msgpack:"d"`
 	At     int64  `msgpack:"t"`
+	// Size of the chunk, where known: what evening out the disks may count as
+	// on its way off the disk. 0 for one condemned by 0.1.0.
+	Size uint32 `msgpack:"z,omitempty"`
 }
 
 type Disk struct {
@@ -198,6 +201,9 @@ type Server struct {
 	Instance string `msgpack:"n,omitempty"`
 	// Draining: its copies are to be made elsewhere, and none put on it.
 	Draining bool `msgpack:"dr,omitempty"`
+	// DrainDisks are the ids of disks whose copies are to move elsewhere, and
+	// that get no new ones.
+	DrainDisks []string `msgpack:"dd,omitempty"`
 }
 
 type Grant struct {

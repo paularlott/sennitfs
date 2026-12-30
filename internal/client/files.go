@@ -324,6 +324,11 @@ func (c *Client) DeleteUser(ctx context.Context, key string) error {
 	return c.Do(ctx, "user-delete", &meta.DeleteUser{Key: key}, nil)
 }
 
+// DrainDisk empties one disk, by its folder or id, or takes it into use again.
+func (c *Client) DrainDisk(ctx context.Context, server, disk string, drain bool) error {
+	return c.Do(ctx, "server-drain", &meta.DrainServer{ID: server, Disk: disk, Drain: drain}, nil)
+}
+
 func (c *Client) DrainServer(ctx context.Context, id string, drain bool) error {
 	return c.Do(ctx, "server-drain", &meta.DrainServer{ID: id, Drain: drain}, nil)
 }

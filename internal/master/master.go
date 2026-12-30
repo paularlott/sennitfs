@@ -59,6 +59,10 @@ type Timing struct {
 	Repairs      int           // at once (8)
 	LateCopies   int           // made at once of what was just written (32)
 	Withdraw     time.Duration // not standing for election after failing (15s)
+	// NoBalance leaves disks as uneven as they get. Draining still moves.
+	NoBalance      bool
+	BalancePercent int   // a disk this far from the average starts moving (5)
+	BalanceRate    int64 // bytes a second to move with (50 MB/s)
 }
 
 func (t *Timing) defaults() {
@@ -73,6 +77,12 @@ func (t *Timing) defaults() {
 	def(&t.LeftoverWait, 24*time.Hour)
 	def(&t.ScanEvery, 10*time.Minute)
 	def(&t.Withdraw, 15*time.Second)
+	if t.BalancePercent <= 0 {
+		t.BalancePercent = 5
+	}
+	if t.BalanceRate <= 0 {
+		t.BalanceRate = 50e6
+	}
 	if t.RepairRate <= 0 {
 		t.RepairRate = 100e6
 	}
@@ -371,10 +381,11 @@ func (m *Master) Register(mux *http.ServeMux) {
 		if t == nil {
 			return nil, m.notActive()
 		}
-		if err := t.hello(ctx, h); err != nil {
+		draining, err := t.hello(ctx, h)
+		if err != nil {
 			return nil, err
 		}
-		return &wire.Welcome{Epoch: t.epoch}, nil
+		return &wire.Welcome{Epoch: t.epoch, Draining: draining}, nil
 	})
 	wire.Handle(mux, "/master/bad", func(ctx context.Context, b *wire.Bad) (any, error) {
 		t := m.term.Load()
