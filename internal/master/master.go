@@ -141,9 +141,9 @@ func New(cfg Config) (*Master, error) {
 	if err := os.MkdirAll(cfg.Dir, 0700); err != nil {
 		return nil, err
 	}
-	founders, err := oldMasters(cfg.Dir, cfg.Masters)
-	if err != nil {
-		return nil, err
+	var founders []mlog.Member // if this is a new cluster
+	for _, p := range cfg.Masters {
+		founders = append(founders, mlog.Member{ID: p.ID, Addr: p.Addr})
 	}
 	m := &Master{cfg: cfg, log: cfg.Logger.With("master", cfg.ID), poke: make(chan struct{}, 1), instance: rand.Text(), started: time.Now()}
 	block, err := aes.NewCipher(cfg.Key.Derive("s3 secrets"))
@@ -188,7 +188,6 @@ func New(cfg Config) (*Master, error) {
 		m.store.Close()
 		return nil, err
 	}
-	upgraded(cfg.Dir)
 	m.ctx, m.cancel = context.WithCancel(context.Background())
 	return m, nil
 }

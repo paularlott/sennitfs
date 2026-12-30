@@ -2,6 +2,7 @@ package mlog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -188,9 +189,7 @@ func New(cfg Config) (*Node, error) {
 			return nil, err
 		}
 	case hs.Disk == 0:
-		if hs, err = n.upgrade(hs); err != nil {
-			return nil, err
-		}
+		return nil, errors.New("the log is of 0.1.0: this version doesn't convert it, 419f722 (0.2.0) does")
 	}
 	n.hs = hs
 	n.mode = modeStarting

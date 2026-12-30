@@ -745,25 +745,6 @@ func TestSettledSetIsRemembered(t *testing.T) {
 	}
 }
 
-// 0.1.0 had no sets in its log. Its masters keep their places as numbers.
-func TestUpgrade(t *testing.T) {
-	d := newMemStorage()
-	d.SaveHard(HardState{Promised: 64*20 + 1})
-	d.Append([]Entry{{Index: 1, Epoch: 64*20 + 1}})
-	w := Witness{64 * 20, Position{64 * 20, 7}}
-	d.SaveWitness("m3", w)
-	n := testNode(t, "m2", d, "m1", "m2", "m3")
-	if n.hs.Number != 1 || !n.hs.Numbered || n.hs.Recovering || n.promised.Load() != 64*20+1 || len(n.known()) != 1 {
-		t.Fatalf("%+v", n.hs)
-	}
-	if g, _ := d.Witness(witnessOf(2)); g != w {
-		t.Fatal(g)
-	}
-	if e := n.nextEpoch(n.promised.Load()); e != e1+1 {
-		t.Fatal(e)
-	}
-}
-
 // rescued is a master made from a copy of a state.
 func rescued(t testing.TB, id string, at Position, set Set) (*memStorage, *memState) {
 	d := newMemStorage()

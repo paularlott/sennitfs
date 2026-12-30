@@ -147,8 +147,6 @@ A majority only means something while it is clear of whom. So the set of masters
 
 **The active master stays when others are added**, whoever the leader package then chooses: a chosen one takes over only when it hasn't heard from an active one for a second.
 
-**Data of 0.1.0** has no set in its log. Its masters take the list they had, in that order, as the first set, and the first one that becomes active writes it to the log.
-
 ### One master
 
 One master is a majority of itself, and one chunk server can have buckets with one copy, so a cluster can begin on one machine and grow. That isn't treated as a fault: `sennit status` and the web UI say what there is only one of. A bucket made without a number of copies gets two, or one while the chunk servers are all on one machine. Raising it later is `sennit bucket copies`, and repair makes them.

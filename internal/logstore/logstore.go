@@ -29,7 +29,8 @@ import (
 // A frame is a header and then its body, whose first byte is its kind:
 //
 //	B  what a file begins with: hard state, base and witnesses
-//	S  the same as 0.1.0 wrote it
+//	S  the same as 0.1.0 wrote it. A log that 0.1.0 began has it, and short hard
+//	   states, in its oldest files until those are compacted away
 //	H  the hard state
 //	W  a witness
 //	E  entries, which replace all from the first one's index on
@@ -494,7 +495,7 @@ func encodeHard(b []byte, h mlog.HardState) []byte {
 }
 func decodeHard(b []byte) mlog.HardState {
 	h := mlog.HardState{Promised: u64(b), Recovering: b[8] > 0, Tail: b[8] == 2}
-	if b = b[9:]; len(b) >= 48 { // 0.1.0 had no more
+	if b = b[9:]; len(b) >= 48 { // less from 0.1.0, and then there is a later one
 		h.Disk, h.Numbered, h.Number, h.Settled = u64(b), u64(b[8:]) == 1, uint32(u64(b[16:])), u64(b[24:])
 		h.Gone, h.Founding = position(b[32:]), string(b[48:])
 	}
