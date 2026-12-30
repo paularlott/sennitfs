@@ -344,6 +344,7 @@ func rescue(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	fmt.Printf("%s is the first master now. Start it, and all other masters with no data (they need nothing but their configuration).\n", conf.Name)
+	fmt.Println("Restart S3 and NFS servers that ran meanwhile, and remount: they can go on showing changes made after the copy.")
 	fmt.Println("When all chunk servers are back, \"sennit master damaged\" lists files whose content is gone.")
 	return nil
 }

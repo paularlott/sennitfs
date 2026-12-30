@@ -86,7 +86,8 @@ is "buckets" "$(buckets)" "$(cat buckets)"
 is "S3 users" "$(s user list)" "$(cat users)"
 is "read over S3, with the same secret" "$(rclone cat S:demo/s3/big | md5sum)" "$(md5sum <big)"
 has "S3 metadata" "$(rclone lsjson --metadata S:demo/plain)" '"colour":"blue"'
-sums /a >still; is "the mount from before goes on" "$(cmp before still 2>&1)" ""
+umount /a; for i in $(seq 50); do pgrep -f "[m]ount --config dev/m1.toml /a" >/dev/null || break; sleep 0.1; done; mounted /a
+sums /a >still; is "the other mount, once mounted again" "$(diff before still)" ""
 python3 make.py /a/demo/new 500; python3 make.py /b/three/new 500; sync /a; sync /b; sleep 1.2
 is "new files" "$(cd /a && find demo/new three/new -type f | sort | xargs md5sum | md5sum)" "$(cd /b && find demo/new three/new -type f | sort | xargs md5sum | md5sum)"
 rclone copyto big S:demo/again; is "and over S3" "$(rclone cat S:demo/again | md5sum)" "$(md5sum <big)"
