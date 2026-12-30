@@ -1,7 +1,11 @@
 package clienttest
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -125,6 +129,48 @@ func TestWriteCopies(t *testing.T) {
 		}
 		if _, err := cl.UpdateBucket(t.Context(), &meta.UpdateBucket{Name: "late", Copies: 3, WriteCopies: w}); meta.CodeOf(err) != meta.Invalid {
 			t.Error(w, err)
+		}
+	}
+}
+
+// A large chunk is sent once, and passed on. When that doesn't work it still gets
+// to as many servers.
+func TestPassedOn(t *testing.T) {
+	c, cl, _ := setup(t)
+	b, err := cl.CreateBucket(t.Context(), &meta.CreateBucket{Name: "three", Copies: 3, ChunkSize: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	for n, fail := range []string{"", "pass:", "put:"} {
+		passed, failed := 0, 0
+		c.Fail = func(what string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if strings.HasPrefix(what, "pass:") {
+				passed++
+			}
+			if fail != "" && strings.HasPrefix(what, fail) && failed == 0 {
+				failed++
+				return errors.New("failed by the test")
+			}
+			return nil
+		}
+		for _, size := range []int{100, 200_000} {
+			passed, failed = 0, 0
+			data := bytes.Repeat([]byte{byte(n + 1), byte(size)}, size/2)
+			put(t, cl, b, fmt.Sprint(n, size), data)
+			mu.Lock()
+			if (passed > 0) != (size > 100 && fail != "put:") {
+				t.Errorf("%q, %d bytes: passed on %d times", fail, size, passed)
+			}
+			mu.Unlock()
+			c.State.View(func(v *meta.View) error {
+				if x, ok := v.Chunk(meta.Hash(chunkstore.Sum(data))); !ok || len(x.Copies) != 3 {
+					t.Errorf("%q, %d bytes: %+v", fail, size, x)
+				}
+				return nil
+			})
 		}
 	}
 }

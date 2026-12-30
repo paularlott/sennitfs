@@ -205,7 +205,7 @@ func TestDoor(t *testing.T) {
 // meant.
 func TestRules(t *testing.T) {
 	may := map[Role]string{
-		RoleChunks: "GET / | POST /master/masters | POST /master/hello | POST /master/bad | POST /master/journals | GET /chunk/",
+		RoleChunks: "GET / | POST /master/masters | POST /master/hello | POST /master/bad | POST /master/journals | GET /chunk/ | PUT /passed/",
 		RoleS3:     "GET / | POST /master/masters | POST /master/command | POST /master/query | POST /master/watch | POST /master/bad | GET /chunk/ | PUT /chunk/",
 	}
 	may[RoleNFS], may[RoleMount], may[RoleUI] = may[RoleS3], may[RoleS3], may[RoleS3]
@@ -280,7 +280,7 @@ func TestAllPathsHaveRules(t *testing.T) {
 				if _, ok := ruleOf(method, p); !ok {
 					t.Errorf("%s:%d: no rule for %s %s", f, n+1, method, p)
 				}
-				for _, x := range []string{"/log/", "/chunk/", "/copies/"} {
+				for _, x := range []string{"/log/", "/chunk/", "/passed/", "/copies/"} {
 					if strings.HasPrefix(p, x) {
 						p = x
 					}

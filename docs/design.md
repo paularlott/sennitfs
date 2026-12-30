@@ -345,7 +345,7 @@ Mounts and gateways compress each chunk with **S2**, a faster successor of Snapp
 ### Writing
 
 1. The gateway chooses chunk servers on different machines for each chunk, by advice that the active master gave with a dated **ticket**. For small files that saves asking each time. For chunks it thinks are stored already it says so.
-2. It sends each chunk to all of them: as many as the bucket's write copies, which can be fewer than its copies. Each stores it, and answers with a receipt: its disk, and a **stamp**, a random number for this one copy.
+2. It sends each chunk to all of them: as many as the bucket's write copies, which can be fewer than its copies. Each stores it, and answers with a receipt: its disk, and a **stamp**, a random number for this one copy. A chunk of more than 64 KB is sent to the first of them, which passes it on to the next while it stores it, so this machine's network carries it once. One on this machine is always sent to directly.
 3. If one fails it asks for another. With fewer machines than the bucket's **write copies** the write **fails**.
 4. It sends the metadata change with the receipts. In the log, in order with everything else, it is checked: enough copies on different machines, none being deleted, ticket not expired. Otherwise, also when a chunk said to be stored isn't, it is refused, and the chunk is uploaded again.
 

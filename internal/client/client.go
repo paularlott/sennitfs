@@ -31,6 +31,9 @@ type Cluster interface {
 	Elsewhere()
 	// PutChunk stores data. packed is the same compressed, or nil.
 	PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data, packed []byte) (meta.Receipt, error)
+	// PassChunk sends it to the first of several, which passes it on to the next.
+	// The receipts are of those that have it, also with an error.
+	PassChunk(ctx context.Context, to []meta.Address, h meta.Hash, data, packed []byte) ([]meta.Receipt, error)
 	// GetChunk returns a chunk that has been checked against its hash.
 	GetChunk(ctx context.Context, from meta.Address, h meta.Hash) ([]byte, error)
 	// GetPart returns the blocks of a chunk that n bytes from off on are in, checked

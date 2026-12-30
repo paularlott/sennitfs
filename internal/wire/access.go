@@ -32,7 +32,7 @@ var (
 )
 
 // rules has every request there is. What isn't here is refused. For /log/,
-// /chunk/ and /copies/ it is whatever follows. What may be in a command or a
+// /chunk/, /passed/ and /copies/ it is whatever follows. What may be in a command or a
 // query is said by package meta.
 var rules = map[string]rule{
 	"GET /": {either, anyRole}, // nothing: it only shows that somebody answers
@@ -57,6 +57,8 @@ var rules = map[string]rule{
 	// Knowing a chunk's hash is the right to read it: see docs/design.md.
 	"GET /chunk/": {chunkServers, append([]Role{RoleChunks}, gateways...)},
 	"PUT /chunk/": {chunkServers, gateways},
+	// What one of those stored on a chunk server, which passes it on to the next.
+	"PUT /passed/": {chunkServers, []Role{RoleChunks}},
 
 	"POST /chunks/list":   {chunkServers, onlyThey},
 	"POST /chunks/verify": {chunkServers, onlyThey},
@@ -73,7 +75,7 @@ var rules = map[string]rule{
 
 // ruleOf finds the rule for a request.
 func ruleOf(method, p string) (rule, bool) {
-	for _, x := range []string{"/log/", "/chunk/", "/copies/"} {
+	for _, x := range []string{"/log/", "/chunk/", "/passed/", "/copies/"} {
 		if strings.HasPrefix(p, x) {
 			p = x
 			break

@@ -440,6 +440,26 @@ func (c *Client) unadvised(bucket uint32) {
 	delete(c.advice, bucket)
 }
 
+// ways says how a chunk gets to chunk servers: each of these is sent to the first,
+// which passes it on to the others. Then this machine's network carries it once,
+// and not for each copy. One on this machine is sent to directly, as that takes
+// nothing of the network, and so are all with a small chunk, which is sooner there
+// that way, and once something failed, as it may be the way between those two.
+func (c *Client) ways(to []meta.Address, size, try int) (l [][]meta.Address) {
+	var far []meta.Address
+	for _, a := range to {
+		if size <= small || try > 0 || c.here.is(a.Addr) {
+			l = append(l, []meta.Address{a})
+		} else {
+			far = append(far, a)
+		}
+	}
+	if len(far) > 0 {
+		l = append(l, far)
+	}
+	return l
+}
+
 // store puts blocks on as many machines as the bucket asks for. force holds the
 // hashes that have to be uploaded even if they seem to be there. With rely,
 // chunks this server had to do with lately are taken to be stored, for the
@@ -518,7 +538,7 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 		var wg sync.WaitGroup
 		failed := map[*job]bool{}
 		for n, j := range jobs {
-			for _, to := range a.Items[n].Servers {
+			for _, to := range c.ways(a.Items[n].Servers, len(j.data), try) {
 				select {
 				case c.slots <- struct{}{}:
 				case <-ctx.Done():
@@ -531,19 +551,29 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 					defer func() { <-c.slots }()
 					packed := j.packed()
 					began := time.Now()
-					rc, err := c.cfg.Cluster.PutChunk(ctx, to, j.want.Hash, j.data, packed)
+					var l []meta.Receipt
+					var err error
+					if len(to) > 1 {
+						l, err = c.cfg.Cluster.PassChunk(ctx, to, j.want.Hash, j.data, packed)
+					} else {
+						l = make([]meta.Receipt, 1)
+						if l[0], err = c.cfg.Cluster.PutChunk(ctx, to[0], j.want.Hash, j.data, packed); err != nil {
+							l = nil
+						}
+					}
 					timing.Of("chunk put").Since(began)
 					mu.Lock()
 					defer mu.Unlock()
-					if err != nil {
-						c.log.Warn("storing a chunk failed", "server", to.ID, "error", err)
-						failed[j] = true
-						j.want.Avoid = append(j.want.Avoid, to.ID)
-						return
+					for n, rc := range l {
+						j.want.Have = append(j.want.Have, rc.Copy)
+						out.servers[to[n].ID] = to[n].Addr
+						out.receipts = append(out.receipts, rc)
 					}
-					j.want.Have = append(j.want.Have, rc.Copy)
-					out.servers[to.ID] = to.Addr
-					out.receipts = append(out.receipts, rc)
+					if len(l) < len(to) { // those after it weren't come to
+						c.log.Warn("storing a chunk failed", "server", to[len(l)].ID, "error", err)
+						failed[j] = true
+						j.want.Avoid = append(j.want.Avoid, to[len(l)].ID)
+					}
 				}()
 			}
 		}

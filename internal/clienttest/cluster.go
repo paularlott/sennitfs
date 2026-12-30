@@ -429,6 +429,22 @@ func (c *Cluster) allocate(q *meta.QAllocate) ([]byte, error) {
 
 func (c *Cluster) Elsewhere() {}
 
+func (c *Cluster) PassChunk(ctx context.Context, to []meta.Address, h meta.Hash, data, packed []byte) (l []meta.Receipt, err error) {
+	for n, a := range to {
+		if n > 0 {
+			if err := c.check("pass:" + a.ID); err != nil {
+				return l, err
+			}
+		}
+		rc, err := c.PutChunk(ctx, a, h, data, packed)
+		if err != nil {
+			return l, err
+		}
+		l = append(l, rc)
+	}
+	return l, nil
+}
+
 func (c *Cluster) PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data, packed []byte) (meta.Receipt, error) {
 	if err := c.check("put:" + to.ID); err != nil {
 		return meta.Receipt{}, err

@@ -2,6 +2,7 @@ package wire
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -183,24 +184,109 @@ func (r *Remote) Watch(ctx context.Context, w *meta.Watch) (*meta.Watched, error
 
 // PutChunk stores data, which can come with what chunkstore.Pack made of it.
 func (r *Remote) PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data, packed []byte) (rc meta.Receipt, err error) {
-	path := "/chunk/" + h.String()
 	if packed != nil {
-		path, data = path+"/packed", packed
+		data = packed
 	}
-	if to.Disk != "" {
-		path += "?disk=" + url.QueryEscape(to.Disk)
-	}
-	b, err := r.Caller.Bytes(ctx, http.MethodPut, to.Addr, path, data)
+	b, err := r.Caller.Bytes(ctx, http.MethodPut, to.Addr, putPath("/chunk/", to, nil, h, packed != nil), data)
 	if err != nil {
 		return rc, err
 	}
 	if err := meta.Decode(b, &rc); err != nil {
 		return rc, err
 	}
-	if rc.Copy.Server != to.ID || rc.Hash != h {
-		return rc, fmt.Errorf("%s is chunk server %q, not %q", to.Addr, rc.Copy.Server, to.ID)
+	return rc, rightReceipt(&rc, to, h)
+}
+
+// PassChunk is PutChunk for several chunk servers. It is sent to the first, which
+// stores it and passes it on to the next meanwhile. The receipts are of those that
+// have it: with an error they aren't all there.
+func (r *Remote) PassChunk(ctx context.Context, to []meta.Address, h meta.Hash, data, packed []byte) ([]meta.Receipt, error) {
+	if packed != nil {
+		data = packed
 	}
-	return rc, nil
+	return r.pass(ctx, "/chunk/", to, h, data, packed != nil)
+}
+
+// PassOn is what a chunk server does with it then. data may be compressed.
+func (r *Remote) PassOn(ctx context.Context, to []meta.Address, h meta.Hash, data []byte, packed bool) ([]meta.Receipt, error) {
+	return r.pass(ctx, "/passed/", to, h, data, packed)
+}
+
+func (r *Remote) pass(ctx context.Context, path string, to []meta.Address, h meta.Hash, data []byte, packed bool) ([]meta.Receipt, error) {
+	b, err := r.Caller.Bytes(ctx, http.MethodPut, to[0].Addr, putPath(path, to[0], to[1:], h, packed), data)
+	if err != nil {
+		return nil, err
+	}
+	var p Passed
+	if len(to) == 1 {
+		p.Receipts = make([]meta.Receipt, 1)
+		err = meta.Decode(b, &p.Receipts[0])
+	} else {
+		err = meta.Decode(b, &p)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(p.Receipts) > len(to) {
+		return nil, errors.New("more receipts than chunk servers")
+	}
+	for n := range p.Receipts {
+		if err := rightReceipt(&p.Receipts[n], to[n], h); err != nil {
+			return p.Receipts[:n], err
+		}
+	}
+	if len(p.Receipts) < len(to) {
+		return p.Receipts, fmt.Errorf("%s couldn't pass it on: %s", to[len(p.Receipts)-1].ID, p.Why)
+	}
+	return p.Receipts, nil
+}
+
+// Passed answers for a chunk that was to be passed on: a receipt of each chunk
+// server up to where it got, and why it got no further.
+type Passed struct {
+	Receipts []meta.Receipt `msgpack:"r"`
+	Why      string         `msgpack:"w,omitempty"`
+}
+
+func putPath(path string, to meta.Address, then []meta.Address, h meta.Hash, packed bool) string {
+	path += h.String()
+	if packed {
+		path += "/packed"
+	}
+	q := url.Values{}
+	if to.Disk != "" {
+		q.Set("disk", to.Disk)
+	}
+	if len(then) > 0 {
+		q.Set("then", base64.RawURLEncoding.EncodeToString(meta.Encode(then)))
+	}
+	if len(q) == 0 {
+		return path
+	}
+	return path + "?" + q.Encode()
+}
+
+// Then returns whom a chunk is to be passed on to.
+func Then(r *http.Request) (l []meta.Address, err error) {
+	s := r.URL.Query().Get("then")
+	if s == "" {
+		return nil, nil
+	}
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	if err == nil {
+		err = meta.Decode(b, &l)
+	}
+	if err != nil || len(l) > 16 {
+		return nil, &meta.Error{Code: meta.Invalid, Text: "then"}
+	}
+	return l, nil
+}
+
+func rightReceipt(rc *meta.Receipt, to meta.Address, h meta.Hash) error {
+	if rc.Copy.Server != to.ID || rc.Hash != h {
+		return fmt.Errorf("%s is chunk server %q, not %q", to.Addr, rc.Copy.Server, to.ID)
+	}
+	return nil
 }
 
 func (r *Remote) GetChunk(ctx context.Context, from meta.Address, h meta.Hash) ([]byte, error) {

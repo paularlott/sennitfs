@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -189,7 +190,7 @@ func TestPackedOnTheWay(t *testing.T) {
 		return s, l.Addr().String()
 	}
 	a, addrA := server("a")
-	b, _ := server("b")
+	b, addrB := server("b")
 	caller := wire.NewCaller(cc)
 	defer caller.Close()
 	remote := wire.NewRemote(caller, nil)
@@ -256,6 +257,45 @@ func TestPackedOnTheWay(t *testing.T) {
 	same(a, addrA, h, noise)
 	copyTo(b, a, addrA, h)
 	stored(b, h, false)
+
+	// It is sent once, and the first server passes it on.
+	d, addrD := server("d")
+	all := []meta.Address{{ID: "a", Addr: addrA}, {ID: "b", Addr: addrB}, {ID: "d", Addr: addrD}}
+	for _, packs := range []bool{true, false} {
+		h, data, packed := chunk()
+		if !packs {
+			packed = nil
+		}
+		l := slices.Clone(all)
+		l[1].Disk = b.disks[len(b.disks)-1].st.ID()
+		rcs, err := remote.PassChunk(t.Context(), l, h, data, packed)
+		if err != nil || len(rcs) != 3 || rcs[1].Copy.Disk != l[1].Disk {
+			t.Fatal(rcs, err)
+		}
+		for n, s := range []*Server{a, b, d} {
+			same(s, all[n].Addr, h, data)
+			if ok, err := s.disk(rcs[n].Copy.Disk).st.Has(h, rcs[n].Copy.Stamp); !ok || err != nil {
+				t.Errorf("the receipt of %s is for something else: %v", s.cfg.Name, err)
+			}
+			if packs {
+				stored(s, h, true)
+			}
+		}
+	}
+	// What got no further is told.
+	h, data, _ = chunk()
+	l := slices.Clone(all)
+	l[1].Addr = "127.0.0.1:1"
+	if rcs, err := remote.PassChunk(t.Context(), l, h, data, nil); err == nil || len(rcs) != 1 || rcs[0].Copy.Server != "a" {
+		t.Error("one can't be reached:", rcs, err)
+	}
+	l[1] = meta.Address{ID: "other", Addr: addrB}
+	if rcs, err := remote.PassChunk(t.Context(), l, h, data, nil); err == nil || len(rcs) != 1 {
+		t.Error("one is another than was meant:", rcs, err)
+	}
+	if rcs, err := remote.PassChunk(t.Context(), all, h, []byte("something else"), nil); err == nil || len(rcs) != 0 {
+		t.Error("content that isn't of that hash:", rcs, err)
+	}
 }
 
 // Part of a chunk goes over the network with its checksums, and damage on the

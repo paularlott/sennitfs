@@ -514,7 +514,29 @@ func (s *Server) Register(mux *http.ServeMux) {
 					return
 				}
 			}
+			then, err := wire.Then(r)
+			if err != nil {
+				wire.Fail(w, err)
+				return
+			}
+			var next wire.Passed
+			passed := make(chan struct{})
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			go func() {
+				defer close(passed)
+				if len(then) > 0 {
+					var err error
+					if next.Receipts, err = s.cfg.Remote.PassOn(ctx, then, h, b, packed); err != nil {
+						next.Why = err.Error()
+					}
+				}
+			}()
 			cp, err := s.put(h, b, packed, r.URL.Query().Get("disk"))
+			if err != nil {
+				cancel()
+			}
+			<-passed // b is in use until then
 			if err != nil {
 				wire.Fail(w, err)
 				return
@@ -523,11 +545,18 @@ func (s *Server) Register(mux *http.ServeMux) {
 			s.writes.Add(1)
 			rc := &meta.Receipt{Hash: h, Copy: cp, Size: uint32(size)}
 			s.known.prove(rc)
+			if len(then) > 0 {
+				next.Receipts = append([]meta.Receipt{*rc}, next.Receipts...)
+				wire.Answer(w, meta.Encode(&next))
+				return
+			}
 			wire.Answer(w, meta.Encode(rc))
 		}
 	}
 	mux.HandleFunc("PUT /chunk/{hash}", put(false))
 	mux.HandleFunc("PUT /chunk/{hash}/packed", put(true))
+	mux.HandleFunc("PUT /passed/{hash}", put(false))
+	mux.HandleFunc("PUT /passed/{hash}/packed", put(true))
 	mux.HandleFunc("GET /chunk/{hash}", func(w http.ResponseWriter, r *http.Request) {
 		s.busy.Add(1)
 		defer s.busy.Add(-1)
