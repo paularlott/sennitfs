@@ -777,14 +777,16 @@ func simulate(t *testing.T, seed uint64, logs bool, total map[string]int) {
 			}
 			time.Sleep(3 * time.Second)
 			settled = len(w.live()) == 1
+			active := false // only one that is can tell that the end of the log is committed
 			var at uint64
 			for _, m := range masters {
 				s := w.nodes[m.ID].n.Status()
 				if s.Mode != "active" && s.Mode != "following" || s.Applied == 0 || (at != 0 && s.Applied != at) || w.nodes[m.ID].addr != m.Addr {
 					settled = false
 				}
-				at = s.Applied
+				at, active = s.Applied, active || s.Mode == "active"
 			}
+			settled = settled && active
 		}
 		if !settled {
 			w.fail("didn't settle with %+v", w.live())
@@ -796,7 +798,7 @@ func simulate(t *testing.T, seed uint64, logs bool, total map[string]int) {
 		for _, m := range masters {
 			for _, id := range w.acked {
 				if !w.nodes[m.ID].state.has(id) {
-					w.fail("LOST: %s was acknowledged and isn't on %s", id, m.ID)
+					w.fail("LOST: %s was acknowledged and isn't on %s: %+v", id, m.ID, w.nodes[m.ID].n.Status())
 				}
 			}
 		}
