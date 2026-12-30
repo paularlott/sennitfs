@@ -12,7 +12,7 @@ if [ "${1:-}" != inside ]; then
 	if [ -n "${1:-}" ]; then cp "$1" "$tmp/sennit"; else
 		CGO_ENABLED=0 GOOS=linux GOARCH=$(docker version -f '{{.Server.Arch}}') go build -o "$tmp/sennit" ./cmd/sennit
 	fi
-	cp test/db.sh test/db-one.sh "$tmp/"
+	cp test/db.sh test/db-one.sh test/apart.sh "$tmp/"
 	timeout 280 docker run --rm --privileged --memory 8g --name $name -v "$tmp:/t:ro" -v /data alpine:latest sh /t/db.sh inside
 	exit
 fi
@@ -24,6 +24,8 @@ cd /data
 /t/sennit dev --dir /data/dev >dev.out 2>&1 & dev=$!
 for i in $(seq 100); do grep -q "is running" dev.out && break; sleep 0.3; done
 grep -q "is running" dev.out || { cat dev.out; exit 1; }
+kill $dev; wait $dev || true
+. /t/apart.sh
 s() { /t/sennit "$@"; }
 export SENNIT_CONFIG=/data/dev/m1.toml
 buckets=demo
@@ -44,5 +46,5 @@ for b in $buckets; do
 	grep -i "warn\|error" mount-$b.log | head -5 || true
 done
 echo "== the container's own disk"; sh /t/db-one.sh /data/own || fails=1
-kill $dev; wait $dev || true
+pkill -f "sennit run" || true; wait || true
 [ $fails = 0 ] && echo PASSED

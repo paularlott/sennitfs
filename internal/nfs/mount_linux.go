@@ -916,10 +916,20 @@ func (m *Mount) Flush(cancel <-chan struct{}, in *fuse.FlushIn) fuse.Status {
 
 func (m *Mount) Fsync(cancel <-chan struct{}, in *fuse.FsyncIn) fuse.Status {
 	defer tFsync.Since(time.Now())
-	if h := m.handle(in.Fh); h != nil {
-		return m.save(cancel, h.f)
+	h := m.handle(in.Fh)
+	if h == nil {
+		return fuse.OK
 	}
-	return fuse.OK
+	const onlyData = 1 // as for fdatasync
+	if in.FsyncFlags&onlyData != 0 {
+		m.data.mu.Lock()
+		none := !h.f.dirty() && !h.f.draft && !h.f.lost
+		m.data.mu.Unlock()
+		if none {
+			return fuse.OK // times, a mode or an owner may wait, which it isn't about
+		}
+	}
+	return m.save(cancel, h.f)
 }
 
 func (m *Mount) Release(_ <-chan struct{}, in *fuse.ReleaseIn) {

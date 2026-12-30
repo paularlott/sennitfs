@@ -118,6 +118,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		}
 		ms, err = master.New(master.Config{ID: c.Name, Addr: addr, Masters: peers, Directory: dir, Dir: filepath.Join(c.Data, "master"),
 			FlushEvery: flushEvery(mc.FlushEvery), Cache: int64(mc.CacheMB) << 20, Key: *c.key, Caller: caller, Logger: log, Recover: f.RecoverMaster, TrustData: f.TrustData,
+			Carry: carry(mc),
 			Init: meta.Init{ChunkSize: uint32(or(mc.ChunkSize, 1<<20)), Timing: meta.Timing{
 				Ticket: int64(or(mc.TicketTime, Duration(time.Hour))), Unused: int64(or(mc.UnusedTime, Duration(10*time.Minute))),
 				Session: int64(or(mc.SessionTime, Duration(time.Minute))), Removed: int64(or(mc.RemovedTime, Duration(time.Hour))),

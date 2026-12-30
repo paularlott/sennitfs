@@ -12,7 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,6 +43,9 @@ type Cluster struct {
 	// Now is the clock.
 	Now func() time.Time
 	Bad []meta.Copy // reported
+	// CarryOn is on how many machines small changes are at the masters, 0 if
+	// they don't take any.
+	CarryOn atomic.Int64
 }
 
 // Timing used unless Init is given another.
@@ -55,6 +60,9 @@ func New(dir string, servers int, chunkSize uint32) (*Cluster, error) {
 	}
 	c := &Cluster{State: s, chunks: map[string]map[meta.Hash][]byte{}, secrets: map[string]string{}, Now: time.Now}
 	c.hub.Store(watch.NewHub())
+	if n, err := strconv.Atoi(os.Getenv("CARRY")); err == nil {
+		c.CarryOn.Store(int64(n)) // to run all tests that way
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c.term.Store(&term{ctx, cancel})
 	s.OnChange = func(l []meta.Touched) { c.hub.Load().Publish(l) }
@@ -156,6 +164,17 @@ func (c *Cluster) Command(ctx context.Context, cmd *meta.Command) (*meta.Reply, 
 		}
 		if len(missing) > 0 {
 			return nil, &meta.Error{Code: meta.NeedChunks, Chunks: missing}
+		}
+	}
+	if len(cmd.Carry) > 0 {
+		x := *cmd // the client may send it again
+		cmd = &x
+		if cmd.CarryOn = int(c.CarryOn.Load()); cmd.CarryOn == 0 {
+			e := &meta.Error{Code: meta.NeedChunks}
+			for _, d := range cmd.Carry {
+				e.Chunks = append(e.Chunks, chunkstore.Sum(d))
+			}
+			return nil, e
 		}
 	}
 	r, err := c.hub.Load().Command(ctx, who, cmd, c.State, func() (*meta.Reply, error) {

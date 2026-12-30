@@ -79,6 +79,7 @@ func (m *Master) startTerm(epoch uint64) {
 	t.wg.Go(t.checkBad)
 	t.wg.Go(t.finishing)
 	t.wg.Go(t.recording)
+	t.wg.Go(t.putDown)
 	t.wg.Go(t.balancing)
 	t.wg.Go(t.placing)
 	t.wg.Go(t.waking)

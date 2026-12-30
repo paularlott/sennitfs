@@ -5,6 +5,8 @@ import (
 	"errors"
 	"slices"
 	"strings"
+
+	"github.com/paularlott/sennit/internal/chunkstore"
 )
 
 // View is the state at one moment, for reading.
@@ -292,23 +294,29 @@ func (v *View) Pieces(ino, first uint64, count int) (*Inode, []Place, error) {
 	for n := range out {
 		p := &out[n]
 		if p.Piece.Size > 0 {
-			if c, ok := v.t.chunk(p.Piece.Hash); ok {
-				p.Copies = c.Copies
-			}
+			p.Copies = v.copies(ino, p.Piece.Hash)
 		}
 		for k, l := range p.Piece.Layers {
 			if k > 0 && l.Hash == p.Piece.Layers[k-1].Hash {
 				p.Layers = append(p.Layers, p.Layers[k-1])
 				continue
 			}
-			var copies []Copy
-			if c, ok := v.t.chunk(l.Hash); ok {
-				copies = c.Copies
-			}
-			p.Layers = append(p.Layers, copies)
+			p.Layers = append(p.Layers, v.copies(ino, l.Hash))
 		}
 	}
 	return i, out, nil
+}
+
+// copies returns where a chunk of a file can be read.
+func (v *View) copies(ino uint64, h Hash) []Copy {
+	c, ok := v.t.chunk(h)
+	if !ok {
+		return nil
+	}
+	if c.Carried > 0 {
+		return append(slices.Clone(c.Copies), carriedCopy(ino))
+	}
+	return c.Copies
 }
 
 func (v *View) Chunk(h Hash) (*Chunk, bool) { return v.t.chunk(h) }
@@ -538,6 +546,7 @@ func (v *View) Check() (problems []string) {
 		}
 		return true
 	})
+	carried := uint64(0)
 	v.t.scan(key(kChunk), nil, true, func(k, val []byte) bool {
 		var c Chunk
 		if err := Decode(val, &c); err != nil {
@@ -551,11 +560,22 @@ func (v *View) Check() (problems []string) {
 			}
 			delete(uses, r)
 		}
+		if d := v.Content(c.Hash); (c.Carried > 0) != (d != nil) || d != nil && (chunkstore.Sum(d) != c.Hash || !c.Used()) {
+			bad(errf(Internal, "chunk %s: carried on %d machines with %d uses, and %d bytes of it are here", c.Hash, c.Carried, len(c.Uses), len(d)))
+		} else {
+			carried += uint64(len(d))
+		}
 		if c.Used() != (c.Unused == 0) {
 			bad(errf(Internal, "chunk %s: unused since %d with %d uses", c.Hash, c.Unused, len(c.Uses)))
 		}
 		return true
 	})
+	since := uint64(0)
+	v.t.scan(key(kCarriedAt), nil, false, func(_, _ []byte) bool { since++; return true })
+	v.t.scan(key(kCarried), nil, false, func(_, _ []byte) bool { since--; return true })
+	if carried != v.t.info.Carried || since != 0 {
+		bad(errf(Internal, "%d bytes are carried, and %d are recorded. Without a time: %d", carried, v.t.info.Carried, -int64(since)))
+	}
 	for r, n := range uses {
 		bad(errf(Internal, "chunk %s has %d uses in bucket %d and no record", r.h, n, r.b))
 	}

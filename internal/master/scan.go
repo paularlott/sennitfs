@@ -216,6 +216,9 @@ func (t *term) round() error {
 				}
 				continue
 			}
+			if c.Carried > 0 {
+				continue // putDown sees to it
+			}
 			if after := idles[c.Hash]; c.Idle {
 				st.Idle++
 			} else if after > 0 && heard && use.idle(after) {
@@ -602,7 +605,7 @@ func (t *term) lacks(p *place, c *meta.Chunk, need needs) (from []meta.Address, 
 			}
 		}
 	}
-	if len(from) == 0 || len(counted) >= need.n {
+	if len(from) == 0 && c.Carried == 0 || len(counted) >= need.n {
 		return nil, nil
 	}
 	for _, s := range p.choose(c.Hash, need.n-len(counted), not, nil) {

@@ -555,6 +555,8 @@ type extra struct {
 	held bool       // it was given
 	who  uint64     // to this watcher
 	sess uint64     // the session it was made in
+	// carry is content that goes with it: NeedChunks if the masters don't take it.
+	carry [][]byte
 }
 
 // SaveDraft makes a draft a file in the cluster, with this content and these

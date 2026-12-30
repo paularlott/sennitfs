@@ -826,3 +826,32 @@ func TestRescued(t *testing.T) {
 		t.Fatal("stopped for a cluster that didn't replace its own")
 	}
 }
+
+// TestHosts: a majority can be on as few machines as those that masters share.
+func TestHosts(t *testing.T) {
+	set := func(addrs ...string) Stated {
+		var s Set
+		for n, a := range addrs {
+			s.Members = append(s.Members, Member{uint32(n + 1), a, a + ":7700"})
+		}
+		return Stated{Set: s}
+	}
+	for _, x := range []struct {
+		sets Sets
+		want int
+	}{
+		{nil, 0},
+		{Sets{set("a")}, 1},
+		{Sets{set("a", "b")}, 2},
+		{Sets{set("a", "b", "c")}, 2},
+		{Sets{set("a", "a", "b")}, 1},
+		{Sets{set("a", "a", "b", "b", "c")}, 2},
+		{Sets{set("a", "b", "c", "d", "e")}, 3},
+		{Sets{set("a", "b", "c"), set("a")}, 1}, // both have to have it
+		{Sets{set("a"), set("a", "b", "c")}, 1},
+	} {
+		if got := x.sets.hosts(); got != x.want {
+			t.Errorf("%v: %d, want %d", x.sets, got, x.want)
+		}
+	}
+}

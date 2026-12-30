@@ -297,7 +297,9 @@ func (c *Client) fold(ctx context.Context, ino, idx uint64, least int) error {
 	}
 	pl := r.Places[0]
 	data := make([]byte, pl.Piece.End())
-	if err := c.part(ctx, pl, r.Servers, data, 0); err != nil {
+	if err := c.part(ctx, pl, r.Servers, data, 0); meta.CodeOf(err) == meta.Changed {
+		return nil // somebody else did
+	} else if err != nil {
 		return err
 	}
 	b := block{idx, chunkstore.Sum(data), data}

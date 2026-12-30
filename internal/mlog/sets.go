@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"net"
 	"slices"
 )
 
@@ -284,6 +286,39 @@ func (n *Node) Masters() (s Stated, ok bool) {
 		return k[0], true
 	}
 	return s, false
+}
+
+// Hosts returns on how many machines a committed entry is at least, going by the
+// masters' addresses.
+func (n *Node) Hosts() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.known().hosts()
+}
+
+func (s Sets) hosts() (least int) {
+	for i, x := range s {
+		on := map[string]int{}
+		for _, m := range x.Set.Members {
+			h, _, err := net.SplitHostPort(m.Addr)
+			if err != nil {
+				h = m.Addr
+			}
+			on[h]++
+		}
+		// At worst a majority is of those that share machines.
+		hosts, left := 0, x.Set.majority()
+		for _, c := range slices.Backward(slices.Sorted(maps.Values(on))) {
+			if left > 0 {
+				hosts++
+			}
+			left -= c
+		}
+		if i == 0 || hosts < least {
+			least = hosts
+		}
+	}
+	return least
 }
 
 // canLead says why this master can't become active, nil if it can. One that is

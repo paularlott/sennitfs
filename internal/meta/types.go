@@ -194,6 +194,10 @@ type Chunk struct {
 	Copies []Copy `msgpack:"c"`
 	Unused int64  `msgpack:"z,omitempty"` // since when nothing uses it, 0 while something does
 	Idle   bool   `msgpack:"l,omitempty"` // it hasn't been read for long
+	// Carried is on how many machines the masters have its content, 0 if they
+	// don't, and CarriedAt since when: see carried.go.
+	Carried   int   `msgpack:"a,omitempty"`
+	CarriedAt int64 `msgpack:"at,omitempty"`
 }
 
 func (c *Chunk) Used() bool { return len(c.Uses) > 0 }
@@ -342,6 +346,8 @@ type Info struct {
 	// that was made. Uploads allowed before Rescued don't count.
 	Rescued int64 `msgpack:"r,omitempty"`
 	CopyAt  int64 `msgpack:"ra,omitempty"`
+	// Carried is how many bytes of chunks the masters have themselves.
+	Carried uint64 `msgpack:"a,omitempty"`
 }
 
 // Timing is how long things take to be given up. It is kept in the state, so all

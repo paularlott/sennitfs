@@ -53,6 +53,8 @@ const (
 	kPart      = 'P' // upload id 0 n8 -> Part
 	kCount     = 'n' // bucket id8 -> files8 bytes8
 	kLink      = 'N' // ino8 parent8 name -> nothing: a file's names but the one its inode has
+	kCarried   = 'D' // hash -> content of a chunk that the masters have themselves
+	kCarriedAt = 'o' // time8 hash -> nothing: since when
 	kHeld      = 'h' // ino8: never stored, only told to gateways
 )
 
@@ -74,6 +76,8 @@ type tx struct {
 	short   []Hash             // chunks used now that are to have more copies
 	where   uint32             // the bucket that all it changed is in
 	wide    bool               // it is more than one
+	carry   map[Hash][]byte    // content that came with it
+	carryOn int                // how many machines have that
 	saw     func(uint64)       // if set, is told of each folder that is looked at, or into
 }
 

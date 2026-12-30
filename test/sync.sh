@@ -16,7 +16,7 @@ if [ "${1:-}" != inside ]; then
 	if [ -n "${SENNIT:-}" ]; then cp "$SENNIT" "$tmp/sennit"; else
 		CGO_ENABLED=0 GOOS=linux GOARCH=$(docker version -f '{{.Server.Arch}}') go build -o "$tmp/sennit" ./cmd/sennit
 	fi
-	cp test/sync.sh "$tmp/"
+	cp test/sync.sh test/apart.sh "$tmp/"
 	docker run --rm --privileged --cpuset-cpus "${CPUS:-0-7}" --memory 6g --name $name -v "$tmp:/t:ro" -v /data -e DELAY="${DELAY:-0.2ms}" -e SECS="${SECS:-3}" \
 		-e TIMES="${TIMES:-}" -e MOUNT="${MOUNT:-}" -e CHUNK="${CHUNK:-}" "${IMAGE:-alpine:latest}" sh /t/sync.sh inside "$@"
 	exit
@@ -28,8 +28,7 @@ for i in $(seq 100); do grep -q "is running" /data/out && break; sleep 0.3; done
 grep -q "is running" /data/out || { cat /data/out; exit 1; }
 # From here on without "sennit dev", which ends all when one ends.
 pkill -f "sennit dev" || true; while pgrep -f "sennit (dev|run)" >/dev/null; do sleep 0.1; done
-for i in m1 m2 m3 c1 c2 c3 c4; do /t/sennit run --config /data/dev/$i.toml >>/data/dev/$i.log 2>&1 & done
-for i in $(seq 100); do /t/sennit status --config /data/dev/admin.toml 2>/dev/null | grep -q "looked through [0-9n]" && break; sleep 0.3; done
+. /t/apart.sh
 b=demo
 [ -z "$CHUNK" ] || { b=small; /t/sennit bucket create --config /data/dev/m1.toml --chunk-size $CHUNK small >/dev/null; }
 d=/mnt/a; mkdir -p $d

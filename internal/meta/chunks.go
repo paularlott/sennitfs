@@ -84,9 +84,11 @@ func (u *uses) add(h Hash, size uint32) {
 				u.t.addCopy(c, cp, u.b, nil)
 			}
 		}
+		u.carry(c)
 		// Only what is recorded counts, and enough of it for this bucket,
 		// whatever others that use the chunk ask for.
 		switch {
+		case u.carried(c), slices.Contains(u.missing, h):
 		case !u.enough(c.Copies, u.writes):
 			u.missing = append(u.missing, h)
 		case !u.enough(c.Copies, u.copies):
@@ -129,7 +131,15 @@ func (u *uses) finish() *Error {
 		return &Error{Code: NeedChunks, Text: "not stored on enough machines", Chunks: u.missing}
 	}
 	for _, h := range u.order {
-		u.t.save(chunkKey(h), u.chunks[h])
+		c := u.chunks[h]
+		if c.Carried > 0 && !c.Used() {
+			// Who still reads it gets Changed, and looks where the content is now.
+			if u.t.putDown(c); len(c.Copies) == 0 {
+				u.t.del(chunkKey(h))
+				continue
+			}
+		}
+		u.t.save(chunkKey(h), c)
 	}
 	u.t.short = append(u.t.short, u.short...)
 	return nil
