@@ -88,7 +88,7 @@ limits = dict(a.split("=") for a in sys.argv[1:])
 unit = {"B": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30}
 d = {}
 for l in out.splitlines():
-    m = re.match(r"(c\d)\s+\S+\s+up.*?/data/dev/c\d/(disk\d)\s+([\d.]+) (\S+)\s+([\d.]+) (\S+)\s+(\d+)$", l)
+    m = re.match(r"(c\d)\s+\S+\s+up.*?/data/dev/c\d/(disk\d)\s+([\d.]+) (\S+)\s+([\d.]+) (\S+)\s+(\d+)\b", l)
     if m: d[m[1] + "/" + m[2]] = (float(limits.get(m[1] + "/" + m[2], 0)) * 1e9, float(m[5]) * unit[m[6]], int(m[7]))
 want = {k: v for k, v in d.items() if v[0]}
 if len(want) != len(limits): print("disks missing", out); sys.exit(1)

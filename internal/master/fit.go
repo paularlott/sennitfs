@@ -370,13 +370,15 @@ func (t *term) placing() {
 			continue
 		}
 		var batch []*move
-		bytes, moved := 0, 0
+		bytes, moved, right := 0, 0, uint64(0)
 		flush := func() {
 			if len(batch) > 0 {
 				moved += t.moveAll(batch)
 				for _, m := range batch {
 					if m.ok && m.more {
 						t.place(m.h)
+					} else if m.ok {
+						right++
 					}
 				}
 			}
@@ -393,7 +395,10 @@ func (t *term) placing() {
 			}
 		}
 		flush()
-		t.count(func(s *meta.RepairStatus) { s.Placed += uint64(moved) })
+		t.count(func(s *meta.RepairStatus) {
+			s.Placed += uint64(moved)
+			s.Misplaced -= min(s.Misplaced, right) // the next round counts again
+		})
 		if t.ctx.Err() != nil {
 			return
 		}
