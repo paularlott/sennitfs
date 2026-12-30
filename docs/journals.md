@@ -42,15 +42,17 @@ A mount whose journal was taken away waits 2 seconds before it asks for the next
 | What happens | What is done | Acknowledged changes |
 | --- | --- | --- |
 | The mount dies | Who wants the file has the journal taken in at once. Else that is done when its session ends | All there: each is on every one of the chunk servers |
-| The mount is only cut off from the masters | The same, once its lease is over: after about a second. From then on it calls nothing safe that it adds, and asks the masters before it uses what it has | All there. Changes that were not acknowledged may be there or not, as with any disk |
+| The mount is only cut off from the masters | The same, once its lease is over: after about a second. It can go on adding for as long as the chunk servers take it. Those refuse once the journal is taken in, and all that they took before is. It asks the masters before it uses what it has | All there. Changes that were not acknowledged may be there or not, as with any disk |
 | A chunk server dies or hangs | The mount gives the journal up after a second and saves through the masters | All there |
 | Mount and one chunk server die together | The master takes in the other one's | All there |
 | Mount and all chunk servers of the journal are away | The file can't be read until one is back | There when one is back. Gone only if all those disks are |
 | A chunk server's machine went down since, or some of its journal can't be read | It isn't trusted to have all of it: the others are asked too, and waited for. The longest one counts | All there, if one of the others is |
-| The active master changes | The journal is in the log, so the new one knows of it. The mount writes on meanwhile, as long as its lease lasts | All there |
+| The active master changes | The journal is in the log, so the new one knows of it. The mount writes on meanwhile, straight to the chunk servers | All there |
 | Power fails everywhere at once | As for chunks and the masters' log: what wasn't on the disks yet is lost | The last moments can be lost |
 
 **Locks:** when a session ends, its journals are sealed in the same entry of the log. So nobody writes on under a lock that is lost.
+
+**What a mount knows:** its save can be refused as the journal is gone before it hears of that as all others do. The refusal itself has it ask for the file again. And if a journal goes while a change is added to it, that change may be on its way as an ordinary save too. The program then waits for that save, as it mustn't come after others' changes.
 
 **Late requests:** only the active master can make a journal. A change for one that a chunk server doesn't know is refused, so one that comes late can't bring it back.
 
@@ -63,12 +65,12 @@ Before there were journals the masters held the content of small synced changes 
 
 ## What it costs
 
-- Another machine that opens the file waits until the journal is taken in: some milliseconds, or about a second if the mount is gone.
+- Another machine that opens the file waits until the journal is taken in: some milliseconds, or about a second if the mount is gone. A file that was *locked* by a mount that is gone can only be locked by others when its session ends, after up to a minute. That was so before.
 - **Files that several machines write at the same time gain nothing.** They get no journal, and go through the masters as now.
 - If one of the chunk servers is slow, each write is. The mount gives up the journal then.
 - It is a second way to write, with its own ways to fail. That is the real price.
 
-It also works for buckets with three copies and with rules by tags, where small changes can't go in the masters' log today.
+It also works for buckets with three copies and with rules by tags.
 
 ## How it is tested
 
