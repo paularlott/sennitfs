@@ -39,6 +39,7 @@ status=0
 for s in $suites; do
 	python3 /t/run.py check $s /out/$s.tsv /t/$s.txt "$pattern" || status=1
 done
+cat /out/*.tsv 2>/dev/null | grep -q . || { echo "no test ran: does anything match '$pattern'?"; status=1; }
 cp /data/dev/*.log /out/
 [ $status = 0 ] && echo "PASSED NFSv$v" || echo "FAILED NFSv$v"
 exit $status

@@ -152,6 +152,7 @@ func (t *term) hello(ctx context.Context, h *wire.Hello) (draining []string, err
 	if l == nil || l.hello.Instance != h.Instance {
 		l = &live{checked: rec.Instance == h.Instance}
 		t.live[h.Server.ID] = l
+		t.forgive(h.Server.ID) // what failed on the run before needn't now
 		t.log.Info("chunk server is up", "server", h.Server.ID, "addr", h.Server.Addr, "checked", l.checked)
 	}
 	l.hello, l.seen = *h, time.Now()

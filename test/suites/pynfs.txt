@@ -1,1 +1,9 @@
 # Tests expected to fail, one a line: name  # why. See test/suites/run.py.
+pynfs/GSS1  # needs Kerberos: Sennit takes AUTH_SYS only, and so does this run
+pynfs/GSS2  # needs Kerberos: Sennit takes AUTH_SYS only, and so does this run
+pynfs/GSS3  # needs Kerberos: Sennit takes AUTH_SYS only, and so does this run
+pynfs/GSS4  # needs Kerberos: Sennit takes AUTH_SYS only, and so does this run
+pynfs/GSS5  # needs Kerberos: Sennit takes AUTH_SYS only, and so does this run
+pynfs/GSS6  # needs Kerberos: Sennit takes AUTH_SYS only, and so does this run
+pynfs/GSS7  # needs Kerberos: Sennit takes AUTH_SYS only, and so does this run
+pynfs/GSS8  # needs Kerberos: Sennit takes AUTH_SYS only, and so does this run

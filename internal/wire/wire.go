@@ -229,7 +229,11 @@ func Fail(w http.ResponseWriter, err error) {
 		w.Write(meta.Encode(e))
 		return
 	}
-	http.Error(w, err.Error(), http.StatusInternalServerError)
+	// Not http.Error: what it writes is in a buffer that is used again, and the
+	// answer over a shared connection keeps what is written first as it is.
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusInternalServerError)
+	w.Write([]byte(err.Error() + "\n"))
 }
 
 func Answer(w http.ResponseWriter, b []byte) {
