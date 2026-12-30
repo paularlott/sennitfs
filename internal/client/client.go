@@ -73,6 +73,12 @@ type Config struct {
 	// Settle, if set, lets files be made here first in folders this client
 	// holds: see Draft. It has to save a draft, by SaveDraft.
 	Settle func(ctx context.Context, ino uint64) error
+	// KeepLocks, if not 0, lets this client keep the locks of files whose locks it
+	// asks for often, until another wants one or it hasn't used them for so long:
+	// see keeplocks.go. Only with Remember. Before they are given back BeforeGive
+	// is called, which has to save what was written to the file.
+	KeepLocks  time.Duration
+	BeforeGive func(ctx context.Context, ino uint64) error
 }
 
 type Client struct {
@@ -94,9 +100,10 @@ type Client struct {
 	sess    *session
 	opening chan struct{}
 	info    *meta.Info
-	advice  map[uint32]*advice  // by bucket
-	cuts    map[uint64]uint32   // chunk sizes by file, for those not remembered
-	parts   map[meta.Hash]uint8 // how many were read, for the disk cache
+	advice  map[uint32]*advice   // by bucket
+	noCarry map[uint32]time.Time // by bucket: until when changes aren't sent along
+	cuts    map[uint64]uint32    // chunk sizes by file, for those not remembered
+	parts   map[meta.Hash]uint8  // how many were read, for the disk cache
 
 	readOnly atomic.Pointer[[]uint32]
 }
@@ -287,9 +294,9 @@ func (c *Client) do(ctx context.Context, op string, body, out any, x *extra) (to
 			return token{}, 0, err
 		}
 		cmd := meta.NewCommand(op, body)
-		cmd.Rely, cmd.Hold = x.rely, x.hold
+		cmd.Rely, cmd.Hold, cmd.Carry = x.rely, x.hold, x.carry
 		_, cmd.Watcher, _ = c.mem.begin()
-		x.who = cmd.Watcher
+		x.who, x.sess = cmd.Watcher, s.id
 		c.mu.Lock()
 		s.next++
 		seq := s.next
@@ -330,6 +337,7 @@ func (c *Client) lost(s *session) {
 	s.gone.Do(func() {
 		s.stop()
 		c.log.Warn("the session ended", "session", s.id)
+		c.mem.sessionEnded(s.id)
 		if c.cfg.OnSessionLost != nil {
 			c.cfg.OnSessionLost()
 		}

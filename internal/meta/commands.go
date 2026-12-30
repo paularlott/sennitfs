@@ -19,6 +19,11 @@ type Command struct {
 	// the log.
 	Hold uint64             `msgpack:"h,omitempty"`
 	Body msgpack.RawMessage `msgpack:"b"`
+	// Carry is the content of small chunks that the change uses: see carried.go.
+	// CarryOn is on how many machines a majority of the masters is at least, and
+	// set by the active one, which answers NeedChunks if that isn't enough.
+	Carry   [][]byte `msgpack:"a,omitempty"`
+	CarryOn int      `msgpack:"n,omitempty"`
 }
 
 type Rely struct {
@@ -360,6 +365,25 @@ type (
 	TakeLock struct {
 		Ino  uint64 `msgpack:"i"`
 		Lock Lock   `msgpack:"l"` // its session is the request's
+		// Keep asks to keep all locks of the file, which is granted when no other
+		// session has any: from then on they are this session's to give, until it
+		// gives them back with GiveLocks or ends. If it keeps them already the lock
+		// isn't recorded. Without a lock (all 0) it only asks whether it does.
+		Keep bool `msgpack:"k,omitempty"`
+	}
+	LockTaken struct {
+		Kept uint64 `msgpack:"k,omitempty"` // as in Lock
+		// Locks are those the session had on the file when that began. What
+		// became of them since only the session knows.
+		Locks []Lock `msgpack:"l,omitempty"`
+	}
+	// GiveLocks is for a session that keeps the locks of a file no longer. These
+	// are the ones it has given out and not got back. Kept is which time it means:
+	// one that arrives late mustn't end a later one.
+	GiveLocks struct {
+		Ino   uint64 `msgpack:"i"`
+		Kept  uint64 `msgpack:"k"`
+		Locks []Lock `msgpack:"l,omitempty"`
 	}
 	DropLock struct {
 		Ino  uint64 `msgpack:"i"`
@@ -428,6 +452,9 @@ type (
 		Hashes []Hash `msgpack:"h"`
 	}
 	// CondemnLeftovers marks copies no chunk's record has.
+	DropCarried struct { // "carried-drop"
+		Hashes []Hash
+	}
 	CondemnLeftovers struct {
 		Copies []Receipt `msgpack:"c"`
 	}

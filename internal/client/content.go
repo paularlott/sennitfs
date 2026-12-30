@@ -160,6 +160,11 @@ func (c *Client) chunk(ctx context.Context, h meta.Hash, at []meta.Copy, servers
 			return b, nil
 		}
 	}
+	b, moved := c.carried(ctx, h, at)
+	if b != nil {
+		c.keep(h, b)
+		return b, nil
+	}
 	err := c.from(ctx, h, at, servers, func(a meta.Address) (err error) {
 		defer timing.Of("chunk get").Since(time.Now())
 		b, err = c.cfg.Cluster.GetChunk(ctx, a, h)
@@ -169,10 +174,40 @@ func (c *Client) chunk(ctx context.Context, h meta.Hash, at []meta.Copy, servers
 		return err
 	})
 	if err != nil {
-		return nil, err
+		if meta.CodeOf(moved) == meta.Changed {
+			return nil, moved // it isn't used any more, or is on chunk servers now
+		}
+		return nil, errors.Join(err, moved)
 	}
 	c.keep(h, b)
 	return b, nil
+}
+
+// inMasters returns the file by which the masters can be asked for a chunk, 0 if
+// they don't have it.
+func inMasters(at []meta.Copy) uint64 {
+	for _, cp := range at {
+		if ino := cp.Carrier(); ino != 0 {
+			return ino
+		}
+	}
+	return 0
+}
+
+// carried returns a chunk that the masters have themselves, nil if they don't.
+func (c *Client) carried(ctx context.Context, h meta.Hash, at []meta.Copy) ([]byte, error) {
+	ino := inMasters(at)
+	if ino == 0 {
+		return nil, nil
+	}
+	var r meta.CarriedReply
+	if _, _, err := c.query(ctx, "carried", &meta.QCarried{Ino: ino, Hash: h}, &r); err != nil {
+		return nil, fmt.Errorf("the masters: %w", err)
+	}
+	if chunkstore.Sum(r.Data) != h {
+		return nil, errors.New("the masters: content doesn't match its hash")
+	}
+	return r.Data, nil
 }
 
 // try has get read a chunk from one copy after another until one is good.
@@ -266,7 +301,7 @@ func (c *Client) ReadAt(ctx context.Context, ino uint64, p []byte, off int64) (i
 			}
 			return n, r.Inode, nil
 		}
-		if remembered && ctx.Err() == nil {
+		if ctx.Err() == nil && (remembered || meta.CodeOf(err) == meta.Changed && try < 200) {
 			fresh = true
 			continue
 		}
@@ -386,6 +421,8 @@ type stored struct {
 	ticket   int64
 	servers  map[string]string // the addresses of those they are from
 	rely     *meta.Rely        // chunks that weren't uploaded
+	carry    [][]byte          // chunks that go with the change instead
+	carried  map[meta.Hash]bool
 }
 
 // advice is where chunks can be put, as the master said a moment ago.
@@ -569,6 +606,59 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 	return out, nil
 }
 
+// What is changed and is no more than carryMost goes with the change to the
+// masters: see package meta. If they don't take it, it isn't tried again for
+// carryAgain.
+const (
+	carryMost  = 16 << 10
+	carryAgain = 10 * time.Second
+)
+
+// carry returns blocks as what is sent along, nil if they are to be stored first.
+func (c *Client) carry(ctx context.Context, bucket uint32, blocks []block) *stored {
+	n := 0
+	for _, b := range blocks {
+		n += len(b.data)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if n == 0 || n > carryMost || ctx.Value(savingKey{}) != nil || time.Now().Before(c.noCarry[bucket]) {
+		return nil
+	}
+	s := &stored{carried: map[meta.Hash]bool{}}
+	for _, b := range blocks {
+		if len(b.data) > 0 && !s.carried[b.hash] {
+			s.carried[b.hash] = true
+			s.carry = append(s.carry, b.data)
+		}
+	}
+	return s
+}
+
+// change makes a change that uses blocks, which go with it if they may.
+func (c *Client) change(ctx context.Context, bucket uint32, blocks []block, change func(*stored) error) error {
+	if s := c.carry(ctx, bucket, blocks); s != nil {
+		err := change(s)
+		if meta.CodeOf(err) != meta.NeedChunks {
+			if err == nil {
+				for _, b := range blocks {
+					if len(b.data) > 0 {
+						c.keep(b.hash, b.data)
+					}
+				}
+			}
+			return err
+		}
+		c.mu.Lock()
+		if c.noCarry == nil {
+			c.noCarry = map[uint32]time.Time{}
+		}
+		c.noCarry[bucket] = time.Now().Add(carryAgain)
+		c.mu.Unlock()
+	}
+	return c.commit(ctx, bucket, blocks, change)
+}
+
 // commit stores blocks and makes the change that refers to them, again if the
 // master says some don't count.
 func (c *Client) commit(ctx context.Context, bucket uint32, blocks []block, change func(*stored) error) error {
@@ -749,9 +839,13 @@ func (c *Client) writePieces(ctx context.Context, now *meta.Inode, cs int, idxs 
 	adds := l.done()
 	before := c.mem.places(ino)
 	var done meta.Patched
-	err = c.commit(ctx, now.Bucket, append(slices.Clone(blocks), l.blocks...), func(s *stored) error {
+	commit := c.change
+	if now.Size == 0 || again {
+		commit = c.commit // a new file: nothing that is changed often
+	}
+	err = commit(ctx, now.Bucket, append(slices.Clone(blocks), l.blocks...), func(s *stored) error {
 		done = meta.Patched{}
-		t, at, err := c.do(ctx, "patch", &meta.Patch{Ino: ino, Swaps: swaps, Adds: adds, Receipts: s.receipts, Ticket: s.ticket, Mtime: mtime, Attrs: attrs}, &done, &extra{rely: s.rely})
+		t, at, err := c.do(ctx, "patch", &meta.Patch{Ino: ino, Swaps: swaps, Adds: adds, Receipts: s.receipts, Ticket: s.ticket, Mtime: mtime, Attrs: attrs}, &done, &extra{rely: s.rely, carry: s.carry})
 		if err != nil {
 			return err
 		}
@@ -819,6 +913,9 @@ func (ch *change) on(r *meta.PiecesReply) *meta.PiecesReply {
 				l = append(l, x.Copy)
 			}
 		}
+		if ch.s.carried[h] {
+			l = append(l, meta.CarriedCopy(ch.i.Ino))
+		}
 		return l
 	}
 	for _, b := range ch.blocks {
@@ -867,7 +964,9 @@ func (c *Client) Truncate(ctx context.Context, ino uint64, size int64, mtime int
 		}
 		if in := size % int64(cs); in > 0 && len(r.Places) > 0 && r.Places[0].Piece.Idx == uint64(size)/uint64(cs) && int64(r.Places[0].Piece.End()) > in {
 			b := make([]byte, in)
-			if err := c.part(ctx, r.Places[0], r.Servers, b, 0); err != nil {
+			if err := c.part(ctx, r.Places[0], r.Servers, b, 0); meta.CodeOf(err) == meta.Changed && try < 200 {
+				continue
+			} else if err != nil {
 				return nil, err
 			}
 			blocks = []block{{uint64(size) / uint64(cs), chunkstore.Sum(b), b}}

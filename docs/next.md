@@ -50,5 +50,4 @@ From Quisora's documentation, it has all that is needed: sign-in with OpenID Con
 
 ## Smaller things that came up
 
-- **Locks kept by the mount** while nobody else wants them, as it does with folders. SQLite takes several for each change, and each goes to the masters now.
 - Fair waiting for locks.

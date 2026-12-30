@@ -58,6 +58,7 @@ var ops = map[string]struct {
 	"lock":              {op(takeLock), false},
 	"unlock":            {op(dropLock), false},
 	"unlock-all":        {op(dropLocks), false},
+	"lock-give":         {op(giveLocks), false},
 	"user-put":          {op(putUser), false},
 	"user-delete":       {op(deleteUser), false},
 	"key-put":           {op(putKey), true},
@@ -69,6 +70,7 @@ var ops = map[string]struct {
 	"chunks-idle":       {op(idleChunks), true},
 	"server-forget":     {op(forgetServer), true},
 	"copies-add":        {op(addCopies), true},
+	"carried-drop":      {op(dropCarried), true},
 	"copies-lose":       {op(loseCopies), true},
 	"condemn":           {op(condemn), true},
 	"condemn-unused":    {op(condemnUnused), true},
@@ -110,6 +112,7 @@ func (t *tx) run(c *Command) *Reply {
 		}
 	}
 
+	t.takeCarry(c)
 	o, ok := ops[c.Op]
 	var rep Reply
 	if !ok {
@@ -983,7 +986,7 @@ func (c *copying) stored(h Hash) bool {
 			return false
 		}
 	}
-	return c.machines(x.Copies) >= c.uses.writes || c.uses.enough(x.Copies, c.uses.writes)
+	return c.uses.carried(x) || c.machines(x.Copies) >= c.uses.writes || c.uses.enough(x.Copies, c.uses.writes)
 }
 
 func (c *copying) machines(copies []Copy) int {

@@ -231,6 +231,15 @@ func (h *Hub) command(ctx context.Context, who uint64, c *meta.Command, s *meta.
 			}
 		}
 	}
+	h.session(who, c.Session)
+	if c.Op == "lock" {
+		var r meta.TakeLock
+		if meta.Decode(c.Body, &r) == nil {
+			if err := h.FreeLocks(ctx, c.Session, r.Ino, s); err != nil {
+				return nil, err
+			}
+		}
+	}
 	defer h.Enter(who)()
 	_, err := h.Free(ctx, who, func(saw func(uint64)) error {
 		if c.Op == "clone" { // what others made in there and have not told is to be copied as well
@@ -248,6 +257,12 @@ func (h *Hub) command(ctx context.Context, who uint64, c *meta.Command, s *meta.
 		return nil, &meta.Error{Code: meta.Unavailable, Text: err.Error()}
 	}
 	r, err := do()
+	if c.Op == "lock-give" && err == nil {
+		var g meta.GiveLocks
+		if meta.Decode(c.Body, &g) == nil {
+			h.given(c.Session, g.Ino)
+		}
+	}
 	if tag != 0 {
 		if err != nil || r.Err != nil {
 			h.Release(who, tag)

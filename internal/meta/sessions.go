@@ -46,6 +46,13 @@ func (t *tx) endSession(id uint64) {
 	t.scan(key(kAnswer, be8(id)), nil, false, func(k, _ []byte) bool { keys = append(keys, k); return true })
 	t.scan(key(kSessLock, be8(id)), nil, false, func(k, _ []byte) bool { inos = append(inos, be8u(k[9:])); return true })
 	for _, ino := range inos {
+		if by, _ := t.keptBy(ino); by == id {
+			// It mustn't give out any more, and others wait until it knows.
+			if i, ok := t.inode(ino); ok {
+				t.in(i.Bucket)
+			}
+			t.held = append(t.held, key(kLock, be8(ino)))
+		}
 		t.setLocks(ino, id, slices.DeleteFunc(t.locks(ino), func(l Lock) bool { return l.Session == id }))
 	}
 	for _, k := range keys {
@@ -82,10 +89,14 @@ func (l *Lock) sameOwner(o *Lock) bool {
 	return l.Session == o.Session && l.Client == o.Client && l.Owner == o.Owner
 }
 
-// conflict returns the first lock of another owner that is in l's way.
-func conflict(locks []Lock, l *Lock) *Lock {
+// Conflict returns the first lock of another owner that is in l's way. That a
+// session keeps the locks is in the way of all others.
+func Conflict(locks []Lock, l *Lock) *Lock {
 	for i := range locks {
 		h := &locks[i]
+		if h.Kept != 0 && h.Session == l.Session {
+			continue
+		}
 		if !h.sameOwner(l) && h.Start < l.End && l.Start < h.End && (h.Exclusive || l.Exclusive) {
 			return h
 		}
@@ -93,8 +104,8 @@ func conflict(locks []Lock, l *Lock) *Lock {
 	return nil
 }
 
-// without takes l's range out of its owner's locks.
-func without(locks []Lock, l *Lock) []Lock {
+// WithoutLock takes l's range out of its owner's locks.
+func WithoutLock(locks []Lock, l *Lock) []Lock {
 	var out []Lock
 	for _, h := range locks {
 		if !h.sameOwner(l) || h.End <= l.Start || l.End <= h.Start {
@@ -115,11 +126,11 @@ func without(locks []Lock, l *Lock) []Lock {
 	return out
 }
 
-// with adds l to its owner's locks. Those of its kind that it touches become one
+// WithLock adds l to its owner's locks. Those of its kind that it touches become one
 // with it, so a file locked piece by piece doesn't collect them.
-func with(locks []Lock, l Lock) []Lock {
+func WithLock(locks []Lock, l Lock) []Lock {
 	out := make([]Lock, 0, len(locks)+1)
-	for _, h := range without(locks, &l) {
+	for _, h := range WithoutLock(locks, &l) {
 		if h.sameOwner(&l) && h.Exclusive == l.Exclusive && (h.End == l.Start || l.End == h.Start) {
 			l.Start, l.End = min(l.Start, h.Start), max(l.End, h.End)
 		} else {
@@ -129,8 +140,23 @@ func with(locks []Lock, l Lock) []Lock {
 	return append(out, l)
 }
 
+// keptBy returns the session that keeps the locks of a file, 0 for none, and
+// since when.
+func (t *tx) keptBy(ino uint64) (session, since uint64) {
+	for _, l := range t.locks(ino) {
+		if l.Kept != 0 {
+			return l.Session, l.Kept
+		}
+	}
+	return 0, 0
+}
+
+// MaxLocks is the most locks one file can have.
+const MaxLocks = 1024
+
 func takeLock(t *tx, r *TakeLock) (any, *Error) {
-	if t.sess == 0 || r.Lock.Start >= r.Lock.End {
+	asks := r.Keep && r.Lock == Lock{}
+	if t.sess == 0 || r.Lock.Start >= r.Lock.End && !asks || r.Lock.Kept != 0 {
 		return nil, errf(Invalid, "lock")
 	}
 	if i, ok := t.inode(r.Ino); !ok || i.Unlinked > Removed {
@@ -138,19 +164,55 @@ func takeLock(t *tx, r *TakeLock) (any, *Error) {
 	}
 	r.Lock.Session = t.sess
 	locks := t.locks(r.Ino)
-	if c := conflict(locks, &r.Lock); c != nil {
+	if by, since := t.keptBy(r.Ino); by == t.sess {
+		if !r.Keep { // it would be lost: only the session knows the others
+			return nil, errf(Invalid, "the locks of file %d are kept by who asks", r.Ino)
+		}
+		return &LockTaken{since, slices.DeleteFunc(locks, func(l Lock) bool { return l.Kept != 0 })}, nil
+	}
+	if asks {
+		return &LockTaken{}, nil
+	}
+	if c := Conflict(locks, &r.Lock); c != nil {
 		return nil, &Error{Code: Locked, Lock: c}
 	}
-	if len(locks) >= 1024 {
+	if len(locks) >= MaxLocks {
 		return nil, errf(TooBig, "locks on one file")
 	}
-	t.setLocks(r.Ino, t.sess, with(locks, r.Lock))
+	locks = WithLock(locks, r.Lock)
+	if r.Keep && !slices.ContainsFunc(locks, func(l Lock) bool { return l.Session != t.sess }) {
+		t.setLocks(r.Ino, t.sess, append(slices.Clone(locks), Lock{Session: t.sess, End: ^uint64(0), Exclusive: true, Kept: t.index}))
+		return &LockTaken{t.index, locks}, nil
+	}
+	t.setLocks(r.Ino, t.sess, locks)
+	return &LockTaken{}, nil
+}
+
+// giveLocks puts the locks a session gave out in the place of its keeping them.
+// If it doesn't keep them it was asked for before, and others may have some now.
+func giveLocks(t *tx, r *GiveLocks) (any, *Error) {
+	if len(r.Locks) > MaxLocks {
+		return nil, errf(TooBig, "locks on one file")
+	}
+	if by, since := t.keptBy(r.Ino); by != t.sess || since != r.Kept || since == 0 {
+		return nil, nil
+	}
+	for n := range r.Locks {
+		l := &r.Locks[n]
+		if l.Session, l.Kept = t.sess, 0; l.Start >= l.End {
+			return nil, errf(Invalid, "lock")
+		}
+	}
+	t.setLocks(r.Ino, t.sess, r.Locks)
 	return nil, nil
 }
 
 func dropLock(t *tx, r *DropLock) (any, *Error) {
 	r.Lock.Session = t.sess
-	t.setLocks(r.Ino, t.sess, without(t.locks(r.Ino), &r.Lock))
+	if by, _ := t.keptBy(r.Ino); by == t.sess && by != 0 {
+		return nil, errf(Invalid, "the locks of file %d are kept by who asks", r.Ino)
+	}
+	t.setLocks(r.Ino, t.sess, WithoutLock(t.locks(r.Ino), &r.Lock))
 	return nil, nil
 }
 
@@ -159,7 +221,7 @@ func dropLocks(t *tx, r *DropLocks) (any, *Error) {
 	t.scan(key(kSessLock, be8(t.sess)), nil, false, func(k, _ []byte) bool { inos = append(inos, be8u(k[9:])); return true })
 	for _, ino := range inos {
 		t.setLocks(ino, t.sess, slices.DeleteFunc(t.locks(ino), func(l Lock) bool {
-			return l.Session == t.sess && l.Client == r.Client && (r.All || l.Owner == r.Owner)
+			return l.Session == t.sess && l.Kept == 0 && l.Client == r.Client && (r.All || l.Owner == r.Owner)
 		}))
 	}
 	return nil, nil

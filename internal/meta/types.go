@@ -196,6 +196,10 @@ type Chunk struct {
 	Copies []Copy `msgpack:"c"`
 	Unused int64  `msgpack:"z,omitempty"` // since when nothing uses it, 0 while something does
 	Idle   bool   `msgpack:"l,omitempty"` // it hasn't been read for long
+	// Carried is on how many machines the masters have its content, 0 if they
+	// don't, and CarriedAt since when: see carried.go.
+	Carried   int   `msgpack:"a,omitempty"`
+	CarriedAt int64 `msgpack:"at,omitempty"`
 }
 
 func (c *Chunk) Used() bool { return len(c.Uses) > 0 }
@@ -293,6 +297,10 @@ type Lock struct {
 	Start     uint64 `msgpack:"a"`
 	End       uint64 `msgpack:"b"`
 	Exclusive bool   `msgpack:"x"`
+	// Kept, when not 0, is of the whole file: its session gives out the file's
+	// locks by itself, and tells nobody which. It is the log entry by which that
+	// began. See TakeLock.
+	Kept uint64 `msgpack:"k,omitempty"`
 }
 
 type Part struct {
@@ -342,6 +350,8 @@ type Info struct {
 	CopyAt  int64 `msgpack:"ra,omitempty"`
 	// Unfilled is how many folders are still to get what they are like: like.go.
 	Unfilled uint64 `msgpack:"uf,omitempty"`
+	// Carried is how many bytes of chunks the masters have themselves.
+	Carried uint64 `msgpack:"a,omitempty"`
 }
 
 // Timing is how long things take to be given up. It is kept in the state, so all

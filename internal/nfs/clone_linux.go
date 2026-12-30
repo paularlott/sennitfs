@@ -301,7 +301,7 @@ func (m *Mount) copy(ctx context.Context, j *job, from, to uint64, names []strin
 	}
 	for range 100 { // the user is to see all of it at once
 		m.mu.Lock()
-		told := !m.telling && len(m.tell) == 0
+		told := m.telling == (note{}) && len(m.tell) == 0
 		m.mu.Unlock()
 		if told {
 			break

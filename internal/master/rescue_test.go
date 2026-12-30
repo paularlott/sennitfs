@@ -35,6 +35,7 @@ type lab struct {
 	log     *slog.Logger
 	timing  meta.Timing
 	delete  time.Duration
+	carry   int64
 }
 
 type running struct {
@@ -177,7 +178,7 @@ func (l *lab) chunk(name string, p *wire.PartKey) (addr string, stop func()) {
 func (l *lab) data(i int) string { return filepath.Join(l.dir, l.peers[i].ID) }
 
 func (l *lab) start(i int) {
-	m, err := master.New(master.Config{ID: l.peers[i].ID, Addr: l.peers[i].Addr, Masters: l.peers, Dir: l.data(i), FlushEvery: time.Second, Key: l.key, Caller: l.caller(), Logger: l.log,
+	m, err := master.New(master.Config{ID: l.peers[i].ID, Addr: l.peers[i].Addr, Masters: l.peers, Dir: l.data(i), FlushEvery: time.Second, Key: l.key, Caller: l.caller(), Logger: l.log, Carry: l.carry,
 		Init: meta.Init{ChunkSize: 1 << 20, Timing: l.timing}, Timing: master.Timing{ScanEvery: time.Second, LeftoverWait: 2 * time.Second, DeleteWait: l.delete}})
 	if err != nil {
 		l.t.Fatal(err)

@@ -195,6 +195,8 @@ listen = "10.0.0.1:7700"             # TCP for Sennit. UDP and TCP one port furt
 disks = ["/mnt/ssd1=30GB", "/mnt/ssd2=100GB"]  # how much to use of each, or without =: all but a little
 # flush_every = "0s"                 # flush to disk before each answer, not once a second.
                                      # Also in [master]. See "Writing to disk" in docs/design.md
+# [master] also has carry_mb = 64, the most the masters keep of small synced writes until
+# chunk servers have them, and no_carry = true to have those go to chunk servers first.
 
 [s3]
 listen = "10.0.0.1:9000"
@@ -356,6 +358,7 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/keys.sh` | A key for each part: what mounts and S3 servers held to some buckets can't do, also with requests made by hand, and what is left of a revoked key |
 | `test/mutate-mlog.sh` | Breaks each safety rule of the log in turn, to see that a test notices |
 | `test/mutate-holds.sh` | The same for the rules by which a mount makes files in its own memory |
+| `test/mutate-sync.sh` | The same for the locks that a mount gives out by itself, and for small changes that the masters have |
 | `test/fault/run.sh 8 4 -chunks 4` | **The failure test:** 8 runs, 4 at once. Real processes are killed, paused, cut off and brought back with old data during writes |
 | `test/locks.sh` | Locks between two mounts, while the active master is killed, and after a mount that has one is |
 | `test/network.sh` | Three machines on two networks: what goes over which, with the second one down, and after a lost disk |
@@ -364,6 +367,7 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/cache.sh` | A disk cache that two mounts share: read with all chunk servers stopped, pruned, damaged, and its disk full |
 | `test/db.sh` | How fast MariaDB, SQLite and small synced writes are on a mount, and that nothing is lost when they are killed |
 | `test/read.sh` | How fast small reads here and there, a large file and many small files are with nothing cached, over a network with a delay |
+| `test/sync.sh` | Small synced writes and databases with a delay on the network, and how long each kind of request took |
 | `test/db-one.sh` | The same in one folder, also on the mount of a real cluster |
 | `test/copies.sh` | Copies made after the write, with a chunk server down and the active master killed |
 | `test/masters.sh` | A cluster that begins as one process, grows to three machines, loses the first for good, and shrinks again, with files written all along |

@@ -85,12 +85,25 @@ func (d *Duration) UnmarshalText(b []byte) error {
 }
 func (d Duration) MarshalText() ([]byte, error) { return []byte(time.Duration(d).String()), nil }
 
+// carry is how much of small changes the masters keep.
+func carry(c *MasterConfig) int64 {
+	if c.NoCarry {
+		return 0
+	}
+	return int64(or(c.CarryMB, 64)) << 20
+}
+
 type MasterConfig struct {
 	// FlushEvery is how often the disk is told to store what was written (1s).
 	// "0s" is before each answer. In between, a change is in the memory of a
 	// majority of the masters.
 	FlushEvery *Duration `toml:"flush_every,omitempty" usage:"how often the log is flushed to the disk, 0s for before each answer" default:"1s"`
 	CacheMB    int       `toml:"cache_mb,omitempty" usage:"memory for what is read, in MB" default:"256"`
+
+	// Small changes that somebody waits for are kept by the masters themselves,
+	// until they are on chunk servers a few seconds later.
+	CarryMB int  `toml:"carry_mb,omitempty" usage:"the most that is kept of small synced writes until chunk servers have them, in MB" default:"64"`
+	NoCarry bool `toml:"no_carry,omitempty" usage:"have small synced writes go to chunk servers first"`
 
 	// ChunkSize is fixed when the cluster is made, by the first active master.
 	ChunkSize int `toml:"chunk_size,omitempty" usage:"in bytes. Fixed when the cluster is made" default:"1048576"`

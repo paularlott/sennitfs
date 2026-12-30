@@ -38,7 +38,12 @@ type (
 		// have become large or are gone are left out of the answer.
 		Also []uint64
 	}
-	PiecesReply struct {
+	QCarried struct { // "carried" -> CarriedReply, of a chunk whose Copy has a Carrier
+		Ino  uint64
+		Hash Hash
+	}
+	CarriedReply struct{ Data []byte }
+	PiecesReply  struct {
 		Inode     *Inode
 		ChunkSize uint32
 		Places    []Place
@@ -236,6 +241,8 @@ type (
 		Quick   bool     `msgpack:"q,omitempty"`
 		// Holds are what a new one had at the master before.
 		Holds []Held `msgpack:"h,omitempty"`
+		// Session is the asker's, to be told when others want locks that it keeps.
+		Session uint64 `msgpack:"s,omitempty"`
 		// By is the key it was asked with, set by the active master.
 		By string `msgpack:"-"`
 	}
@@ -249,6 +256,7 @@ type (
 		Touched []Touched `msgpack:"t"`
 		Recall  []uint64  `msgpack:"r,omitempty"` // holds to give back
 		Held    []uint64  `msgpack:"h,omitempty"` // of Holds, those it still has
+		Locks   []uint64  `msgpack:"k,omitempty"` // files whose locks others want: see GiveLocks
 		// ReadOnly are the buckets that the watcher's key may only read. The master
 		// refuses a change all the same: this is for saying so before data is taken.
 		ReadOnly []uint32 `msgpack:"ro,omitempty"`
@@ -263,6 +271,7 @@ const (
 	KeyInode          // ino
 	KeyEntry          // ino of the folder, and the name
 	KeyHeld           // ino of a folder: all that is in it
+	KeyLock           // ino of a file whose locks a session kept that has ended
 )
 
 // watched says whether gateways may have what is at a key in memory.
@@ -284,6 +293,8 @@ func ParseKey(k []byte) (kind KeyKind, ino uint64, name string) {
 		return KeyInode, be8u(k[1:]), ""
 	case kHeld:
 		return KeyHeld, be8u(k[1:]), ""
+	case kLock:
+		return KeyLock, be8u(k[1:]), ""
 	case kEntry:
 		return KeyEntry, be8u(k[1:]), strings.TrimSuffix(string(k[9:]), "/")
 	}
@@ -324,6 +335,7 @@ var queries = map[string]func(v *View, body []byte) (any, error){
 		}
 		return r, nil
 	}),
+	"carried": query(func(v *View, q *QCarried) (any, error) { return v.Carried(q.Ino, q.Hash) }),
 	"bucket":  query(func(v *View, q *QBucket) (any, error) { return v.Bucket(q.Name) }),
 	"buckets": query(func(v *View, q *QBuckets) (any, error) { return v.Buckets(), nil }),
 	"users": query(func(v *View, q *QUsers) (any, error) {

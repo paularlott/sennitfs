@@ -68,6 +68,8 @@ An entry from an earlier epoch is never counted as committed by its copies alone
 
 **Is this Raft?** The log rules are the same ideas as in Raft, Viewstamped Replication and Multi-Paxos, because they are the known way to get this property. What isn't there is Raft's own election: the gossip leader chooses who tries. Nothing was imported and gossip isn't changed.
 
+The others learn that an entry is committed with the next one, or by themselves after 3 ms. Sent at once, that would hold up an entry that comes just after it, as each master is sent one thing at a time.
+
 ### Masters that come back with old data
 
 A majority only protects a write if masters don't forget what they acknowledged. One restored from an old copy of its disk, or given a new empty one, has forgotten. LeilFS's failure is close to this. So:
@@ -239,6 +241,16 @@ Large files are built out of sight in batches and then given their name in one e
 
 Byte-range locks, of NFSv4 and mounts, are kept by the masters, in the log, by file number and session. All NFS servers and mounts see the same ones and they survive a failover. Who waits for one asks again after 2 ms, then less often, up to every 0.1 s, so it isn't first come, first served. When an NFS server dies its session ends within a minute and its locks go. Writes from it are refused afterwards, so it can't write on under a lock it has lost. NFSv3 locks (NLM) aren't supported: mount with v4.0, or `nolock`.
 
+**A mount keeps the locks of a file it uses often.** SQLite takes about six locks for each change, and each was two round trips. So from the second lock of a file within 2 s on, a mount asks to keep that file's locks. The masters grant it when no other session has any, and note only that, in the log. From then on the mount gives them out by itself.
+
+- When another client wants a lock there, or asks who has one, the master has the mount give them back first. The mount saves what was written to the file, tells the masters which locks are taken, and asks for each again for the next 5 s.
+- **It gives out none without a lease** (the one of a second that names and attributes need, below), nor before it has asked a new master whether it still keeps them.
+- They are its session's, as locks always were. When the session ends all watchers are told before another's lock is acknowledged, so the mount knows, or has no lease any more. Writes under a lost lock are refused as before.
+- If the answer to its request is lost, it asks again before it says anything about that file's locks.
+- **What it costs:** if the mount dies, others wait until its session ends (up to a minute) for a lock on a file it kept, even if none was taken there. Nobody else knows whether one was.
+
+They are given back when none was taken for `--keep-locks` (10 s, or `SENNIT_MOUNT_KEEP_LOCKS`). With 0 the masters give each lock. NFS servers don't keep any.
+
 In NFSv4 a client can also open a file and deny others to read or write it (share reservations). **Such an open is refused** (`NFS4ERR_NOTSUPP`): one NFS server can't keep the others to it, and there is no way to give the file and say so. The clients of Linux and macOS don't ask for it, Windows' would.
 
 ## Keeping metadata in memory
@@ -332,6 +344,16 @@ Mounts and gateways compress each chunk with **S2**, a faster successor of Snapp
 2. It sends each chunk to all of them: as many as the bucket's write copies, which can be fewer than its copies. Each stores it, and answers with a receipt: its disk, and a **stamp**, a random number for this one copy.
 3. If one fails it asks for another. With fewer machines than the bucket's **write copies** the write **fails**.
 4. It sends the metadata change with the receipts. In the log, in order with everything else, it is checked: enough copies on different machines, none being deleted, ticket not expired. Otherwise, also when a chunk said to be stored isn't, it is refused, and the chunk is uploaded again.
+
+**A change of up to 16 KB of a file that is there goes with the metadata, in the log.** Storing it on chunk servers first is one more round trip, for which a database waits each time. The rule stays: what is acknowledged is on enough machines. Here those are the masters'.
+
+- The active master takes it if any majority of the masters is on as many machines as the bucket's write copies, going by their addresses. With three masters on three machines that is so for two copies. It isn't for three, nor for buckets with rules by tags. Otherwise it answers that the chunk is missing, before anything is in the log, and the client stores it as above. It asks again after 10 s.
+- The masters compute the hash of what came themselves. That a chunk has a record isn't enough here, as nobody looked whether its copies are still there.
+- Such a chunk is **carried**: it has a record, and its content is in the state of each master, also of one added later and in a copy of the metadata. Readers get it from the active master.
+- Mostly it is folded with others soon, and then deleted at once, as is any that nothing uses. Who was about to read it is told that the file is made of something else now, and asks again.
+- What is still used after 5 seconds the active master has chunk servers store. It takes it out of the state only once enough of them have it for a write to count.
+- There can be `carry_mb` (64) of it. Beyond that, and with `no_carry`, changes go to chunk servers first. So each master writes these changes to its disk as well: a few MB a second for a busy database.
+- If masters are removed within those seconds, the content is on as many machines as are left.
 
 **Copies beyond the write copies** are made after that. As the active master applies the change it notes each chunk that is on enough machines for the write, and on too few for the bucket. It has other chunk servers fetch those from the ones that have them, 32 at once, and from the machine that wrote them last, as that one's link is busy sending already. The master knows it by the address the change came from, which isn't kept. Many are recorded in one entry. Fetching them goes before the chunk servers' other work in the background, and isn't held to `repair_mbps`, as the time with fewer copies should be short. One that fails is tried again for some 15 seconds.
 

@@ -121,7 +121,7 @@ func (v *View) Damaged(good func(Copy) bool, max int) (paths []string, files int
 				return true
 			}
 		}
-		if c.Used() {
+		if c.Used() && c.Carried == 0 {
 			lost[Hash(k[1:])] = true
 		}
 		return true

@@ -276,35 +276,6 @@ func (c *Client) settleEntry(ctx context.Context, dir uint64, name string) error
 }
 
 // Lock takes a byte range lock, or fails with meta.Locked and the lock in the way.
-func (c *Client) Lock(ctx context.Context, ino uint64, l meta.Lock) error {
-	if err := c.settle(ctx, ino); err != nil {
-		return err
-	}
-	return c.Do(ctx, "lock", &meta.TakeLock{Ino: ino, Lock: l}, nil)
-}
-
-func (c *Client) Unlock(ctx context.Context, ino uint64, l meta.Lock) error {
-	return c.Do(ctx, "unlock", &meta.DropLock{Ino: ino, Lock: l}, nil)
-}
-
-func (c *Client) UnlockAll(ctx context.Context, r *meta.DropLocks) error {
-	return c.Do(ctx, "unlock-all", r, nil)
-}
-
-// TestLock returns the lock of another owner that is in the way of l, nil for none.
-func (c *Client) TestLock(ctx context.Context, ino uint64, l meta.Lock) (*meta.Lock, error) {
-	s, err := c.session(ctx)
-	if err != nil {
-		return nil, err
-	}
-	l.Session = s.id
-	r, err := ask[meta.LockReply](c, ctx, "test-lock", &meta.QTestLock{Ino: ino, Lock: l})
-	if err != nil {
-		return nil, err
-	}
-	return r.Lock, nil
-}
-
 func (c *Client) SigningKey(ctx context.Context, q *meta.QSigningKey) (*meta.SigningKey, error) {
 	return ask[meta.SigningKey](c, ctx, "signing-key", q)
 }
