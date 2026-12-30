@@ -62,7 +62,9 @@ func (s *Server) registerJournals(mux *http.ServeMux) {
 				return err
 			})
 		case "drop":
-			err = s.inJournals(func(j *journal.Store) error { return j.Drop(r.ID) })
+			if err = s.inJournals(func(j *journal.Store) error { return j.Drop(r.ID) }); meta.CodeOf(err) == meta.NoEntry {
+				err = nil // it was dropped before
+			}
 		default:
 			err = &meta.Error{Code: meta.Invalid, Text: r.Do}
 		}
@@ -143,7 +145,7 @@ func (s *Server) oldJournals() {
 				continue
 			}
 			for _, id := range none {
-				if err := s.inJournals(func(j *journal.Store) error { return j.Drop(id) }); err != nil {
+				if err := s.inJournals(func(j *journal.Store) error { return j.Drop(id) }); err != nil && meta.CodeOf(err) != meta.NoEntry {
 					s.log.Warn("deleting a journal that is over", "error", err)
 				}
 			}

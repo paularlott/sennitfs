@@ -5,7 +5,7 @@
 cd "$(dirname "$0")/.." || exit 1
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 want=${1:-}
-run() { go test "$@" -count=1 -timeout 100s -run Journal ./internal/nfs ./internal/journal ./internal/meta; }
+run() { go test "$@" -count=1 -timeout 100s -run Journal ./internal/nfs ./internal/journal ./internal/meta ./internal/chunkd; }
 run >"$tmp/as-is.out" 2>&1 || { echo "BROKEN  the tests fail as they are"; grep -E '^ *--- FAIL|_test.go|^panic' "$tmp/as-is.out" | head -20; exit 1; }
 one() { # name file old new
   [ -z "$want" ] || [ "$want" = "$1" ] || return 0
@@ -54,6 +54,7 @@ wait
 one adds-after-seal journal/store.go '	was, last := j.live, j.last
 	j.live = false' '	was, last := j.live, j.last' &
 one gaps journal/store.go 'case n != j.last+1:' 'case false:' &
+one dropped-elsewhere journal/store.go 'return ErrUnknown // it may be' 'return nil // it may be' &
 one drops-too-much journal/store.go 'j.files[1].first <= upto+1' 'j.files[1].first <= upto+100' &
 wait
 # The mount.

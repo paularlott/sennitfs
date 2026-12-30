@@ -384,7 +384,7 @@ func (s *Store) Drop(id meta.JournalID) error {
 	delete(s.m, id)
 	s.mu.Unlock()
 	if j == nil {
-		return nil
+		return ErrUnknown // it may be on another disk
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
