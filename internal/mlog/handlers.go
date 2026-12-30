@@ -141,7 +141,9 @@ func (n *Node) learn(r *AppendReq) error {
 		return err
 	}
 	n.log.Info("catching up, to be added", "to", r.From.ID)
-	n.mode, n.target = modeOutside, nil
+	// It asks the others from now on whether it was added: the active master may
+	// die before it says so, and need this one's promise to go on.
+	n.enter(modeOutside)
 	return nil
 }
 

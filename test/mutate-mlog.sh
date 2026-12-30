@@ -85,5 +85,6 @@ one empty-is-lost loops.go '			if a.Known && (promised' '			if last == (Position
 			if a.Known && (promised' &
 one no-pull loops.go 'if err == nil && target != nil {' 'if false {' &
 wait
+one waits-to-be-told handlers.go 'n.enter(modeOutside)' 'n.mode, n.target = modeOutside, nil' &
 one change-unasked active.go 'err != nil || votes && !r.OK {' 'false && (err != nil || votes && !r.OK) {' &
 wait
