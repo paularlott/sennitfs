@@ -253,6 +253,13 @@ type (
 		Dir    bool   `msgpack:"d"`            // rmdir: NotDir for anything else, and the other way around
 		Ino    uint64 `msgpack:"i,omitempty"`  // Changed for another than this, unless 0
 		If     *Perm  `msgpack:"if,omitempty"` // of Parent
+		// Changed for a file that isn't of this version any more, unless 0.
+		Version uint64 `msgpack:"v,omitempty"`
+	}
+	// RemoveMany removes in this order, each as Remove does. One that is refused
+	// doesn't keep the others. The answer is a []Code.
+	RemoveMany struct {
+		Items []Remove `msgpack:"i"`
 	}
 	// Perm is who may do what with a file or folder. A request that has one is
 	// Denied if it isn't the same any more: who asked was allowed by that.
@@ -429,6 +436,8 @@ type (
 	}
 	Purge struct { // drops some of a removed file's pieces, and at last the file
 		Ino uint64 `msgpack:"i"`
+		// Others, as far as MaxPieces go. What isn't to be purged is passed over.
+		Also []uint64 `msgpack:"a,omitempty"`
 	}
 )
 
@@ -456,6 +465,9 @@ const MaxPieces = 1000
 
 // MaxCopy is the most items of a CopyFiles.
 const MaxCopy = 500
+
+// MaxRemoves is the most items of a RemoveMany.
+const MaxRemoves = 500
 
 func Encode(v any) []byte {
 	b, err := marshal(v)

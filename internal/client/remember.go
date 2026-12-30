@@ -276,6 +276,11 @@ func (m *memory) inode(ino uint64) *meta.Inode {
 	}
 	if m.good() {
 		if k := m.known(ino); k != nil {
+			if m.holds.gone.inos[ino] != nil { // somebody has it open
+				x := *k.i
+				x.Unlinked = meta.Removed
+				return &x
+			}
 			return m.over(k.i)
 		}
 	}
@@ -295,6 +300,9 @@ func (m *memory) lookup(dir uint64, name string) (i *meta.Inode, gone bool) {
 	defer m.mu.Unlock()
 	if ino := m.holds.names[dir][name]; ino != 0 {
 		return m.over(m.holds.drafts[ino]), false // a draft has one name
+	}
+	if m.holds.gone.names[dir][name] != nil {
+		return nil, true
 	}
 	if x := m.draftDir(dir); x != nil {
 		if name != ".." {
@@ -347,7 +355,7 @@ func (m *memory) list(dir uint64, after string, most int) *meta.DirPage {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	f := m.listing(dir)
-	if f == nil || !f.whole || len(f.names) > listMost || len(m.holds.names[dir]) > 0 || !m.good() || m.known(dir) == nil {
+	if f == nil || !f.whole || len(f.names) > listMost || m.holds.waits(dir) || !m.good() || m.known(dir) == nil {
 		return nil
 	}
 	l := make([]*meta.Inode, 0, len(f.names))
@@ -703,7 +711,7 @@ func (m *memory) run() {
 		if watch.Now()-m.used > idleStop && len(m.inodes)+len(m.folders) == 0 {
 			m.on = false // nothing to keep the lease for
 		}
-		on, r := m.on || len(m.holds.drafts)+len(m.holds.attrs) > 0, &meta.Watch{ID: m.id, Ack: m.ack}
+		on, r := m.on || len(m.holds.drafts)+len(m.holds.attrs)+len(m.holds.gone.queue) > 0, &meta.Watch{ID: m.id, Ack: m.ack}
 		if m.id == 0 {
 			r.Holds = claims
 		}

@@ -94,11 +94,25 @@ func (c *Client) Path(ctx context.Context, bucket, path string) (*meta.Inode, er
 
 // ReadDir lists a folder a page at a time; after is the EntryKey of the last one had.
 func (c *Client) ReadDir(ctx context.Context, ino uint64, after string, max int) (*meta.DirPage, error) {
-	if err := c.mem.settleDir(ctx, ino); err != nil {
-		return nil, err
-	}
 	if after == "" {
 		c.ahead.wait(ctx, ino)
+	}
+	p, err := c.listDir(ctx, ino, after, max)
+	if err != nil {
+		return nil, err
+	}
+	c.ahead.listed(ino, after != "", p.List)
+	if after == "" {
+		c.ahead.walked(ino, p.List)
+	}
+	return p, nil
+}
+
+// listDir is ReadDir when it isn't a program that asks, whose next steps could be
+// told from that.
+func (c *Client) listDir(ctx context.Context, ino uint64, after string, max int) (*meta.DirPage, error) {
+	if err := c.mem.settleDir(ctx, ino); err != nil {
+		return nil, err
 	}
 	p := c.mem.list(ino, after, max)
 	if p == nil {
@@ -106,10 +120,6 @@ func (c *Client) ReadDir(ctx context.Context, ino uint64, after string, max int)
 		if p, err = c.readDir(ctx, ino, after, max); err != nil {
 			return nil, err
 		}
-	}
-	c.ahead.listed(ino, after != "", p.List)
-	if after == "" {
-		c.ahead.walked(ino, p.List)
 	}
 	return p, nil
 }
@@ -224,7 +234,16 @@ func (c *Client) Remove(ctx context.Context, parent uint64, name string, dir boo
 	if err := c.mem.touching(ctx, parent); err != nil {
 		return err
 	}
-	return c.Do(ctx, "remove", &meta.Remove{Parent: parent, Name: name, Dir: dir}, nil)
+	err := c.Do(ctx, "remove", &meta.Remove{Parent: parent, Name: name, Dir: dir}, nil)
+	if err == nil && !c.mem.noDrafts() {
+		if dir {
+			c.mem.mu.Lock()
+			c.mem.holds.gone.another()
+			c.mem.mu.Unlock()
+		}
+		c.mem.want(parent)
+	}
+	return err
 }
 
 func (c *Client) RemoveObject(ctx context.Context, r *meta.RemoveObject) error {

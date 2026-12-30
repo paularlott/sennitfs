@@ -115,7 +115,23 @@ var commands = map[string]access{
 		}
 		return firstOf(err, s.receipts(r.Receipts))
 	})},
-	"remove":        {forFiles, in(func(s *scope, r *Remove) *Error { return s.file(r.Parent, true) })},
+	"remove": {forFiles, in(func(s *scope, r *Remove) *Error { return s.file(r.Parent, true) })},
+	"remove-many": {forFiles, in(func(s *scope, r *RemoveMany) *Error {
+		var last uint64
+		for _, x := range r.Items {
+			if x.Parent == last {
+				continue
+			}
+			last = x.Parent
+			if _, ok := s.v.t.inode(x.Parent); !ok {
+				continue // refused by itself
+			}
+			if err := s.file(x.Parent, true); err != nil {
+				return err
+			}
+		}
+		return nil
+	})},
 	"remove-object": {forFiles, in(func(s *scope, r *RemoveObject) *Error { return s.bucket(r.Bucket, true) })},
 	"rename": {forFiles, in(func(s *scope, r *Rename) *Error {
 		return firstOf(s.file(r.FromParent, true), s.file(r.ToParent, true))

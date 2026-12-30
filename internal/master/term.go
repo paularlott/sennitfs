@@ -490,13 +490,12 @@ func (t *term) purge() {
 	for sleep(t.ctx, 2*time.Second) {
 		for {
 			var list []uint64
-			t.view(func(v *meta.View) error { list = v.ToPurge(logNow(v), 50); return nil })
+			t.view(func(v *meta.View) error { list = v.ToPurge(logNow(v), 500); return nil })
 			failed := false
-			for _, ino := range list {
-				if err := t.m.own(t.ctx, "purge", &meta.Purge{Ino: ino}, nil); err != nil {
-					t.log.Warn("purging a removed file", "file", ino, "error", err)
+			if len(list) > 0 {
+				if err := t.m.own(t.ctx, "purge", &meta.Purge{Ino: list[0], Also: list[1:]}, nil); err != nil {
+					t.log.Warn("purging removed files", "first", list[0], "error", err)
 					failed = true
-					break
 				}
 			}
 			if len(list) == 0 || failed || !sleep(t.ctx, 20*time.Millisecond) {

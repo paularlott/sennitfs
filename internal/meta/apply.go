@@ -42,6 +42,7 @@ var ops = map[string]struct {
 	"discard":           {op(discard), false},
 	"put-object":        {op(putObject), false},
 	"remove":            {op(remove), false},
+	"remove-many":       {op(removeMany), false},
 	"remove-object":     {op(removeObject), false},
 	"rename":            {op(rename), false},
 	"copy-pieces":       {op(copyPieces), false},
@@ -523,6 +524,8 @@ func remove(t *tx, r *Remove) (any, *Error) {
 		return nil, errf(Denied, "%s", r.Name)
 	case r.Ino != 0 && i.Ino != r.Ino:
 		return nil, errf(Changed, "%s", r.Name)
+	case r.Version != 0 && i.Version != r.Version:
+		return nil, errf(Changed, "%s", r.Name)
 	case r.Dir && i.Kind != Dir:
 		return nil, errf(NotDir, "%s", r.Name)
 	case !r.Dir && i.Kind == Dir:
@@ -532,6 +535,19 @@ func remove(t *tx, r *Remove) (any, *Error) {
 	}
 	t.unlink(p, r.Name, i)
 	return nil, nil
+}
+
+func removeMany(t *tx, r *RemoveMany) (any, *Error) {
+	if len(r.Items) > MaxRemoves {
+		return nil, errf(TooBig, "%d to remove", len(r.Items))
+	}
+	out := make([]Code, len(r.Items))
+	for n := range r.Items {
+		if _, err := remove(t, &r.Items[n]); err != nil { // which looks before it changes anything
+			out[n] = err.Code
+		}
+	}
+	return out, nil
 }
 
 func rename(t *tx, r *Rename) (any, *Error) {
@@ -1215,29 +1231,48 @@ func (t *tx) endUpload(id string) {
 
 // purge drops a removed file's pieces, some at a time.
 func purge(t *tx, r *Purge) (any, *Error) {
-	at, ok := t.get(key(kRemoved, be8(r.Ino)))
-	if !ok {
-		return nil, nil
+	left, err := purgeOne(t, r.Ino, MaxPieces)
+	if err != nil {
+		return nil, err
 	}
-	i, ok := t.inode(r.Ino)
+	for _, ino := range r.Also {
+		if left <= 0 {
+			break
+		}
+		n, err := purgeOne(t, ino, left)
+		if err != nil && err.Code != Invalid { // that is said before anything is changed
+			return nil, err
+		}
+		left = n
+	}
+	return nil, nil
+}
+
+// purgeOne drops at most so many pieces, and says how many of those are left.
+func purgeOne(t *tx, ino uint64, most int) (int, *Error) {
+	at, ok := t.get(key(kRemoved, be8(ino)))
 	if !ok {
-		t.del(key(kRemoved, be8(r.Ino)))
-		return nil, nil
+		return most, nil
+	}
+	i, ok := t.inode(ino)
+	if !ok {
+		t.del(key(kRemoved, be8(ino)))
+		return most, nil
 	}
 	keep := t.time.Removed
 	if i.Unlinked == Building {
 		keep = t.time.Build
 	}
 	if i.Unlinked == 0 || t.now-int64(be8u(at)) < keep {
-		return nil, errf(Invalid, "%d isn't to be purged", r.Ino)
+		return most, errf(Invalid, "%d isn't to be purged", ino)
 	}
 	if i.Unlinked != Removed+1 {
 		i.Unlinked = Removed + 1 // from here on it can't be read: a missing piece would look like zeros
 		t.changed(i)
-		t.put(key(kRemoved, be8(r.Ino)), be8(0))
+		t.put(key(kRemoved, be8(ino)), be8(0))
 	}
 	u := t.newUses(i.Bucket, nil, 0)
-	pieces, more := t.lastPieces(i.Ino, 0, MaxPieces)
+	pieces, more := t.lastPieces(i.Ino, 0, most)
 	for _, p := range pieces {
 		u.dropPiece(p)
 		t.del(pieceKey(i.Ino, p.Idx))
@@ -1251,5 +1286,5 @@ func purge(t *tx, r *Purge) (any, *Error) {
 		}
 		t.del(key(kLock, be8(i.Ino)))
 	}
-	return nil, u.finish()
+	return most - len(pieces), u.finish()
 }

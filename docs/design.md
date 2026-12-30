@@ -265,6 +265,15 @@ A folder is held after three files were made in it. When that went well with the
 - It is saved with a hold on it. So whoever finds it still has to wait for what is in it. If the hold can't be had, as when a master dies just then, the folder above isn't handed over until all in the new one is saved.
 - If another machine made the same name while this one was cut off, the folder is kept as `NAME.conflict-NUMBER`, with what is in it.
 
+**Files and folders are removed in memory too**, in a folder that is held. The names go to the masters a moment later, up to 500 in one change, one change after another and in the order they were removed in. So a folder goes after what was in it. While a program removes a tree, the folders it comes to next are held ahead, 16 at once. What keeps that safe:
+
+- Whoever asks for the folder waits until all removed in it is gone in the cluster. So nobody sees a file after it was removed.
+- `fsync` of the folder waits for it as well. If the machine dies before, the last few milliseconds of removing are undone.
+- A machine that was cut off for longer than its lease removes a file only in the version it saw, and a folder only if it is empty. What others wrote meanwhile stays, and it is logged.
+- A name that was just removed can be used again once that is saved.
+
+Over NFS and S3, and with `--sync`, each removal waits for the masters.
+
 A mount gives a folder back when it wasn't used for 2 minutes, or 10 seconds with more than 25,000 of them.
 
 What that means for files and folders not saved yet:

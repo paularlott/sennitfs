@@ -132,8 +132,17 @@ func drainQuestion(s *meta.Status, name, disk string) (string, error) {
 	return fmt.Sprintf("Drain ALL of %s (%s)? Its chunks are copied to other servers.", name, strings.Join(all, ", ")), nil
 }
 
+// full says how full a disk is, with all that is on it: that is what is evened
+// out, and other programs' files can be a part of it.
+func full(d meta.DiskStatus) string {
+	if d.Total == 0 {
+		return "?"
+	}
+	return fmt.Sprintf("%.0f%%", float64(d.Total-min(d.Free, d.Total))/float64(d.Total)*100)
+}
+
 func servers(w *tabwriter.Writer, s *meta.Status) {
-	fmt.Fprintln(w, "CHUNK SERVER\tMACHINE\tSTATE\tDISK\tUSED\tFREE\tCHUNKS\tTAGS")
+	fmt.Fprintln(w, "CHUNK SERVER\tMACHINE\tSTATE\tDISK\tFULL\tUSED\tFREE\tCHUNKS\tTAGS")
 	for _, x := range s.Servers {
 		state := "up"
 		if !x.Up {
@@ -143,7 +152,7 @@ func servers(w *tabwriter.Writer, s *meta.Status) {
 			state += ", draining"
 		}
 		if len(x.DiskStats) == 0 {
-			fmt.Fprintf(w, "%s\t%s\t%s\t\t\t\t\t%s\n", x.ID, x.Machine, state, strings.Join(x.Tags, " "))
+			fmt.Fprintf(w, "%s\t%s\t%s\t\t\t\t\t\t%s\n", x.ID, x.Machine, state, strings.Join(x.Tags, " "))
 		}
 		for _, d := range x.DiskStats {
 			state, tags := state, strings.Join(x.TagsOf(d.ID), " ")
@@ -151,10 +160,10 @@ func servers(w *tabwriter.Writer, s *meta.Status) {
 				state += ", draining"
 			}
 			if d.Error != "" {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\tFAILED: %s\t\t\t%s\n", x.ID, x.Machine, state, d.Path, d.Error, tags)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\tFAILED: %s\t\t\t\t%s\n", x.ID, x.Machine, state, d.Path, d.Error, tags)
 				continue
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n", x.ID, x.Machine, state, d.Path, humanize.IBytes(d.Used), humanize.IBytes(d.Free), d.Chunks, tags)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n", x.ID, x.Machine, state, d.Path, full(d), humanize.IBytes(d.Used), humanize.IBytes(d.Free), d.Chunks, tags)
 		}
 	}
 	var on, off []string

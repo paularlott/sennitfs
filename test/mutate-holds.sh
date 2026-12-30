@@ -58,6 +58,21 @@ one folder-not-synced client/holding.go '	if err := m.placed(ctx, dir); err != n
 ' '' &
 one folder-any-time client/holding.go 'return 0, m.good() && m.holds.names[dir][name] == 0' 'return 0, m.good()' &
 wait
+# What is removed here first.
+one gone-any-version client/removing.go '		x.r.Version = i.Version
+' '' &
+one gone-with-content client/removing.go 'if x.ino != 0 && h.gone.names[e.ino][n] == nil {' 'if x.ino != 0 && n == "" {' &
+one given-back-before-gone client/holding.go '	if err := m.sent(ctx, x); err != nil {
+		return err
+	}
+' '	_ = x
+' &
+one gone-name-reused client/holding.go ' || m.holds.gone.names[dir][name] != nil {' ' {' &
+wait
+one own-write-keeps client/removing.go 'x.r.Version, own = i.Version, true' '_ = own' &
+one others-taken-for-own client/removing.go 'err == nil && d != nil && d.tag == x.tag && m.good()' 'err == nil || d != nil' &
+one gone-seen client/remember.go '	if m.holds.gone.names[dir][name] != nil {' '	if false {' &
+wait
 # Files that are saved in steps, or may have been.
 one large-seen-early client/holding.go 'if err == nil && rest && (' 'if m.mu.Lock(); err == nil && rest { m.dropDraft(d) }; m.mu.Unlock()
 	if err == nil && rest && (' &
@@ -74,12 +89,12 @@ one replaced-in-parts client/holding.go 'rest := end > 32*int64(cs) || again
 	aside' 'rest := end > 32*int64(cs) || again && old == 0
 	aside' &
 wait
-one run-goes-on client/holding.go '		h.run = 0
+one run-goes-on client/holding.go '		h.run, h.gone.run = 0, 0
 ' '' &
 one run-at-once client/holding.go 'h.run < holdRun ||' '' &
 wait
 # Listing from memory.
-one list-without-lease client/remember.go '|| len(m.holds.names[dir]) > 0 || !m.good() ||' '|| len(m.holds.names[dir]) > 0 ||' &
+one list-without-lease client/remember.go '|| m.holds.waits(dir) || !m.good() ||' '|| len(m.holds.names[dir]) > 0 ||' &
 one list-of-part client/remember.go 'f == nil || !f.whole || len(f.names) > listMost' 'f == nil || len(f.names) > listMost' &
 # Requests that are on their way when another master takes over.
 one old-number-kept client/client.go 'cmd.Watcher, cmd.Hold = who, 0' 'cmd.Hold = 0' &

@@ -242,7 +242,7 @@ func (a *ahead) next() bool {
 	for len(w.todo) > 0 {
 		dir := w.todo[len(w.todo)-1]
 		w.todo = w.todo[:len(w.todo)-1]
-		if !w.below[dir] || w.busy[dir] != nil || a.c.mem.has(dir) {
+		if !w.below[dir] || w.busy[dir] != nil || a.c.mem.has(dir) && !a.c.mem.removing() {
 			continue // listed meanwhile
 		}
 		done := make(chan struct{})
@@ -250,7 +250,10 @@ func (a *ahead) next() bool {
 		go func() {
 			ctx, cancel := a.c.patience(a.c.ctx)
 			defer cancel()
-			_, err := a.c.readDir(ctx, dir, "", 2000)
+			var err error
+			if !a.c.mem.holdAhead(ctx, dir) && !a.c.mem.has(dir) {
+				_, err = a.c.readDir(ctx, dir, "", 2000)
+			}
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			delete(w.busy, dir)

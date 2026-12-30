@@ -205,6 +205,9 @@ func TestLimitedKey(t *testing.T) {
 		{"put-object", func(_ *Bucket, i *Inode, _ string) any { return &PutObject{Bucket: "mine", Path: "x", Ino: i.Ino} }, false},
 		{"put-object", func(_ *Bucket, _ *Inode, up string) any { return &PutObject{Bucket: "mine", Path: "x", Upload: up} }, false},
 		{"remove", func(b *Bucket, i *Inode, _ string) any { return &Remove{Parent: b.Root, Name: i.Name} }, false},
+		{"remove-many", func(b *Bucket, i *Inode, _ string) any {
+			return &RemoveMany{Items: []Remove{{Parent: mine.Root, Name: "none"}, {Parent: 1 << 40, Name: "x"}, {Parent: b.Root, Name: i.Name}}}
+		}, false},
 		{"remove-object", func(b *Bucket, i *Inode, _ string) any { return &RemoveObject{Bucket: b.Name, Path: i.Name} }, false},
 		{"rename", func(b *Bucket, i *Inode, _ string) any {
 			return &Rename{FromParent: b.Root, FromName: i.Name, ToParent: mine.Root, ToName: "x"}

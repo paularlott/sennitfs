@@ -550,7 +550,7 @@ document.addEventListener('alpine:init', () => {
 
     diskText(d) {
       if (!d.total) return 'size unknown';
-      return this.bytes(d.total - d.free) + ' used, ' + this.bytes(d.free) + ' free of ' + this.bytes(d.total);
+      return this.diskPercent(d) + '% full: ' + this.bytes(d.total - d.free) + ' used, ' + this.bytes(d.free) + ' free of ' + this.bytes(d.total);
     },
 
     // Nothing that is being drained offers to be drained again: not a server

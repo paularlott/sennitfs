@@ -477,7 +477,7 @@ func (m *Mount) make(cancel <-chan struct{}, h *fuse.InHeader, r *meta.Make, out
 
 func (m *Mount) Mkdir(cancel <-chan struct{}, in *fuse.MkdirIn, name string, out *fuse.EntryOut) fuse.Status {
 	defer tMkdir.Since(time.Now())
-	if d := m.ino(in.NodeId); d != rootIno && !m.data.full() {
+	if d := m.ino(in.NodeId); d != rootIno && !m.data.full() && m.c.SettleGone(m.ctx, d, name) == nil {
 		if i := m.c.DraftDir(&meta.Make{Parent: d, Name: name, Kind: meta.Dir, Mode: in.Mode & 07777, UID: in.Uid, GID: in.Gid}); i != nil {
 			m.entry(m.data.attr(i, true), out)
 			return fuse.OK
@@ -558,11 +558,17 @@ func (m *Mount) Unlink(cancel <-chan struct{}, h *fuse.InHeader, name string) fu
 	if i, err := m.c.Lookup(m.ctx, m.ino(h.NodeId), name); err == nil && m.c.IsDraft(i.Ino) && m.data.removeDraft(m.ctx, i.Ino) {
 		return fuse.OK
 	}
+	if d := m.ino(h.NodeId); d != rootIno && m.c.RemoveSoon(m.ctx, d, name, false) {
+		return fuse.OK
+	}
 	return m.remove(cancel, h, name, gonfs.RemoveFile)
 }
 
 func (m *Mount) Rmdir(cancel <-chan struct{}, h *fuse.InHeader, name string) fuse.Status {
 	defer tRmdir.Since(time.Now())
+	if d := m.ino(h.NodeId); d != rootIno && m.c.RemoveSoon(m.ctx, d, name, true) {
+		return fuse.OK
+	}
 	return m.remove(cancel, h, name, gonfs.RemoveDir)
 }
 
@@ -581,6 +587,9 @@ func (m *Mount) Rename(cancel <-chan struct{}, in *fuse.RenameIn, from, to strin
 	return m.do(cancel, func() error {
 		i, err := m.c.Lookup(m.ctx, a, from)
 		if err != nil {
+			return status(err, true)
+		}
+		if err := m.c.SettleGone(m.ctx, b, to); err != nil {
 			return status(err, true)
 		}
 		if m.data.renameDraft(m.ctx, i.Ino, b, to) {
@@ -732,7 +741,7 @@ func (m *Mount) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut)
 
 func (m *Mount) Create(cancel <-chan struct{}, in *fuse.CreateIn, name string, out *fuse.CreateOut) fuse.Status {
 	defer tCreate.Since(time.Now())
-	if d := m.ino(in.NodeId); d != rootIno && !m.data.full() {
+	if d := m.ino(in.NodeId); d != rootIno && !m.data.full() && m.c.SettleGone(m.ctx, d, name) == nil {
 		r := &meta.Make{Parent: d, Name: name, Kind: meta.File, Mode: in.Mode & 07777, UID: in.Uid, GID: in.Gid}
 		i := m.c.Draft(r)
 		if i == nil && m.c.HoldNow(m.ctx, d) {

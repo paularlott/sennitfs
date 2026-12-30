@@ -26,6 +26,7 @@ type holder struct {
 	files map[uint64]*draftFile
 	made  atomic.Int64
 	dirs  atomic.Int64 // folders made as drafts
+	soon  atomic.Int64 // removed here first
 }
 
 type draftFile struct {
@@ -151,6 +152,10 @@ func (h *holder) rename(ctx context.Context, ino, dir uint64, from, to string) e
 	_, err := h.Rename(ctx, &meta.Rename{FromParent: dir, FromName: from, ToParent: dir, ToName: to})
 	return err
 }
+
+// settleSome saves all, so that the next is removed from the cluster. What fails
+// is removed all the same.
+func (h *holder) settleSome(ctx context.Context) { h.saveAll(ctx) }
 
 func byPath(ctx context.Context, c *client.Client, dir uint64, path string) (*meta.Inode, error) {
 	var i *meta.Inode
@@ -283,6 +288,20 @@ func TestHolding(t *testing.T) {
 				if rand.IntN(12) > 0 {
 					continue // so that some stay drafts for a while
 				}
+				if rand.IntN(3) == 0 {
+					delete(last, dir)
+					h.settleSome(ctx)
+					if err := h.remove(ctx, dir, name, false); err != nil {
+						t.Errorf("remove: %v", err)
+						return
+					}
+					for _, who := range []*client.Client{h.Client, []*client.Client{plain, rem, a.Client, b.Client}[rand.IntN(4)]} {
+						if _, err := who.Lookup(ctx, dir, name); meta.CodeOf(err) != meta.NoEntry {
+							t.Errorf("%s was removed and is there: %v", name, err)
+						}
+					}
+					continue
+				}
 				who := []*client.Client{plain, rem, a.Client, b.Client}[rand.IntN(4)]
 				looked.Add(1)
 				// Others can't know its number before they saw the folder.
@@ -354,7 +373,10 @@ func TestHolding(t *testing.T) {
 	if t.Logf("%d replaced others as drafts", replaced.Load()); replaced.Load() < 50 {
 		t.Error("hardly any drafts replaced others")
 	}
-	t.Logf("%d and %d folders as drafts", a.dirs.Load(), b.dirs.Load())
+	t.Logf("%d and %d folders as drafts, %d and %d files removed here first", a.dirs.Load(), b.dirs.Load(), a.soon.Load(), b.soon.Load())
+	if a.soon.Load()+b.soon.Load() < 20 {
+		t.Error("hardly any were removed here first")
+	}
 	if a.made.Load() < 200 || b.made.Load() < 200 || a.dirs.Load()+b.dirs.Load() < 10 {
 		t.Error("hardly any drafts were made")
 	}
@@ -435,8 +457,19 @@ func TestHoldingLapses(t *testing.T) {
 					t.Errorf("rename %s: %v", name, err)
 					return
 				}
+				keep := true
+				if n%7 == 0 { // some don't stay
+					if n%2 == 0 {
+						h.settleSome(ctx)
+					}
+					if err := h.remove(ctx, dir, name, false); err != nil {
+						t.Errorf("remove %s: %v", name, err)
+						return
+					}
+					keep = false
+				}
 				mu.Lock()
-				made[place{dir, name}] = true
+				made[place{dir, name}] = keep
 				mu.Unlock()
 				if n%20 == 0 {
 					time.Sleep(time.Millisecond)
@@ -456,6 +489,9 @@ func TestHoldingLapses(t *testing.T) {
 		if err != nil {
 			t.Errorf("saving the rest of %d: %v", n, err)
 		}
+		if err := h.SettleAll(ctx); err != nil {
+			t.Errorf("the rest of %d: %v", n, err)
+		}
 	}
 	t.Logf("%d files, %d and %d as drafts, and %d and %d folders", len(made), cl[0].made.Load(), cl[1].made.Load(), cl[0].dirs.Load(), cl[1].dirs.Load())
 	x := c.Client("check")
@@ -464,7 +500,14 @@ func TestHoldingLapses(t *testing.T) {
 	if cl[0].made.Load() < 200 {
 		t.Error("hardly any drafts were made")
 	}
-	for f := range made {
+	for f, there := range made {
+		if !there {
+			if _, err := x.Lookup(ctx, f.dir, f.name); meta.CodeOf(err) != meta.NoEntry && bad < 10 {
+				bad++
+				t.Errorf("%s was removed and is there: %v", f.name, err)
+			}
+			continue
+		}
 		if got, err := contentOf(ctx, x, f.dir, f.name); (err != nil || got != f.name) && bad < 10 {
 			bad++
 			t.Errorf("%s has %q: %v", f.name, got, err)

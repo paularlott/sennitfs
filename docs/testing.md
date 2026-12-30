@@ -162,6 +162,22 @@ All on the Mac in containers, on 30 December 2026:
 
 Not tried: very many keys, and moving a running cluster off the cluster key.
 
+## Removing trees (0.3.0)
+
+`test/remove.sh`, on the Mac in one container with 0.2 ms added to each packet, `rm -rf` of 21,000 small files in 3,161 folders through a mount:
+
+| | Before | Now |
+| --- | --- | --- |
+| Warm | 218 s, 111 a second | **4.2 s, 5,716 a second** |
+| Just after mounting | not run | 4.9 s |
+| While another mount reads the same files | not run | 6.6 s |
+
+Copying with rsync is as fast as before: 5.53 s against 5.55 s for 30,000 files, the mean of five runs each.
+
+One run each for the table. A real network has less delay than this, so there the gain is smaller. Another mount that looked at once found the folder gone each time. With the active master killed in the middle, `rm` ended well and all was gone.
+
+Tests also cover: a machine that is cut off while it removes doesn't remove what others wrote meanwhile, lost answers, names used again, and random removing by two clients while masters change. Breaking the rules one at a time (`test/mutate-holds.sh`) was noticed by the tests.
+
 ## The rest
 
 `go vet` is clean, and all unit tests pass with the race detector. The web UI was tried in one browser against a running cluster: sign-in, overview, buckets and users were looked at. Its changes were tested against the cluster in memory, not by hand on a running one. The new look was checked in light and dark and at a phone's width with made-up figures (`go run ./internal/ui/demo`), and its counters on a real cluster: for 300 MB written with 3 copies and read once they said 600 MB written, 300 copied and 300 read.

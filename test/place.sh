@@ -42,7 +42,7 @@ mount_() { mkdir -p /a; /t/sennit mount --config /data/dev/m1.toml --sync /a 2>>
 
 umount_() { umount /a 2>/dev/null || umount -l /a; while grep -q " /a fuse" /proc/mounts; do sleep 0.1; done; }
 # chunks SERVER: how many are on its ssd and on its hdd
-chunks() { s server list | awk -v d1="$(ssd $1)" -v d2="$(hdd $1)" '{for(i=1;i<=NF;i++){if($i==d1)a=$(i+5);if($i==d2)b=$(i+5)}} END{print a+0, b+0}'; }
+chunks() { s server list | awk -v d1="$(ssd $1)" -v d2="$(hdd $1)" '{for(i=1;i<=NF;i++){if($i==d1)a=$(i+6);if($i==d2)b=$(i+6)}} END{print a+0, b+0}'; }
 all() { for i in c1 c2 c3; do chunks $i; done | awk '{a+=$1;b+=$2} END{print a, b}'; }
 # waits SECONDS WHAT COMMAND WANT
 waits() { for i in $(seq $(($1*2))); do [ "$(eval "$3")" = "$4" ] && break; sleep 0.5; done; is "$2" "$(eval "$3")" "$4"; }

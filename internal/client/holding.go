@@ -72,12 +72,14 @@ type holds struct {
 	end        uint64
 	next       [][2]uint64 // more of them
 	asking     bool
+	gone       going // see removing.go
 }
 
 func newHolds() holds {
 	return holds{dirs: map[uint64]*held{}, tags: map[uint64]uint64{}, asked: map[uint64]bool{}, drafts: map[uint64]*meta.Inode{},
 		names: map[uint64]map[string]uint64{}, touched: map[uint64]int64{}, tried: map[uint64]bool{}, attrs: map[uint64]*dirAttrs{}, wants: map[uint64]*wanted{}, replaces: map[uint64]uint64{},
-		placing: map[uint64]chan struct{}{}, late: map[uint64]map[uint64]bool{}}
+		placing: map[uint64]chan struct{}{}, late: map[uint64]map[uint64]bool{},
+		gone: going{names: map[uint64]map[string]*removal{}, inos: map[uint64]*removal{}}}
 }
 
 // number returns the number for a new file, 0 when none is at hand. m.mu is held.
@@ -135,7 +137,7 @@ func (m *memory) grant(dir, tag uint64) {
 	}
 }
 
-// want is called for every file and folder made the usual way, and holds the folder when
+// want is called for every file and folder made or removed the usual way, and holds the folder when
 // there are many.
 func (m *memory) want(dir uint64) {
 	m.mu.Lock()
@@ -198,7 +200,7 @@ func (c *Client) HoldNow(ctx context.Context, dir uint64) bool {
 	m.mu.Lock()
 	h, now := &m.holds, watch.Now()
 	w := h.wants[dir]
-	if !m.good() || h.run < holdRun || now-h.runAt > holdBusy || h.dirs[dir] != nil || m.draftDir(dir) != nil ||
+	if !m.good() || (h.run < holdRun || now-h.runAt > holdBusy) && !m.removingNow() || h.dirs[dir] != nil || m.draftDir(dir) != nil ||
 		len(h.dirs) >= holdMost || w != nil && now < w.not {
 		m.mu.Unlock()
 		return false
@@ -215,7 +217,7 @@ func (c *Client) HoldNow(ctx context.Context, dir uint64) bool {
 // of the folder itself: after the names, which can take the room of all else.
 func (m *memory) learn(ctx context.Context, dir uint64, have func()) {
 	for try := range 3 {
-		if p, err := m.c.ReadDir(ctx, dir, "", 2000); err != nil || p.More {
+		if p, err := m.c.listDir(ctx, dir, "", 2000); err != nil || p.More {
 			break
 		}
 		m.mu.Lock()
@@ -245,17 +247,19 @@ func (m *memory) giveBack(id, tag uint64) {
 	m.release(id, tag)
 }
 
-func (m *memory) release(id, tag uint64) {
+func (m *memory) release(id uint64, tags ...uint64) {
 	for try := 0; try < 5; try++ { // it is over with the lease anyway
 		m.mu.Lock()
-		delete(m.holds.asked, tag)
+		for _, tag := range tags {
+			delete(m.holds.asked, tag)
+		}
 		same := m.id == id
 		m.mu.Unlock()
 		if !same {
 			return
 		}
 		ctx, cancel := context.WithTimeout(m.c.ctx, time.Second)
-		_, err := m.c.cfg.Cluster.Watch(ctx, &meta.Watch{ID: id, Release: []uint64{tag}, Quick: true})
+		_, err := m.c.cfg.Cluster.Watch(ctx, &meta.Watch{ID: id, Release: tags, Quick: true})
 		cancel()
 		if err == nil {
 			return
@@ -267,7 +271,7 @@ func (m *memory) release(id, tag uint64) {
 func (m *memory) recalled(l []uint64) {
 	h := &m.holds
 	if len(l) > 0 {
-		h.run = 0
+		h.run, h.gone.run = 0, 0
 	}
 	for _, tag := range l {
 		dir, ok := h.tags[tag]
@@ -317,10 +321,10 @@ func (c *Client) settle(ctx context.Context, ino uint64) error {
 		return nil
 	}
 	m.mu.Lock()
-	i := m.holds.drafts[ino]
+	i, x := m.holds.drafts[ino], m.holds.gone.inos[ino]
 	m.mu.Unlock()
 	if i == nil {
-		return nil
+		return m.sent(ctx, x)
 	}
 	return m.settleDraft(ctx, ino)
 }
@@ -342,15 +346,16 @@ func (c *Client) settleName(ctx context.Context, dir uint64, name string) error 
 		return nil
 	}
 	m.mu.Lock()
-	ino := m.holds.names[dir][name]
+	ino, x := m.holds.names[dir][name], m.holds.gone.names[dir][name]
 	m.mu.Unlock()
-	if ino == 0 {
-		return nil
+	if err := m.sent(ctx, x); err != nil || ino == 0 {
+		return err
 	}
 	return m.settleDraft(ctx, ino)
 }
 
-// SettleDir saves a folder, all drafts in it, and its attributes.
+// SettleDir saves a folder, all drafts in it, what was removed there, and its
+// attributes.
 func (c *Client) SettleDir(ctx context.Context, dir uint64) error { return c.mem.settleDir(ctx, dir) }
 
 // settleDir saves a folder, all drafts in it, and its attributes.
@@ -366,8 +371,11 @@ func (m *memory) settleDir(ctx context.Context, dir uint64) error {
 
 func (m *memory) settleDrafts(ctx context.Context, dir uint64) error {
 	m.mu.Lock()
-	l := slices.Collect(maps.Values(m.holds.names[dir]))
+	l, x := slices.Collect(maps.Values(m.holds.names[dir])), m.holds.gone.last(dir)
 	m.mu.Unlock()
+	if err := m.sent(ctx, x); err != nil {
+		return err
+	}
 	if len(l) == 0 {
 		return nil
 	}
@@ -415,12 +423,12 @@ func (m *memory) mayName(dir uint64, name string) (old uint64, ok bool) {
 		return 0, m.good() && m.holds.names[dir][name] == 0
 	}
 	x := m.holds.dirs[dir]
-	if x == nil || x.giving || !m.good() {
+	if x == nil || x.giving || !m.good() || m.holds.gone.inos[dir] != nil {
 		return 0, false
 	}
 	x.used = watch.Now()
 	d, f := m.known(dir), m.listing(dir)
-	if d == nil || f == nil || m.holds.names[dir][name] != 0 {
+	if d == nil || f == nil || m.holds.names[dir][name] != 0 || m.holds.gone.names[dir][name] != nil {
 		return 0, false
 	}
 	e, had := f.names[name]
@@ -449,11 +457,14 @@ func (m *memory) putDraft(i *meta.Inode) {
 	m.touch(i.Parent)
 }
 
+// waits says whether a folder has drafts, or names that were removed only here.
+func (h *holds) waits(dir uint64) bool { return len(h.names[dir]) > 0 || len(h.gone.names[dir]) > 0 }
+
 // touch notes that a folder's content changed here. That is kept for as long as
-// it has drafts: without, it would seem to have the time it had before, until
+// it has drafts, or names to be removed: without, it would seem to have the time it had before, until
 // they are saved. m.mu is held.
 func (m *memory) touch(dir uint64) {
-	if len(m.holds.names[dir]) > 0 {
+	if m.holds.waits(dir) {
 		m.holds.touched[dir] = time.Now().UnixNano()
 	}
 }
@@ -469,7 +480,9 @@ func (m *memory) dropDraft(i *meta.Inode) {
 	delete(h.names[i.Parent], i.Name)
 	if len(h.names[i.Parent]) == 0 {
 		delete(h.names, i.Parent)
-		delete(h.touched, i.Parent)
+		if !h.waits(i.Parent) {
+			delete(h.touched, i.Parent)
+		}
 	}
 }
 

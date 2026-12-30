@@ -2,6 +2,21 @@
 
 Thoughts only: nothing here is built or tested. The order is what I would do first.
 
+## 0. Before a beta
+
+What others would need before they trust it with files they care about:
+
+1. **Time under real use.** It has run on real machines for days, not months. A few weeks as the storage of something with a backup elsewhere tells more than another test.
+2. **Upgrading without stopping everything.** Until now all parts are stopped and started together. A release needs one part at a time, at least from one patch version to the next, and a test of it.
+3. **Being told when something is wrong.** `status` and the UI show it to who looks. Metrics for Prometheus, and an exit code of `sennit status` for monitoring, would show it to who doesn't: a master or disk that is down, chunks with too few copies, a disk nearly full.
+4. **A full cluster.** What programs, masters and compaction do when all disks are full, and that deleting gets it going again, needs a test of its own.
+5. **Losing a disk, a server and power on real machines**, not only in containers: pull the plug on one and on all, and compare all content after.
+6. **A failed disk replaced**, step by step in the README, by somebody who hasn't built this.
+7. **Packages:** a systemd unit, `.deb` and an image, with defaults that suit three small machines, and releases that are signed.
+8. **A licence**, and what is to become of the parts that came from elsewhere.
+9. **A new cluster key for a running cluster.** There is no way yet.
+10. **Two masters:** with one of them dead nothing can be written. The README should say three from the start.
+
 ## 1. More for tags
 
 Tags, rules, and moving idle chunks are built: see the README. Left out:
@@ -36,5 +51,4 @@ From Quisora's documentation, it has all that is needed: sign-in with OpenID Con
 ## Smaller things that came up
 
 - **Locks kept by the mount** while nobody else wants them, as it does with folders. SQLite takes several for each change, and each goes to the masters now.
-- Bulk delete that touches only metadata, for whole folders.
 - Fair waiting for locks.

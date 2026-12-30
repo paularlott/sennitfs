@@ -31,7 +31,7 @@ func (m *memory) over(i *meta.Inode) *meta.Inode {
 	}
 	p, t := m.holds.attrs[i.Ino], m.holds.touched[i.Ino]
 	// A time that was set doesn't count any more, even one in the future.
-	made := len(m.holds.names[i.Ino]) > 0 && (t > i.Mtime || i.Mtime != i.Ctime)
+	made := m.holds.waits(i.Ino) && (t > i.Mtime || i.Mtime != i.Ctime)
 	if p == nil && !made {
 		return i
 	}
@@ -227,7 +227,8 @@ func (m *memory) saveAttrs() {
 	}
 }
 
-// SettleAll saves all folders that are drafts, and the attributes of all.
+// SettleAll saves all folders that are drafts, all that was removed, and the
+// attributes of all.
 func (c *Client) SettleAll(ctx context.Context) error {
 	m := c.mem
 	if m.noDrafts() {
@@ -235,6 +236,7 @@ func (c *Client) SettleAll(ctx context.Context) error {
 	}
 	m.mu.Lock()
 	var l, made []uint64
+	x := m.holds.gone.end()
 	for dir := range m.holds.attrs {
 		l = append(l, dir)
 	}
@@ -244,6 +246,9 @@ func (c *Client) SettleAll(ctx context.Context) error {
 		}
 	}
 	m.mu.Unlock()
+	if err := m.sent(ctx, x); err != nil {
+		return err
+	}
 	if err := each(made, func(dir uint64) error { return m.placed(ctx, dir) }); err != nil {
 		return err
 	}
