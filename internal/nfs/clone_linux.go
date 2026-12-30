@@ -539,7 +539,7 @@ func Clone(ctx context.Context, from, to string, o CloneOptions) (*tree.Result, 
 		err = errors.Join(err, os.Remove(there.Name()))
 	}
 	if errors.Is(err, unix.ENOTTY) {
-		return nil, fmt.Errorf("the mount %s is in can't do this: it has to be a Sennit mount that was started with this version or a newer one", to)
+		return nil, fmt.Errorf("%s isn't in a Sennit mount that can do this", to)
 	} else if err != nil {
 		return nil, fmt.Errorf("%s: %w", to, err)
 	}

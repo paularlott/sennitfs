@@ -219,7 +219,7 @@ Mounts and gateways compress each chunk with **S2**, a faster successor of Snapp
 
 The note is only in the active master's memory. If that dies, or more than 500,000 are waiting, the look through all chunks finds them, as it finds any with too few copies. A new master starts with one. If a machine is down, its copy goes to another one. If there is no other, it is made when that one comes back.
 
-In the log, a bucket without write copies needs all of them, as all did before. So masters replay old entries as they were.
+In the log, a bucket without write copies needs all of them.
 
 Chunks are never changed in place.
 

@@ -137,7 +137,7 @@ type Bucket struct {
 }
 
 // DefaultWriteCopies is for buckets that are made without saying. It is given in
-// the command: in the state 0 stands for all copies, as it was before.
+// the command: in the state 0 stands for all copies.
 const DefaultWriteCopies = 2
 
 // Writes is how many machines have a chunk before a change that uses it counts.

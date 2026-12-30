@@ -45,10 +45,7 @@ var ErrOther = errors.New("the versions don't go together")
 
 // Refusal is the error for one it doesn't work with.
 func Refusal(other string) error {
-	if other == "" {
-		other = "without a number"
-	}
-	return fmt.Errorf("%w: the other side is Sennit %s and this is %s, and the first two numbers have to be the same", ErrOther, other, Version)
+	return fmt.Errorf("%w: the other side is Sennit %q and this is %q, and the first two numbers have to be the same", ErrOther, other, Version)
 }
 
 const file = "version"

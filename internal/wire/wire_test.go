@@ -189,7 +189,7 @@ func TestOtherVersion(t *testing.T) {
 			if (err == nil) != ok || (err2 == nil) != ok {
 				t.Errorf("another %s with version %q: %v, %v", name, ver, err, err2)
 			}
-			if !ok && name == "server" && !strings.Contains(err.Error(), "this is "+version.Version) {
+			if !ok && name == "server" && !strings.Contains(err.Error(), "this is \""+version.Version) {
 				t.Errorf("the reason isn't given: %v", err)
 			}
 			call.Close()

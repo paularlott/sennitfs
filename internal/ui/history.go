@@ -107,9 +107,6 @@ func (h *history) add(at time.Time, st *meta.Status) {
 				h.rates[v.ID] = [3]float64{}
 				continue
 			}
-			if v.Traffic.Instance == "" {
-				continue // an older version, which doesn't count
-			}
 			r, ok := h.rate(v.ID, counted{v.Traffic.Instance, v.Traffic.Uptime, [3]uint64{v.Traffic.Read, v.Traffic.Written, v.Traffic.Copied}})
 			if ok {
 				known = true

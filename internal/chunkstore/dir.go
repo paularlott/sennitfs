@@ -14,14 +14,11 @@ import (
 
 // What a store's directory holds.
 const (
-	lockName  = "LOCK"
-	idName    = "ID" // "<uuid> <layout>"
-	indexName = "index"
-	packsName = "packs"
-	// What ID has behind the id. "packs" is from before chunks could be
-	// compressed, and becomes this when it is opened.
-	layoutName = "packs2"
-	layoutOld  = "packs"
+	lockName   = "LOCK"
+	idName     = "ID" // "<uuid> <layout>"
+	indexName  = "index"
+	packsName  = "packs"
+	layoutName = "packs2" // what ID has behind the id
 )
 
 var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
@@ -52,11 +49,8 @@ func diskID(dir string) (id string, err error) {
 		if !uuidRE.MatchString(id) {
 			return "", fmt.Errorf("chunkstore: %s is damaged", path)
 		}
-		if k != layoutName && k != layoutOld {
+		if k != layoutName {
 			return "", fmt.Errorf("chunkstore: %s holds a store of kind %q, which this version can't read", dir, k)
-		}
-		if k == layoutOld {
-			return id, writeID(dir, id, layoutName)
 		}
 		return id, nil
 	}
@@ -80,15 +74,10 @@ func diskID(dir string) (id string, err error) {
 	u[6] = u[6]&0x0f | 0x40
 	u[8] = u[8]&0x3f | 0x80
 	id = fmt.Sprintf("%x-%x-%x-%x-%x", u[:4], u[4:6], u[6:8], u[8:10], u[10:])
-	return id, writeID(dir, id, layoutName)
-}
-
-func writeID(dir, id, layout string) error {
-	path := filepath.Join(dir, idName)
-	if err := writeFile(path+".new", path, []byte(id+" "+layout+"\n"), true); err != nil {
-		return err
+	if err := writeFile(path+".new", path, []byte(id+" "+layoutName+"\n"), true); err != nil {
+		return "", err
 	}
-	return syncDir(dir)
+	return id, syncDir(dir)
 }
 
 // writeFile writes tmp and renames it to path. The caller syncs the directory.

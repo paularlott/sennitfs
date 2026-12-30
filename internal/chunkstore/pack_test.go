@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/klauspost/compress/s2"
@@ -46,13 +45,6 @@ func TestPack(t *testing.T) {
 	}
 }
 
-func layout(t *testing.T, dir string) string {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join(dir, idName))
-	check(t, err)
-	return strings.Fields(string(b))[1]
-}
-
 func TestPacked(t *testing.T) {
 	dir, o := t.TempDir(), options()
 	o.PackSize = 20 << 10
@@ -60,14 +52,6 @@ func TestPacked(t *testing.T) {
 	id := s.ID()
 	plain := text(0, 5000)
 	put(t, s, plain)
-	// As a version left it that knew nothing of compressed chunks.
-	check(t, s.Close())
-	check(t, writeID(dir, id, layoutOld))
-	s = open(t, dir, o)
-	if l := layout(t, dir); l != layoutName {
-		t.Errorf("that version would open this %q and take chunks for damage", l)
-	}
-	wantGet(t, s, Sum(plain), nil)
 
 	var hs []Hash
 	var sts []Stamp

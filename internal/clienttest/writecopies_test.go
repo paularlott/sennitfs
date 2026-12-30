@@ -115,7 +115,7 @@ func TestWriteCopies(t *testing.T) {
 			t.Errorf("%+v: %+v, %v", x, b, err)
 		}
 	}
-	// One from before there was a choice.
+	// One made without a number waits for all.
 	if b, err := cl.UpdateBucket(t.Context(), &meta.UpdateBucket{Name: "files", Copies: 3}); err != nil || b.Writes() != 3 {
 		t.Error(b, err)
 	}

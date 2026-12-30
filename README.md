@@ -82,7 +82,6 @@ sennit clone --chown 33:33 --exclude .git --exclude '*.log' /mnt/latest /mnt/3.2
 - **Root** keeps the owners, and can give the copy to others with `--chown`. In a container that is so for root with the capabilities for it (`CAP_CHOWN`, `CAP_DAC_OVERRIDE` and `CAP_FOWNER`), and not in a user namespace of its own.
 - **If something else is mounted inside one of the folders**, such as a read-only `conf` in a container, it is refused, as the copy would get past that. Leave that folder out with `--exclude`, and it works.
 - Anything without a bucket and a colon is a path on this machine.
-- **All masters need a version that has it** before it is used, and the mount too. They can't go back to an older one with the same data afterwards.
 
 To see a failover, find the active master with `status`, pause its process with `kill -STOP`, and go on using the files. (`dev` stops everything if one of its processes ends, so pause it rather than kill it.)
 
@@ -101,9 +100,7 @@ sennit bucket copies media 3 --write-copies 3
 - **The other copies are made right after,** by the chunk servers from each other. So whoever writes sends 2 copies rather than 3, and can go on writing with one of three machines down. That one gets its copies when it is back.
 - **Until then there are only as many as the write waited for.** If all machines with those are lost for good before the others are made, the content is gone. `sennit status` shows how many chunks are waiting.
 - **Without `--write-copies` it is 2,** or 1 with a single copy. 1 is allowed, but then one dead disk can take a file that was just saved. As many as `--copies` waits for all.
-- A bucket made before this version waits for all copies until it is told otherwise.
 - Over S3, `CreateBucket` takes the headers `x-sennit-copies` and `x-sennit-write-copies`. The UI has both as well.
-- **All masters need a version that has it** before a bucket is made or changed that way.
 - `late_copies` in `[master]`, 32 by default, is how many are made at once.
 
 ## Run it on several machines
