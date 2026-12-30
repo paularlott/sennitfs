@@ -180,6 +180,9 @@ type NFSConfig struct {
 	Allow []string `toml:"allow,omitempty" usage:"addresses or networks that may connect" default:"this machine"`
 	// RootSquash treats a client's root as nobody.
 	RootSquash bool `toml:"root_squash,omitempty" usage:"treat a client's root as nobody"`
+	// V4Lease is how long an NFSv4 client may be silent (90s). After three times
+	// that its locks are free again.
+	V4Lease Duration `toml:"v4_lease,omitempty" usage:"how often NFSv4 clients have to say they are there; the locks of one silent for three times that are freed" default:"90s"`
 	// Metadata of files and folders is kept in memory, never more than
 	// MetaCacheMaxMB (512; negative for none). While it is more than
 	// MetaCacheMinMB (256), what wasn't used for MetaCacheAge (30m) is dropped.
@@ -298,6 +301,9 @@ func (c *Config) check() error {
 	// What was uploaded and isn't used yet looks like a chunk that nothing knows.
 	if m := c.Master; m != nil && or(m.LeftoverWait, Duration(24*time.Hour)) <= or(m.TicketTime, Duration(time.Hour)) {
 		return errors.New("leftover_wait has to be longer than ticket_time")
+	}
+	if n := c.NFS; n != nil && n.V4Lease != 0 && n.V4Lease < Duration(time.Second) {
+		return errors.New("v4_lease has to be at least 1s")
 	}
 	if n := c.NFS; n != nil && n.MetaCacheMaxMB >= 0 && or(n.MetaCacheMinMB, metaCacheMin) > or(n.MetaCacheMaxMB, metaCacheMax) {
 		return errors.New("meta_cache_max_mb can't be less than meta_cache_min_mb")

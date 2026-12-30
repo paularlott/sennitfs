@@ -35,6 +35,8 @@ type Options struct {
 	DefaultUID, DefaultGID uint32
 	// RootSquash takes root for the default user. Else root is believed.
 	RootSquash bool
+	// V4Lease is how long an NFSv4 client may be silent (90 s).
+	V4Lease time.Duration
 }
 
 type Server struct {
@@ -80,6 +82,7 @@ func Start(c *client.Client, o Options) (*Server, error) {
 		ConcurrentHandlers: 128,
 		EnabledNFSVersions: []uint32{3, 4},
 		NFSv4Locker:        s.locks,
+		NFSv4Lease:         o.V4Lease,
 		OnPanic: func(call string, v any, stack []byte) {
 			o.Logger.Error("a request failed badly", "call", call, "panic", v, "stack", string(stack))
 		},

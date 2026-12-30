@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync/atomic"
+	"time"
 
 	"github.com/paularlott/sennit/internal/client"
 	"github.com/paularlott/sennit/internal/nfs"
@@ -30,7 +31,7 @@ func gateways(c *Config, log *slog.Logger, gateway func(kind string, lost func()
 				s.SessionLost()
 			}
 		})
-		s, err := nfs.Start(cl, nfs.Options{Listen: x.Listen, Allow: allow, Logger: log, RootSquash: x.RootSquash})
+		s, err := nfs.Start(cl, nfs.Options{Listen: x.Listen, Allow: allow, Logger: log, RootSquash: x.RootSquash, V4Lease: time.Duration(x.V4Lease)})
 		if err != nil {
 			return err
 		}

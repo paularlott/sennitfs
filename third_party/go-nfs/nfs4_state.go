@@ -44,11 +44,6 @@ const (
 	nfs4LeaseGracePeriods = 3
 	nfs4LeaseGrace        = nfs4LeaseGracePeriods * nfs4LeaseTimeSecs * time.Second
 
-	// nfs4ExpiredMemory is how long an expired client ID is answered
-	// NFS4ERR_EXPIRED; after that it is NFS4ERR_STALE_CLIENTID, which also
-	// sends the client to recover.
-	nfs4ExpiredMemory = 10 * nfs4LeaseGrace
-
 	// nfs4SweepInterval spaces the scans for expired leases, which run on
 	// the way through a state operation.
 	nfs4SweepInterval = time.Second
@@ -207,6 +202,18 @@ type nfs4StateManager struct {
 	counter uint64
 
 	now func() time.Time
+	// lease is the length of a lease, 0 for nfs4LeaseTimeSecs. sennit: added.
+	lease time.Duration
+}
+
+// grace is after how long a client that doesn't renew its lease is expired. An
+// expired client ID is answered NFS4ERR_EXPIRED for ten times as long; after that
+// it is NFS4ERR_STALE_CLIENTID, which also sends the client to recover.
+func (sm *nfs4StateManager) grace() time.Duration {
+	if sm.lease == 0 {
+		return nfs4LeaseGrace
+	}
+	return nfs4LeaseGracePeriods * sm.lease
 }
 
 func newNFS4StateManager(locker ByteRangeLocker) *nfs4StateManager {
@@ -234,6 +241,7 @@ func (s *Server) nfs4State() *nfs4StateManager {
 			locker = NewMemoryLocker(0, 0)
 		}
 		s.nfs4StateMgr = newNFS4StateManager(locker)
+		s.nfs4StateMgr.lease = s.NFSv4Lease // sennit: added
 	})
 	return s.nfs4StateMgr
 }
@@ -305,7 +313,7 @@ func (sm *nfs4StateManager) checkClientLocked(clientID uint64) nfs4Status {
 	sm.sweepLocked()
 	now := sm.now()
 	if c := sm.clients[clientID]; c != nil {
-		if now.Sub(c.renewed) > nfs4LeaseGrace {
+		if now.Sub(c.renewed) > sm.grace() {
 			sm.expireClientLocked(clientID)
 			return nfs4ErrExpired
 		}
@@ -329,17 +337,17 @@ func (sm *nfs4StateManager) sweepLocked() {
 	sm.lastSweep = now
 
 	for id, c := range sm.clients {
-		if now.Sub(c.renewed) > nfs4LeaseGrace {
+		if now.Sub(c.renewed) > sm.grace() {
 			sm.expireClientLocked(id)
 		}
 	}
 	for id, c := range sm.unconfirmed {
-		if now.Sub(c.renewed) > nfs4LeaseGrace {
+		if now.Sub(c.renewed) > sm.grace() {
 			delete(sm.unconfirmed, id)
 		}
 	}
 	for id, when := range sm.expired {
-		if now.Sub(when) > nfs4ExpiredMemory {
+		if now.Sub(when) > 10*sm.grace() {
 			delete(sm.expired, id)
 		}
 	}

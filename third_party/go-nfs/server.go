@@ -37,6 +37,9 @@ type Server struct {
 	Backend Backend
 	// sennit: MapCred, when set, says whom a caller is taken for by the Backend.
 	MapCred func(*Cred) *Cred
+	// sennit: NFSv4Lease is how long NFSv4 clients may be silent, in whole
+	// seconds, 90 when 0. They renew their leases in less.
+	NFSv4Lease time.Duration
 	// sennit: OnPanic, when set, is told of a panic in a request's handler,
 	// instead of Log.
 	OnPanic func(call string, value any, stack []byte)
