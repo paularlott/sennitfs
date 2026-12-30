@@ -49,7 +49,7 @@ func (sm *nfs4StateManager) openFor(owner nfs4Owner, path string, access uint32)
 
 // downgrade narrows an open, to what one or more of the OPENs it is made of were
 // for (RFC 7530 section 16.19).
-func (sm *nfs4StateManager) downgrade(id nfs4StateID, path string, access uint32) (nfs4StateID, nfs4Status) {
+func (sm *nfs4StateManager) downgrade(id nfs4StateID, path string, access, deny uint32) (nfs4StateID, nfs4Status) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	st, status := sm.findCurrentLocked(nfs4OpenState, id)
@@ -65,7 +65,7 @@ func (sm *nfs4StateManager) downgrade(id nfs4StateID, path string, access uint32
 			left, all = left|1<<a, all|a
 		}
 	}
-	if access == 0 || all != access {
+	if access == 0 || all != access || deny != nfs4ShareDenyNone { // no open denied anything
 		return nfs4StateID{}, nfs4ErrInval
 	}
 	st.access, st.opened = access, left

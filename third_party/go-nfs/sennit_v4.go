@@ -580,10 +580,7 @@ func nfs4bOpenDowngrade(c *nfs4Compound, _ Backend, args io.Reader, res io.Write
 	if st != nfs4OK {
 		return st
 	}
-	if req.ShareDeny != nfs4ShareDenyNone {
-		return nfs4ErrInval
-	}
-	id, st := c.w.Server.nfs4State().downgrade(req.StateID, nfs4bPath(ino), req.ShareAccess)
+	id, st := c.w.Server.nfs4State().downgrade(req.StateID, nfs4bPath(ino), req.ShareAccess, req.ShareDeny)
 	if st != nfs4OK {
 		return st
 	}
