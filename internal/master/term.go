@@ -491,15 +491,25 @@ func (t *term) sessions() {
 }
 
 func (t *term) purge() {
-	for sleep(t.ctx, 2*time.Second) {
+	const least, most = 2 * time.Second, time.Minute
+	for wait := least; sleep(t.ctx, wait); {
 		for {
 			var list []uint64
-			t.view(func(v *meta.View) error { list = v.ToPurge(logNow(v), 500); return nil })
+			wait = least
+			t.view(func(v *meta.View) error {
+				now, until := logNow(v), int64(0)
+				// All that is kept is read for this, which may be a great many
+				// files for an hour. So not before one can be due.
+				list, until = v.Purging(now, 500)
+				wait = min(max(time.Duration(until-now), least), most)
+				return nil
+			})
 			failed := false
 			if len(list) > 0 {
 				if err := t.m.own(t.ctx, "purge", &meta.Purge{Ino: list[0], Also: list[1:]}, nil); err != nil {
 					t.log.Warn("purging removed files", "first", list[0], "error", err)
 					failed = true
+					wait = least
 				}
 			}
 			if len(list) == 0 || failed || !sleep(t.ctx, 20*time.Millisecond) {

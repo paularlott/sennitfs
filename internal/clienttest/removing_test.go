@@ -323,3 +323,44 @@ func TestPurgeMany(t *testing.T) {
 		t.Error(p)
 	}
 }
+
+// The master looks for files to clear away no sooner than one can be due, so
+// what it is told of that must never be too late.
+func TestPurgingUntil(t *testing.T) {
+	c, cl, b := setup(t)
+	now := time.Now()
+	c.Now = func() time.Time { return now }
+	look := func() (n int, until time.Time) {
+		c.State.View(func(v *meta.View) error {
+			l, u := v.Purging(now.UnixNano(), 100)
+			n, until = len(l), time.Unix(0, u)
+			return nil
+		})
+		return n, until
+	}
+	n, none := look()
+	if n != 0 || !none.After(now) {
+		t.Fatalf("with nothing removed: %d, until %v", n, none.Sub(now))
+	}
+	keep := none.Sub(now) // the least that any is kept
+	for n := range 3 {
+		path := fmt.Sprint("f", n)
+		put(t, cl, b, path, random(4096))
+		if err := cl.RemoveObject(t.Context(), &meta.RemoveObject{Bucket: b.Name, Path: path}); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(10 * time.Second)
+	}
+	n, until := look()
+	if n != 0 || until.After(now.Add(keep-30*time.Second)) || until.Before(now) {
+		t.Fatalf("%d are due, until %v", n, until.Sub(now))
+	}
+	now = until.Add(-time.Nanosecond)
+	if n, _ := look(); n != 0 {
+		t.Fatal(n, "are due before")
+	}
+	now = until.Add(time.Second)
+	if n, _ := look(); n != 1 {
+		t.Fatal(n, "are due then, not the first")
+	}
+}

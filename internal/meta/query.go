@@ -464,20 +464,37 @@ func (v *View) Uploads(bucket uint32) (list []*Upload) {
 
 // ToPurge lists removed files whose time is up.
 func (v *View) ToPurge(now int64, max int) (list []uint64) {
+	list, _ = v.Purging(now, max)
+	return list
+}
+
+// Purging is ToPurge, and says until when there can't be any others, however
+// many are removed meanwhile. It looks at every file that is still kept.
+func (v *View) Purging(now int64, max int) (list []uint64, until int64) {
 	time := v.t.time
+	least := min(time.Removed, time.Build)
+	until = now + least
 	v.t.scan(key(kRemoved), nil, true, func(k, val []byte) bool {
-		age, ino := now-int64(be8u(val)), be8u(k[1:])
-		if age < min(time.Removed, time.Build) {
+		at, ino := int64(be8u(val)), be8u(k[1:])
+		if now-at < least {
+			until = min(until, at+least)
 			return true
 		}
+		keep := time.Removed
+		if i, ok := v.t.inode(ino); ok && i.Unlinked == Building {
+			keep = time.Build
+		} else if !ok {
+			keep = 0
+		}
 		// Those being built still are passed over, however many there are.
-		if i, ok := v.t.inode(ino); ok && (i.Unlinked == Building && age < time.Build || i.Unlinked != Building && age < time.Removed) {
+		if now-at < keep {
+			until = min(until, at+keep)
 			return true
 		}
 		list = append(list, ino)
 		return len(list) < max
 	})
-	return list
+	return list, until
 }
 
 // Check looks through the whole state for contradictions. It is for tests and
