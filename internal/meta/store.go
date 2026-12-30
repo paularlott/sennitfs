@@ -52,6 +52,7 @@ const (
 	kUpload    = 'p' // id -> Upload
 	kPart      = 'P' // upload id 0 n8 -> Part
 	kCount     = 'n' // bucket id8 -> files8 bytes8
+	kLink      = 'N' // ino8 parent8 name -> nothing: a file's names but the one its inode has
 	kHeld      = 'h' // ino8: never stored, only told to gateways
 )
 
@@ -291,16 +292,6 @@ func (t *tx) piece(ino, idx uint64) (Piece, bool) {
 		return Piece{Idx: idx}, false
 	}
 	return decodePiece(idx, v), true
-}
-
-func encodePiece(p Piece) []byte {
-	return append(binary.BigEndian.AppendUint32(nil, p.Size), p.Hash[:]...)
-}
-
-func decodePiece(idx uint64, v []byte) Piece {
-	p := Piece{Idx: idx, Size: binary.BigEndian.Uint32(v)}
-	copy(p.Hash[:], v[4:])
-	return p
 }
 
 func condemnedKey(server string, s Stamp) []byte {

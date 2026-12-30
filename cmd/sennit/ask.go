@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -125,6 +126,17 @@ func givenWrites(cmd *cli.Command, copies int) (int, error) {
 	return n, nil
 }
 
+func chunkSize(s string) (uint32, error) {
+	if s == "" {
+		return 0, nil
+	}
+	n, err := humanize.ParseBytes(s)
+	if err != nil || !meta.ValidChunkSize(n) {
+		return 0, errors.New("--chunk-size has to be a power of 2 from 4KiB to 4MiB, like 64KiB")
+	}
+	return uint32(n), nil
+}
+
 var bucketCommand = &cli.Command{
 	Name:  "bucket",
 	Usage: "Manage buckets",
@@ -136,9 +148,13 @@ var bucketCommand = &cli.Command{
 				if err != nil {
 					return err
 				}
-				fmt.Fprintln(w, "BUCKET\tCOPIES\tWRITE\tITEMS\tSIZE\tCREATED")
+				cs, err := c.ChunkSize(ctx)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintln(w, "BUCKET\tCOPIES\tWRITE\tCHUNKS\tITEMS\tSIZE\tCREATED")
 				for _, b := range l {
-					fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%s\t%s\n", b.Name, b.Copies, b.Writes(), b.Files, humanize.IBytes(uint64(b.Bytes)), time.Unix(0, b.Created).Format(time.DateTime))
+					fmt.Fprintf(w, "%s\t%d\t%d\t%s\t%d\t%s\t%s\n", b.Name, b.Copies, b.Writes(), humanize.IBytes(uint64(cmp.Or(int(b.ChunkSize), cs))), b.Files, humanize.IBytes(uint64(b.Bytes)), time.Unix(0, b.Created).Format(time.DateTime))
 				}
 				return nil
 			}),
@@ -149,20 +165,22 @@ var bucketCommand = &cli.Command{
 			Flags: append(owner(),
 				&cli.IntFlag{Name: "copies", DefaultValue: 2, Usage: "machines each chunk is on"},
 				writeCopies("2, or all if there are fewer"),
+				&cli.StringFlag{Name: "chunk-size", Usage: "what its files are cut in, a power of 2 from 4KiB to 4MiB, fixed from then on. 64KiB suits databases and disks of virtual machines (default: the cluster's)"},
 				mode("file-mode", "0644", "of files made over S3"),
 				mode("dir-mode", "0755", "of folders made over S3")),
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
 				files, err := octal(cmd.GetString("file-mode"))
 				dirs, err2 := octal(cmd.GetString("dir-mode"))
 				w, err3 := givenWrites(cmd, cmd.GetInt("copies"))
-				if err := errors.Join(err, err2, err3); err != nil {
+				size, err4 := chunkSize(cmd.GetString("chunk-size"))
+				if err := errors.Join(err, err2, err3, err4); err != nil {
 					return err
 				}
 				if w == 0 {
 					w = meta.DefaultWriteCopies
 				}
 				_, err = c.CreateBucket(ctx, &meta.CreateBucket{Name: cmd.GetStringArg("name"), Copies: cmd.GetInt("copies"), WriteCopies: w,
-					FileMode: files, DirMode: dirs, UID: cmd.GetUint32("uid"), GID: cmd.GetUint32("gid")})
+					FileMode: files, DirMode: dirs, UID: cmd.GetUint32("uid"), GID: cmd.GetUint32("gid"), ChunkSize: size})
 				return err
 			}),
 		},
@@ -284,17 +302,17 @@ var serverCommand = &cli.Command{
 			}),
 		},
 		{
-			Name: "drain", Usage: "Move everything off a chunk server",
-			Arguments: []cli.Argument{arg("name", "the chunk server")},
+			Name: "drain", Usage: "Move everything off a chunk server, or off one of its disks: status shows how far it is",
+			Arguments: []cli.Argument{arg("name", "the chunk server"), &cli.StringArg{Name: "disk", Usage: "the folder of the one disk to empty"}},
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
-				return c.DrainServer(ctx, cmd.GetStringArg("name"), true)
+				return c.DrainDisk(ctx, cmd.GetStringArg("name"), cmd.GetStringArg("disk"), true)
 			}),
 		},
 		{
-			Name: "undrain", Usage: "Use a drained chunk server again",
-			Arguments: []cli.Argument{arg("name", "the chunk server")},
+			Name: "undrain", Usage: "Use a drained chunk server or disk again",
+			Arguments: []cli.Argument{arg("name", "the chunk server"), &cli.StringArg{Name: "disk", Usage: "the folder of the one disk"}},
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
-				return c.DrainServer(ctx, cmd.GetStringArg("name"), false)
+				return c.DrainDisk(ctx, cmd.GetStringArg("name"), cmd.GetStringArg("disk"), false)
 			}),
 		},
 		{
@@ -351,6 +369,27 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 	}
 	fmt.Fprintf(w, "just written\t%d get their other copies now\n", r.Waiting)
 	fmt.Fprintf(w, "being repaired\t%d (%d copies made, %d removed since this master became active)\n", r.Repairing, r.CopiesMade, r.CopiesCut)
+	b := s.Balance
+	switch {
+	case b.Off:
+		fmt.Fprintln(w, "evening out disks\tswitched off")
+	case b.Moving:
+		fmt.Fprintf(w, "evening out disks\tmoving chunks, about %s left (%d moved since this master became active)\n", humanize.IBytes(b.Left), b.Moved)
+	default:
+		fmt.Fprintf(w, "evening out disks\tnothing to move (%d moved since this master became active)\n", b.Moved)
+	}
+	for _, d := range b.Drains {
+		what, state := d.Server, "being counted"
+		if d.Disk != "" {
+			what += " " + d.Disk
+		}
+		if d.Known && d.Left == 0 {
+			state = "empty, can be taken away"
+		} else if d.Known {
+			state = fmt.Sprintf("%d chunks left", d.Left)
+		}
+		fmt.Fprintf(w, "draining %s\t%s\n", what, state)
+	}
 	return nil
 }
 
@@ -368,6 +407,10 @@ func servers(w *tabwriter.Writer, s *meta.Status) {
 			fmt.Fprintf(w, "%s\t%s\t%s\t\t\t\t\n", x.ID, x.Machine, state)
 		}
 		for _, d := range x.DiskStats {
+			state := state
+			if slices.Contains(x.DrainDisks, d.ID) {
+				state += ", draining"
+			}
 			if d.Error != "" {
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\tFAILED: %s\t\t\n", x.ID, x.Machine, state, d.Path, d.Error)
 				continue

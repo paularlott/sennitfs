@@ -199,6 +199,16 @@ func (c *Client) Make(ctx context.Context, r *meta.Make) (*meta.Inode, error) {
 	return i, nil
 }
 
+// Link gives a file one more name.
+func (c *Client) Link(ctx context.Context, ino, parent uint64, name string) (*meta.Inode, error) {
+	// Before it has two, all has to be saved that is known here alone and goes by
+	// its one name.
+	if err := errors.Join(c.settle(ctx, ino), c.mem.placed(ctx, parent), c.settleName(ctx, parent, name), c.mem.touching(ctx, parent)); err != nil {
+		return nil, err
+	}
+	return do[meta.Inode](c, ctx, "link", &meta.Link{Ino: ino, Parent: parent, Name: name})
+}
+
 func (c *Client) SetAttr(ctx context.Context, r *meta.SetAttr) (*meta.Inode, error) {
 	if err := errors.Join(c.settle(ctx, r.Ino), c.mem.settleDir(ctx, r.Ino)); err != nil {
 		return nil, err
@@ -322,6 +332,11 @@ func random(n int) string {
 
 func (c *Client) DeleteUser(ctx context.Context, key string) error {
 	return c.Do(ctx, "user-delete", &meta.DeleteUser{Key: key}, nil)
+}
+
+// DrainDisk empties one disk, by its folder or id, or takes it into use again.
+func (c *Client) DrainDisk(ctx context.Context, server, disk string, drain bool) error {
+	return c.Do(ctx, "server-drain", &meta.DrainServer{ID: server, Disk: disk, Drain: drain}, nil)
 }
 
 func (c *Client) DrainServer(ctx context.Context, id string, drain bool) error {

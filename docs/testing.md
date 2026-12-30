@@ -61,6 +61,14 @@ Since then 80 more runs after changes to the mount, for `sennit clone` and for w
 - **Killing the active master while a mount saves** made a save wait 30 s on real servers, with nothing lost. Reproduced here in 4 of 4 containers. After the fix, in 12 kills in 6 containers, the longest wait was 3.2 to 4.3 s, and there is a test that fails without it.
 - **`test/tree.sh`** compared copies of up to 400,000 files with the originals. This found one real mistake, since put right: files a little over 32 MiB lost the time that rsync had set.
 
+## Evening out disks
+
+- **`go test ./internal/master`**: the planner on 1,500 random layouts of machines, servers and disks of unequal size. Each move left the copies on different machines, made the disks more even and overfilled none; moving ended, little more was moved than was above the average, and with single copies every layout came out even. The other layouts that stay uneven are those where the machines don't allow more. The master's part is tested against chunk servers that only remember which copies they have: the new copy that can't be read, the kept ones that can't, a master that fails between the two entries, a target that fails, a server restarting, moving switched off, draining a disk.
+- **Each safety rule was left out once** and a test failed: reading the new copy back, reading the kept copies, flushing before the old one goes, one copy a machine, counting what is condemned and what arrived, waiting for a restarting server, not filling a drained disk, keeping a drain when a server says hello, leaving a failed target alone, the off switch, and never moving so that the two disks only swap places.
+- **`test/balance.sh`** passed: a real cluster in a container with disks of 1 and 2 GB, files written and read all along. A server added while the active master was killed, a disk added while its server was killed, a limit shrunk, a disk drained while the master was killed and then removed. No write or read failed, all content was right when read anew, and no chunk was left with too few or too many copies.
+
+Not tried: large clusters, how long a walk over 100 million chunks takes, and disks of real different sizes without a limit.
+
 ## sennit clone
 
 - **`go test ./internal/tree`**, against a cluster in memory: random folders copied over others with and without `--delete` and excludes, while one in four requests or answers is lost; a copy that is stopped again and again and goes on; a source that others change and delete meanwhile, where each copied file was one whole version. No content was read or stored for a copy in the same bucket.
@@ -69,6 +77,8 @@ Since then 80 more runs after changes to the mount, for `sennit clone` and for w
 - **`test/mount.sh`** copies files just made through a mount, and compares with a copy by rsync and through a second mount. Eight copies while the active master was frozen and another took over all came out right.
 
 ## The disk
+
+**Small changes in large chunks (layers).** `TestLayers*`, `TestFold*`: 1,500 steps of small and large writes, cuts and reads by two clients against a model; six writing one chunk at once with lost answers; folding while others write; folds that come late. Of nine mistakes put in on purpose the tests noticed all. `test/fault/run.sh` writes many small changes too, with 128 KiB chunks: 3 runs passed. `test/db.sh` kills MariaDB and SQLite while they write.
 
 **Compressed chunks** go through the same tests of the chunk store as others: random work against a model, power cuts, killed processes, damage. Half of what `test/fault/run.sh` writes gets smaller. A folder with 110,937 files came back the same.
 

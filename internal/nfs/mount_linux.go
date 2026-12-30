@@ -109,6 +109,7 @@ var (
 	tMkdir       = timing.Of("fuse mkdir")
 	tSymlink     = timing.Of("fuse symlink")
 	tReadlink    = timing.Of("fuse readlink")
+	tLink        = timing.Of("fuse link")
 	tUnlink      = timing.Of("fuse unlink")
 	tRmdir       = timing.Of("fuse rmdir")
 	tRename      = timing.Of("fuse rename")
@@ -361,18 +362,33 @@ func (m *Mount) ino(node uint64) uint64 {
 }
 
 func (m *Mount) attr(a *gonfs.Attr, out *fuse.Attr) {
-	*out = fuse.Attr{Ino: m.node(a.Ino), Size: a.Size, Blocks: (a.Size + 511) / 512, Mode: a.Mode & 07777, Nlink: 1,
+	*out = fuse.Attr{Ino: m.node(a.Ino), Size: a.Size, Blocks: (a.Size + 511) / 512, Mode: a.Mode & 07777, Nlink: a.Nlink,
 		Owner: fuse.Owner{Uid: a.UID, Gid: a.GID}, Blksize: 1 << 20}
-	switch a.Type {
-	case gonfs.FileTypeDirectory:
-		out.Mode |= syscall.S_IFDIR
-		out.Nlink = 2
-	case gonfs.FileTypeLink:
-		out.Mode |= syscall.S_IFLNK
-	default:
-		out.Mode |= syscall.S_IFREG
+	out.Mode |= typeBits(a.Type)
+	if a.Type == gonfs.FileTypeCharacter || a.Type == gonfs.FileTypeBlock {
+		// As the kernel packs it: 12 bits of the major number are within the minor's.
+		major, minor := a.Rdev[0], a.Rdev[1]
+		out.Rdev = minor&0xff | major<<8&0xfff00 | minor<<12&0xfff00000
 	}
-	out.SetTimes(&a.Mtime, &a.Mtime, &a.Ctime)
+	out.SetTimes(&a.Atime, &a.Mtime, &a.Ctime)
+}
+
+func typeBits(t gonfs.FileType) uint32 {
+	switch t {
+	case gonfs.FileTypeDirectory:
+		return syscall.S_IFDIR
+	case gonfs.FileTypeLink:
+		return syscall.S_IFLNK
+	case gonfs.FileTypeFIFO:
+		return syscall.S_IFIFO
+	case gonfs.FileTypeSocket:
+		return syscall.S_IFSOCK
+	case gonfs.FileTypeCharacter:
+		return syscall.S_IFCHR
+	case gonfs.FileTypeBlock:
+		return syscall.S_IFBLK
+	}
+	return syscall.S_IFREG
 }
 
 func (m *Mount) entry(a *gonfs.Attr, out *fuse.EntryOut) {
@@ -390,7 +406,7 @@ func errno(err error) fuse.Status {
 	}
 	switch s := codeOf(err); s {
 	case gonfs.NFSStatusPerm, gonfs.NFSStatusNoEnt, gonfs.NFSStatusAccess, gonfs.NFSStatusExist, gonfs.NFSStatusXDev,
-		gonfs.NFSStatusNotDir, gonfs.NFSStatusIsDir, gonfs.NFSStatusInval, gonfs.NFSStatusFBig, gonfs.NFSStatusNoSPC:
+		gonfs.NFSStatusNotDir, gonfs.NFSStatusIsDir, gonfs.NFSStatusInval, gonfs.NFSStatusFBig, gonfs.NFSStatusNoSPC, gonfs.NFSStatusMlink:
 		return fuse.Status(s) // the same numbers
 	case gonfs.NFSStatusNameTooLong:
 		return fuse.Status(syscall.ENAMETOOLONG)
@@ -479,14 +495,46 @@ func (m *Mount) Symlink(cancel <-chan struct{}, h *fuse.InHeader, target, name s
 }
 
 func (m *Mount) Mknod(cancel <-chan struct{}, in *fuse.MknodIn, name string, out *fuse.EntryOut) fuse.Status {
-	if t := in.Mode & syscall.S_IFMT; t != 0 && t != syscall.S_IFREG {
-		return fuse.EPERM
+	r := &meta.Make{Name: name, Kind: meta.File, Mode: in.Mode & 07777}
+	switch in.Mode & syscall.S_IFMT {
+	case 0, syscall.S_IFREG:
+	case syscall.S_IFIFO:
+		r.Kind = meta.Fifo
+	case syscall.S_IFSOCK:
+		r.Kind = meta.Socket
+	case syscall.S_IFCHR:
+		r.Kind = meta.CharDev
+	case syscall.S_IFBLK:
+		r.Kind = meta.BlockDev
+	default:
+		return fuse.EINVAL
 	}
-	return m.make(cancel, &in.InHeader, &meta.Make{Name: name, Kind: meta.File, Mode: in.Mode & 07777}, out)
+	if r.Kind.Device() { // the kernel lets only root come here
+		major, minor := in.Rdev>>8&0xfff, in.Rdev&0xff|in.Rdev>>12&0xfff00
+		r.Rdev = uint64(major)<<32 | uint64(minor)
+	}
+	return m.make(cancel, &in.InHeader, r, out)
 }
 
-func (m *Mount) Link(<-chan struct{}, *fuse.LinkIn, string, *fuse.EntryOut) fuse.Status {
-	return fuse.EPERM // there are no hard links
+func (m *Mount) Link(cancel <-chan struct{}, in *fuse.LinkIn, name string, out *fuse.EntryOut) fuse.Status {
+	defer tLink.Since(time.Now())
+	if longName(name) {
+		return tooLong
+	}
+	ino, dir := m.ino(in.Oldnodeid), m.ino(in.NodeId)
+	if dir == rootIno {
+		return fuse.EACCES
+	}
+	return m.do(cancel, func() error {
+		// What was set of it, and isn't saved, could come undone after a crash
+		// under one name and not the other: it is saved first, as is a draft.
+		i, err := m.data.change(m.ctx, ino, func() (*meta.Inode, error) { return m.b.link(m.ctx, ino, dir, name) })
+		if err != nil {
+			return err
+		}
+		m.entry(m.data.attr(i, true), out)
+		return nil
+	})
 }
 
 func (m *Mount) Readlink(cancel <-chan struct{}, h *fuse.InHeader) (out []byte, st fuse.Status) {
@@ -581,6 +629,10 @@ func (m *Mount) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.At
 		t := v.UnixNano()
 		set.Mtime = &t
 	}
+	if v, ok := in.GetATime(); ok {
+		t := v.UnixNano()
+		set.Atime = &t
+	}
 	return m.do(cancel, func() error {
 		i, err := m.b.inode(m.ctx, ino)
 		if err != nil {
@@ -598,7 +650,7 @@ func (m *Mount) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.At
 				return nil
 			}
 		}
-		if (set.Mode != nil || set.UID != nil || set.GID != nil || set.Mtime != nil) && !m.data.setSoon(i, &set) {
+		if (set.Mode != nil || set.UID != nil || set.GID != nil || set.Mtime != nil || set.Atime != nil) && !m.data.setSoon(i, &set) {
 			i, err = m.data.change(m.ctx, ino, func() (*meta.Inode, error) {
 				i, err := m.c.Inode(m.ctx, ino)
 				if err != nil || sameAttrs(i, &set) {
@@ -1059,13 +1111,6 @@ func (m *Mount) readDir(cancel <-chan struct{}, in *fuse.ReadIn, out *fuse.DirEn
 	}
 	for ; n < len(h.list); n++ {
 		e := &h.list[n]
-		mode := uint32(syscall.S_IFREG)
-		switch e.Attr.Type {
-		case gonfs.FileTypeDirectory:
-			mode = syscall.S_IFDIR
-		case gonfs.FileTypeLink:
-			mode = syscall.S_IFLNK
-		}
 		// The list may be from a while ago. Attributes are given with it only
 		// if they are known as they are now.
 		var i *meta.Inode
@@ -1074,7 +1119,7 @@ func (m *Mount) readDir(cancel <-chan struct{}, in *fuse.ReadIn, out *fuse.DirEn
 				i = nil
 			}
 		}
-		if !add(fuse.DirEntry{Name: e.Name, Ino: m.node(e.Attr.Ino), Mode: mode, Off: e.Cookie}, i) {
+		if !add(fuse.DirEntry{Name: e.Name, Ino: m.node(e.Attr.Ino), Mode: typeBits(e.Attr.Type), Off: e.Cookie}, i) {
 			break
 		}
 	}

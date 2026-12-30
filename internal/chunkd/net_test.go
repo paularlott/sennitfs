@@ -49,7 +49,7 @@ func TestDisksWriteAtOnce(t *testing.T) {
 		for i := range 90 {
 			wg.Go(func() {
 				b := fmt.Appendf(nil, "chunk %d", i)
-				if _, err := s.put(meta.Hash(chunkstore.Sum(b)), b, false); err != nil {
+				if _, err := s.put(meta.Hash(chunkstore.Sum(b)), b, false, ""); err != nil {
 					t.Error(err)
 				}
 			})
@@ -105,7 +105,7 @@ func TestSecondNetwork(t *testing.T) {
 		n++
 		data := fmt.Appendf(nil, "chunk %d", n)
 		h := meta.Hash(chunkstore.Sum(data))
-		if _, err := a.put(h, data, false); err != nil {
+		if _, err := a.put(h, data, false, ""); err != nil {
 			t.Fatal(err)
 		}
 		n1.Store(0)
@@ -214,7 +214,7 @@ func TestPackedOnTheWay(t *testing.T) {
 		t.Helper()
 		got, packed, err := to.fetch(t.Context(), h, meta.Address{ID: from.cfg.Name, Addr: addr}, "")
 		if err == nil {
-			_, err = to.put(h, got, packed)
+			_, err = to.put(h, got, packed, "")
 		}
 		if err != nil {
 			t.Error(err)

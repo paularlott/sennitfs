@@ -186,8 +186,12 @@ func nfs4bCreate(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4
 		m, err = b.Mkdir(c.ctx, c.callerCred(), dir, req.Name, &set.attrs)
 	case FileTypeLink:
 		m, err = b.Symlink(c.ctx, c.callerCred(), dir, req.Name, req.LinkData, &set.attrs)
-	case FileTypeBlock, FileTypeCharacter, FileTypeSocket, FileTypeFIFO:
-		return nfs4ErrNotSupp
+	case FileTypeBlock:
+		m, err = b.Mknod(c.ctx, c.callerCred(), dir, req.Name, req.Type, req.BlkData, &set.attrs)
+	case FileTypeCharacter:
+		m, err = b.Mknod(c.ctx, c.callerCred(), dir, req.Name, req.Type, req.ChrData, &set.attrs)
+	case FileTypeSocket, FileTypeFIFO:
+		m, err = b.Mknod(c.ctx, c.callerCred(), dir, req.Name, req.Type, [2]uint32{}, &set.attrs)
 	default:
 		return nfs4ErrBadType
 	}
@@ -226,7 +230,25 @@ func nfs4bGetFH(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4S
 	return nfs4Encode(res, b.Handle(ino))
 }
 
-func nfs4bLink(*nfs4Compound, Backend, io.Reader, io.Writer) nfs4Status { return nfs4ErrNotSupp }
+// nfs4bLink: the file is the saved one, the folder the current one.
+func nfs4bLink(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4Status {
+	var req nfs4LinkArgs
+	dir, st := c.file(args, &req)
+	if st != nfs4OK {
+		return st
+	}
+	if !c.b.hasSaved {
+		return nfs4ErrNoFileHandle
+	}
+	if st := nfs4bName(req.Name); st != nfs4OK {
+		return st
+	}
+	m, err := b.Link(c.ctx, c.callerCred(), c.b.saved, dir, req.Name)
+	if err != nil {
+		return nfs4bStatus(err)
+	}
+	return nfs4Encode(res, nfs4bChange(m))
+}
 
 func nfs4bLock(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4Status {
 	var req nfs4LockArgs
@@ -704,11 +726,11 @@ func nfs4bAttrs(c *nfs4Compound, b Backend, a *Attr, request nfs4Bitmap) (nfs4FA
 			v = a.Change
 		case nfs4AttrSize, nfs4AttrSpaceUsed:
 			v = a.Size
-		case nfs4AttrLinkSupport, nfs4AttrNamedAttr, nfs4AttrCaseInsensitive, nfs4AttrHidden, nfs4AttrSystem:
+		case nfs4AttrNamedAttr, nfs4AttrCaseInsensitive, nfs4AttrHidden, nfs4AttrSystem:
 			v = false
 		case nfs4AttrFSID:
 			v = nfs4FSID{Major: backendFSID, Minor: 0}
-		case nfs4AttrSymlinkSupport, nfs4AttrUniqueHandles, nfs4AttrCasePreserving, nfs4AttrChownRestricted,
+		case nfs4AttrLinkSupport, nfs4AttrSymlinkSupport, nfs4AttrUniqueHandles, nfs4AttrCasePreserving, nfs4AttrChownRestricted,
 			nfs4AttrHomogeneous, nfs4AttrNoTrunc, nfs4AttrCanSetTime:
 			v = true
 		case nfs4AttrLeaseTime:
@@ -728,7 +750,7 @@ func nfs4bAttrs(c *nfs4Compound, b Backend, a *Attr, request nfs4Bitmap) (nfs4FA
 		case nfs4AttrMaxFileSize:
 			v = uint64(backendMaxFile)
 		case nfs4AttrMaxLink:
-			v = uint32(1)
+			v = uint32(backendMaxLink)
 		case nfs4AttrMaxName:
 			v = uint32(PathNameMax)
 		case nfs4AttrMaxRead:
@@ -738,20 +760,22 @@ func nfs4bAttrs(c *nfs4Compound, b Backend, a *Attr, request nfs4Bitmap) (nfs4FA
 		case nfs4AttrMode:
 			v = a.Mode & 07777
 		case nfs4AttrNumLinks:
-			v = a.nlink()
+			v = a.Nlink
 		case nfs4AttrOwner:
 			v = strconv.FormatUint(uint64(a.UID), 10)
 		case nfs4AttrOwnerGroup:
 			v = strconv.FormatUint(uint64(a.GID), 10)
 		case nfs4AttrRawDev:
-			v = [2]uint32{}
+			v = a.Rdev
 		case nfs4AttrSpaceAvail:
 			v = space.AvailableSize
 		case nfs4AttrSpaceFree:
 			v = space.FreeSize
 		case nfs4AttrSpaceTotal:
 			v = space.TotalSize
-		case nfs4AttrTimeAccess, nfs4AttrTimeModify:
+		case nfs4AttrTimeAccess:
+			v = nfs4Time{a.Atime.Unix(), uint32(a.Atime.Nanosecond())}
+		case nfs4AttrTimeModify:
 			v = nfs4Time{a.Mtime.Unix(), uint32(a.Mtime.Nanosecond())}
 		case nfs4AttrTimeMetadata:
 			v = nfs4Time{a.Ctime.Unix(), uint32(a.Ctime.Nanosecond())}

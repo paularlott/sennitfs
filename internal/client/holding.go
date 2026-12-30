@@ -393,7 +393,7 @@ func (c *Client) Draft(r *meta.Make) *meta.Inode {
 	d := m.over(m.dir(r.Parent))
 	now := time.Now().UnixNano()
 	i := &meta.Inode{Ino: ino, Bucket: d.Bucket, Kind: meta.File, Mode: r.Mode & 07777, UID: r.UID, GID: r.GID,
-		Mtime: now, Ctime: now, Parent: r.Parent, Name: r.Name}
+		Mtime: now, Ctime: now, Parent: r.Parent, Name: r.Name, ChunkSize: d.ChunkSize}
 	if d.Mode&02000 != 0 {
 		i.GID = d.GID
 	}
@@ -427,8 +427,10 @@ func (m *memory) mayName(dir uint64, name string) (old uint64, ok bool) {
 	if !had || e.ino == 0 {
 		return 0, had || f.whole
 	}
+	// One with several names can be seen in folders that aren't held here, and has
+	// one less at once when this name goes.
 	k := m.known(e.ino)
-	return e.ino, k != nil && k.i.Kind == meta.File
+	return e.ino, k != nil && k.i.Kind == meta.File && k.i.Links == 0
 }
 
 func (m *memory) putDraft(i *meta.Inode) {
@@ -559,7 +561,7 @@ func (c *Client) SaveDraft(ctx context.Context, ino uint64, spans []Span, mtime 
 	m.mu.Lock()
 	m.holds.tried[ino] = true
 	m.mu.Unlock()
-	cs, err := c.ChunkSize(ctx)
+	cs, err := c.FileChunk(ctx, d)
 	if err != nil {
 		return nil, err
 	}
@@ -613,6 +615,7 @@ func (c *Client) SaveDraft(ctx context.Context, ino uint64, spans []Span, mtime 
 			if attrs.Mtime != nil {
 				r.Mtime = attrs.Mtime
 			}
+			r.Atime = attrs.Atime
 		}
 	}
 	if r.Mtime == nil {
