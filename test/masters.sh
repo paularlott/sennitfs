@@ -96,7 +96,7 @@ sleep 2; echo "note $(wc -l <written) files written so far"
 # The first machine burns.
 pkill -9 -f 'run --config n1.toml'; rm -rf n1 n1.toml; before=$(wc -l <written)
 conf 4 '"n2=10.9.0.2:7000", "n3=10.9.0.3:7000"'; echo 'advertise = "10.9.0.4:7000"' | cat - n4.toml >x; mv x n4.toml
-s 4 master remove n1; is "one that is gone can be removed" "$(names 4)" "n2 n3 "
+s 4 master remove --yes n1; is "one that is gone can be removed" "$(names 4)" "n2 n3 "
 run 4; sleep 1
 s 4 master add n4=10.9.0.4:7000; is "and replaced" "$(names 4)" "n2 n3 n4 "
 until_ok 60 "its chunk server can be forgotten" s 4 server forget n1
@@ -108,12 +108,12 @@ pkill -f 'run --config n2.toml'; sleep 2; run 2
 until_ok 40 "one whose configuration is out of date starts" healthy 4 3 3
 
 # Shrinking, the active one first.
-a=$(active 4); s 4 master remove $a; is "the active one hands over" "$(names 4 | grep -c $a)" 0
+a=$(active 4); s 4 master remove --yes $a; is "the active one hands over" "$(names 4 | grep -c $a)" 0
 until_ok 30 "2 masters" healthy 4 2 3
-a=$(active 4); s 4 master remove $a; is "down to one" "$(names 4 | wc -w)" 1
+a=$(active 4); s 4 master remove --yes $a; is "down to one" "$(names 4 | wc -w)" 1
 until_ok 30 "1 master" healthy 4 1 3
 last=$(names 4)
-s 4 master remove $last 2>err && r=removed || r=refused; is "the last one stays" "$r" refused
+s 4 master remove --yes $last 2>err && r=removed || r=refused; is "the last one stays" "$r" refused
 # And one of the removed ones comes back, with the data it had.
 s 4 master add $a=10.9.0.${a#n}:7000; is "a removed one can be added again" "$(names 4 | wc -w)" 2
 until_ok 30 "2 masters again" healthy 4 2 3

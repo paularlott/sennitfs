@@ -42,7 +42,7 @@ echo more >/b/files/more; is "and new ones can be written" "$(cat /b/files/more)
 sed -e 's/^name = .*/name = "m4"/' -e 's#dev/m1#dev/m4#g' -e "s/^listen = .*/listen = \"127.0.0.1:7999\"/" -e '/^gossip/d' -e 's/:7780/:7781/' dev/m1.toml >dev/m4.toml
 /t/sennit run --config dev/m4.toml >m4.log 2>&1 & sleep 2
 s /t/sennit m1 master add m4=127.0.0.1:7999; is "a fourth" "$(s /t/sennit m1 master list | cut -d= -f1 | tr '\n' ' ')" "m1 m2 m3 m4 "
-s /t/sennit m2 master remove m1; is "without the first" "$(s /t/sennit m2 master list | cut -d= -f1 | tr '\n' ' ')" "m2 m3 m4 "
+s /t/sennit m2 master remove --yes m1; is "without the first" "$(s /t/sennit m2 master list | cut -d= -f1 | tr '\n' ' ')" "m2 m3 m4 "
 pkill -f "run --config"; sleep 3; for i in m2 m3 m4 c1 c2 c3; do /t/sennit run --config dev/$i.toml >>$i.log 2>&1 & done
 for i in $(seq 60); do s /t/sennit m2 status 2>/dev/null | grep -q " active " && break; sleep 0.5; done; sleep 3
 is "after another start" "$(cd /b/files; sha256sum -c --quiet /data/sums 2>&1)" ""
