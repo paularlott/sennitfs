@@ -187,6 +187,23 @@ func (s *store) journal(ctx context.Context, f *file) bool {
 	return true
 }
 
+// safe has all that was written to a file be where others find it: in its journal,
+// if it has one, or saved. Nobody else sees a file before its journal is taken in.
+func (s *store) safe(ino uint64) error {
+	s.lock()
+	f := s.files[ino]
+	has := f != nil && f.jn.j != nil
+	s.mu.Unlock()
+	if has {
+		f = s.use(ino)
+		defer s.unuse(f)
+		if s.journal(s.ctx, f) {
+			return nil
+		}
+	}
+	return s.flushFile(ino)
+}
+
 // openJournal gets a file one, if it is time for that. s.mu is held, but not
 // while it waits.
 func (s *store) openJournal(ctx context.Context, f *file) bool {

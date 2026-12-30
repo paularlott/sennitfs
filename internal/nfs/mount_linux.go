@@ -149,7 +149,7 @@ func newMount(c *client.Client, o MountOptions, ready func(*Mount)) (*Mount, err
 	m.data = newStore(ctx, c, o.Logger, o.MaxDirty, m.locks.held)
 	m.data.saved = m.saved
 	m.data.journals = o.Journals
-	m.locks.flush = m.data.flushFile
+	m.locks.flush = m.data.safe
 	m.b = &backend{c: c, log: o.Logger, data: m.data, mount: true}
 	var err error
 	if m.root, err = m.b.Mount(ctx, o.Path); err != nil {
@@ -369,7 +369,7 @@ func (m *Mount) reread(ino uint64, here bool) {
 // BeforeGive is to be called before the locks of a file are given back: see
 // client.Config. The kernel isn't told anything, for the reason that reread has.
 func (m *Mount) BeforeGive(ctx context.Context, ino uint64) error {
-	if err := m.data.flushFile(ino); err != nil && codeOf(err) != gonfs.NFSStatusStale {
+	if err := m.data.safe(ino); err != nil && codeOf(err) != gonfs.NFSStatusStale {
 		return err
 	}
 	return nil
@@ -916,9 +916,10 @@ func (m *Mount) Flush(cancel <-chan struct{}, in *fuse.FlushIn) fuse.Status {
 	// A draft is saved soon, unless some of it is being saved already: the rest
 	// would come after it is one.
 	todo := h.f.dirty() && (!h.f.draft || len(h.f.busy) > 0) || h.f.lost
+	has := h.f.jn.j != nil
 	m.data.mu.Unlock()
 	st := fuse.OK
-	if todo {
+	if todo && !(has && m.data.journal(m.ctx, h.f)) {
 		st = m.save(cancel, h.f)
 	}
 	m.unlock(h, owner(in.LockOwner, false))

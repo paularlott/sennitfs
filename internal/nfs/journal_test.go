@@ -87,11 +87,11 @@ func newMachine(c *clienttest.Cluster, name string, log *slog.Logger) *machine {
 		OnSessionLost: func() {
 			with(func(m *machine) { m.lost.Add(1); m.s.lost(m.l.reset()) })
 		},
-		BeforeGive: func(_ context.Context, ino uint64) error { return m.s.flushFile(ino) }})
+		BeforeGive: func(_ context.Context, ino uint64) error { return m.s.safe(ino) }})
 	m.l = newLocks(m.ctx, m.c, log)
 	m.s = newStore(m.ctx, m.c, log, 64<<20, m.l.held)
 	m.s.journals = true
-	m.l.flush = m.s.flushFile
+	m.l.flush = m.s.safe
 	m.b = &backend{c: m.c, log: log, data: m.s, mount: true}
 	p.Store(m)
 	go m.s.run(m.ctx)
