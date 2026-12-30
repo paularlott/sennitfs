@@ -36,12 +36,12 @@ func TestWhole(t *testing.T) {
 	}
 	want := r.all("demo/src")
 	asked := map[string]int{}
-	r.c.Fail = func(what string) error {
+	r.fail(func(what string) error {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		asked[what]++
 		return nil
-	}
+	})
 	for n := range 4 {
 		if res := r.cp("demo/src", fmt.Sprint("demo/c", n), tree.Options{}); !res.Whole {
 			t.Error("not as a whole")
@@ -50,7 +50,7 @@ func TestWhole(t *testing.T) {
 	if asked["command:clone"] != 4 || asked["command:copy"]+asked["own:fill"] > 0 {
 		t.Error("it took", asked)
 	}
-	r.c.Fail = nil
+	r.fail(nil)
 	if err := r.s.Do(t.Context(), "clone", &meta.Clone{From: r.at("demo/src/d").Ino, Ino: r.at("demo/c0").Ino}, nil); meta.CodeOf(err) != meta.NotEmpty {
 		t.Error("cloned over one that is only not filled yet:", err)
 	}
@@ -147,14 +147,14 @@ func TestWholeRandom(t *testing.T) {
 			rnd, lost := rand.New(rand.NewPCG(9, seed)), rand.New(rand.NewPCG(8, seed))
 			root := &node{in: map[string]*node{}, mode: r.at("demo").Mode}
 			if seed%2 == 0 {
-				r.c.Fail = func(what string) error {
+				r.fail(func(what string) error {
 					r.mu.Lock()
 					defer r.mu.Unlock()
 					if !strings.HasPrefix(what, "own:") && lost.IntN(12) == 0 {
 						return errors.New("lost")
 					}
 					return nil
-				}
+				})
 			}
 			names := []string{"a", "b", "c", "d", "e"}
 			clones := 0
@@ -252,7 +252,7 @@ func TestWholeRandom(t *testing.T) {
 					t.Fatal("at step", step)
 				}
 			}
-			r.c.Fail = nil
+			r.fail(nil)
 			want := map[string]string{}
 			root.all("", want)
 			look := func() {

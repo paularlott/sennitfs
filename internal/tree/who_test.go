@@ -197,7 +197,7 @@ func TestChangedMeanwhile(t *testing.T) {
 			other.s = r.c.Client("other")
 			defer other.s.Close()
 			done, busy := false, false
-			r.c.Fail = func(what string) error {
+			r.fail(func(what string) error {
 				r.mu.Lock()
 				now := what == x.at && !done && !busy
 				busy = busy || now
@@ -209,12 +209,12 @@ func TestChangedMeanwhile(t *testing.T) {
 					r.mu.Unlock()
 				}
 				return nil
-			}
+			})
 			failed := map[string]string{}
 			o := x.o
 			o.As, o.Failed = who, func(p, why string) { failed[p] = why }
 			_, err := tree.Copy(t.Context(), r.s, "demo/s", "demo/d", o)
-			r.c.Fail = nil
+			r.fail(nil)
 			if err != nil || !done || failed[x.fail] == "" {
 				t.Errorf("%v, changed: %v, failed: %v", err, done, failed)
 			}

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,7 +29,12 @@ type rig struct {
 	mu *sync.Mutex
 
 	clock int64
+	on    *atomic.Pointer[func(string) error]
 }
+
+// fail sets what the cluster's Fail does from now on. Clients are busy by
+// themselves all the time, so Fail can't be set itself.
+func (r *rig) fail(f func(string) error) { r.on.Store(&f) }
 
 func setup(t *testing.T, servers, copies int) *rig {
 	t.Parallel()
@@ -36,9 +42,16 @@ func setup(t *testing.T, servers, copies int) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &rig{T: t, c: c, s: c.Client("cp"), mu: &sync.Mutex{}}
+	on := &atomic.Pointer[func(string) error]{}
+	c.Fail = func(what string) error {
+		if f := on.Load(); f != nil && *f != nil {
+			return (*f)(what)
+		}
+		return nil
+	}
+	r := &rig{T: t, c: c, s: c.Client("cp"), mu: &sync.Mutex{}, on: on}
 	t.Cleanup(func() {
-		c.Fail = nil
+		r.fail(nil)
 		if p := c.Check(); len(p) > 0 {
 			t.Error("the state is wrong: ", p)
 		}
@@ -194,16 +207,16 @@ func TestCopy(t *testing.T) {
 		t.Error("a dry run made something")
 	}
 	stored := 0
-	r.c.Fail = func(what string) error {
+	r.fail(func(what string) error {
 		if strings.HasPrefix(what, "put:") || strings.HasPrefix(what, "get:") {
 			r.mu.Lock()
 			stored++
 			r.mu.Unlock()
 		}
 		return nil
-	}
+	})
 	res := r.cp("demo/src/", "/demo/a/b/", byEach)
-	r.c.Fail = nil
+	r.fail(nil)
 	if stored > 0 {
 		t.Error("content was moved, times:", stored)
 	}
@@ -215,16 +228,16 @@ func TestCopy(t *testing.T) {
 		t.Error("lost:", i)
 	}
 	// Again there is nothing to do.
-	r.c.Fail = func(what string) error {
+	r.fail(func(what string) error {
 		if what == "command:copy" {
 			return errors.New("copied again")
 		}
 		return nil
-	}
+	})
 	if res = r.cp("demo/src", "demo/a/b", tree.Options{}); res.Same != 454 || res.Files+res.Changed != 0 {
 		t.Errorf("again: %+v", res)
 	}
-	r.c.Fail = nil
+	r.fail(nil)
 
 	// They are separate files.
 	r.write(r.at("demo/a/b/big").Ino, "changed")
@@ -311,18 +324,18 @@ func TestRandomCopies(t *testing.T) {
 			}
 			src, dst := r.all("demo/src"), r.all("demo/dst")
 			lost := rand.New(rand.NewPCG(4, seed))
-			r.c.Fail = func(what string) error {
+			r.fail(func(what string) error {
 				r.mu.Lock()
 				defer r.mu.Unlock()
 				if lost.IntN(4) == 0 {
 					return errors.New("lost")
 				}
 				return nil
-			}
+			})
 			blocked := map[string]bool{} // by a folder with something excluded in it
 			o.Failed = func(p, why string) { blocked[p] = true }
 			_, err := tree.Copy(t.Context(), r.s, "demo/src", "demo/dst", o)
-			r.c.Fail = nil
+			r.fail(nil)
 			dir := func(m map[string]string, k string) bool { return strings.HasPrefix(m[k], "2 ") }
 			out := func(m map[string]string, k string) bool {
 				for d := k; d != "." && d != ""; d = path.Dir(d) {
@@ -403,7 +416,7 @@ func TestInterrupted(t *testing.T) {
 	for n := 1; ; n++ {
 		ctx, cancel := context.WithCancel(t.Context())
 		left := n
-		r.c.Fail = func(what string) error {
+		r.fail(func(what string) error {
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			if strings.Contains(what, "command:copy") {
@@ -412,10 +425,10 @@ func TestInterrupted(t *testing.T) {
 				}
 			}
 			return nil
-		}
+		})
 		_, err := tree.Copy(ctx, r.s, "demo/src", "demo/dst", byEach)
 		cancel()
-		r.c.Fail = nil
+		r.fail(nil)
 		if err == nil {
 			break
 		}
