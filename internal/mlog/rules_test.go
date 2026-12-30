@@ -3,7 +3,12 @@ package mlog
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -199,6 +204,224 @@ func TestPromiseForgottenBeforeTakingOver(t *testing.T) {
 	}
 }
 
+// oneAnswers is a network where only m2 does, and has more in its log.
+type oneAnswers struct {
+	fakeNet
+	has Entry
+}
+
+func (f *oneAnswers) Prepare(_ context.Context, m Member, r *PrepareReq) (*PrepareResp, error) {
+	if m.ID != "m2" {
+		return nil, errors.New("no answer")
+	}
+	return &PrepareResp{OK: true, Promised: r.Epoch, Last: f.has.pos()}, nil
+}
+func (f *oneAnswers) Confirm(_ context.Context, _ Member, r *ConfirmReq) (*ConfirmResp, error) {
+	return &ConfirmResp{OK: true, Promised: r.Epoch}, nil
+}
+func (f *oneAnswers) Fetch(_ context.Context, _ Member, r *FetchReq) (*FetchResp, error) {
+	return &FetchResp{OK: true, Promised: r.Epoch, Entries: []Entry{f.has}}, nil
+}
+
+// The log copied when taking over may say that there are more masters than were
+// asked. Those that promised have to be a majority of these too: the others may
+// have gone on without them.
+func TestPromisesOfTheNewestSet(t *testing.T) {
+	d := newMemStorage()
+	n := testNode(t, "m1", d, "m1", "m2", "m3")
+	inCluster(t, n, 0)
+	f := &oneAnswers{has: logged(1, e1+1, with(n.founding, "c", "m4"))}
+	n.cfg.Transport = f
+	n.spawn(n.applyLoop)
+	defer n.Stop()
+	if err := n.Activate(context.Background()); err == nil || f.appended || d.Last() != f.has.pos() {
+		t.Fatalf("took over by the promises of two of four: %v, log ends at %v", err, d.Last())
+	}
+}
+
+// What a master wrote and nobody else got is gone when its disk is. Others still
+// remember that it had it, but once it has recovered that doesn't make its data
+// old: it would count as one that has forgotten again.
+func TestRecoveredIsNotOld(t *testing.T) {
+	d := newMemStorage()
+	n := testNode(t, "m1", d, "m1", "m2", "m3")
+	had := Witness{Promised: e1, Last: Position{e1, 9}}
+	say := func(num uint32, had Witness) answer {
+		return said(fmt.Sprintf("m%d", num+1), AskResp{Numbered: true, Number: num, Self: Witness{Promised: e1}, Ready: true, Known: true, You: had, Founders: Found(masters("m1", "m2", "m3")).Founders})
+	}
+	n.begun = time.Time{}
+	for range 3 {
+		n.joinLocked([]answer{say(1, had), say(2, had)})
+	}
+	if n.mode != modeFollowing {
+		t.Fatal("didn't recover:", n.mode)
+	}
+	again := func(had Witness) mode {
+		n := bareNode(t, "m1", d.copy(), "m1", "m2", "m3")
+		n.joinLocked([]answer{say(1, had)})
+		return n.mode
+	}
+	if m := again(had); m != modeFollowing {
+		t.Fatal("after a restart:", m)
+	}
+	had.Last.Index++
+	if m := again(had); m != modeRecovering {
+		t.Fatal("with more than was gone:", m)
+	}
+}
+
+// A number may be of a set that was undone, and its master offered another since.
+// It is there all the same, as one that has forgotten what it did by the first.
+func TestOfferedAnotherNumber(t *testing.T) {
+	n := testNode(t, "m1", newMemStorage(), "m1", "m2", "m3")
+	s := with(n.founding, "c", "m4")
+	at := Witness{Promised: e1, Last: Position{e1, 9}}
+	say := func(num uint32, id uint32) answer {
+		return said(fmt.Sprintf("m%d", id), AskResp{Self: at, Ready: id < 4, Waiting: id == 4, Numbered: true, Number: num,
+			Sets: Sets{{Position{e1, 1}, with(n.founding, "c")}, {Position{e1, 9}, s}}})
+	}
+	for i := range 3 {
+		n.joinLocked([]answer{say(1, 2), say(2, 3), say(4, 4)})
+		if i == 0 && n.target != nil {
+			t.Fatal("went on in the round in which it found out")
+		}
+	}
+	if n.target == nil {
+		t.Fatal("waits for a number that nobody has")
+	}
+}
+
+// One that began a cluster in which nothing is written yet has lost nothing when
+// it is restarted, although it is as empty as a new disk.
+func TestEmptyIsNotLost(t *testing.T) {
+	d := newMemStorage()
+	n := testNode(t, "m1", d, "m1", "m2", "m3")
+	say := func(num uint32, ready bool) answer {
+		return said(fmt.Sprintf("m%d", num+1), AskResp{Ready: ready, Recovering: !ready, Numbered: ready, Number: num, Founders: n.founding.Founders})
+	}
+	n.begun = time.Time{}
+	for range 3 {
+		n.joinLocked([]answer{say(1, true), say(2, true)})
+	}
+	if n.mode != modeFollowing {
+		t.Fatal("didn't begin:", n.mode)
+	}
+	n = bareNode(t, "m1", d.copy(), "m1", "m2", "m3")
+	if n.joinLocked([]answer{say(1, true), say(2, false)}); n.mode != modeFollowing {
+		t.Fatal("after a restart, with another's disk lost:", n.mode)
+	}
+}
+
+// After a power cut everywhere the masters get what they lack from whoever has
+// it, and all are ready, although none is active and none is told to be. The
+// election begins only when a majority is ready.
+func TestReadyWithoutAnActiveOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := &world{t: t, rng: rand.New(rand.NewPCG(1, 1)), nodes: map[string]*simNode{}, intents: map[string]bool{}, cut: map[[2]string]bool{},
+			orac: &oracle{entries: map[uint64]Entry{}}, stats: map[string]int{}, log: slog.New(slog.DiscardHandler), members: []string{"m1", "m2", "m3"}}
+		for _, id := range w.members {
+			w.nodes[id] = &simNode{addr: id, list: masters(w.members...), disk: newMemStorage(), state: &memState{ids: map[string]bool{}, orac: w.orac}}
+			w.start(id)
+		}
+		time.Sleep(4 * time.Second)
+		n := w.nodes["m1"].n
+		if err := n.Activate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 50 {
+			if _, err := n.Propose(t.Context(), fmt.Append(nil, i)); err != nil {
+				t.Fatal(err)
+			}
+			if i == 25 {
+				for _, id := range w.members {
+					w.nodes[id].disk.flush()
+				}
+			}
+		}
+		w.nodes["m2"].disk.flush() // the only one with all
+		for _, id := range w.members {
+			w.crash(id)
+			sn := w.nodes[id]
+			sn.disk, sn.state = sn.disk.powerCut(func(int) int { return 1 }), sn.state.powerCut()
+		}
+		if w.nodes["m1"].disk.Last() == w.nodes["m2"].disk.Last() {
+			t.Fatal("nothing was lost")
+		}
+		for _, id := range w.members {
+			w.start(id)
+		}
+		time.Sleep(5 * time.Second)
+		for _, id := range w.members {
+			if s := w.nodes[id].n.Status(); s.Mode != "following" || s.Last != w.nodes["m2"].disk.Last() {
+				t.Errorf("%+v", s)
+			}
+			w.nodes[id].n.Stop()
+		}
+		time.Sleep(time.Minute)
+	})
+}
+
+// A change is done when a majority knows it. Else the only one that does could
+// lose its disk, and the others would wait for the master that was removed.
+func TestChangeIsDoneWhenOthersKnow(t *testing.T) {
+	n := testNode(t, "m1", newMemStorage(), "m1", "m2", "m3")
+	inCluster(t, n, 0)
+	f := &willing{}
+	n.cfg.Transport = f
+	n.spawn(n.applyLoop)
+	defer n.Stop()
+	if err := n.Activate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.slow.Store(n.cfg.Storage.Last().Index + 1)
+	if err := n.RemoveMaster(context.Background(), "m3"); err != nil {
+		t.Fatal(err)
+	}
+	if at := n.known()[0].At.Index; f.told.Load() < at {
+		t.Fatalf("done at %d, and the other one was only told of %d", at, f.told.Load())
+	}
+}
+
+// willing agrees to everything, and notes how far m2 was told that the log is
+// committed. It takes its time over hearing of slow, if that isn't 0.
+type willing struct {
+	Transport
+	told, slow atomic.Uint64
+}
+
+func (f *willing) Prepare(_ context.Context, _ Member, r *PrepareReq) (*PrepareResp, error) {
+	return &PrepareResp{OK: true, Promised: r.Epoch}, nil
+}
+func (f *willing) Confirm(_ context.Context, _ Member, r *ConfirmReq) (*ConfirmResp, error) {
+	return &ConfirmResp{OK: true, Promised: r.Epoch}, nil
+}
+func (f *willing) Append(_ context.Context, m Member, r *AppendReq) (*AppendResp, error) {
+	if m.ID == "m2" {
+		if at := f.slow.Load(); at > 0 && r.Commit >= at {
+			time.Sleep(100 * time.Millisecond)
+		}
+		f.told.Store(max(f.told.Load(), r.Commit))
+	}
+	return &AppendResp{OK: true, Promised: r.Epoch, Votes: true, Match: r.Prev.Index + uint64(len(r.Entries))}, nil
+}
+
+// A master that comes back with another list than the one the cluster just began
+// with goes by the cluster's. By its own it would never be let in.
+func TestBeginsWithTheOthersList(t *testing.T) {
+	n := testNode(t, "m1", newMemStorage(), "m2", "m3", "m1")
+	theirs := Found(masters("m1", "m2", "m3"))
+	at := Witness{Promised: e1, Last: Position{e1, 1}}
+	sets := Sets{{Set: theirs}, {Position{e1, 1}, with(theirs, "c")}}
+	m2 := said("m2", AskResp{Self: at, Ready: true, Numbered: true, Number: 1, Sets: sets, Founders: theirs.Founders})
+	m3 := said("m3", AskResp{Self: at, Ready: true, Numbered: true, Number: 2, Sets: sets, Founders: theirs.Founders})
+	for range 3 {
+		n.joinLocked([]answer{m2, m3})
+	}
+	if k := n.known(); n.target == nil || k[0].Set.Founders != theirs.Founders || n.hs.Number != 0 {
+		t.Fatalf("%+v, number %d", k, n.hs.Number)
+	}
+}
+
 // A recovering master needs every other master's answer. The one that is left
 // out may be the only one that knows what this one acknowledged and forgot.
 func TestRecoveringNeedsEveryAnswer(t *testing.T) {
@@ -391,6 +614,18 @@ func TestLearnerIsTheDiskThatWasAsked(t *testing.T) {
 	}
 }
 
+// A number offered to a master that then wasn't added can go to another one. The
+// first doesn't take part by it.
+func TestNumberGivenToAnother(t *testing.T) {
+	n := testNode(t, "m4", newMemStorage(), "m1", "m2", "m3")
+	h := Head{From: Member{0, "m1", "m1"}, To: 3, Cluster: "c", Epoch: e1}
+	s := with(Found(masters("m1", "m2", "m3")), "c", "m5")
+	_, err := n.HandleAppend(&AppendReq{Head: h, Learner: n.hs.Disk, Entries: []Entry{logged(1, e1, s)}, Commit: 1})
+	if err != nil || n.hs.Number != 3 || n.mode != modeOutside {
+		t.Fatalf("%v, %+v, %v", err, n.hs, n.mode)
+	}
+}
+
 // A master that lost its disk asks those in the newest set there is, and those
 // in one that may yet be undone, whatever its configuration says.
 func TestRecoveringAsksTheNewestSets(t *testing.T) {
@@ -432,9 +667,51 @@ func TestListensBeforeGoingAlone(t *testing.T) {
 		t.Fatal("didn't begin a cluster")
 	}
 	// Another knows it from before.
-	h := Head{From: Member{3, "m4", "m4"}, Founders: n.founding.Founders, Cluster: "c", Epoch: e1 + 3}
+	h := Head{From: Member{3, "m4", "m4"}, Founders: n.founding.Founders, Cluster: newCluster(0), Epoch: e1 + 3}
 	if _, err := n.HandlePrepare(&PrepareReq{Head: h}); err == nil || n.mode != modeRecovering || n.hs.Founding != "" {
 		t.Fatalf("goes on with an empty disk: %v, %v", err, n.mode)
+	}
+}
+
+// The same for one with data, from when it was the only master: others may have
+// been added since.
+func TestListensWithOldData(t *testing.T) {
+	d := newMemStorage()
+	n := testNode(t, "m1", d, "m1")
+	inCluster(t, n, e1)
+	n = bareNode(t, "m1", d.copy(), "m1")
+	if n.joinLocked(nil); n.mode != modeStarting {
+		t.Fatal("went on alone at once")
+	}
+	n.begun = time.Time{}
+	if n.joinLocked(nil); n.mode != modeFollowing {
+		t.Fatal("didn't go on alone")
+	}
+}
+
+// Fewer than a majority may have forgotten in each set that may count, not only
+// in the one that certainly did.
+func TestTooManyForgetfulInALaterSet(t *testing.T) {
+	n := testNode(t, "m1", newMemStorage(), "m1", "m2", "m3", "m4")
+	four := with(n.founding, "c")
+	three := with(n.founding, "c")
+	three.Members = three.Members[:3]
+	at := Witness{Promised: e1, Last: Position{e1, 5}}
+	try := func(sets Sets) bool {
+		n.target, n.forgot = nil, nil
+		say := func(num uint32, forgot bool) answer {
+			return said(fmt.Sprintf("m%d", num+1), AskResp{Self: at, Ready: !forgot, Recovering: forgot, Numbered: true, Number: num, Sets: sets})
+		}
+		for range 3 {
+			n.joinLocked([]answer{say(1, true), say(2, false), say(3, false)})
+		}
+		return n.target != nil
+	}
+	if try(Sets{{Position{e1, 1}, four}, {Position{e1, 5}, three}}) {
+		t.Fatal("went on although two of three had forgotten")
+	}
+	if !try(Sets{{Position{e1, 1}, four}}) {
+		t.Fatal("didn't go on with two of four")
 	}
 }
 
@@ -494,6 +771,7 @@ func rescued(t testing.TB, id string, at Position, set Set) (*memStorage, *memSt
 // stop for good, whoever of the two asks.
 func TestRescued(t *testing.T) {
 	was := with(Found(masters("m1", "m2", "m3")), newCluster(0), "m4")
+	was.Next = 100
 	d, st := rescued(t, "m1", Position{5*e1 + 2, 1000}, was)
 	n, err := New(Config{ID: "m1", Addr: "m1", Founders: masters("m1", "m2", "m3"), Storage: d, State: st, Transport: nobody{}})
 	if err != nil {

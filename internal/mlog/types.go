@@ -62,6 +62,9 @@ type HardState struct {
 	Founding string
 	// Settled is the index of the newest set known to be committed.
 	Settled uint64
+	// Gone is the furthest that others remembered this master's log to go when it
+	// last recovered. If nobody had that any more, it isn't missing from it.
+	Gone Position
 }
 
 // Witness is what one master last said of itself.

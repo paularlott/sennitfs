@@ -489,14 +489,14 @@ func encodeHard(b []byte, h mlog.HardState) []byte {
 	if h.Numbered {
 		numbered = 1
 	}
-	b = put(append(put(b, h.Promised), k), h.Disk, numbered, uint64(h.Number), h.Settled)
+	b = put(append(put(b, h.Promised), k), h.Disk, numbered, uint64(h.Number), h.Settled, h.Gone.Epoch, h.Gone.Index)
 	return append(b, h.Founding...)
 }
 func decodeHard(b []byte) mlog.HardState {
 	h := mlog.HardState{Promised: u64(b), Recovering: b[8] > 0, Tail: b[8] == 2}
-	if b = b[9:]; len(b) >= 32 { // 0.1.0 had no more
+	if b = b[9:]; len(b) >= 48 { // 0.1.0 had no more
 		h.Disk, h.Numbered, h.Number, h.Settled = u64(b), u64(b[8:]) == 1, uint32(u64(b[16:])), u64(b[24:])
-		h.Founding = string(b[32:])
+		h.Gone, h.Founding = position(b[32:]), string(b[48:])
 	}
 	return h
 }

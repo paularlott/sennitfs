@@ -717,10 +717,15 @@ func (n *Node) changeTo(ctx context.Context, t *term, from Set, members []Member
 	if err != nil {
 		return err
 	}
-	return n.wait(ctx, w)
+	if err := n.wait(ctx, w); err != nil {
+		return err
+	}
+	return n.settled(ctx, t)
 }
 
-// settled waits until no change of the masters is under way.
+// settled waits until no change of the masters is under way, and a majority
+// knows it. If only this one did and lost its disk, the others would go on
+// asking a master that was removed, and that may be gone.
 func (n *Node) settled(ctx context.Context, t *term) error {
 	for {
 		n.mu.Lock()
@@ -730,7 +735,10 @@ func (n *Node) settled(ctx context.Context, t *term) error {
 		case over:
 			return ErrNotActive
 		case done:
-			return nil
+			// Whoever has an entry made after the change was told with it that the
+			// change is committed.
+			_, err := n.submit(ctx, nil)
+			return err
 		}
 		select {
 		case <-time.After(n.cfg.Heartbeat / 4):
@@ -809,6 +817,11 @@ func (n *Node) Propose(ctx context.Context, data []byte) (any, error) {
 	if len(data) == 0 {
 		return nil, errors.New("empty change")
 	}
+	return n.submit(ctx, data)
+}
+
+// submit has an entry made, without data for one that changes nothing.
+func (n *Node) submit(ctx context.Context, data []byte) (any, error) {
 	n.mu.Lock()
 	t, active := n.term, n.mode == modeActive
 	n.mu.Unlock()

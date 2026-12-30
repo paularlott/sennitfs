@@ -168,6 +168,8 @@ func (n *Node) askReq(tell bool) *AskReq {
 		Self: Witness{Promised: n.promised.Load(), Last: n.cfg.Storage.Flushed()}}
 	if k := n.known(); len(k) > 0 {
 		r.Cluster, r.Founders = k[0].Set.Cluster, k[0].Set.Founders
+	} else if n.joining.Members != nil {
+		r.Cluster, r.Founders = n.joining.Cluster, n.joining.Founders // its own list may be another
 	}
 	return r
 }
@@ -267,9 +269,6 @@ func (n *Node) witnessLoop() {
 // their members, to be asked next time. mu is held.
 func (n *Node) learnFrom(answers []answer) Sets {
 	all, upTo := []Sets{n.known()}, n.commit
-	if len(all[0]) == 0 && n.founding.Members != nil {
-		all[0] = Sets{{Set: n.founding}}
-	}
 	for _, a := range answers {
 		all = append(all, a.Sets)
 		upTo = max(upTo, a.Commit)
@@ -283,6 +282,11 @@ func (n *Node) learnFrom(answers []answer) Sets {
 		}
 	}
 	sets := relevant(upTo, all...)
+	if len(sets) == 0 && n.founding.Members != nil {
+		// Only when nobody knows better: a master that lost its disk just after the
+		// cluster began may have come back with another list.
+		sets = Sets{{Set: n.founding}}
+	}
 	for _, x := range sets {
 		for _, m := range x.Set.Members {
 			if !n.known().has(m.Number) {
@@ -365,17 +369,19 @@ func (n *Node) pull(answers []answer, target Position) {
 	}
 }
 
-// about returns what m said, if it did.
-func about(answers []answer, m Member) *AskResp {
-	var forgot *AskResp
+// about returns what m said, if it did, and whether it has been offered a later
+// number than m has. That can only be if m's was undone or removed, and then it
+// can't answer for what it did by that one. One without a number has just lost
+// its data, and says so itself.
+func about(answers []answer, m Member) (r *AskResp, forgot bool) {
 	for _, a := range answers {
 		if a.ID == m.ID && a.Numbered && a.Number == m.Number {
-			return a.AskResp
-		} else if a.ID == m.ID && !a.Numbered {
-			forgot = a.AskResp
+			return a.AskResp, false
+		} else if a.ID == m.ID && (!a.Numbered || a.Number > m.Number) {
+			r, forgot = a.AskResp, a.Numbered
 		}
 	}
-	return forgot
+	return r, forgot
 }
 
 func (n *Node) joinLocked(answers []answer) (done bool, err error) {
@@ -394,9 +400,12 @@ func (n *Node) joinLocked(answers []answer) (done bool, err error) {
 		}
 		return false, nil
 	}
+	n.joining = sets[0].Set
 	hs := n.hs
 	if hs.Numbered && hs.Number != me.Number {
-		if hs.Number > me.Number {
+		if hs.Number > me.Number && (len(sets) > 1 || !sets.quorum(func(num uint32) bool {
+			return num == me.Number || slices.ContainsFunc(answers, func(a answer) bool { return a.Numbered && a.Number == num })
+		})) {
 			return false, nil // about to be added with that one
 		}
 		// The data is from before this master was removed and added again.
@@ -437,7 +446,7 @@ func (n *Node) joinLocked(answers []answer) (done bool, err error) {
 			if m, ok := sets.number(a.Number); ok && a.Numbered && m.ID == a.ID {
 				counted[a.Number] = true
 			}
-			if a.Known && (promised < a.You.Promised || last.Less(a.You.Last)) {
+			if a.Known && (promised < a.You.Promised || last.Less(a.You.Last) && hs.Gone.Less(a.You.Last)) {
 				n.log.Warn("this master's data is older than what it had before", "witness", a.ID,
 					"has", last, "had", a.You.Last, "promised", promised, "had_promised", a.You.Promised)
 				hs.Recovering, hs.Tail = true, false
@@ -479,7 +488,7 @@ func (n *Node) joinLocked(answers []answer) (done bool, err error) {
 	empty, usable, settled := last == Position{}, true, n.forgot != nil
 	target := Position{}
 	for _, m := range others {
-		a := about(answers, m)
+		a, gone := about(answers, m)
 		if a == nil {
 			n.forgot = nil
 			return false, nil
@@ -493,10 +502,10 @@ func (n *Node) joinLocked(answers []answer) (done bool, err error) {
 		}
 		empty = empty && a.Self.Last == Position{}
 		switch {
-		case a.Recovering:
+		case a.Recovering || gone:
 			forgot[m.Number] = true
 			settled = settled && n.forgot[m.Number]
-			wiped[m.Number] = !a.Tail
+			wiped[m.Number] = gone || !a.Tail
 		case !a.Ready && !a.Waiting:
 			usable = false
 		}
@@ -512,13 +521,21 @@ func (n *Node) joinLocked(answers []answer) (done bool, err error) {
 	}
 	n.forgot = forgot
 	hs.Promised = promised
+	// Others go on remembering, until they are told what it has now, what it had
+	// before. Whoever wrote entries that far has answered, and has none of them,
+	// and with the promise just taken nobody can write them again.
+	for _, a := range answers {
+		if a.Known && hs.Gone.Less(a.You.Last) {
+			hs.Gone = a.You.Last
+		}
+	}
 	switch {
 	case !settled:
 	case empty && sets[0].At == Position{}:
 		// Nothing was ever written: a new cluster. All have to begin it with the
 		// same list.
 		for _, m := range others {
-			if about(answers, m).Founders != sets[0].Set.Founders {
+			if a, _ := about(answers, m); a.Founders != sets[0].Set.Founders {
 				go n.warnOther(m)
 				return false, nil
 			}
@@ -536,7 +553,7 @@ func (n *Node) joinLocked(answers []answer) (done bool, err error) {
 		if err := n.save(hs); err != nil {
 			return true, err
 		}
-		n.target, n.joining = &target, sets[0].Set
+		n.target = &target
 		n.log.Info("recovering", "from", last, "to", target, "promised", promised)
 		return true, nil
 	}
