@@ -52,7 +52,8 @@ Since then 80 more runs after changes to the mount, for `sennit clone` and for w
 - **Masters are added, removed, moved to other addresses and rescued** meanwhile. At most as many lose their data at once as may, in each set that counts.
 - 4,000 runs on the present code: 2.3 million changes acknowledged, 10,700 masters added and 7,600 removed, 56,000 take-overs, 26,000 disks lost, 13,500 power cuts of one and 2,000 of all. Nothing was lost that shouldn't be, and each cluster went on at the end.
 - **What longer runs found:** some 1 in 4,000 stood still for no reason, and none lost anything. Each cause has a test now, and is described in `docs/design.md`: a change of masters called done when only one knew, a master that had recovered taken for old again, one that came back with its list in another order, one offered a second number after a power cut everywhere, and one that was added while the active master died and never asked.
-- `test/mutate-mlog.sh` breaks 34 rules one at a time, and a test notices each.
+- **Longer runs with new seeds found four more**, each with a test since: a set that was given up still counted, a master that was being removed got another number too early, a master took itself for new by a message from before its disk was replaced by an old copy (acknowledged changes were lost, once in some 32,000 runs), and one that copied something of a later epoch still listened to the master before. After that, one of 45,000 runs stood still because more masters had forgotten than may (see `docs/design.md`), which the simulation now allows for. The next 45,000, with other seeds, all passed; 3,000 of them had the race detector on.
+- `test/mutate-mlog.sh` breaks 40 rules one at a time, and a test notices each.
 
 ## Adding and removing masters
 

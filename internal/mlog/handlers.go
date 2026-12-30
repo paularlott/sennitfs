@@ -119,7 +119,7 @@ func (n *Node) forget(from string) error {
 	if err := n.save(hs); err != nil {
 		return err
 	}
-	n.sets = nil
+	n.sets, n.life = nil, newDisk()
 	n.enter(modeRecovering)
 	return nil
 }
@@ -128,7 +128,7 @@ func (n *Node) forget(from string) error {
 // acknowledged anything under that one, so there is nothing it can have
 // forgotten, whatever it was before. mu is held.
 func (n *Node) learn(r *AppendReq) error {
-	if n.failed != nil || r.Learner == 0 || r.Learner != n.hs.Disk || n.hs.Numbered && n.hs.Number >= r.To || r.Epoch < n.promised.Load() {
+	if n.failed != nil || r.Learner == 0 || r.Learner != n.life || n.hs.Numbered && n.hs.Number >= r.To || r.Epoch < n.promised.Load() {
 		return n.failed
 	}
 	if k := n.known(); len(k) > 0 && !k[0].Set.sameCluster(r.Cluster, r.Founders) {
@@ -178,7 +178,7 @@ func (n *Node) HandleAppend(r *AppendReq) (*AppendResp, error) {
 	if err := n.learn(r); err != nil {
 		return nil, err
 	}
-	if p := n.promised.Load(); r.Learner != 0 && r.Learner == n.hs.Disk && r.Epoch < p {
+	if p := n.promised.Load(); r.Learner != 0 && r.Learner == n.life && r.Epoch < p {
 		return &AppendResp{Promised: p}, nil // it takes a higher epoch to add this one
 	}
 	if err := n.check(&r.Head); err != nil {
@@ -325,7 +325,7 @@ func (n *Node) HandleAsk(r *AskReq) (*AskResp, error) {
 		return nil, n.failed
 	}
 	s, k := n.cfg.Storage, n.known()
-	out := &AskResp{ID: n.cfg.ID, Number: n.hs.Number, Numbered: n.hs.Numbered, Disk: n.hs.Disk, Founders: n.founding.Founders, Sets: k, Commit: n.commit,
+	out := &AskResp{ID: n.cfg.ID, Number: n.hs.Number, Numbered: n.hs.Numbered, Disk: n.life, Founders: n.founding.Founders, Sets: k, Commit: n.commit,
 		Self:       Witness{Promised: n.promised.Load(), Last: s.Last()},
 		Recovering: n.hs.Recovering, Tail: n.hs.Tail, Ready: n.votes(),
 		Waiting: n.mode == modeOutside && n.hs.Numbered && !n.hs.Recovering,

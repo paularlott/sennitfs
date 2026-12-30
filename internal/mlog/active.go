@@ -332,6 +332,11 @@ func (n *Node) copyLog(ctx context.Context, t *term, peer Member, best Position)
 			continue
 		}
 		if len(r.Entries) > 0 {
+			// A log that goes on past best can be of a later epoch.
+			if err := n.promiseLocked(r.Entries[len(r.Entries)-1].Epoch); err != nil {
+				n.mu.Unlock()
+				return err
+			}
 			if _, ok, err := n.appendLocked(prev, r.Entries); err != nil || !ok {
 				n.mu.Unlock()
 				return fmt.Errorf("entries after %v don't fit: %w", prev, err)
@@ -610,9 +615,17 @@ func (n *Node) AddMaster(ctx context.Context, id, addr string) (behind uint64, e
 		n.mu.Unlock()
 		return 0, ErrNotActive
 	}
-	cur := n.known().newest()
+	k := n.known()
 	n.mu.Unlock()
+	cur := k.newest()
 	old, there := cur.named(id)
+	if !there {
+		// If it is being removed that may take its vote, until a majority knows
+		// that it is done. With another number it wouldn't have that any more.
+		if err := n.settled(ctx, t); err != nil {
+			return 0, err
+		}
+	}
 	if there && old.Addr == addr {
 		return 0, n.settled(ctx, t)
 	}
@@ -655,6 +668,10 @@ func (n *Node) AddMaster(ctx context.Context, id, addr string) (behind uint64, e
 			}
 		}
 	}
+	if now := n.known(); p == nil && (len(now) > 1 || now[0].At != k[len(k)-1].At) {
+		n.mu.Unlock()
+		return 0, fmt.Errorf("%w: the masters were changed meanwhile", ErrLater)
+	}
 	if p == nil {
 		num := cur.Next
 		if r.Numbered {
@@ -689,12 +706,12 @@ func (n *Node) AddMaster(ctx context.Context, id, addr string) (behind uint64, e
 		}
 		n.mu.Lock()
 	}
-	k := n.known().newest()
+	cur = n.known().newest()
 	n.mu.Unlock()
-	if _, ok := k.named(id); ok {
+	if _, ok := cur.named(id); ok {
 		return 0, n.settled(ctx, t) // somebody else asked for the same
 	}
-	return 0, n.changeTo(ctx, t, k, append(slices.Clone(k.Members), p.Member), max(k.Next, p.Number+1))
+	return 0, n.changeTo(ctx, t, cur, append(slices.Clone(cur.Members), p.Member), max(cur.Next, p.Number+1))
 }
 
 // changeTo changes the masters from what they were when that was decided, and

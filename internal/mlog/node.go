@@ -81,9 +81,14 @@ type Node struct {
 	seen    uint64            // highest epoch heard of
 	commit  uint64
 	forgot  map[uint32]bool // masters recovering when last all were asked
-	target  *Position       // what a recovering master has to reach, once known
-	joining Set             // the first of the sets it goes by while its log has none
-	term    *term           // of the active master, or one taking over
+	// life is made up at each start, and whenever this master finds that it has
+	// forgotten something. It is asked for before it is offered a number, so an
+	// offer from before doesn't fit any more. Something on the disk wouldn't do: an
+	// old copy of that has it too.
+	life    uint64
+	target  *Position // what a recovering master has to reach, once known
+	joining Set       // the first of the sets it goes by while its log has none
+	term    *term     // of the active master, or one taking over
 	failed  error
 	pulling bool // taking a snapshot
 	rejoin  chan struct{}
@@ -191,6 +196,15 @@ func New(cfg Config) (*Node, error) {
 	case hs.Disk == 0:
 		return nil, errors.New("the log is of 0.1.0: this version doesn't convert it, 419f722 (0.2.0) does")
 	}
+	// It may have ended after it copied a state of a later epoch and before it
+	// promised that.
+	if e := max(cfg.State.Applied().Epoch, cfg.Storage.Last().Epoch); e > hs.Promised {
+		hs.Promised = e
+		if err := cfg.Storage.SaveHard(hs); err != nil {
+			return nil, err
+		}
+	}
+	n.life = newDisk()
 	n.hs = hs
 	n.mode = modeStarting
 	if hs.Recovering {

@@ -332,6 +332,13 @@ func (w *world) isLost(id string) bool {
 	return !ok || hs.Recovering || sn.lost
 }
 
+// hasNothing is for a master that never got an entry. Once the cluster has other
+// masters than those it began with, it has to take itself for one that forgot.
+func (w *world) hasNothing(id string) bool {
+	sn := w.nodes[id]
+	return sn.disk.Last() == (Position{}) && sn.state.Applied() == (Position{})
+}
+
 // untold returns the set before the newest committed one, as long as fewer than
 // a majority know that it no longer counts. Until then nobody was told that the
 // change is done.
@@ -384,7 +391,7 @@ func (w *world) mayLose(id string) bool {
 	for _, x := range count {
 		c, in := 1, false
 		for _, m := range x.Set.Members {
-			if in = in || m.ID == id; m.ID != id && w.isLost(m.ID) {
+			if in = in || m.ID == id; m.ID != id && (w.isLost(m.ID) || x.At != (Position{}) && w.hasNothing(m.ID)) {
 				c++
 			}
 		}

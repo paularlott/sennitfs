@@ -137,6 +137,10 @@ func (n *Node) takeSnapshot(ctx context.Context, peer Member) error {
 	if n.failed != nil {
 		return n.failed
 	}
+	// Somebody may have taken over since this one was asked for a promise.
+	if err := n.promiseLocked(at.Epoch); err != nil {
+		return err
+	}
 	if at.Index < n.applied.Load() {
 		return n.failLocked(fmt.Errorf("a snapshot moved the state back from %d to %v", n.applied.Load(), at))
 	}

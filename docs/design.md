@@ -79,6 +79,7 @@ A majority only protects a write if masters don't forget what they acknowledged.
 - **After a power cut** a master may lack the last second of its log, and knows it, as it wasn't stopped properly and the machine has been restarted. It recovers in the same way, but as its promises are all there it doesn't count against that limit. So a cluster whose machines all lost power starts by itself once **every** master is back, with the newest log any of them has. If one never comes back, `--trust-master-data` starts it without.
 - When every other master answers with an empty log, no write was ever acknowledged, and it starts as a member of a new cluster.
 - What only it had is gone with its disk, and was never acknowledged. The others remember it a little longer, so it notes how far that went. If it is restarted just then, it isn't taken for old data once more: that would count as a second master that has forgotten.
+- **What it copies can be of a later epoch than it has promised**, if another master took over meanwhile. It then promises that one as well. Otherwise the master before could still send it something, which contradicts what it has, and it would stop.
 - It copies what it lacks from the master with the newest log, whether that is active or not: of two masters neither can be active without the other, and gossip elects nobody until a majority is ready.
 
 A recovering master counts as a failed one. With 3 masters, a restored one plus another failure stops writes until that other one is back.
@@ -86,6 +87,8 @@ A recovering master counts as a failed one. With 3 masters, a restored one plus 
 **The gap that remains.** Sennit notices old data only if a master it can reach remembers more. If one is restored from a copy while the only other master that saw its last writes is cut off, nobody can tell, and those writes can be lost. With 3 masters that is two failures at once. So **start a master restored from a backup with `--recover-master`**, which has it catch up whatever the others say.
 
 If more masters lost their data than may fail, none can be trusted and the cluster stays stopped. `--trust-master-data` starts one all the same, and says that acknowledged writes may be lost.
+
+**One of the first masters that never got an entry counts as one that forgot**, if the masters were changed before it was reached again. It can't tell that from having lost its disk. So if another one does lose its disk just then, that can be one too many. The cluster stops then, with nothing lost, although it would be safe to go on.
 
 ### All masters lost: starting again from a copy
 
@@ -111,8 +114,10 @@ A majority only means something while it is clear of whom. So the set of masters
 - **An entry with another set counts from when it is in a master's log**, committed or not. Sets are flushed to the disk at once.
 - **One master at a time is added or removed**, and only by an active master that has committed an entry of its own epoch, when no other change is open.
 - **Until that entry is committed it takes a majority of both sets**, the old and the new. For Raft the new one is enough, as its servers never forget. Ours may lose a disk and then ask the others, and those may only know the old set. With both majorities, whatever they go by, someone who knows better is among them.
+- **Of several sets that aren't known to be committed only the last counts.** It was proposed after the active master had an entry of its own epoch committed, and the set before it. So an earlier one is either in that same log and followed by this one, or can't be committed any more. It may still be in the old log of a machine that is no longer a master. This isn't so for the set that the log begins with, as nothing is committed before that: there all count.
+- **A master that is being removed is only given another number, to be added again, once a majority knows of the removal.** Until then it may take its vote, which it can't give by another number.
 - **Before proposing it, the active master asks majorities of both sets if they are there.** An entry that can't be committed would stop all writes, and can't be taken back.
-- **A new master catches up first**, without a vote, until it is less than 1,000 entries behind. The request to do so names a random number its disk has, so that a late message can't make a master of one whose disk was replaced meanwhile.
+- **A new master catches up first**, without a vote, until it is less than 1,000 entries behind. The request to do so names a random number that it makes up at each start, so that a late message can't make a master of one whose disk was replaced meanwhile. It isn't kept on the disk, as an old copy of that would have it too.
 - **One can only be active if it is in every set that counts.** A master that was just added might not be known yet to one that has to ask everybody.
 - **The active master isn't removed by itself.** It asks the one with the longest log to take over, and that one removes it. If the last one were to go, it is refused.
 - **A change is done when a majority knows it**, not only the active master: one more entry is committed after it. Else that one could lose its disk, and the others would go on needing a master that was removed and is gone. So keep a removed master's disk until `master remove` says it is done.

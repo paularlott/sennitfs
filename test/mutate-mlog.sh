@@ -34,7 +34,7 @@ one ignore-witness loops.go 'if a.Known && (promised' 'if false && a.Known && (p
 wait
 one recover-from-any loops.go 'if a == nil {
 			n.forgot = nil' 'if a == nil {
-			if len(answers) > 0 {
+			if !empty {
 				continue
 			}
 			n.forgot = nil' &
@@ -55,7 +55,6 @@ one uncertain-may-lead sets.go 'for _, s := range k {' 'for _, s := range k[len(
 one promises-of-old-set active.go 'if err == nil && !enough(n.known()) {' 'if err == nil && false {' &
 one learner-votes handlers.go 'Votes: n.votes()}' 'Votes: true}' &
 wait
-one learner-with-other-disk handlers.go 'r.Learner != n.hs.Disk ||' '' &
 one recover-from-old-set loops.go 'others := sets.others(' 'others := sets[:1].others(' &
 one count-only-old-set loops.go 'for _, x := range sets {
 		c := 0' 'for _, x := range sets[:1] {
@@ -87,4 +86,14 @@ one no-pull loops.go 'if err == nil && target != nil {' 'if false {' &
 wait
 one waits-to-be-told handlers.go 'n.enter(modeOutside)' 'n.mode, n.target = modeOutside, nil' &
 one change-unasked active.go 'err != nil || votes && !r.OK {' 'false && (err != nil || votes && !r.OK) {' &
+wait
+one abandoned-counts sets.go 'if len(out) > 2 && out[0]' 'if false && out[0]' &
+one first-sets-dropped sets.go ' && out[0].At != (Position{}) {' ' {' &
+one renumbered-early active.go '	if !there {
+' '	if false {
+' &
+one offer-by-disk handlers.go 'r.Learner != n.life ||' 'false ||' &
+one state-unpromised loops.go 'n.promiseLocked(at.Epoch)' 'n.promiseLocked(0)' &
+one log-unpromised active.go 'n.promiseLocked(r.Entries[len(r.Entries)-1].Epoch)' 'n.promiseLocked(0)' &
+one start-unpromised node.go 'e > hs.Promised {' 'false && e > 0 {' &
 wait

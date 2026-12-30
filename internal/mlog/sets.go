@@ -98,9 +98,16 @@ type Sets []Stated
 func (s Sets) newest() Set { return s[len(s)-1].Set }
 
 // relevant puts together what several masters know: the newest set that any
-// knows to be committed, and all that may have been committed after it. The log
-// is known to be committed up to an index: a set before that which isn't among
-// the committed ones was undone.
+// knows to be committed, and what may have been committed after it. The log is
+// known to be committed up to an index: a set before that which isn't among the
+// committed ones was undone.
+//
+// Of the others only the last counts. It was only proposed after an entry of its
+// own epoch was committed, and the set before it in that log: see change. So
+// each earlier one is either in that log, and then no longer the newest, or can't
+// be committed any more. Its log may be with one that isn't a master any longer
+// for good. This isn't so for the sets that the log begins with, as those are
+// proposed before anything is committed.
 func relevant(upTo uint64, all ...Sets) (out Sets) {
 	for _, s := range all {
 		if len(s) > 0 && (out == nil || out[0].At.Less(s[0].At)) {
@@ -113,6 +120,15 @@ func relevant(upTo uint64, all ...Sets) (out Sets) {
 				out = append(out, x)
 			}
 		}
+	}
+	if len(out) > 2 && out[0].At != (Position{}) {
+		last := slices.MaxFunc(out[1:], func(a, b Stated) int {
+			if a.At.Less(b.At) {
+				return -1
+			}
+			return 1
+		})
+		out = Sets{out[0], last}
 	}
 	return out
 }

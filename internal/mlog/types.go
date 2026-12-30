@@ -161,7 +161,7 @@ type AppendReq struct {
 	// NeedSnapshot tells a follower that what it lacks is no longer in the
 	// active master's log, and to take its state instead.
 	NeedSnapshot bool
-	// Learner is the Disk of a master that is to be added and only catches up.
+	// Learner is the Disk of the answer (AskResp) of a master that is to be added and only catches up.
 	// It takes the number in To. 0 for others.
 	Learner uint64
 }
