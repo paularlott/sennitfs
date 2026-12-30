@@ -539,7 +539,7 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 // commit stores blocks and makes the change that refers to them, again if the
 // master says some don't count.
 func (c *Client) commit(ctx context.Context, bucket uint32, blocks []block, change func(*stored) error) error {
-	force := map[meta.Hash]bool{}
+	force, began := map[meta.Hash]bool{}, time.Now()
 	for try := 0; ; try++ {
 		s, err := c.store(ctx, bucket, blocks, force, try == 0)
 		if err != nil {
@@ -547,7 +547,12 @@ func (c *Client) commit(ctx context.Context, bucket uint32, blocks []block, chan
 		}
 		err = change(s)
 		var e *meta.Error
-		if !errors.As(err, &e) || e.Code != meta.NeedChunks || try >= 5 {
+		if !errors.As(err, &e) || e.Code != meta.NeedChunks {
+			return err
+		}
+		// While servers come and go the copies can be gone, or their receipts too
+		// old, by the time a master answers, and that several times in a row.
+		if try >= 5 && (time.Since(began) > c.cfg.Patience || wait(ctx, try-5) != nil) {
 			return err
 		}
 		for _, h := range e.Chunks {

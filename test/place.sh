@@ -27,7 +27,7 @@ kill $dev; wait $dev || true # it only made the configurations
 # The keys went with the data of the masters. The cluster key works for all.
 sed -i 's|^key_file = .*|cluster_key_file = "/data/dev/cluster.key"|' dev/c?.toml
 rm -rf dev/m?/ dev/c?/
-for i in m1 m2 m3; do sed -i -E '/^ *(down_wait|scan_every|delete_wait|unused_time|balance_mbps) /d; s/^\[master\]/[master]\ndown_wait = "20s"\nscan_every = "3s"\ndelete_wait = "5s"\nunused_time = "5s"\nbalance_mbps = 60\nno_balance = true/' dev/$i.toml; done
+for i in m1 m2 m3; do sed -i -E '/^ *(down_wait|scan_every|delete_wait|unused_time|balance_mbps|ticket_time|leftover_wait) /d; s/^\[master\]/[master]\ndown_wait = "20s"\nscan_every = "3s"\ndelete_wait = "5s"\nunused_time = "5s"\nticket_time = "20s"\nleftover_wait = "40s"\nbalance_mbps = 60\nno_balance = true/' dev/$i.toml; done
 run() { /t/sennit run --config /data/dev/$1.toml >>/data/dev/$1.log 2>&1 & }
 # The mount has m1's configuration too: only what "run" started is stopped.
 stop() { pkill ${2:--TERM} -f "run --config /data/dev/$1.toml" || true; while pgrep -f "run --config /data/dev/$1.toml" >/dev/null; do sleep 0.1; done; }
@@ -102,7 +102,9 @@ is "all content is right" "$(python3 work.py check "")" "$n 0"
 s server tag c1 only
 s bucket copies bkt "2 only"
 waits 90 "both copies on the one server" "chunks c1" "$n $n"
-waits 60 "nothing elsewhere" all "$n $n"
+# Copies that c2 had just made when it was killed are in no record. They go after
+# leftover_wait.
+waits 90 "nothing elsewhere" all "$n $n"
 waits 20 "status says so" "line 'on one server' | cut -d' ' -f1" $n
 s server tag c2 $(ssd c2) only
 waits 90 "apart once there are two" "echo \$(chunks c1 | awk '{print \$1+\$2}') \$(chunks c2)" "$n $n 0"
