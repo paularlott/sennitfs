@@ -2,6 +2,7 @@ package meta
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -46,7 +48,11 @@ type State struct {
 	OnShort func([]Short)
 }
 
-var kApplied = key(kInfo, []byte("applied"))
+var (
+	kApplied = key(kInfo, []byte("applied"))
+	// kSet has who the masters are, for the log: a position and then its data.
+	kSet = key(kInfo, []byte("set"))
+)
 
 // Open opens the state in a folder. Below it is one folder for the database in
 // use, named in the file CURRENT. cache is how many bytes of memory to use for
@@ -182,6 +188,24 @@ func (s *State) Applied() mlog.Position {
 	return s.at
 }
 
+// Set is for the log: see mlog.StateMachine.
+func (s *State) Set() (at mlog.Position, data []byte, err error) {
+	s.use.RLock()
+	defer s.use.RUnlock()
+	return s.set()
+}
+
+func (s *State) set() (at mlog.Position, data []byte, err error) {
+	v, c, err := s.db.Get(kSet)
+	if errors.Is(err, pebble.ErrNotFound) {
+		return at, nil, nil
+	} else if err != nil {
+		return at, nil, err
+	}
+	defer c.Close()
+	return mlog.Position{Epoch: be8u(v), Index: be8u(v[8:])}, bytes.Clone(v[16:]), nil
+}
+
 // Sync returns once everything applied before is on the disk.
 func (s *State) Sync() error {
 	s.use.RLock()
@@ -216,7 +240,11 @@ func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
 	var short []Short
 	for _, e := range entries {
 		var rep *Reply
-		if len(e.Data) > 0 {
+		if e.Set {
+			if err := b.Set(kSet, slices.Concat(be8(e.Epoch), be8(e.Index), e.Data), nil); err != nil {
+				return nil, err
+			}
+		} else if len(e.Data) > 0 {
 			var c Command
 			if err := Decode(e.Data, &c); err != nil {
 				return nil, fmt.Errorf("entry %d: %w", e.Index, err)

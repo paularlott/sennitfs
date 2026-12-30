@@ -1,12 +1,11 @@
 // Package mlog is the masters' replicated log. It keeps every acknowledged
-// change on a majority of a fixed set of masters, whatever chooses which of
-// them is active: the choice (gossip's leader election) is advice, and being
+// change on a majority of the masters, whatever chooses which of them is active: the choice (gossip's leader election) is advice, and being
 // wrong about it, or naming two at once, costs time and never data.
 //
 // docs/design.md has the rules and why they hold. In short: a master promises
 // an epoch on disk before it answers, refuses anything from a lower one, and a
 // new active master first takes the newest log found among a majority that has
-// promised its epoch.
+// promised its epoch. Who the masters are is itself in the log: see sets.go.
 package mlog
 
 import (
@@ -38,6 +37,7 @@ type Entry struct {
 	Index uint64
 	Epoch uint64
 	Data  []byte
+	Set   bool // Data is a set of masters, and not for the state machine to read
 }
 
 func (e Entry) pos() Position { return Position{Epoch: e.Epoch, Index: e.Index} }
@@ -50,6 +50,18 @@ type HardState struct {
 	// be missing, as after a power cut with flushing in the background. Its
 	// promises are all there.
 	Tail bool
+
+	// Disk is a random number, made up when this data was begun: another one
+	// means that everything from before is forgotten.
+	Disk uint64
+	// Number is this master's in the set, if Numbered.
+	Number   uint32
+	Numbered bool
+	// Founding is the set this master began a new cluster with. It counts until
+	// there is one in the log.
+	Founding string
+	// Settled is the index of the newest set known to be committed.
+	Settled uint64
 }
 
 // Witness is what one master last said of itself.
@@ -66,7 +78,8 @@ type Storage interface {
 	Load() (HardState, bool, error)
 	SaveHard(HardState) error
 	// Append removes every entry from entries[0].Index on and adds entries, as
-	// one step: a crash leaves either the old log or the new.
+	// one step: a crash leaves either the old log or the new. With a set among
+	// them, they are on the disk when it returns, whatever the configuration.
 	Append(entries []Entry) error
 	// Read returns entries from index on, up to about maxBytes but at least
 	// one, ending before the first missing one.
@@ -82,6 +95,7 @@ type Storage interface {
 	Compact(index uint64) error
 	// Reset drops the whole log and starts it after base.
 	Reset(base Position) error
+	// Witnesses are kept by the masters' numbers.
 	SaveWitness(peer string, w Witness) error
 	Witness(peer string) (Witness, bool)
 }
@@ -91,6 +105,9 @@ type Storage interface {
 type StateMachine interface {
 	// Applied is the position of the last entry applied, kept with the state.
 	Applied() Position
+	// Set is the last set of masters applied and where it was, nil for none. It
+	// is part of the state, and so of a snapshot.
+	Set() (Position, []byte, error)
 	// Apply applies entries in order as one step and returns a result for each.
 	Apply(entries []Entry) ([]any, error)
 	// Snapshot writes a consistent copy of the state, which includes Applied.
@@ -104,18 +121,26 @@ type StateMachine interface {
 // Transport carries requests to other masters. An error means the request may
 // or may not have been handled.
 type Transport interface {
-	Prepare(ctx context.Context, peer string, r *PrepareReq) (*PrepareResp, error)
-	Append(ctx context.Context, peer string, r *AppendReq) (*AppendResp, error)
-	Fetch(ctx context.Context, peer string, r *FetchReq) (*FetchResp, error)
-	Confirm(ctx context.Context, peer string, r *ConfirmReq) (*ConfirmResp, error)
-	Ask(ctx context.Context, peer string, r *AskReq) (*AskResp, error)
-	Snapshot(ctx context.Context, peer string) (io.ReadCloser, error)
+	Prepare(ctx context.Context, peer Member, r *PrepareReq) (*PrepareResp, error)
+	Append(ctx context.Context, peer Member, r *AppendReq) (*AppendResp, error)
+	Fetch(ctx context.Context, peer Member, r *FetchReq) (*FetchResp, error)
+	Confirm(ctx context.Context, peer Member, r *ConfirmReq) (*ConfirmResp, error)
+	Ask(ctx context.Context, peer Member, r *AskReq) (*AskResp, error)
+	Snapshot(ctx context.Context, peer Member) (io.ReadCloser, error)
+}
+
+// Head begins each request but Ask.
+type Head struct {
+	From     Member
+	To       uint32 // the number of the master it is meant for
+	Cluster  string // see Set
+	Founders string
+	Epoch    uint64
 }
 
 type PrepareReq struct {
-	From  string
-	Epoch uint64
-	Last  Position // what the sender has
+	Head
+	Last Position // what the sender has
 }
 
 type PrepareResp struct {
@@ -126,14 +151,16 @@ type PrepareResp struct {
 
 // AppendReq carries entries that follow Prev, or none to keep in touch.
 type AppendReq struct {
-	From    string
-	Epoch   uint64
+	Head
 	Prev    Position
 	Entries []Entry
 	Commit  uint64
 	// NeedSnapshot tells a follower that what it lacks is no longer in the
 	// active master's log, and to take its state instead.
 	NeedSnapshot bool
+	// Learner is the Disk of a master that is to be added and only catches up.
+	// It takes the number in To. 0 for others.
+	Learner uint64
 }
 
 type AppendResp struct {
@@ -147,11 +174,12 @@ type AppendResp struct {
 	Votes bool
 }
 
-// FetchReq asks for the entries after Prev, by a master taking over.
+// FetchReq asks for the entries after Prev.
 type FetchReq struct {
-	From  string
-	Epoch uint64
-	Prev  Position
+	Head
+	Prev Position
+	// Recovering is set by one that only wants what it lacks, and holds no epoch.
+	Recovering bool
 }
 
 type FetchResp struct {
@@ -162,10 +190,7 @@ type FetchResp struct {
 	NeedSnapshot bool
 }
 
-type ConfirmReq struct {
-	From  string
-	Epoch uint64
-}
+type ConfirmReq struct{ Head }
 
 // ConfirmResp: OK when this master counts and has promised no higher epoch.
 type ConfirmResp struct {
@@ -175,7 +200,10 @@ type ConfirmResp struct {
 
 // AskReq tells what a master has, and asks what the other knows.
 type AskReq struct {
-	From string
+	From     Member
+	Numbered bool // From has its number
+	Cluster  string
+	Founders string
 	// Tell is set when Self may be kept as a witness: from a master that is
 	// taking part, never one that is starting.
 	Tell bool
@@ -185,12 +213,23 @@ type AskReq struct {
 }
 
 type AskResp struct {
+	ID         string
+	Number     uint32
+	Numbered   bool // it knows its number
+	Disk       uint64
+	Founders   string   // of the list it is configured with, or began with
+	Sets       Sets     // that count, as far as it knows
+	Commit     uint64   // how far those cover the log
+	Moved      []Member // those that say they are elsewhere than the sets have it
 	Self       Witness
 	Recovering bool // its data, and so its witnesses, can't be relied on
 	Tail       bool // see HardState
 	Ready      bool
-	Known      bool // whether You holds anything
-	You        Witness
+	// Waiting is a master that is to be added, or just was and doesn't know. It
+	// has forgotten nothing.
+	Waiting bool
+	Known   bool // whether You holds anything
+	You     Witness
 }
 
 var (
@@ -200,6 +239,10 @@ var (
 	// with the same request id.
 	ErrUnknown = errors.New("outcome unknown: the master stopped being active")
 	ErrStopped = errors.New("stopped")
+	// ErrLater means that the masters can't be changed just now.
+	ErrLater = errors.New("not just now")
+	// ErrSelf means that the active master can't be removed by itself.
+	ErrSelf = errors.New("the active master has to hand over first")
 
 	errBehind = errors.New("a higher epoch was promised")
 )

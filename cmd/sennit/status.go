@@ -25,6 +25,9 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 	if err != nil {
 		return err
 	}
+	for _, l := range s.Single() {
+		fmt.Fprintln(w, "NO REDUNDANCY: "+l)
+	}
 	fmt.Fprintln(w, "MASTER\tADDRESS\tSTATE\tEPOCH\tLAST ENTRY\tAPPLIED")
 	for _, m := range s.Masters {
 		mode := m.Mode

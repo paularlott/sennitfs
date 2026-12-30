@@ -70,6 +70,9 @@
                 <li><span class="pill" :class="a.level === 'bad' ? 'pill-bad' : 'pill-warn'" x-text="a.level === 'bad' ? 'Problem' : 'Warning'"></span><span x-text="a.text"></span></li>
               </template>
             </ul>
+            <template x-for="t in status.single" :key="t">
+              <p><strong>No redundancy:</strong> <span x-text="t"></span></p>
+            </template>
           </div>
         </section>
 

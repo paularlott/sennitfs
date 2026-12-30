@@ -41,7 +41,7 @@ var bucketCommand = &cli.Command{
 			Name: "create", Usage: "Make a bucket",
 			Arguments: []cli.Argument{arg("name", "the new bucket")},
 			Flags: append(owner(),
-				&cli.IntFlag{Name: "copies", DefaultValue: 2, Usage: "machines each chunk is on"},
+				&cli.IntFlag{Name: "copies", Usage: "machines each chunk is on (default: 2, or 1 if there is only one with chunk servers)"},
 				writeCopies("2, or all if there are fewer"),
 				&cli.StringFlag{Name: "chunk-size", Usage: "what its files are cut in, a power of 2 from 4KiB to 4MiB, fixed from then on. 64KiB suits databases and disks of virtual machines (default: the cluster's)"},
 				mode("file-mode", "0644", "of files made over S3"),
@@ -95,6 +95,9 @@ func givenWrites(cmd *cli.Command, copies int) (int, error) {
 		return 0, nil
 	}
 	n := cmd.GetInt("write-copies")
+	if copies == 0 {
+		copies = 9 // not given
+	}
 	if n < 1 || n > copies {
 		return 0, fmt.Errorf("--write-copies has to be from 1 to the number of copies, %d", copies)
 	}

@@ -315,6 +315,10 @@ type Info struct {
 	NextIno   uint64 `msgpack:"n"`
 	NextID    uint64 `msgpack:"b"` // buckets and sessions
 	Now       int64  `msgpack:"t"` // the log's own time, which only goes forward
+	// Rescued is when this was made from a copy of the metadata, and CopyAt when
+	// that was made. Uploads allowed before Rescued don't count.
+	Rescued int64 `msgpack:"r,omitempty"`
+	CopyAt  int64 `msgpack:"ra,omitempty"`
 }
 
 // Timing is how long things take to be given up. It is kept in the state, so all

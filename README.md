@@ -28,6 +28,8 @@ bin/sennit dev
 
 This starts 3 masters, 4 chunk servers with 2 disks each, 2 S3 servers and 2 NFS servers, all on this machine and only reachable from it. It prints their addresses. Ctrl-C stops them. The data stays in `.dev`; delete that folder to start afresh.
 
+`bin/sennit dev --single` starts one process that does all of it once, with its data in `.dev-single`. That is a cluster too: see [One machine](#one-machine).
+
 **Web UI:** http://127.0.0.1:7780, password `sennit`. It shows the health of the cluster, throughput and requests over the last 15 minutes, hour or day, and what each server and disk does. Light, dark, or as the system is.
 
 **Command line:**
@@ -122,11 +124,11 @@ Each machine has one configuration with the roles it takes. Make the key once wi
 ```toml
 name = "node1"                       # different on each
 cluster_key_file = "/etc/sennit/key"
-masters = ["node1=10.0.0.1:7700", "node2=10.0.0.2:7700", "node3=10.0.0.3:7700"]  # the same on all, in this order
+masters = ["node1=10.0.0.1:7700", "node2=10.0.0.2:7700", "node3=10.0.0.3:7700"]  # those it begins with, the same on all
 data = "/var/lib/sennit"
 listen = "10.0.0.1:7700"             # TCP for Sennit, UDP and TCP for gossip
 
-[master]                             # only on those listed above
+[master]                             # on those that are masters
 
 [chunks]
 disks = ["/mnt/ssd1=30GB", "/mnt/ssd2=100GB"]  # how much to use of each, or without =: all but a little
@@ -175,14 +177,78 @@ Leave out the sections a machine shouldn't do. `sennit run --help` lists all set
 - **The cluster key and the UI's password** can only be given this way as files, `--cluster-key-file` and `--ui-password-file`, as others on the machine can see a command line.
 - **The size after a disk's folder** (`30GB`, `1.5TB`) is the most Sennit takes there, with all it needs besides content. New chunks go to the disks in proportion to what is left on each. With a smaller one than is in use, chunks move to other disks until it fits in with them; nothing moves if the others are no emptier. A change needs a restart of that chunk server.
 - **Folders and files** in the configuration are relative to it, and otherwise to where Sennit is started.
-- `status`, `bucket`, `user`, `server` and `mount` take `--masters`, `--cluster-key-file` and `--log-level`, and with the first two need no file.
+- `status`, `bucket`, `user`, `server`, `master` and `mount` take `--masters`, `--cluster-key-file` and `--log-level`, and with the first two need no file.
 - `sennit dev` doesn't pass these variables on to its processes.
 
 - **A master restored from a backup:** start it once with `--recover-master`.
+- **All masters lost for good:** see below.
 - **All machines lost power:** the cluster starts by itself once every master is back. If one never will be, start the others once with `--trust-master-data`.
 - **A new version:** those with the same first two numbers (0.1.0 and 0.1.5) work together, so machines can be updated one after another. Others refuse each other: unmount, stop all, and start all with the new one. There is no way back to an older one, as it can't read what the new one stored. `sennit --version` says which it is.
 - **A disk that was replaced:** start its chunk server once with `--accept-new-disks`.
 - **A new bucket's top folder** belongs to root with mode 0755 unless you say otherwise, so ordinary NFS users can't write there until you `chown` it.
+
+### One machine
+
+A cluster can begin with one machine and grow while it is used. This is all it takes:
+
+```toml
+name = "node1"
+cluster_key_file = "/etc/sennit/key"
+masters = ["node1=10.0.0.1:7700"]
+data = "/var/lib/sennit"
+listen = "10.0.0.1:7700"
+
+[master]
+[chunks]
+disks = ["/mnt/ssd1"]
+[s3]                       # and [nfs], [ui], as you need them
+listen = "10.0.0.1:9000"
+```
+
+Nothing is there twice, and `sennit status` and the web UI say so: **if that machine's disks are lost, all is lost**. New buckets get one copy while all chunk servers are on one machine, and two after that. Use an address that other machines can reach from the start.
+
+To grow, start more machines with chunk servers, then more masters as below, and raise the copies: `sennit bucket copies NAME 2`. The missing ones are made at once.
+
+### Adding, replacing and removing masters
+
+```bash
+sennit master list
+sennit master add node4=10.0.0.4:7700
+sennit master remove node1             # asks first. Also for one that is gone for good
+```
+
+1. **Start the new one first**, with a `[master]` section, a name of its own, `advertise` if `listen` isn't what the others can reach, and in `masters` those there are. It then waits to be added.
+2. **Add it.** It copies the metadata first, and the command says how far it is.
+3. **One at a time.** To replace a dead master, remove that first and then add the new one.
+
+- **Have 1, 3 or 5.** Three go on when one is down, five when two are. Two are worse than one: nothing can be written when either is down, and then the dead one can't be removed either. So go on from two to three right away.
+- **`masters` in the configuration is whom to ask.** The masters themselves keep who they are, and all others ask them, so nothing has to be edited or restarted after a change, as long as one address in a process's list, or one it learned since, still answers. Put the new list in the files when it suits you: a process without a data folder, such as a mount, knows only that after a restart.
+- **A new cluster begins with that list**, and only then it has to be the same on each of them.
+- **A master at another address:** start it there, and say so with `sennit master add NAME=NEW`.
+- **A removed master** can be stopped. Added again it copies all anew, under its old name.
+
+### A copy of the metadata, for when all masters are lost
+
+Content is on the chunk servers, but which files it belongs to is only on the masters. If the disks of all of them are gone, a copy of their metadata is what brings the files back. Make one from cron, once a day for instance:
+
+```bash
+sennit master backup /backup/sennit.copy --keep 7 --config /etc/sennit/node1.toml
+sennit master backup --chunk-servers --config /etc/sennit/node1.toml     # or on up to 3 chunk servers' disks, the last 3 kept
+```
+
+Both can be given at once. The file has names, owners, S3 users and where chunks are, and no content. It is there whole or not at all, and the exit code says if it failed. It isn't encrypted (S3 secrets are), so keep it where only root can read. The cluster key isn't in it, and without that key it can't be used: **keep a copy of the key elsewhere too**.
+
+**Set `unused_time` in `[master]` to more than the time between copies**, such as `"26h"` for a daily one. Content that no file uses any more is deleted after `unused_time`, 10 minutes by default, and some 10 minutes more. With the default, files changed or deleted after the copy come back without their content. What it costs is disk space: all that is overwritten or deleted in 26 hours stays that long, with all its copies. The command warns when the copy before is older than `unused_time`.
+
+To start again from a copy:
+
+1. Stop what is left of the masters. If one still has its data, use that instead: the command says how.
+2. On one machine that is to be a master: `sennit master rescue /backup/sennit.copy --config ...`, or `--chunk-servers 10.0.0.1:7700,10.0.0.2:7700` for the newest one there. It shows how old the copy is and asks.
+3. Start that master. It is the only one, and the cluster works again. Until there are others its disk has the only copy of the metadata, so start two more with no data and add each: `sennit master add NAME=HOST:PORT`.
+4. Restart S3 and NFS servers that went on running, and remount. They can go on showing changes from after the copy.
+5. `sennit master damaged` lists the files that can't be read, once all chunk servers are back.
+
+Everything done after the copy is lost. An old master that turns up later is refused. Chunks stored after the copy are in no file now; they are kept for 30 days (`rescue_wait` in `[master]`) and counted by `sennit master damaged`, but nothing puts them back into files.
 
 ## Tests
 
@@ -199,6 +265,10 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/network.sh` | Three machines on two networks: what goes over which, with the second one down, and after a lost disk |
 | `test/balance.sh` | Chunks moving: a server and a disk added, a limit shrunk, a disk drained, with the active master and a chunk server killed meanwhile |
 | `test/copies.sh` | Copies made after the write, with a chunk server down and the active master killed |
+| `test/masters.sh` | A cluster that begins as one process, grows to three machines, loses the first for good, and shrinks again, with files written all along |
+| `test/upgrade.sh` | Data made by 0.1.0, opened by this version |
+| `test/rescue.sh` | All masters lost for good, and the cluster started again from a copy of the metadata |
+| `test/mutate-rescue.sh` | Breaks each rule of that in turn, to see that a test notices |
 | `test/clone.sh` | Who may do what with `sennit clone` |
 | `test/posix.sh` | pjdfstest and fsx with mmap on a mount. What is expected to fail is listed in `test/suites/` |
 | `test/nfs-suites.sh 4` | The Connectathon tests, pjdfstest and pynfs on the NFS server, over NFSv4.0 (or `3`, without pynfs) |

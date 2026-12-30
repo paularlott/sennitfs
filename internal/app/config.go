@@ -8,7 +8,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,9 +30,10 @@ type Config struct {
 	// that has it.
 	ClusterKey     string `toml:"cluster_key,omitempty"`
 	ClusterKeyFile string `toml:"cluster_key_file,omitempty" usage:"file with the cluster key" path:"yes"`
-	// Masters lists all masters as "name=host:port", the same on every machine
-	// and in the same order.
-	Masters []string `toml:"masters" usage:"all masters as name=host:port, the same everywhere and in the same order"`
+	// Masters lists masters as "name=host:port". Those of a new cluster begin it
+	// with this list, which has to be the same for each. After that it is only
+	// whom to ask: the cluster itself knows who its masters are.
+	Masters []string `toml:"masters" usage:"masters to ask, as name=host:port. A new cluster begins with these, and then the list has to be the same on each"`
 	// Data is the folder for what this process keeps, except chunks.
 	Data string `toml:"data" usage:"folder for what this process keeps, except chunks" path:"yes"`
 
@@ -98,6 +98,7 @@ type MasterConfig struct {
 	DownWait     Duration `toml:"down_wait,omitempty" usage:"before repairing for a missing chunk server" default:"5m"`
 	DeleteWait   Duration `toml:"delete_wait,omitempty" usage:"before a chunk is deleted" default:"10m"`
 	LeftoverWait Duration `toml:"leftover_wait,omitempty" usage:"before a chunk that nothing knows is deleted" default:"24h"`
+	RescueWait   Duration `toml:"rescue_wait,omitempty" usage:"before a chunk that a cluster rescued from a copy doesn't know is deleted" default:"720h"`
 	ScanEvery    Duration `toml:"scan_every,omitempty" usage:"how often all chunks are gone through" default:"10m"`
 	RepairMBps   int      `toml:"repair_mbps,omitempty" usage:"megabytes a second to repair with, in the whole cluster" default:"100"`
 	Repairs      int      `toml:"repairs,omitempty" usage:"chunks repaired at once" default:"8"`
@@ -284,12 +285,8 @@ func (c *Config) check() error {
 	if c.key, err = wire.ParseClusterKey(s); err != nil {
 		return err
 	}
-	peers, err := c.Peers()
-	if err != nil {
+	if _, err := c.Peers(); err != nil {
 		return err
-	}
-	if c.Master != nil && !slices.ContainsFunc(peers, func(p wire.Peer) bool { return p.ID == c.Name }) {
-		return fmt.Errorf("this process has a [master] section, but %q isn't in masters", c.Name)
 	}
 	// A negative one would never flush.
 	if c.Master != nil && flushEvery(c.Master.FlushEvery) < 0 || c.Chunks != nil && flushEvery(c.Chunks.FlushEvery) < 0 {

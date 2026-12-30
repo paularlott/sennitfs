@@ -235,3 +235,14 @@ func TestMuxIdle(t *testing.T) {
 		}
 	}
 }
+
+// What a handler writes belongs to it again once Write returned.
+func TestAnswerKeepsNothing(t *testing.T) {
+	b := []byte("an error")
+	a := &answer{h: http.Header{}}
+	a.Write(b)
+	copy(b, "another!")
+	if string(a.whole) != "an error" {
+		t.Errorf("%q", a.whole)
+	}
+}

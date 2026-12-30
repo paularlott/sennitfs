@@ -593,7 +593,8 @@ document.addEventListener('alpine:init', () => {
 
     newBucket() {
       this.error = this.notice = '';
-      this.bucketForm = { name: '', copies: 2, writeCopies: 2, chunkSize: '0', uid: 0, gid: 0, fileMode: '0644', dirMode: '0755' };
+      const machines = new Set(((this.status && this.status.servers) || []).map(s => s.machine)).size;
+      this.bucketForm = { name: '', copies: machines === 1 ? 1 : 2, writeCopies: 2, chunkSize: '0', uid: 0, gid: 0, fileMode: '0644', dirMode: '0755' };
       this.focus('b-name');
     },
 
