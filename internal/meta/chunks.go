@@ -157,11 +157,22 @@ func (t *tx) machines(copies []Copy) int {
 	return len(seen)
 }
 
+// machine is asked for each copy of each chunk of an entry, so one remembers.
 func (t *tx) machine(server string) string {
-	if s, ok := load[Server](t, key(kServer, []byte(server))); ok {
-		return s.Machine
+	m, ok := t.on[server]
+	if ok {
+		return m
 	}
-	return ""
+	if s, ok := load[Server](t, key(kServer, []byte(server))); ok {
+		m = s.Machine
+	}
+	if t.dirty != nil { // others can be read by several at once
+		if t.on == nil {
+			t.on = map[string]string{}
+		}
+		t.on[server] = m
+	}
+	return m
 }
 
 func (t *tx) condemned(c Copy) bool {

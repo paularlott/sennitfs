@@ -75,6 +75,7 @@ type tx struct {
 	held    [][]byte           // keys to tell of although nothing changed
 	buckets map[uint32]*Bucket // for reading only
 	wants   map[wantKey]Demand // read before
+	on      map[string]string  // the machines of servers, read before
 	short   []Hash             // chunks used now that are to have more copies
 	where   uint32             // the bucket that all it changed is in
 	wide    bool               // it is more than one
@@ -105,9 +106,7 @@ func (t *tx) get(k []byte) ([]byte, bool) {
 }
 
 func (t *tx) put(k, v []byte) {
-	if _, ok := t.dirty[string(k)]; !ok {
-		t.order = append(t.order, string(k))
-	}
+	t.changes(k)
 	if v == nil {
 		v = []byte{}
 	}
@@ -115,10 +114,18 @@ func (t *tx) put(k, v []byte) {
 }
 
 func (t *tx) del(k []byte) {
+	t.changes(k)
+	t.dirty[string(k)] = nil
+}
+
+// changes is for each key before it is changed.
+func (t *tx) changes(k []byte) {
 	if _, ok := t.dirty[string(k)]; !ok {
 		t.order = append(t.order, string(k))
 	}
-	t.dirty[string(k)] = nil
+	if k[0] == kServer {
+		t.on = nil
+	}
 }
 
 func (t *tx) flush(w pebble.Writer) error {
