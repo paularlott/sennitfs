@@ -42,6 +42,8 @@ For comparison, one rsync of either tree takes about 4 s within the memory of th
 - **Over a real network it will be less**, as each synced change then waits for a few round trips. That wasn't measured.
 - **Eight at once in one file aren't faster than one**: the kernel lets one `fsync` of a file go on at a time.
 - **SQLite asks for several file locks for each change**, and each goes through the masters. `PRAGMA locking_mode=exclusive`, for one program alone, does without.
+- 0.2.0 again as it was finished, with nothing else running, so not to be compared with the table: 3,041 synced writes a second, MariaDB 2,577 with 1 client and 18,692 with 16, SQLite 423, and 1,918 with `locking_mode=exclusive`.
+- Small files cost the same as before: 40,000 files copied in with 8 `cp` at once took 2.26 s with 0.1.0 and with 0.2.0, and `rsync -a` of them to another folder 6.76 and 6.78 s (means of three runs each, in turn, on the Mac).
 - MariaDB and SQLite were killed while writing. All they had said was saved was there, and their own checks found nothing wrong.
 
 ## On three small servers
