@@ -553,6 +553,17 @@ document.addEventListener('alpine:init', () => {
       return this.bytes(d.total - d.free) + ' used, ' + this.bytes(d.free) + ' free of ' + this.bytes(d.total);
     },
 
+    // Nothing that is being drained offers to be drained again: not a server
+    // whose disks all are, nor a disk of a server that is. For a single disk the
+    // server's button does.
+    canDrain(s) {
+      return s.draining || !s.disks.length || s.disks.some((d) => !d.draining);
+    },
+
+    canDrainDisk(s, d) {
+      return !s.draining && (d.draining || s.disks.length > 1);
+    },
+
     askDrain(s) {
       const drain = !s.draining;
       this.open({

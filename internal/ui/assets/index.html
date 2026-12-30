@@ -128,7 +128,7 @@
                 <div class="row">
                   <strong class="any" x-text="s.id"></strong>
                   <span class="pill" :class="serverClass(s)" x-text="serverState(s)"></span>
-                  <button class="btn push" type="button" :disabled="busy || stale()" @click="askDrain(s)" x-text="s.draining ? 'Stop draining' : 'Drain'"></button>
+                  <button class="btn push" type="button" x-show="canDrain(s)" :disabled="busy || stale()" @click="askDrain(s)" x-text="s.draining ? 'Stop draining' : 'Drain'"></button>
                 </div>
                 <p class="dim any" x-text="s.machine + ' · ' + s.addr"></p>
                 <dl class="flows">
@@ -145,7 +145,7 @@
                     <strong class="bad-text" x-show="diskState(d)" x-text="diskState(d)"></strong>
                     <div class="row disk-drain">
                       <span class="pill pill-warn" x-show="d.draining" x-text="diskDrain(s, d)"></span>
-                      <button class="btn push" type="button" x-show="s.disks.length > 1 || d.draining" :disabled="busy || stale()" @click="askDrainDisk(s, d)" x-text="d.draining ? 'Stop draining' : 'Drain disk'"></button>
+                      <button class="btn push" type="button" x-show="canDrainDisk(s, d)" :disabled="busy || stale()" @click="askDrainDisk(s, d)" x-text="d.draining ? 'Stop draining' : 'Drain disk'"></button>
                     </div>
                   </div>
                 </template>
