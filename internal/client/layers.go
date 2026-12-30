@@ -1,0 +1,320 @@
+package client
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/paularlott/sennit/internal/chunkstore"
+	"github.com/paularlott/sennit/internal/meta"
+)
+
+// A small change of a large chunk is stored on its own, as a layer on top: see
+// meta.Piece. That is what databases and disks of virtual machines need, which
+// change a few KB here and there and want each change stored at once.
+
+const (
+	layerPart   = 8        // up to this part of a piece is stored as a layer
+	layerFrom   = 32 << 10 // smaller pieces are always stored whole
+	layerChunk  = 64 << 10 // changes are put together in chunks of up to this
+	foldLayers  = 64       // so many layers are made one chunk at once
+	foldIdle    = 8        // and so many when the piece isn't changed any more
+	foldAfter   = 5 * time.Second
+	foldPause   = 3 // times as long as each of those took nothing is done
+	foldAtOnce  = 4
+	foldPending = 10_000
+)
+
+// FileChunk is what a file is cut in.
+func (c *Client) FileChunk(ctx context.Context, i *meta.Inode) (int, error) {
+	if i.ChunkSize != 0 {
+		return int(i.ChunkSize), nil
+	}
+	return c.ChunkSize(ctx)
+}
+
+func (c *Client) bucketChunk(ctx context.Context, b *meta.Bucket) (int, error) {
+	return c.FileChunk(ctx, &meta.Inode{ChunkSize: b.ChunkSize})
+}
+
+// cut is FileChunk for the number of a file. It never changes, so it is kept
+// when nothing else of the file is known any more.
+func (c *Client) cut(ctx context.Context, ino uint64) (int, error) {
+	if i := c.mem.inode(ino); i != nil {
+		return c.FileChunk(ctx, i)
+	}
+	c.mu.Lock()
+	n, ok := c.cuts[ino]
+	c.mu.Unlock()
+	if !ok {
+		i, err := c.Inode(ctx, ino)
+		if err != nil {
+			return 0, err
+		}
+		n = i.ChunkSize
+		c.mu.Lock()
+		if c.cuts == nil || len(c.cuts) >= 100_000 {
+			c.cuts = map[uint64]uint32{}
+		}
+		c.cuts[ino] = n
+		c.mu.Unlock()
+	}
+	return c.FileChunk(ctx, &meta.Inode{ChunkSize: n})
+}
+
+// part puts a piece's content from off on into p, which is all zeros. It gets
+// only the chunks that show there.
+func (c *Client) part(ctx context.Context, pl meta.Place, servers map[string]string, p []byte, off int) error {
+	type get struct {
+		h      meta.Hash
+		copies []meta.Copy
+		b      []byte
+		err    error
+	}
+	var gets []*get
+	want := func(h meta.Hash, copies []meta.Copy) {
+		if !slices.ContainsFunc(gets, func(g *get) bool { return g.h == h }) {
+			gets = append(gets, &get{h: h, copies: copies})
+		}
+	}
+	piece := &pl.Piece
+	var over []Span // what layers cover, within p
+	for n, l := range piece.Layers {
+		from, to := max(int(l.Off), off), min(int(l.Off)+int(l.Len), off+len(p))
+		if from < to {
+			over = append(over, Span{int64(from - off), p[from-off : to-off]})
+			var copies []meta.Copy
+			if n < len(pl.Layers) {
+				copies = pl.Layers[n]
+			}
+			want(l.Hash, copies)
+		}
+	}
+	base := int(piece.Size) > off && !covers(over, int64(min(int(piece.Size)-off, len(p))))
+	if base {
+		want(piece.Hash, pl.Copies)
+	}
+	var wg sync.WaitGroup
+	for n, g := range gets {
+		if n == len(gets)-1 {
+			g.b, g.err = c.chunk(ctx, g.h, g.copies, servers)
+			break
+		}
+		wg.Go(func() { g.b, g.err = c.chunk(ctx, g.h, g.copies, servers) })
+	}
+	wg.Wait()
+	of := map[meta.Hash][]byte{}
+	for _, g := range gets {
+		if g.err != nil {
+			return g.err
+		}
+		of[g.h] = g.b
+	}
+	if base {
+		if b := of[piece.Hash]; off < len(b) {
+			copy(p, b[off:])
+		}
+	}
+	for _, l := range piece.Layers {
+		from, to := max(int(l.Off), off), min(int(l.Off)+int(l.Len), off+len(p))
+		if from < to {
+			b := of[l.Hash]
+			if int(l.At)+int(l.Len) > len(b) {
+				return &meta.Error{Code: meta.Internal, Text: "a changed part is beyond the end of its chunk"}
+			}
+			copy(p[from-off:to-off], b[int(l.At)+from-int(l.Off):])
+		}
+	}
+	return nil
+}
+
+// fetch gets all chunks of a piece into the cache.
+func (c *Client) fetch(ctx context.Context, pl meta.Place, servers map[string]string) {
+	pl.Chunks(func(h meta.Hash, copies []meta.Copy) { c.chunk(ctx, h, copies, servers) })
+}
+
+// few says whether spans of a piece are to be stored as layers. left is how
+// much of the file there was from the piece's start on.
+func few(spans []Span, left, cs int64) bool {
+	n, end := int64(0), max(min(left, cs), 0)
+	for _, s := range spans {
+		n += int64(len(s.Data))
+		end = max(end, s.Off+int64(len(s.Data)))
+	}
+	return end > layerFrom && n*layerPart <= end && len(spans) <= foldLayers
+}
+
+// layers puts small changes together in chunks.
+type layers struct {
+	idxs   []uint64
+	adds   []meta.Add
+	in     []int // the block of each
+	blocks []block
+}
+
+func (l *layers) add(idx uint64, spans []Span) {
+	l.idxs = append(l.idxs, idx)
+	for _, s := range spans {
+		n := len(l.blocks) - 1
+		if n < 0 || len(l.blocks[n].data)+len(s.Data) > layerChunk {
+			l.blocks = append(l.blocks, block{})
+			n++
+		}
+		b := &l.blocks[n]
+		l.adds = append(l.adds, meta.Add{Idx: idx, Layer: meta.Layer{Off: uint32(s.Off), Len: uint32(len(s.Data)), At: uint32(len(b.data))}})
+		l.in = append(l.in, n)
+		b.data = append(b.data, s.Data...)
+	}
+}
+
+func (l *layers) done() []meta.Add {
+	for n := range l.blocks {
+		l.blocks[n].hash = chunkstore.Sum(l.blocks[n].data)
+	}
+	for n := range l.adds {
+		b := &l.blocks[l.in[n]]
+		l.adds[n].Hash, l.adds[n].Size = b.hash, uint32(len(b.data))
+	}
+	return l.adds
+}
+
+// folds makes one chunk again of pieces with many layers: at once when they
+// have too many, else when they aren't changed any more.
+type folds struct {
+	c     *Client
+	slots chan struct{}
+
+	mu      sync.Mutex
+	pending map[pieceOf]time.Time // when it was changed
+	busy    map[pieceOf]chan struct{}
+	running bool
+}
+
+type pieceOf struct{ ino, idx uint64 }
+
+func newFolds(c *Client) *folds {
+	return &folds{c: c, slots: make(chan struct{}, foldAtOnce), pending: map[pieceOf]time.Time{}, busy: map[pieceOf]chan struct{}{}}
+}
+
+// note is told what pieces have after a change.
+func (f *folds) note(ino uint64, cs int, l []meta.Layered) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, x := range l {
+		p := pieceOf{ino, x.Idx}
+		if x.N >= foldLayers || x.Bytes > uint64(cs) {
+			delete(f.pending, p)
+			if f.busy[p] == nil {
+				go f.c.fold(f.c.ctx, ino, x.Idx, 1)
+			}
+		} else if _, ok := f.pending[p]; x.N < foldIdle {
+			delete(f.pending, p)
+		} else if ok || len(f.pending) < foldPending {
+			f.pending[p] = time.Now()
+		}
+	}
+	if len(f.pending) > 0 && !f.running {
+		f.running = true
+		go f.run()
+	}
+}
+
+func (f *folds) run() {
+	t := time.NewTicker(foldAfter / 5)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+		case <-f.c.ctx.Done():
+			return
+		}
+		f.mu.Lock()
+		var l []pieceOf
+		for p, at := range f.pending {
+			if time.Since(at) >= foldAfter {
+				l = append(l, p)
+				delete(f.pending, p)
+			}
+		}
+		f.mu.Unlock()
+		slices.SortFunc(l, func(a, b pieceOf) int { return cmp.Or(cmp.Compare(a.ino, b.ino), cmp.Compare(a.idx, b.idx)) })
+		for _, p := range l {
+			began := time.Now()
+			f.c.fold(f.c.ctx, p.ino, p.idx, 1) // if it fails it stays as it is
+			select {                           // nobody waits for these, and somebody may for the disks
+			case <-time.After(foldPause * time.Since(began)):
+			case <-f.c.ctx.Done():
+				return
+			}
+		}
+		f.mu.Lock()
+		if len(f.pending) == 0 {
+			f.running = false
+			f.mu.Unlock()
+			return
+		}
+		f.mu.Unlock()
+	}
+}
+
+// fold makes one chunk of a piece that has at least least layers. Changes made
+// meanwhile stay on top of it, so nobody has to wait.
+func (c *Client) fold(ctx context.Context, ino, idx uint64, least int) error {
+	f, p := c.folds, pieceOf{ino, idx}
+	for {
+		f.mu.Lock()
+		wait := f.busy[p]
+		if wait == nil {
+			f.busy[p] = make(chan struct{})
+		}
+		f.mu.Unlock()
+		if wait == nil {
+			break
+		}
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	defer func() {
+		f.mu.Lock()
+		close(f.busy[p])
+		delete(f.busy, p)
+		f.mu.Unlock()
+	}()
+	select {
+	case f.slots <- struct{}{}:
+		defer func() { <-f.slots }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	r, _, err := c.pieces(ctx, ino, idx, 1, true)
+	if err != nil || len(r.Places) == 0 || r.Places[0].Piece.Idx != idx || len(r.Places[0].Piece.Layers) < least {
+		return err
+	}
+	pl := r.Places[0]
+	data := make([]byte, pl.Piece.End())
+	if err := c.part(ctx, pl, r.Servers, data, 0); err != nil {
+		return err
+	}
+	b := block{idx, chunkstore.Sum(data), data}
+	req := &meta.Fold{Ino: ino, Idx: idx, Stamp: pl.Piece.Stamp, New: b.hash, Size: uint32(len(data))}
+	for _, l := range pl.Piece.Layers {
+		req.Upto = max(req.Upto, l.Seq)
+	}
+	err = c.commit(ctx, r.Inode.Bucket, []block{b}, func(s *stored) error {
+		req.Receipts, req.Ticket = s.receipts, s.ticket
+		_, _, err := c.do(ctx, "fold", req, nil, &extra{rely: s.rely})
+		if err == nil {
+			c.large.folded(ino, idx)
+		}
+		return err
+	})
+	if meta.CodeOf(err) == meta.Changed {
+		return nil // somebody else did
+	}
+	return err
+}

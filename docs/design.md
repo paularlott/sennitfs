@@ -122,11 +122,20 @@ Each has uid, gid, mode, size, mtime, ctime, a version, S3 user metadata and con
 
 ### Chunks
 
-Files are cut in pieces of a fixed size, 1 MiB unless chosen otherwise when the cluster is made. A chunk is named by the SHA-256 of its content, so equal chunks are stored once, in any bucket. Each piece of a file is its own record, so changing 4 KB of a 100 GB file writes one new chunk and one record. A missing record is a hole and reads as zeros.
+Files are cut in pieces of a fixed size, 1 MiB unless chosen otherwise when the cluster is made, or for a bucket when that is made (`--chunk-size`). It is recorded with each file and never changes. A chunk is named by the SHA-256 of its content, so equal chunks are stored once, in any bucket. Each piece of a file is its own record, so changing part of a 100 GB file touches one record. A missing record is a hole and reads as zeros.
 
-Changing part of a chunk reads it, changes it, and stores the result as a new chunk. The master swaps the record only if it still names the chunk that was read. If another NFS server changed it meanwhile, the change is made again on the new content, so two servers writing different parts of one chunk both keep theirs.
+Changing a larger part of a chunk reads it, changes it, and stores the result as a new chunk. The master swaps the record only if it still names the chunk that was read. If another NFS server changed it meanwhile, the change is made again on the new content, so two servers writing different parts of one chunk both keep theirs.
 
-**`sennit clone` copies a folder with entries for metadata only.** One entry makes up to 200 files that name the same chunks, and up to eight such changes are asked for at a time. The master counts how many files use a chunk, so the original can be changed or deleted without harm to the copy. Each file is copied as it is when the entry is applied, never half changed. Before that, a mount that holds one of the folders hands over what it made there. Files of more than 1,000 chunks are built like other large ones. If the other bucket asks for more copies than a chunk has, the content is read and stored again.
+**A small change is stored on its own, as a layer.** A database changes a few KB at a time and waits until each change is safe. Storing the whole chunk again for that sent and wrote 1 MiB for each copy. So a change of up to an eighth of a piece, where the piece is over 32 KiB, is stored as a small chunk, and the piece's record says "from here on, so many bytes are in that chunk". Several changes saved together share one of up to 64 KiB.
+
+- Everything that holds for chunks holds for these: copies on other machines before the change is acknowledged, checksums, repair, clearing away.
+- **Nothing is read or compared for it.** Changes go on top in the order of the log, so two machines changing the same piece don't get in each other's way, and the later change of a byte wins, as on a disk.
+- Reading gets only the chunks that show in the part that is read.
+- **Layers are folded into one chunk again** by the client that writes them: at once when a piece has 64, or they hold more than a whole piece, and otherwise when it has 8 or more and wasn't changed for 5 seconds. Changes made meanwhile stay on top, so nobody waits. The master does it only if nothing below the layers was replaced since they were read. A piece can have 256 at most; then writing waits for the fold.
+- If the client dies before that, the layers stay until the piece is next written. That costs some speed in reading it, and no more.
+- A chunk that several layers share is kept until the last of them is gone, so files changed at random take somewhat more room than their size.
+
+**`sennit clone` copies a folder with entries for metadata only.** One entry makes up to 200 files that name the same chunks, and up to eight such changes are asked for at a time. The master counts how many files use a chunk, so the original can be changed or deleted without harm to the copy. Each file is copied as it is when the entry is applied, never half changed. Before that, a mount that holds one of the folders hands over what it made there. Files of more than 1,000 chunks are built like other large ones. If the other bucket asks for more copies than a chunk has, or cuts its files in another size, the content is read and stored again.
 
 **Through a mount, the mount does it, for whoever asks**, as an ordinary user has no cluster key. They ask by `ioctl` on folders they have open, so the kernel says who they are and has checked that they can get there, also from a container. To show that a folder isn't mounted read-only for them, they first make a file in it. The mount then checks the mode of every file and folder as the kernel would, by the user, groups and capabilities of the process. It first saves all that was written through it, as some of that isn't in the cluster yet.
 
@@ -246,6 +255,24 @@ The active master goes through all chunks steadily, and at once through those af
 A new master counts servers as missing only from when it took over, so a failover doesn't set off repairs.
 
 Repair and scrubbing have limits on bytes per second and on how many run at once, and slow down further while clients are busy.
+
+### Evening out, and draining
+
+A new disk or server is empty, and one whose limit was made smaller is too full. The active master moves chunks until every disk is about equally full for its size, which is its limit where it has one, and then stops.
+
+**When.** It begins once a disk is more than `balance_percent` (5) points from the average fill, and goes on until none is further than 2 fifths of that, 2 points. A copy moves only if the disk it goes to is not fuller after than the one it left, so every move evens out and moving ends, however old the numbers are. Where the machines don't allow more, as with 3 machines and 3 copies, it stops there.
+
+**A move** is: a chunk server fetches the copy, flushes it to the disk, and reads it back. The master records it. Only then is the old copy condemned, after the other copies that stay were read, as for any copy too many. So a chunk has one copy more than it needs for a moment, never one fewer. Between disks of one machine a record has one copy for both, so the entry that records the new one condemns the old. Many moves are noted in one entry.
+
+**What is on its way counts.** A condemned copy takes its room until `delete_wait` is over, so it is counted as gone already, and a copy just made as arrived before its server says so. Without this the same data would be moved again and again while the source still looked full.
+
+**It gives way.** It has a rate of its own (`balance_mbps`, 50), waits a little for repair and for the copies of what was just written, and chunk servers let clients go first. Nothing moves while a chunk server is down or restarting. A disk that a copy couldn't be made on, being full or failing, is left alone for 30 s. `no_balance` switches it off.
+
+**If the master fails** in the middle, what it leaves is a chunk with a copy too many, or a copy that no record has. The next one removes the first from the fullest disk, and the second after the usual wait.
+
+**Draining** empties a server (`sennit server drain NAME`) or one disk (`sennit server drain NAME FOLDER`). It gets no new chunks. A server's chunks are copied to other machines as for one that is lost. A disk's are moved, to another disk of the same machine if that is the best there is, at the repair rate, also with `no_balance`. `status` shows how many chunks are left, and then that it is empty and can be taken away. `server undrain` takes it back. What has nowhere to go stays: with 3 machines and 3 copies a whole server can't be drained, and nor can a machine's only disk.
+
+Where a copy may go and which of several is in the worst place are decided in one file, `internal/master/where.go`, for writing, repair and evening out alike, where rules by tags would go.
 
 ### Deleting
 

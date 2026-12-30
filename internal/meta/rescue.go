@@ -2,6 +2,7 @@ package meta
 
 import (
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -123,7 +124,11 @@ func (v *View) Damaged(good func(Copy) bool, max int) (paths []string, files int
 	last := uint64(0) // a file is counted once
 	v.t.scan(key(kPiece), nil, true, func(k, val []byte) bool {
 		ino := be8u(k[1:])
-		if ino == last || !lost[decodePiece(be8u(k[9:]), val).Hash] {
+		if ino == last {
+			return true
+		}
+		p := decodePiece(be8u(k[9:]), val)
+		if !(p.Size > 0 && lost[p.Hash]) && !slices.ContainsFunc(p.Layers, func(l Layer) bool { return lost[l.Hash] }) {
 			return true
 		}
 		last = ino

@@ -75,6 +75,8 @@ type Server struct {
 
 	mu    sync.Mutex
 	epoch uint64
+	// draining are the disks that the master says are to get nothing new.
+	draining []string
 	// without has the addresses on the second network that failed, and until
 	// when to do without them.
 	without map[string]time.Time
@@ -356,8 +358,14 @@ func (s *Server) hello() {
 		if err != nil {
 			s.cfg.Remote.Elsewhere()
 			wait = 200 * time.Millisecond
-		} else if err := s.fence(w.Epoch); err != nil && meta.CodeOf(err) != meta.Denied {
-			s.log.Error("saving the epoch", "error", err)
+		} else if err := s.fence(w.Epoch); err != nil {
+			if meta.CodeOf(err) != meta.Denied {
+				s.log.Error("saving the epoch", "error", err)
+			}
+		} else {
+			s.mu.Lock()
+			s.draining = w.Draining
+			s.mu.Unlock()
 		}
 		if !s.sleep(wait) {
 			return
@@ -365,25 +373,37 @@ func (s *Server) hello() {
 	}
 }
 
-// put stores a chunk on one of the disks. Which one follows from the chunk's
+// put stores a chunk on the disk named, or else on one of the disks. Which one follows from the chunk's
 // hash, so storing it again finds the same disk, with a chance in proportion to
-// the space left on each.
-func (s *Server) put(h meta.Hash, data []byte, packed bool) (cp meta.Copy, err error) {
+// the space left on each. One being drained is used only if no other can be.
+func (s *Server) put(h meta.Hash, data []byte, packed bool, to string) (cp meta.Copy, err error) {
 	type choice struct {
-		d     *disk
-		score float64
+		d        *disk
+		score    float64
+		draining bool
 	}
+	s.mu.Lock()
+	draining := s.draining
+	s.mu.Unlock()
 	var l []choice
 	for _, d := range s.disks {
 		d.use(func(st chunkstore.Store) error {
 			u, err := st.Usage()
-			if err == nil {
-				l = append(l, choice{d, score(h, st.ID(), u.Free)})
+			if err == nil && (to == "" || to == st.ID()) {
+				l = append(l, choice{d, score(h, st.ID(), u.Free), slices.Contains(draining, st.ID())})
 			}
 			return err
 		})
 	}
-	slices.SortFunc(l, func(a, b choice) int { return cmp.Compare(b.score, a.score) })
+	slices.SortFunc(l, func(a, b choice) int {
+		if a.draining != b.draining {
+			if a.draining {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Compare(b.score, a.score)
+	})
 	err = errNoDisk
 	for _, c := range l {
 		if err = c.d.use(func(st chunkstore.Store) error {
@@ -443,7 +463,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 				wire.Fail(w, err)
 				return
 			}
-			cp, err := s.put(h, b, packed)
+			cp, err := s.put(h, b, packed, "")
 			if err != nil {
 				wire.Fail(w, err)
 				return
@@ -520,12 +540,25 @@ func (s *Server) Register(mux *http.ServeMux) {
 		for _, from := range r.From {
 			var b []byte
 			var packed bool
-			if b, packed, err = s.fetch(ctx, r.Hash, from, r.Second[from.ID]); err != nil {
+			if from.ID == s.cfg.Name {
+				// From one of its disks to another.
+				b, packed, err = s.get(r.Hash)
+			} else {
+				b, packed, err = s.fetch(ctx, r.Hash, from, r.Second[from.ID])
+			}
+			if err != nil {
 				continue
 			}
-			cp, err := s.put(r.Hash, b, packed)
+			cp, err := s.put(r.Hash, b, packed, r.Disk)
 			if err != nil {
 				return nil, err
+			}
+			if r.Sync {
+				if d := s.disk(cp.Disk); d == nil {
+					return nil, errNoDisk
+				} else if err := d.use(chunkstore.Store.Sync); err != nil {
+					return nil, err
+				}
 			}
 			s.copied.Add(uint64(len(b)))
 			s.copiesHad.Add(1)

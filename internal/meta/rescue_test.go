@@ -61,6 +61,16 @@ func TestRescue(t *testing.T) {
 	must("patch", &Patch{Ino: i.Ino, Swaps: []Swap{{New: Hash{2}, Size: 10}}, Receipts: receipts(Hash{2}, 2), Ticket: 1, GrowTo: 10}, nil)
 	must("patch", &Patch{Ino: i.Ino, Swaps: []Swap{{Old: Hash{2}}}, Ticket: 1}, nil) // nothing uses it now
 
+	// A changed part on a file's content, and one that is all there is.
+	add := func(ino uint64, h byte) {
+		must("patch", &Patch{Ino: ino, Adds: []Add{{Off: 2, Len: 3, Size: 3, Hash: Hash{h}}}, Receipts: receipts(Hash{h}, h), Ticket: 1, GrowTo: 10}, nil)
+	}
+	var layered, only Inode
+	must("put-object", object("layered", Hash{5}, 1), &layered)
+	add(layered.Ino, 6)
+	must("make", &Make{Parent: b.Root, Name: "only", Kind: File, Mode: 0600}, &only)
+	add(only.Ino, 7)
+
 	before := at
 	if at, err = s.Rescue(1000, 77); err != nil {
 		t.Fatal(err)
@@ -97,9 +107,11 @@ func TestRescue(t *testing.T) {
 		if x := v.Info(); x.Rescued != 1000 || x.CopyAt != 77 {
 			t.Errorf("%+v", x)
 		}
-		paths, n := v.Damaged(func(c Copy) bool { return c.Stamp[0] != 1 }, 5)
-		if n != 1 || len(paths) != 1 || paths[0] != "files/a" {
-			t.Error("damaged:", paths, n)
+		for h, want := range map[byte]string{1: "files/a", 5: "files/layered", 6: "files/layered", 7: "files/only"} {
+			paths, n := v.Damaged(func(c Copy) bool { return c.Stamp[0] != h }, 5)
+			if n != 1 || len(paths) != 1 || paths[0] != want {
+				t.Errorf("without chunk %d: %q, %d", h, paths, n)
+			}
 		}
 		return nil
 	}); err != nil {

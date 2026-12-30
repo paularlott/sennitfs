@@ -17,7 +17,11 @@ type (
 		Second  string
 		Traffic meta.Traffic
 	}
-	Welcome struct{ Epoch uint64 }
+	Welcome struct {
+		Epoch uint64
+		// Draining are the disks of the server that are to get no new chunks.
+		Draining []string
+	}
 
 	// Checked is one master's state in short: with the same index the sums are
 	// the same. Problems are contradictions in it. /master/check
@@ -86,6 +90,11 @@ type (
 		Soon  bool // it was just written: don't let everything else go first
 		// Second has addresses to try before those in From, by server.
 		Second map[string]string
+		// Disk to store it on, "" for any.
+		Disk string
+		// Sync: it is on the disk, not only in memory, before the answer. For a
+		// copy that another is condemned for.
+		Sync bool
 	}
 )
 

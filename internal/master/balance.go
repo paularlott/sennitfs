@@ -1,0 +1,572 @@
+package master
+
+import (
+	"cmp"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/wire"
+)
+
+// Chunks are moved until the disks are about equally full for their size, and
+// off disks that are being drained. A move is a copy to the new place, read
+// back and on that disk, then recorded, and only then is the old copy
+// condemned: after the others that stay were read, as for any copy too many.
+// Between disks of one machine the record has one copy for both, so recording
+// the new one condemns the old in the same entry. Whatever a master that fails
+// leaves half done is a chunk with a copy too many, which the next one removes
+// from the fullest disk.
+
+const (
+	balanceTick = 3 * time.Second
+	moveBatch   = 32                      // chunks copied at once are noted in one entry
+	planAge     = 5 * time.Second         // then the numbers are read again
+	heard       = 1500 * time.Millisecond // for a server's numbers to include a change
+	refuseFor   = 30 * time.Second        // a disk that a copy couldn't be made on
+)
+
+// change is bytes that a disk got or lost that its server may not have told of.
+type change struct {
+	disk  diskKey
+	bytes float64
+	at    time.Time
+}
+
+type balance struct {
+	pace pace
+
+	mu         sync.Mutex
+	came, went []change
+	refused    map[diskKey]time.Time
+	moving     bool
+	left       uint64 // bytes above the average
+	moved      uint64 // chunks, since this master became active
+	// drains has how many copies are on each disk and server being drained:
+	// counted before moving, and counted down. "" as disk is the whole server.
+	drains map[diskKey]uint64
+}
+
+func (t *term) balancing() {
+	evening := false
+	var idle string // the signature at which there was nothing to do
+	var until time.Time
+	for sleep(t.ctx, balanceTick) {
+		sig := t.signature()
+		if sig == idle && time.Now().Before(until) {
+			continue
+		}
+		moved, again, walked := t.even(&evening)
+		if !walked || moved > 0 {
+			idle = ""
+			continue
+		}
+		// All chunks were looked at and none could be moved.
+		evening = false
+		t.bal.mu.Lock()
+		t.bal.moving, t.bal.left = false, 0
+		t.bal.mu.Unlock()
+		wait := t.m.cfg.Timing.ScanEvery
+		if again {
+			// Something is still being drained, or a move couldn't be made.
+			wait = min(wait, refuseFor)
+		}
+		idle, until = sig, time.Now().Add(wait)
+	}
+}
+
+// settled returns the chunk servers, if this is a time to move chunks: one that
+// is restarting or not compared yet would be taken for gone.
+func (t *term) settled() (*place, bool) {
+	p, err := t.places()
+	if err != nil {
+		return nil, false
+	}
+	for _, s := range p.servers {
+		if !s.Draining && (s.where == away || s.where == up && !s.checked) {
+			return nil, false
+		}
+	}
+	return p, true
+}
+
+// planFrom makes a plan of the disks as they will be.
+func (t *term) planFrom(p *place) *plan {
+	// What is condemned is as good as gone, though it takes its room until the
+	// delete wait is over.
+	going := map[diskKey]float64{}
+	for _, s := range p.servers {
+		var after *meta.Stamp
+		for s.where == up && t.ctx.Err() == nil {
+			var l []meta.Condemned
+			if t.view(func(v *meta.View) error { l = v.CondemnedOn(s.ID, after, 1000); return nil }) != nil || len(l) == 0 {
+				break
+			}
+			after = &l[len(l)-1].Stamp
+			for _, c := range l {
+				going[diskKey{s.ID, c.Disk}] += float64(c.Size)
+			}
+		}
+	}
+	now := time.Now()
+	t.bal.mu.Lock()
+	defer t.bal.mu.Unlock()
+	// A server heard from since has these in its numbers.
+	old := func(c change) bool {
+		s := p.servers[c.disk.server]
+		return s == nil || s.since.After(c.at.Add(heard))
+	}
+	t.bal.came, t.bal.went = slices.DeleteFunc(t.bal.came, old), slices.DeleteFunc(t.bal.went, old)
+	for _, c := range t.bal.came {
+		going[c.disk] -= c.bytes
+	}
+	for _, c := range t.bal.went {
+		going[c.disk] += c.bytes
+	}
+	var l []tank
+	for _, s := range p.servers {
+		if s.where != up {
+			continue
+		}
+		for id, d := range s.disks {
+			k := diskKey{s.ID, id}
+			if d.Total == 0 {
+				continue
+			}
+			used := float64(d.Total) - float64(min(d.Free, d.Total)) - going[k]
+			l = append(l, tank{key: k, machine: s.Machine, total: float64(d.Total), used: used,
+				takes: s.mayTake(id), shut: now.Before(t.bal.refused[k])})
+		}
+	}
+	return newPlan(l, float64(t.m.cfg.Timing.BalancePercent)/100)
+}
+
+type move struct {
+	h        meta.Hash
+	size     uint32
+	from, to diskKey
+	within   bool // between disks of one machine
+	drain    bool
+	cp       meta.Copy // the new one, once made
+	ok       bool
+}
+
+// even goes through all chunks and moves those that help. It says how many were
+// moved, whether it is worth looking again soon, and whether there was reason
+// to look.
+func (t *term) even(evening *bool) (moved int, again, walked bool) {
+	p, ok := t.settled()
+	if !ok {
+		return 0, false, false
+	}
+	drains := map[diskKey]uint64{}
+	for _, s := range p.servers {
+		if s.Draining {
+			drains[diskKey{s.ID, ""}] = 0
+		}
+		for _, d := range s.DrainDisks {
+			drains[diskKey{s.ID, d}] = 0
+		}
+	}
+	pl := t.planFrom(p)
+	off := t.m.cfg.Timing.NoBalance
+	switch {
+	case off || !pl.uneven(pl.stop):
+		*evening = false
+	case pl.uneven(pl.start):
+		*evening = true
+	}
+	t.note(pl, *evening)
+	defer func() {
+		if moved > 0 {
+			t.log.Info("moved chunks between disks", "chunks", moved, "disks", pl.describe())
+		}
+	}()
+	if !t.countDrains(drains) || !*evening && len(drains) == 0 {
+		return 0, false, false
+	}
+
+	built := time.Now()
+	var batch []*move
+	flush := func() bool {
+		if len(batch) > 0 {
+			n := t.moveAll(batch)
+			moved, again = moved+n, again || n < len(batch)
+			batch = nil
+		}
+		if time.Since(built) < planAge {
+			return true
+		}
+		if p, ok = t.settled(); !ok {
+			return false
+		}
+		pl, built = t.planFrom(p), time.Now()
+		t.note(pl, *evening)
+		return true
+	}
+	var after *meta.Hash
+	for t.ctx.Err() == nil {
+		var chunks []*meta.Chunk
+		need := map[meta.Hash]int{}
+		if err := t.view(func(v *meta.View) error {
+			chunks = v.Chunks(after, scanPage)
+			for _, c := range chunks {
+				need[c.Hash] = v.Need(c)
+			}
+			return nil
+		}); err != nil {
+			return moved, false, false
+		}
+		if len(chunks) == 0 {
+			break
+		}
+		after = &chunks[len(chunks)-1].Hash
+		for _, c := range chunks {
+			if !c.Used() {
+				continue
+			}
+			var on []diskKey
+			var drain *diskKey
+			var most meta.Copy
+			var crowded float64
+			healthy, allUp := map[string]bool{}, true
+			for _, x := range c.Copies {
+				k := diskKey{x.Server, x.Disk}
+				on = append(on, k)
+				at, s := p.of(x)
+				if at != up {
+					allUp = false
+					continue
+				}
+				healthy[s.Machine] = true
+				if v := s.crowding(x); v > crowded {
+					most, crowded = x, v
+				}
+				if !s.Draining && s.leaving(x.Disk) {
+					drain = &k
+				}
+			}
+			n := need[c.Hash]
+			if len(healthy) > n {
+				// One is to be removed, as the round over the chunks sees to.
+				if k := pl.by[diskKey{most.Server, most.Disk}]; k != nil {
+					k.used -= float64(c.Size)
+				}
+				continue
+			}
+			if drain == nil && (!*evening || !allUp || len(healthy) < n) {
+				continue
+			}
+			from, to := pl.move(c.Hash, float64(c.Size), on, drain)
+			if from == nil {
+				continue
+			}
+			if !t.claim(c.Hash) {
+				again = true
+				continue
+			}
+			batch = append(batch, &move{h: c.Hash, size: c.Size, from: from.key, to: to.key,
+				within: from.machine == to.machine, drain: drain != nil})
+			if len(batch) >= moveBatch && !flush() {
+				return moved, false, false
+			}
+		}
+		if *evening && len(drains) == 0 && !pl.uneven(pl.stop) {
+			break
+		}
+	}
+	if !flush() || t.ctx.Err() != nil {
+		return moved, false, false
+	}
+	// What is shown of a drain is kept fresh: a write that was under way may
+	// have put something on it since.
+	again = again || len(drains) > 0
+	t.bal.mu.Lock()
+	for _, until := range t.bal.refused {
+		again = again || time.Now().Before(until)
+	}
+	t.bal.mu.Unlock()
+	return moved, again, true
+}
+
+// countDrains counts what is on the disks and servers being drained.
+func (t *term) countDrains(drains map[diskKey]uint64) bool {
+	var after *meta.Hash
+	for len(drains) > 0 {
+		var chunks []*meta.Chunk
+		if err := t.view(func(v *meta.View) error { chunks = v.Chunks(after, scanPage); return nil }); err != nil || t.ctx.Err() != nil {
+			return false
+		}
+		if len(chunks) == 0 {
+			break
+		}
+		after = &chunks[len(chunks)-1].Hash
+		for _, c := range chunks {
+			if !c.Used() {
+				continue
+			}
+			for _, x := range c.Copies {
+				for _, k := range []diskKey{{x.Server, ""}, {x.Server, x.Disk}} {
+					if _, ok := drains[k]; ok {
+						drains[k]++
+					}
+				}
+			}
+		}
+	}
+	t.bal.mu.Lock()
+	t.bal.drains = drains
+	t.bal.mu.Unlock()
+	return true
+}
+
+// gone counts down for moves off disks being drained that are recorded.
+func (t *term) gone(l []*move) {
+	t.bal.mu.Lock()
+	defer t.bal.mu.Unlock()
+	for _, m := range l {
+		for _, k := range []diskKey{{m.from.server, ""}, m.from} {
+			if n := t.bal.drains[k]; m.drain && n > 0 {
+				t.bal.drains[k] = n - 1
+			}
+		}
+	}
+}
+
+// note says what there is to tell of evening out.
+func (t *term) note(pl *plan, evening bool) {
+	t.bal.mu.Lock()
+	defer t.bal.mu.Unlock()
+	t.bal.moving, t.bal.left = evening, 0
+	if evening {
+		t.bal.left = uint64(max(pl.excess(), 0))
+	}
+}
+
+// claim takes a chunk for work on it, unless it is being worked on.
+func (t *term) claim(h meta.Hash) bool {
+	t.jobsMu.Lock()
+	defer t.jobsMu.Unlock()
+	if _, busy := t.jobs[h]; busy {
+		return false
+	}
+	t.jobs[h] = false
+	return true
+}
+
+// giveWay waits while chunks are being repaired or given their other copies,
+// but not for ever.
+func (t *term) giveWay() {
+	for range 25 {
+		t.jobsMu.Lock()
+		late := len(t.late.on)
+		t.jobsMu.Unlock()
+		if late == 0 && len(t.repairs) == 0 || !sleep(t.ctx, 200*time.Millisecond) {
+			return
+		}
+	}
+}
+
+// each runs fn for the moves that are still ok, some at a time.
+func (t *term) each(l []*move, fn func(*move)) {
+	slots := make(chan struct{}, t.m.cfg.Timing.Repairs)
+	var wg sync.WaitGroup
+	for _, m := range l {
+		if !m.ok {
+			continue
+		}
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			fn(m)
+		})
+	}
+	wg.Wait()
+}
+
+// moveAll makes the moves of a batch and says how many were made.
+func (t *term) moveAll(l []*move) (moved int) {
+	defer func() {
+		for _, m := range l {
+			t.done(m.h)
+		}
+	}()
+	t.giveWay()
+	for _, m := range l {
+		m.ok = true
+	}
+	t.each(l, t.copyFor)
+
+	add := &meta.AddCopies{}
+	for _, m := range l {
+		if m.ok {
+			add.Copies = append(add.Copies, meta.Receipt{Hash: m.h, Copy: m.cp})
+		}
+	}
+	if len(add.Copies) == 0 || t.own(t.ctx, "copies-add", add, nil) != nil {
+		return 0
+	}
+	t.bal.mu.Lock()
+	for _, m := range l {
+		if m.ok {
+			t.bal.came = append(t.bal.came, change{m.to, float64(m.size), time.Now()})
+		}
+	}
+	t.bal.mu.Unlock()
+
+	// Between disks of one machine that was all. Between machines the old
+	// copy goes now, as one too many.
+	var mu sync.Mutex
+	drop := &meta.Condemn{}
+	t.each(l, func(m *move) {
+		if m.within {
+			return
+		}
+		keep, old := t.keepers(m)
+		if keep == nil {
+			return
+		}
+		mu.Lock()
+		drop.Items = append(drop.Items, meta.CondemnItem{Hash: m.h, Drop: old, Keep: keep, Extra: true})
+		mu.Unlock()
+	})
+	var within, between []*move
+	for _, m := range l {
+		switch {
+		case m.ok && m.within:
+			within = append(within, m)
+		case m.ok:
+			between = append(between, m)
+		}
+	}
+	moved = len(within)
+	t.gone(within)
+	if len(drop.Items) > 0 {
+		slices.SortFunc(drop.Items, func(a, b meta.CondemnItem) int { return cmp.Compare(a.Hash.String(), b.Hash.String()) })
+		var n int
+		if t.own(t.ctx, "condemn", drop, &n) == nil {
+			moved += n
+			// Which weren't isn't said: then the next count tells.
+			if n == len(between) {
+				t.gone(between)
+			}
+		}
+	}
+	t.bal.mu.Lock()
+	t.bal.moved += uint64(moved)
+	t.bal.mu.Unlock()
+	return moved
+}
+
+// copyFor makes the new copy of a move, and reads it back.
+func (t *term) copyFor(m *move) {
+	m.ok = false
+	p, err := t.places()
+	if err != nil {
+		return
+	}
+	c, _ := t.chunk(m.h)
+	to := p.servers[m.to.server]
+	if c == nil || to == nil || !to.mayTake(m.to.disk) {
+		return
+	}
+	var from []meta.Address
+	there := false
+	for _, x := range c.Copies {
+		at, s := p.of(x)
+		source := x.Server == m.from.server && x.Disk == m.from.disk
+		there = there || source
+		if !source && s != nil && s.Machine == to.Machine {
+			return // one has come to that machine meanwhile
+		}
+		if at == up {
+			a := meta.Address{ID: s.ID, Addr: s.Addr}
+			if source {
+				from = append([]meta.Address{a}, from...)
+			} else {
+				from = append(from, a)
+			}
+		}
+	}
+	pace := &t.bal.pace
+	if m.drain {
+		pace = &t.pace // asked for, as draining a server is
+	}
+	if !there || len(from) == 0 || !pace.take(t.ctx, int(c.Size)) {
+		return
+	}
+	r := p.pull(t.epoch, m.h, from, to)
+	r.Disk, r.Sync = m.to.disk, true
+	err = t.call(to.Addr, "/chunks/pull", time.Minute, r, &m.cp)
+	if err == nil && t.verify(to, m.h, m.cp) == wire.Good {
+		m.ok = true
+		return
+	}
+	t.bal.mu.Lock()
+	first := time.Now().After(t.bal.refused[m.to])
+	t.bal.refused[m.to] = time.Now().Add(refuseFor)
+	t.bal.mu.Unlock()
+	if first && t.ctx.Err() == nil {
+		t.log.Warn("moving a chunk, the disk is left alone for a while", "chunk", m.h, "to", m.to.server, "disk", m.to.disk, "error", err)
+	}
+}
+
+// keepers reads the copies that are to stay once the old one of a move goes. It
+// returns none if they aren't enough.
+func (t *term) keepers(m *move) (keep []meta.Stamp, old meta.Stamp) {
+	p, err := t.places()
+	if err != nil {
+		return nil, old
+	}
+	c, need := t.chunk(m.h)
+	if c == nil {
+		return nil, old
+	}
+	machines := map[string]bool{}
+	found := false
+	for _, x := range c.Copies {
+		if x.Server == m.from.server && x.Disk == m.from.disk {
+			old, found = x.Stamp, true
+			continue
+		}
+		at, s := p.of(x)
+		if at != up || s.Draining || machines[s.Machine] || len(machines) >= need {
+			continue
+		}
+		// The new one was read just now.
+		if x.Stamp != m.cp.Stamp && (!t.bal.pace.take(t.ctx, int(c.Size)) || t.verify(s, m.h, x) != wire.Good) {
+			t.reportBad(&wire.Bad{Hash: m.h, Copy: x})
+			continue
+		}
+		machines[s.Machine] = true
+		keep = append(keep, x.Stamp)
+	}
+	if !found || len(machines) < need {
+		return nil, old
+	}
+	return keep, old
+}
+
+// balanced fills in what is to be told of moving.
+func (t *term) balanced(s *meta.Status) {
+	t.bal.mu.Lock()
+	defer t.bal.mu.Unlock()
+	b := &s.Balance
+	b.Off, b.Moving, b.Left, b.Moved = t.m.cfg.Timing.NoBalance, t.bal.moving, t.bal.left, t.bal.moved
+	for _, x := range s.Servers {
+		add := func(disk, path string) {
+			n, known := t.bal.drains[diskKey{x.ID, disk}]
+			b.Drains = append(b.Drains, meta.Drain{Server: x.ID, Disk: path, Left: n, Known: known})
+		}
+		if x.Draining {
+			add("", "")
+		}
+		for _, id := range x.DrainDisks {
+			// One that was taken away is no longer told of.
+			if i := slices.IndexFunc(x.Disks, func(d meta.Disk) bool { return d.ID == id }); i >= 0 {
+				add(id, x.Disks[i].Path)
+			}
+		}
+	}
+}

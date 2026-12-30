@@ -100,7 +100,7 @@ func TestErrors(t *testing.T) {
 	do(10001, "a bad handle", 1, []byte("nonsense"))
 	do(isdir, "reading a folder", 6, d, uint64(0), uint32(10))
 	do(27, "too large", 7, f, uint64(1)<<60, uint32(1), uint32(0), []byte("x"))
-	do(10004, "hard link", 15, f, root, "l")
+	do(xdev, "a hard link in another bucket", 15, f, other, "l")
 	do(10002, "a guard", 2, f, sattr(0600), true, [2]uint32{1, 2})
 	r, err := a.call(100005, 3, 1, enc("/none"))
 	var st uint32

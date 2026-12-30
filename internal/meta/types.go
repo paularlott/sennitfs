@@ -37,6 +37,7 @@ const (
 	NotActive   Code = "not-active"  // ask another master
 	Unavailable Code = "unavailable" // not enough masters or chunk servers now
 	TooBig      Code = "too-big"     //
+	TooMany     Code = "too-many"    // names of one file
 	Internal    Code = "internal"    //
 	Replaced    Code = "replaced"    // a master of an older history: see package mlog
 	NoWatcher   Code = "no-watcher"  // begin anew, knowing nothing
@@ -75,9 +76,21 @@ const (
 	File Kind = iota + 1
 	Dir
 	Symlink
+	// Those that only the kernel of a machine that mounts them gives a meaning.
+	Fifo
+	Socket
+	CharDev
+	BlockDev
 )
 
-// Inode is a file, folder or symbolic link. Times are Unix nanoseconds.
+// Device says whether it has a device's number.
+func (k Kind) Device() bool { return k == CharDev || k == BlockDev }
+
+// MaxLinks is the most names a file can have. Each is a record of its own, so
+// this is only to be under what clients count with.
+const MaxLinks = 1_000_000
+
+// Inode is a file, folder, symbolic link or special file. Times are Unix nanoseconds.
 type Inode struct {
 	Ino     uint64            `msgpack:"i"`
 	Bucket  uint32            `msgpack:"b"`
@@ -103,6 +116,13 @@ type Inode struct {
 	// Unlinked marks one that has no name: 1 for a file being built, 2 for one
 	// that was removed. A removed one can still be read until it is purged.
 	Unlinked uint8 `msgpack:"ul,omitempty"`
+	// ChunkSize is what a file is cut in, and those made in a folder: 0 for the
+	// cluster's own. It comes from the bucket and never changes.
+	ChunkSize uint32 `msgpack:"cs,omitempty"`
+	// Links is how many names a file has besides Parent and Name: see links.go.
+	Links uint32 `msgpack:"ln,omitempty"`
+	Rdev  uint64 `msgpack:"rd,omitempty"` // of a device: its major number << 32 | the minor one
+	Atime int64  `msgpack:"at,omitempty"` // as somebody set it, 0: that of Mtime. Reading doesn't change it
 }
 
 const (
@@ -131,6 +151,7 @@ type Bucket struct {
 	DirMode     uint32 `msgpack:"dm"`
 	UID         uint32 `msgpack:"u"` // of the root folder
 	GID         uint32 `msgpack:"g"`
+	ChunkSize   uint32 `msgpack:"cs,omitempty"` // 0 for the cluster's
 
 	// Filled when read.
 	Files int64 `msgpack:"f,omitempty"`
@@ -181,6 +202,9 @@ type Condemned struct {
 	Hash   Hash   `msgpack:"h"`
 	Disk   string `msgpack:"d"`
 	At     int64  `msgpack:"t"`
+	// Size of the chunk, where known: what evening out the disks may count as
+	// on its way off the disk. 0 for one condemned by 0.1.0.
+	Size uint32 `msgpack:"z,omitempty"`
 }
 
 type Disk struct {
@@ -199,6 +223,9 @@ type Server struct {
 	Instance string `msgpack:"n,omitempty"`
 	// Draining: its copies are to be made elsewhere, and none put on it.
 	Draining bool `msgpack:"dr,omitempty"`
+	// DrainDisks are the ids of disks whose copies are to move elsewhere, and
+	// that get no new ones.
+	DrainDisks []string `msgpack:"dd,omitempty"`
 }
 
 type Grant struct {
@@ -269,10 +296,18 @@ type Upload struct {
 
 // Piece is a chunk at its place in a file. A piece missing from a file reads as
 // zeros, and so do bytes after a chunk's end that are within the file.
+//
+// Small changes made since are Layers on top of it, so that a few bytes can be
+// changed without storing the whole chunk again. Size 0 means that there are
+// only layers.
 type Piece struct {
-	Idx  uint64 `msgpack:"i"`
-	Hash Hash   `msgpack:"h"`
-	Size uint32 `msgpack:"s"`
+	Idx    uint64  `msgpack:"i"`
+	Hash   Hash    `msgpack:"h"`
+	Size   uint32  `msgpack:"s"`
+	Layers []Layer `msgpack:"l,omitempty"` // later ones win
+	// Stamp is when it got its first layer, 0 without any. What is below the
+	// layers is only replaced with a new stamp, or by nothing.
+	Stamp uint64 `msgpack:"t,omitempty"`
 }
 
 // Info is about the cluster as a whole.

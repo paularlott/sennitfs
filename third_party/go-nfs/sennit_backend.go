@@ -41,6 +41,11 @@ type Backend interface {
 	Create(ctx context.Context, c *Cred, dir uint64, name string, r *CreateRequest) (*Made, error)
 	Mkdir(ctx context.Context, c *Cred, dir uint64, name string, set *SetFileAttributes) (*Made, error)
 	Symlink(ctx context.Context, c *Cred, dir uint64, name, target string, set *SetFileAttributes) (*Made, error)
+	// Mknod makes a special file: FileTypeFIFO, FileTypeSocket, or a device, of
+	// which rdev is the major and the minor number.
+	Mknod(ctx context.Context, c *Cred, dir uint64, name string, t FileType, rdev [2]uint32, set *SetFileAttributes) (*Made, error)
+	// Link gives a file one more name.
+	Link(ctx context.Context, c *Cred, ino, dir uint64, name string) (*Made, error)
 	Remove(ctx context.Context, c *Cred, dir uint64, name string, kind RemoveKind) error
 	// Rename returns the change attribute of both folders.
 	Rename(ctx context.Context, c *Cred, fromDir uint64, from string, toDir uint64, to string) (uint64, error)
@@ -68,7 +73,10 @@ type Attr struct {
 	Type     FileType
 	Mode     uint32 // 07777
 	UID, GID uint32
+	Nlink    uint32
+	Rdev     [2]uint32 // of a device: major and minor number
 	Size     uint64
+	Atime    time.Time
 	Mtime    time.Time
 	Ctime    time.Time
 	Change   uint64
@@ -230,20 +238,15 @@ const (
 	backendFSID = 0x53454e4e4954 // the same on every server
 	// backendMaxFile is within what 2^40 chunks of the smallest size hold.
 	backendMaxFile = 1 << 52
+	backendMaxLink = 1_000_000
 )
 
 func (a *Attr) v3() *FileAttribute {
+	at := FileTime{uint32(a.Atime.Unix()), uint32(a.Atime.Nanosecond())}
 	m := FileTime{uint32(a.Mtime.Unix()), uint32(a.Mtime.Nanosecond())}
 	c := FileTime{uint32(a.Ctime.Unix()), uint32(a.Ctime.Nanosecond())}
-	return &FileAttribute{Type: a.Type, FileMode: a.Mode & 07777, Nlink: a.nlink(), UID: a.UID, GID: a.GID,
-		Filesize: a.Size, Used: a.Size, FSID: backendFSID, Fileid: a.Ino, Atime: m, Mtime: m, Ctime: c}
-}
-
-func (a *Attr) nlink() uint32 {
-	if a.Type == FileTypeDirectory {
-		return 2
-	}
-	return 1
+	return &FileAttribute{Type: a.Type, FileMode: a.Mode & 07777, Nlink: a.Nlink, UID: a.UID, GID: a.GID,
+		Filesize: a.Size, Used: a.Size, SpecData: a.Rdev, FSID: backendFSID, Fileid: a.Ino, Atime: at, Mtime: m, Ctime: c}
 }
 
 // backendStatus is the NFSv3 status of a Backend's error.

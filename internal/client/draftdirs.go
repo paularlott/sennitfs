@@ -67,7 +67,7 @@ func (c *Client) DraftDir(r *meta.Make) *meta.Inode {
 	d := m.over(m.dir(r.Parent))
 	now := time.Now().UnixNano()
 	i := &meta.Inode{Ino: ino, Bucket: d.Bucket, Kind: meta.Dir, Mode: r.Mode & 07777, UID: r.UID, GID: r.GID,
-		Mtime: now, Ctime: now, Parent: r.Parent, Name: r.Name}
+		Mtime: now, Ctime: now, Parent: r.Parent, Name: r.Name, ChunkSize: d.ChunkSize}
 	if d.Mode&02000 != 0 {
 		i.GID, i.Mode = d.GID, i.Mode|02000
 	}
@@ -175,6 +175,9 @@ func (m *memory) saveDir(ino uint64) error {
 	}
 	m.mu.Unlock()
 	r := &meta.Make{Ino: ino, Parent: d.Parent, Name: d.Name, Kind: meta.Dir, Mode: d.Mode, UID: d.UID, GID: d.GID, Mtime: &d.Mtime}
+	if d.Atime != 0 {
+		r.Atime = &d.Atime
+	}
 	i := &meta.Inode{}
 	t, at, err := c.do(ctx, "make", r, i, &x)
 	if meta.CodeOf(err) == meta.Exists {

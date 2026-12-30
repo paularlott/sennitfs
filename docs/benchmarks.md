@@ -25,6 +25,25 @@ For comparison, one rsync of either tree takes about 4 s within the memory of th
 - These were with room for all metadata in the mount's memory. With too little for the tree, rsync is slower: 134 s instead of 82 s for the 400,000, measured one after the other. See [memory](#memory-of-a-mount).
 - Over a 2.5 Gbps network, all that is written goes out twice, for two copies. For the 3.5 GiB of the first tree that alone is about 25 s.
 
+## Databases
+
+`test/db.sh`: a whole cluster in one container, two copies, and a mount. A second build ran just before or after, as other work was going on. Each figure is one run of 3 to 5 s.
+
+| A second, 1 MiB chunks | Before layers (`fcbbfd6`) | With them |
+| --- | --- | --- |
+| 4 KB written somewhere in 256 MB, each synced | 183 | **2,410** |
+| The same by 8 at once in one file | 158 | 1,585 |
+| MariaDB, inserts, 1 client | 295 | **2,222** |
+| MariaDB, inserts, 16 clients | 2,608 | **12,146** |
+| SQLite, inserts | 329 | 306 |
+| MB the chunk servers wrote in the first test | 2,343 | 101 |
+
+- The container's own disk did 1,349 and 2,344 of the first in the two runs, so take these as rough.
+- **Over a real network it will be less**, as each synced change then waits for a few round trips. That wasn't measured.
+- **Eight at once in one file aren't faster than one**: the kernel lets one `fsync` of a file go on at a time.
+- **SQLite asks for several file locks for each change**, and each goes through the masters. `PRAGMA locking_mode=exclusive`, for one program alone, does without.
+- MariaDB and SQLite were killed while writing. All they had said was saved was there, and their own checks found nothing wrong.
+
 ## On three small servers
 
 Measured by another session on Paul's own machines in December 2026, the first with commit `9bd83f3`. The client was one of them, a Ryzen 5 5500U, over 2.5 Gbps with a ping of 0.45 ms. The first had too little memory for the metadata of two copies of the real project, which has 163,000 files and 24,000 folders.

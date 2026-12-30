@@ -38,4 +38,5 @@ one tail internal/mlog/loops.go 'n.tail, n.target = true, &target
 '
 one stale-claim internal/mlog/handlers.go '&& s.Last() == n.cfg.Founded' ''
 one empty-again internal/mlog/loops.go 'case empty && history == "":' 'case empty:'
+one layers internal/meta/rescue.go '&& !slices.ContainsFunc(p.Layers, func(l Layer) bool { return lost[l.Hash] })' '&& !(false && slices.Contains([]int{}, 0))'
 one alone internal/master/master.go '&& !m.alone.Load()' ''

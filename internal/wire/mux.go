@@ -112,7 +112,7 @@ type answer struct {
 	h      http.Header
 	status int
 	body   bytes.Buffer
-	whole  []byte // the only thing written, not copied
+	whole  []byte // the only thing written, not copied if it is large
 }
 
 func (a *answer) Header() http.Header { return a.h }
@@ -124,6 +124,9 @@ func (a *answer) WriteHeader(s int) {
 func (a *answer) Write(b []byte) (int, error) {
 	a.WriteHeader(http.StatusOK)
 	if a.whole == nil && a.body.Len() == 0 {
+		if len(b) <= 64<<10 {
+			b = bytes.Clone(b) // http.Error writes from a buffer that fmt uses again
+		}
 		a.whole = b
 		return len(b), nil
 	}

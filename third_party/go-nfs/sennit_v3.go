@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"os"
 
 	"github.com/willscott/go-nfs-client/nfs/xdr"
 )
@@ -96,11 +95,11 @@ func init() {
 		NFSProcedureCreate:      (*call3).create,
 		NFSProcedureMkDir:       (*call3).mkdir,
 		NFSProcedureSymlink:     (*call3).symlink,
-		NFSProcedureMkNod:       (*call3).notSupported,
+		NFSProcedureMkNod:       (*call3).mknod,
 		NFSProcedureRemove:      func(c *call3) error { return c.remove(RemoveFile) },
 		NFSProcedureRmDir:       func(c *call3) error { return c.remove(RemoveDir) },
 		NFSProcedureRename:      (*call3).rename,
-		NFSProcedureLink:        (*call3).notSupported,
+		NFSProcedureLink:        (*call3).link,
 		NFSProcedureReadDir:     func(c *call3) error { return c.readDir(false) },
 		NFSProcedureReadDirPlus: func(c *call3) error { return c.readDir(true) },
 		NFSProcedureFSStat:      (*call3).fsStat,
@@ -122,8 +121,6 @@ func init() {
 		}
 	}
 }
-
-func (c *call3) notSupported() error { return &NFSStatusError{NFSStatusNotSupp, os.ErrInvalid} }
 
 func (c *call3) getAttr() error {
 	ino, err := c.handle()
@@ -362,6 +359,56 @@ func (c *call3) symlink() error {
 	return nil
 }
 
+func (c *call3) mknod() error {
+	dir, name, err := c.dirOp()
+	if err != nil {
+		return err
+	}
+	t, err := xdr.ReadUint32(c.in)
+	if err != nil {
+		return inval(err)
+	}
+	switch FileType(t) {
+	case FileTypeCharacter, FileTypeBlock, FileTypeSocket, FileTypeFIFO:
+	default:
+		return &NFSStatusError{NFSStatusBadType, nil}
+	}
+	set, err := ReadSetFileAttributes(c.in)
+	if err != nil {
+		return inval(err)
+	}
+	var rdev [2]uint32
+	if t := FileType(t); t == FileTypeCharacter || t == FileTypeBlock {
+		if err := c.args(&rdev); err != nil {
+			return err
+		}
+	}
+	m, err := c.b.Mknod(c.ctx, c.cred, dir, name, FileType(t), rdev, set)
+	if err != nil {
+		return err
+	}
+	c.made(dir, m)
+	return nil
+}
+
+func (c *call3) link() error {
+	ino, err := c.handle()
+	if err != nil {
+		return err
+	}
+	dir, name, err := c.dirOp()
+	if err != nil {
+		return err
+	}
+	m, err := c.b.Link(c.ctx, c.cred, ino, dir, name)
+	if err != nil {
+		return err
+	}
+	c.attr(m.Attr)
+	c.wcc(c.after(dir))
+	return nil
+}
+
 func (c *call3) remove(kind RemoveKind) error {
 	dir, name, err := c.dirOp()
 	if err != nil {
@@ -495,7 +542,7 @@ func (c *call3) fsInfo() error {
 	c.attr(nil)
 	const m = uint32(maxTransfer)
 	c.put(m, m, uint32(4096), m, m, uint32(4096), uint32(64<<10), uint64(backendMaxFile), FileTime{0, 1},
-		uint32(FSInfoPropertySymlink|FSInfoPropertyHomogeneous|FSInfoPropertyCanSetTime))
+		uint32(FSInfoPropertyLink|FSInfoPropertySymlink|FSInfoPropertyHomogeneous|FSInfoPropertyCanSetTime))
 	return nil
 }
 
@@ -504,6 +551,6 @@ func (c *call3) pathConf() error {
 		return err
 	}
 	c.attr(nil)
-	c.put(uint32(1), uint32(PathNameMax), true, true, false, true)
+	c.put(uint32(backendMaxLink), uint32(PathNameMax), true, true, false, true)
 	return nil
 }

@@ -68,11 +68,24 @@ type (
 		Addr  string `json:"addr"`
 		State string `json:"state"`
 	}
+	drain struct {
+		Server string `json:"server"`
+		Disk   string `json:"disk"` // "" for the whole server
+		Left   uint64 `json:"left"`
+		Known  bool   `json:"known"`
+	}
+	balance struct {
+		Off    bool    `json:"off"`
+		Moving bool    `json:"moving"`
+		Left   uint64  `json:"left"` // bytes
+		Drains []drain `json:"drains"`
+	}
 	overview struct {
 		Alerts  []alert       `json:"alerts"`
 		Masters []master      `json:"masters"`
 		Servers []chunkServer `json:"servers"`
 		Repair  repair        `json:"repair"`
+		Balance balance       `json:"balance"`
 		Members []member      `json:"members"`
 		Locked  int           `json:"locked"` // files with locks
 	}
@@ -109,6 +122,11 @@ func summarise(st *meta.Status) *overview {
 	o.Repair = repair{Checked: max(rp.LastRound/1e6, 0), Scanned: rp.Scanned, Under: rp.Under, Over: rp.Over, Lost: rp.Lost,
 		Unused: rp.Unused, Waiting: rp.Waiting, Repairing: rp.Repairing, CopiesMade: rp.CopiesMade, CopiesCut: rp.CopiesCut,
 		LostExamples: append([]string{}, rp.LostExamples...)}
+	b := st.Balance
+	o.Balance = balance{Off: b.Off, Moving: b.Moving, Left: b.Left, Drains: []drain{}}
+	for _, d := range b.Drains {
+		o.Balance.Drains = append(o.Balance.Drains, drain{d.Server, d.Disk, d.Left, d.Known})
+	}
 	if rp.Lost > 0 {
 		say(&bads, "%s lost: in use, with no copy anywhere.", plural(rp.Lost, "chunk is", "chunks are"))
 	}

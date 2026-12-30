@@ -116,6 +116,11 @@ func Open(dir string, o Options) (Store, error) {
 	}
 	if o.PackSize == 0 {
 		o.PackSize = 512 << 20
+		// What is deleted from the pack being written to comes back only once
+		// that is full, so on a small disk it has to fill soon.
+		if o.Limit > 0 {
+			o.PackSize = min(o.PackSize, int64(o.Limit/10))
+		}
 	}
 	if o.PackSize > 3<<30 {
 		return nil, errors.New("chunkstore: packs can't be larger than 3 GiB")
@@ -792,6 +797,17 @@ func (s *store) flusher() {
 	}
 }
 
+func (s *store) Sync() error {
+	if err := s.enter(); err != nil {
+		return err
+	}
+	defer s.closeM.RUnlock()
+	if err := s.flushNow(); err != nil {
+		return s.breaks(err)
+	}
+	return nil
+}
+
 // flushNow makes all that was written before it durable.
 func (s *store) flushNow() error {
 	s.mu.RLock()
@@ -1002,11 +1018,11 @@ func (s *store) Usage() (u Usage, err error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	u.Used, u.Chunks = uint64(s.total.data), s.total.chunks
-	// What only compacting gives back is as good as free.
+	// What only compacting gives back is as good as free. That of the pack
+	// being written to as well: without it a disk that chunks were moved off
+	// would look as full as before.
 	for _, p := range s.packs {
-		if p != s.cur {
-			free += max(p.size-s.needed(p), 0)
-		}
+		free += max(p.size-s.needed(p), 0)
 	}
 	u.Free = uint64(max(free, 0))
 	return u, s.broken

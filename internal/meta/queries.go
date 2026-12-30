@@ -116,6 +116,22 @@ type (
 		Members []MemberStatus // everybody gossip knows
 		Work    Work
 		Locked  int // files with locks, counted up to MaxLocked
+		Balance BalanceStatus
+	}
+	// BalanceStatus is about chunks moving between disks.
+	BalanceStatus struct {
+		Off    bool // evening out is switched off
+		Moving bool
+		Left   uint64 // bytes above the average: about what is left to move
+		Moved  uint64 // chunks, since this master became active
+		Drains []Drain
+	}
+	// Drain is a server, or one disk of it, being emptied. It can be taken away
+	// when Known and Left is 0.
+	Drain struct {
+		Server, Disk string // Disk is its folder, "" for the whole server
+		Left         uint64 // chunks with a copy still there
+		Known        bool   // Left was counted
 	}
 	// Work is what the active master did since it was started.
 	Work struct {
@@ -277,7 +293,7 @@ var queries = map[string]func(v *View, body []byte) (any, error){
 		if err != nil {
 			return nil, err
 		}
-		r := &PiecesReply{Inode: i, ChunkSize: v.Info().ChunkSize, Places: places, Servers: map[string]string{}}
+		r := &PiecesReply{Inode: i, ChunkSize: v.t.chunkSize(i), Places: places, Servers: map[string]string{}}
 		for _, s := range v.Servers() {
 			r.Servers[s.ID] = s.Addr
 		}

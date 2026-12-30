@@ -143,5 +143,6 @@ func (t *term) status() (*meta.Status, error) {
 	t.jobsMu.Lock()
 	s.Repair.Waiting = uint64(len(t.late.on))
 	t.jobsMu.Unlock()
+	t.balanced(s)
 	return s, nil
 }

@@ -44,6 +44,7 @@ func (m *memory) over(i *meta.Inode) *meta.Inode {
 		set(&x.UID, p.a.UID)
 		set(&x.GID, p.a.GID)
 		set(&x.Mtime, p.a.Mtime)
+		set(&x.Atime, p.a.Atime)
 		x.Ctime = max(x.Ctime, p.since.UnixNano())
 	}
 	return &x
@@ -80,6 +81,7 @@ func (c *Client) SetSoon(ino uint64, a *meta.Attrs) *meta.Inode {
 		n.Ctime = time.Now().UnixNano()
 		if a.Mtime == nil || len(h.names[ino]) == 0 {
 			set(&n.Mtime, a.Mtime)
+			set(&n.Atime, a.Atime)
 			h.drafts[ino] = &n
 			return m.over(&n)
 		}
@@ -106,6 +108,9 @@ func (c *Client) SetSoon(ino uint64, a *meta.Attrs) *meta.Inode {
 	}
 	if a.Mtime != nil {
 		p.a.Mtime = a.Mtime
+	}
+	if a.Atime != nil {
+		p.a.Atime = a.Atime
 	}
 	return m.over(i)
 }
@@ -176,7 +181,7 @@ func (m *memory) settleAttrs(ctx context.Context, dir uint64) error {
 	if err == nil && a.Mtime != nil { // what was made before changes the time as well
 		err = m.settleDrafts(ctx, dir)
 	}
-	if err == nil && (a.Mode != nil || a.UID != nil || a.GID != nil || a.Mtime != nil) {
+	if err == nil && (a.Mode != nil || a.UID != nil || a.GID != nil || a.Mtime != nil || a.Atime != nil) {
 		_, err = do[meta.Inode](m.c, ctx, "setattr", &meta.SetAttr{Ino: dir, Attrs: a})
 	}
 	m.mu.Lock()

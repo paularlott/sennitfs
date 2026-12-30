@@ -132,6 +132,7 @@ func over(a, b *meta.Attrs) *meta.Attrs {
 	}
 	x := *a
 	x.Mode, x.UID, x.GID, x.Mtime = cmp.Or(b.Mode, a.Mode), cmp.Or(b.UID, a.UID), cmp.Or(b.GID, a.GID), cmp.Or(b.Mtime, a.Mtime)
+	x.Atime = cmp.Or(b.Atime, a.Atime)
 	return &x
 }
 
@@ -202,7 +203,7 @@ func (s *store) write(ctx context.Context, r *gonfs.WriteRequest) (*meta.Inode, 
 	}
 	s.mu.Unlock()
 	var i *meta.Inode
-	if known == nil || !r.Cred.Root() && withoutSetID(known.Mode) != known.Mode || !permsOf(known).MayIO(r.Cred, gonfs.MayWrite) {
+	if known == nil || !r.Cred.Root() && meta.WithoutSetID(known.Mode) != known.Mode || !permsOf(known).MayIO(r.Cred, gonfs.MayWrite) {
 		var err error
 		if i, err = s.c.Inode(ctx, r.Ino); err != nil {
 			return nil, [8]byte{}, status(err, true)
@@ -295,7 +296,7 @@ func (s *store) write(ctx context.Context, r *gonfs.WriteRequest) (*meta.Inode, 
 // writes to. It returns the file as it is then.
 func (s *store) dropSetID(ctx context.Context, i *meta.Inode) (*meta.Inode, error) {
 	for range 20 {
-		m := withoutSetID(i.Mode)
+		m := meta.WithoutSetID(i.Mode)
 		if m == i.Mode {
 			return i, nil
 		}
@@ -532,7 +533,7 @@ func (s *store) attr(i *meta.Inode, newest bool) *gonfs.Attr {
 		i = f.last
 	}
 	a := &gonfs.Attr{Ino: i.Ino, Parent: i.Parent, Mode: i.Mode, UID: i.UID, GID: i.GID, Size: i.Size, Target: i.Target,
-		Mtime: time.Unix(0, i.Mtime), Ctime: time.Unix(0, i.Ctime), Change: i.Version * changeStep}
+		Nlink: i.Nlink(), Rdev: [2]uint32{uint32(i.Rdev >> 32), uint32(i.Rdev)}, Atime: time.Unix(0, i.AccessTime()), Mtime: time.Unix(0, i.Mtime), Ctime: time.Unix(0, i.Ctime), Change: i.Version * changeStep}
 	switch i.Kind {
 	case meta.File:
 		a.Type = gonfs.FileTypeRegular
@@ -543,6 +544,14 @@ func (s *store) attr(i *meta.Inode, newest bool) *gonfs.Attr {
 		}
 	case meta.Symlink:
 		a.Type = gonfs.FileTypeLink
+	case meta.Fifo:
+		a.Type = gonfs.FileTypeFIFO
+	case meta.Socket:
+		a.Type = gonfs.FileTypeSocket
+	case meta.CharDev:
+		a.Type = gonfs.FileTypeCharacter
+	case meta.BlockDev:
+		a.Type = gonfs.FileTypeBlock
 	}
 	if f != nil && f.waiting() {
 		defer func() {
@@ -550,6 +559,9 @@ func (s *store) attr(i *meta.Inode, newest bool) *gonfs.Attr {
 				a.Mode, a.UID, a.GID = *cmp.Or(x.Mode, &a.Mode), *cmp.Or(x.UID, &a.UID), *cmp.Or(x.GID, &a.GID)
 				if x.Mtime != nil {
 					a.Mtime = time.Unix(0, *x.Mtime)
+				}
+				if x.Atime != nil {
+					a.Atime = time.Unix(0, *x.Atime)
 				}
 				if f.attrsAt.After(a.Ctime) {
 					a.Ctime = f.attrsAt
@@ -559,7 +571,9 @@ func (s *store) attr(i *meta.Inode, newest bool) *gonfs.Attr {
 	}
 	if f != nil && f.dirty() {
 		a.Size = max(a.Size, f.end())
-		a.Mtime = f.mtime
+		if a.Mtime = f.mtime; i.Atime == 0 {
+			a.Atime = a.Mtime
+		}
 		if f.mtime.After(a.Ctime) {
 			a.Ctime = f.mtime
 		}

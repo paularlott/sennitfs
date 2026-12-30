@@ -32,7 +32,7 @@ type Options struct {
 }
 
 type Result struct {
-	Files, Folders, Links int // copied
+	Files, Folders, Links int // copied; Links are symbolic ones and special files
 	Bytes                 uint64
 	Same                  int // files and links that were there
 	Changed               int // that got other attributes only
@@ -456,7 +456,7 @@ func (k *copier) look(ctx context.Context, f *folder) (*found, error) {
 			continue
 		}
 		in[s.Name] = true
-		if s.Kind == meta.File && !who.may(s, 4) || s.Kind == meta.Dir && !who.may(s, 5) {
+		if s.Kind == meta.File && !who.may(s, 4) || s.Kind == meta.Dir && !who.may(s, 5) || who != nil && s.Kind.Device() { // those only root can make
 			k.fail(p, denied)
 			continue
 		}
@@ -478,7 +478,7 @@ func (k *copier) look(ctx context.Context, f *folder) (*found, error) {
 			out.folders = append(out.folders, &folder{path: p, src: s, dst: d})
 			continue
 		}
-		if d != nil && d.Kind == s.Kind && !k.o.All && d.Size == s.Size && d.Target == s.Target && (d.Mtime == s.Mtime || s.Kind == meta.Symlink) {
+		if d != nil && d.Kind == s.Kind && !k.o.All && d.Size == s.Size && d.Target == s.Target && d.Rdev == s.Rdev && (d.Mtime == s.Mtime || s.Kind == meta.Symlink) {
 			if a := k.attrs(s, d, gid); a != nil && who.owns(d) {
 				out.items = append(out.items, item{meta.CopyItem{Ino: d.Ino, Attrs: a, If: k.guard(d)}, p, s, nil})
 			} else {
@@ -624,7 +624,11 @@ func (k *copier) send(ctx context.Context, l []item) error {
 	for n := range l {
 		p := uint64(0)
 		if x := &l[n]; x.From != 0 && x.like.Kind == meta.File {
-			p = (x.like.Size + k.cs - 1) / k.cs
+			cs := k.cs
+			if x.like.ChunkSize != 0 {
+				cs = uint64(x.like.ChunkSize)
+			}
+			p = (x.like.Size + cs - 1) / cs
 		}
 		if n > from && (n-from == batch || pieces+p > meta.MaxPieces) {
 			parts = append(parts, l[from:n])
