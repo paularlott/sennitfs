@@ -22,6 +22,7 @@ const (
 	foldLayers  = 64       // so many layers are made one chunk at once
 	foldIdle    = 8        // and so many when the piece isn't changed any more
 	foldAfter   = 5 * time.Second
+	foldPause   = 3 // times as long as each of those took nothing is done
 	foldAtOnce  = 4
 	foldPending = 10_000
 )
@@ -240,7 +241,13 @@ func (f *folds) run() {
 		f.mu.Unlock()
 		slices.SortFunc(l, func(a, b pieceOf) int { return cmp.Or(cmp.Compare(a.ino, b.ino), cmp.Compare(a.idx, b.idx)) })
 		for _, p := range l {
+			began := time.Now()
 			f.c.fold(f.c.ctx, p.ino, p.idx, 1) // if it fails it stays as it is
+			select {                           // nobody waits for these, and somebody may for the disks
+			case <-time.After(foldPause * time.Since(began)):
+			case <-f.c.ctx.Done():
+				return
+			}
 		}
 		f.mu.Lock()
 		if len(f.pending) == 0 {

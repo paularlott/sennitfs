@@ -70,6 +70,8 @@ Since then 80 more runs after changes to the mount, for `sennit clone` and for w
 
 ## The disk
 
+**Small changes in large chunks (layers).** `TestLayers*`, `TestFold*`: 1,500 steps of small and large writes, cuts and reads by two clients against a model; six writing one chunk at once with lost answers; folding while others write; folds that come late. Of nine mistakes put in on purpose the tests noticed all. `test/fault/run.sh` writes many small changes too, with 128 KiB chunks: 3 runs passed. `test/db.sh` kills MariaDB and SQLite while they write.
+
 **Compressed chunks** go through the same tests of the chunk store as others: random work against a model, power cuts, killed processes, damage. Half of what `test/fault/run.sh` writes gets smaller. A folder with 110,937 files came back the same.
 
 **A cluster of the version before numbers** was started again with 0.1.0: its data was read, compared and changed. Old and new refused each other, and the old one refused the new one's disks.

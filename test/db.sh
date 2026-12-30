@@ -38,13 +38,14 @@ job() { # name, folder, flags
 cat >lite.py <<'EOF'
 import sqlite3, sys, time
 c = sqlite3.connect(sys.argv[1], isolation_level=None)
+if len(sys.argv) > 5: c.execute("pragma locking_mode=exclusive")
 c.execute("pragma journal_mode=" + sys.argv[2]); c.execute("pragma synchronous=full")
 c.execute("create table if not exists t(id integer primary key, v text)")
 end, n = time.time() + float(sys.argv[3]), 0
 while time.time() < end:
     c.execute("insert into t(v) values(?)", ("x" * 200,)); n += 1
-    if len(sys.argv) > 4: print(n, flush=True)
-if len(sys.argv) <= 4: print(round(n / float(sys.argv[3])))
+    if len(sys.argv) == 5: print(n, flush=True)
+if len(sys.argv) != 5: print(round(n / float(sys.argv[3])))
 EOF
 mkdir -p /run/mysqld; chown mysql /run/mysqld
 for b in $buckets; do
@@ -57,7 +58,7 @@ for b in $buckets; do
 	job "4 KB, each synced" $d --rw=randwrite --fsync=1
 	job "the same, 8 at once" $d --rw=randwrite --fsync=1 --numjobs=8
 	job "random reads" $d --rw=randread --direct=1 --numjobs=4
-	echo "SQLite, WAL: $(python3 lite.py $d/w.db wal 3) a second; DELETE: $(python3 lite.py $d/d.db delete 3)"
+	echo "SQLite, WAL: $(python3 lite.py $d/w.db wal 3) a second; DELETE: $(python3 lite.py $d/d.db delete 3); WAL for one program alone, without locks each time: $(python3 lite.py $d/e.db wal 3 no alone)"
 	python3 lite.py $d/k.db wal 60 say >k.out & p=$!
 	sleep 2; kill -9 $p; wait $p 2>/dev/null || true
 	is "SQLite killed: sound" "$(python3 -c "import sqlite3;print(sqlite3.connect('$d/k.db').execute('pragma integrity_check').fetchone()[0])")" ok

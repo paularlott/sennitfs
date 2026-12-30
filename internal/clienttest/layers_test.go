@@ -337,13 +337,13 @@ func TestFoldMeanwhile(t *testing.T) {
 	want := random(lcs - 5000)
 	write := func(cl *client.Client, off int, d []byte) {
 		t.Helper()
-		if _, err := cl.WriteAt(t.Context(), i.Ino, []client.Span{{Off: int64(off), Data: d}}, 0); err != nil {
-			t.Error(err)
-		}
 		if n := off + len(d); n > len(want) {
 			want = append(want, make([]byte, n-len(want))...)
 		}
-		copy(want[off:], d)
+		copy(want[off:], d) // before, as the write can begin folding
+		if _, err := cl.WriteAt(t.Context(), i.Ino, []client.Span{{Off: int64(off), Data: d}}, 0); err != nil {
+			t.Error(err)
+		}
 	}
 	write(cl, 0, slices.Clone(want))
 	write(cl, 300, random(1000)) // is covered while it is folded
