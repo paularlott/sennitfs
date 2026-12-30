@@ -350,10 +350,16 @@ func (n *Node) copyLog(ctx context.Context, t *term, peer Member, best Position)
 	}
 }
 
+// noticeWait is how long the news that entries are committed waits for another
+// entry to go with. Nobody waits for it, and an entry that came just after it was
+// sent would have to wait for its answer.
+const noticeWait = 3 * time.Millisecond
+
 // replicate sends the log to one master for as long as t lasts.
 func (n *Node) replicate(t *term, peer *peer) {
 	s := n.cfg.Storage
 	next := t.start
+	told, waited := uint64(0), false // what it knows is committed
 	for t.ctx.Err() == nil {
 		n.mu.Lock()
 		if n.term != t || n.leaves(t, peer) {
@@ -365,6 +371,14 @@ func (n *Node) replicate(t *term, peer *peer) {
 		last, base := s.Last(), s.Base()
 		next = max(min(next, last.Index+1), 1)
 		req.Commit = n.commit
+		if next > last.Index && req.Commit > told && !waited {
+			n.mu.Unlock()
+			if waited = true; !n.pause(t, peer, noticeWait) {
+				return
+			}
+			continue
+		}
+		waited = false
 		if next <= base.Index {
 			req.NeedSnapshot, req.Prev = true, base
 		} else {
@@ -415,6 +429,7 @@ func (n *Node) replicate(t *term, peer *peer) {
 		more := false
 		switch {
 		case r.OK:
+			told = req.Commit
 			next = r.Match + 1
 			peer.has = r.Match
 			if r.Votes && r.Match > peer.match {
