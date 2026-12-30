@@ -231,7 +231,7 @@ func (f *oneAnswers) Fetch(_ context.Context, _ Member, r *FetchReq) (*FetchResp
 func TestPromisesOfTheNewestSet(t *testing.T) {
 	d := newMemStorage()
 	n := testNode(t, "m1", d, "m1", "m2", "m3")
-	inCluster(t, n, 0)
+	inCluster(t, n, e1+1) // so that its own epoch is a later one than that of the log
 	f := &oneAnswers{has: logged(1, e1+1, with(n.founding, "c", "m4"))}
 	n.cfg.Transport = f
 	n.spawn(n.applyLoop)
@@ -1046,4 +1046,38 @@ func TestHosts(t *testing.T) {
 			t.Errorf("%v: %d, want %d", x.sets, got, x.want)
 		}
 	}
+}
+
+// A master that was active and doesn't know that another took over mustn't answer
+// what is read: the other may have acknowledged changes since.
+func TestReadAsksWhetherItIsStillActive(t *testing.T) {
+	for _, other := range []bool{false, true} {
+		n := testNode(t, "m1", newMemStorage(), "m1", "m2", "m3")
+		inCluster(t, n, e1)
+		n.cfg.Transport = &tookOver{other: other}
+		tm := testTerm(n, 2*e1)
+		n.mu.Lock()
+		n.mode = modeActive
+		n.mu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		if err := n.ReadBarrier(ctx); (err != nil) != other || other && !errors.Is(err, ErrNotActive) {
+			t.Errorf("another took over: %v, and a read: %v", other, err)
+		}
+		cancel()
+		tm.cancel()
+		n.Stop()
+	}
+}
+
+// tookOver is a network where another master may have taken over.
+type tookOver struct {
+	nobody
+	other bool
+}
+
+func (f *tookOver) Confirm(_ context.Context, _ Member, r *ConfirmReq) (*ConfirmResp, error) {
+	if f.other {
+		return &ConfirmResp{Promised: r.Epoch + 1<<16}, nil
+	}
+	return &ConfirmResp{OK: true, Promised: r.Epoch}, nil
 }
