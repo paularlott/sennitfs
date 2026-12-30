@@ -53,7 +53,7 @@ EOF
 look='import sqlite3,sys;c=sqlite3.connect(sys.argv[1],timeout=120);print(c.execute("pragma integrity_check").fetchone()[0],c.execute("select count(*)>=%s and count(*)=max(id) from t"%sys.argv[2]).fetchone()[0])'
 on b
 round=0
-for with in nothing chunks master nothing chunks; do
+for with in ${WITH-nothing chunks master nothing chunks}; do
 	round=$((round + 1)); on a
 	for mode in wal delete; do
 		python3 lite.py /m/a/$mode.db $mode >$mode.out 2>/dev/null & eval "$mode=$!"
@@ -75,8 +75,11 @@ for with in nothing chunks master nothing chunks; do
 	echo "$(($(date +%s) - from)) s until both could be read"
 	[ -z "$victim" ] || { start $victim; sleep 3; }
 done
-up() { mariadbd --no-defaults --user=mysql --datadir=$1 --socket=/run/mysqld/s --skip-networking --innodb-buffer-pool-size=64M >>my.log 2>&1 & my=$!
-	for i in $(seq 600); do mariadb-admin -S /run/mysqld/s ping >/dev/null 2>&1 && return; sleep 0.2; done; echo "FAIL MariaDB doesn't start"; tail -20 my.log; exit 1; }
+db() { mariadbd --no-defaults --user=mysql --datadir=$1 --socket=/run/mysqld/s --skip-networking --innodb-buffer-pool-size=64M >>my.log 2>&1 & my=$!; }
+# It gives up after 30 s if the files are locked, which they are for a minute after
+# the mount that had them died. As a service it would be started again.
+up() { db $1; for i in $(seq 600); do mariadb-admin -S /run/mysqld/s ping >/dev/null 2>&1 && return; kill -0 $my 2>/dev/null || db $1; sleep 0.2; done
+	echo "FAIL MariaDB doesn't start"; tail -20 my.log; exit 1; }
 q() { mariadb -S /run/mysqld/s -N -e "$1"; }
 on a; mkdir /m/a/my; chown mysql /m/a/my
 mariadb-install-db --user=mysql --datadir=/m/a/my --skip-test-db >/dev/null 2>&1

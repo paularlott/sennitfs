@@ -117,7 +117,7 @@ sennit bucket copies media 3 --write-copies 3
 - **Until then there are only as many as the write waited for.** If all machines with those are lost for good before the others are made, the content is gone. `sennit status` shows how many chunks are waiting.
 - **Without `--write-copies` it is 2,** or 1 with a single copy. 1 is allowed, but then one dead disk can take a file that was just saved. As many as `--copies` waits for all.
 - Over S3, `CreateBucket` takes the headers `x-sennit-copies` and `x-sennit-write-copies`. The UI has both as well.
-- **`--chunk-size`** sets what the files of a new bucket are cut in, from 4KiB to 4MiB, and can't be changed later (over S3 `x-sennit-chunk-size`, in bytes). The default, 1 MiB, is right for files. With 64KiB, reading here and there in large files is faster, as databases do, but there is 16 times as much metadata for them.
+- **`--chunk-size`** sets what the files of a new bucket are cut in, from 4KiB to 4MiB, and can't be changed later (over S3 `x-sennit-chunk-size`, in bytes). The default, 1 MiB, is right for files. With 64KiB, reading here and there in large files is faster, as databases do, but there is 16 times as much metadata for them. **Use it for databases and disks of virtual machines:** what they change here and there is written to the disks in smaller pieces, too. A database that is started on another machine, as the first one died, can open its files once `session_time` is over: MariaDB gives up after 30 seconds and has to be started again.
 - `late_copies` in `[master]`, 32 by default, is how many are made at once.
 
 ### On which disks: tags
@@ -192,6 +192,7 @@ listen = "10.0.0.1:7700"             # TCP for Sennit. UDP and TCP one port furt
 [master]                             # on those that are masters
 
 # cache_mb = 1024                    # see "Memory" below
+# session_time = "1m"                # when a mount is gone without a word, its locks are given to others after this
 
 [chunks]
 disks = ["/mnt/ssd1=30GB", "/mnt/ssd2=100GB"]  # how much to use of each, or without =: all but a little
@@ -378,7 +379,7 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/mutate-journal.sh` | Breaks each rule of files' journals, to see that the tests notice |
 | `test/mutate-ahead.sh` | The same for working on changes ahead, and for the records that masters keep in memory |
 | `test/mutate-holds.sh` | The same for the rules by which a mount makes files in its own memory |
-| `test/mutate-sync.sh` | The same for the locks that a mount gives out by itself, and for small changes that the masters have |
+| `test/mutate-sync.sh` | The same for the locks that a mount gives out by itself |
 | `test/fault/run.sh 8 4 -chunks 4` | **The failure test:** 8 runs, 4 at once. Real processes are killed, paused, cut off and brought back with old data during writes |
 | `test/locks.sh` | Locks between two mounts, while the active master is killed, and after a mount that has one is |
 | `test/network.sh` | Three machines on two networks: what goes over which, with the second one down, and after a lost disk |
