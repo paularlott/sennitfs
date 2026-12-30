@@ -294,7 +294,7 @@ func (m *memory) lookup(dir uint64, name string) (i *meta.Inode, gone bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if ino := m.holds.names[dir][name]; ino != 0 {
-		return m.over(m.holds.drafts[ino]), false
+		return m.over(m.holds.drafts[ino]), false // a draft has one name
 	}
 	if x := m.draftDir(dir); x != nil {
 		if name != ".." {
@@ -333,7 +333,7 @@ func (m *memory) lookup(dir uint64, name string) (i *meta.Inode, gone bool) {
 		if dir == m.miss {
 			m.found++
 		}
-		return m.over(k.i), false
+		return m.over(k.i.As(dir, name)), false
 	}
 	return nil, false
 }
@@ -351,7 +351,7 @@ func (m *memory) list(dir uint64, after string, most int) *meta.DirPage {
 		return nil
 	}
 	l := make([]*meta.Inode, 0, len(f.names))
-	for _, e := range f.names {
+	for name, e := range f.names {
 		if e.ino == 0 {
 			continue
 		}
@@ -359,8 +359,8 @@ func (m *memory) list(dir uint64, after string, most int) *meta.DirPage {
 		if k == nil {
 			return nil
 		}
-		if k.i.EntryKey() > after {
-			l = append(l, m.over(k.i))
+		if i := k.i.As(dir, name); i.EntryKey() > after {
+			l = append(l, m.over(i))
 		}
 	}
 	slices.SortFunc(l, func(a, b *meta.Inode) int { return strings.Compare(a.EntryKey(), b.EntryKey()) })

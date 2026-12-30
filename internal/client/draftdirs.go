@@ -175,6 +175,9 @@ func (m *memory) saveDir(ino uint64) error {
 	}
 	m.mu.Unlock()
 	r := &meta.Make{Ino: ino, Parent: d.Parent, Name: d.Name, Kind: meta.Dir, Mode: d.Mode, UID: d.UID, GID: d.GID, Mtime: &d.Mtime}
+	if d.Atime != 0 {
+		r.Atime = &d.Atime
+	}
 	i := &meta.Inode{}
 	t, at, err := c.do(ctx, "make", r, i, &x)
 	if meta.CodeOf(err) == meta.Exists {

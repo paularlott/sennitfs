@@ -64,6 +64,8 @@ func status(err error, again bool) error {
 		s = gonfs.NFSStatusStale
 	case meta.Denied:
 		s = gonfs.NFSStatusAccess
+	case meta.TooMany:
+		s = gonfs.NFSStatusMlink
 	case meta.TooBig:
 		s = gonfs.NFSStatusFBig
 	case meta.Changed, meta.NeedChunks, meta.NoSession, meta.Locked, meta.NotActive, meta.Unavailable:

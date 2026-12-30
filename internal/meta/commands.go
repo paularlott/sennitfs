@@ -62,6 +62,7 @@ type Attrs struct {
 	UID   *uint32           `msgpack:"u,omitempty"`
 	GID   *uint32           `msgpack:"g,omitempty"`
 	Mtime *int64            `msgpack:"t,omitempty"`
+	Atime *int64            `msgpack:"at,omitempty"`
 	Type  *string           `msgpack:"y,omitempty"`
 	Meta  map[string]string `msgpack:"x"` // replaces all, when not nil
 }
@@ -106,6 +107,7 @@ type (
 		UID    uint32 `msgpack:"u"`
 		GID    uint32 `msgpack:"g"`
 		Target string `msgpack:"t,omitempty"`
+		Rdev   uint64 `msgpack:"rd,omitempty"` // of a device
 		Verf   string `msgpack:"v,omitempty"`
 		// Ino is its number, one of those had by "inos". Asked for again, what
 		// has it already is returned.
@@ -114,9 +116,16 @@ type (
 		Replace uint64 `msgpack:"o,omitempty"`
 		// The rest is for a file made with its content.
 		Mtime    *int64    `msgpack:"mt,omitempty"`
+		Atime    *int64    `msgpack:"at,omitempty"`
 		Swaps    []Swap    `msgpack:"w,omitempty"`
 		Receipts []Receipt `msgpack:"r,omitempty"`
 		Ticket   int64     `msgpack:"tk,omitempty"`
+	} // Inode
+	// Link gives a file one more name, in a folder of the same bucket.
+	Link struct {
+		Ino    uint64 `msgpack:"i"`
+		Parent uint64 `msgpack:"p"`
+		Name   string `msgpack:"n"`
 	} // Inode
 	// Inos sets numbers aside for files to be made: Count from First on.
 	Inos struct {

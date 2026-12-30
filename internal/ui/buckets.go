@@ -283,6 +283,9 @@ func (s *server) files(w http.ResponseWriter, r *http.Request) error {
 			e.Kind, e.Size = "dir", 0
 		case meta.Symlink:
 			e.Kind, e.Target = "link", shown(i.Target)
+		case meta.File:
+		default:
+			e.Kind = "special"
 		}
 		out.Entries = append(out.Entries, e)
 	}

@@ -427,8 +427,10 @@ func (m *memory) mayName(dir uint64, name string) (old uint64, ok bool) {
 	if !had || e.ino == 0 {
 		return 0, had || f.whole
 	}
+	// One with several names can be seen in folders that aren't held here, and has
+	// one less at once when this name goes.
 	k := m.known(e.ino)
-	return e.ino, k != nil && k.i.Kind == meta.File
+	return e.ino, k != nil && k.i.Kind == meta.File && k.i.Links == 0
 }
 
 func (m *memory) putDraft(i *meta.Inode) {
@@ -613,6 +615,7 @@ func (c *Client) SaveDraft(ctx context.Context, ino uint64, spans []Span, mtime 
 			if attrs.Mtime != nil {
 				r.Mtime = attrs.Mtime
 			}
+			r.Atime = attrs.Atime
 		}
 	}
 	if r.Mtime == nil {
