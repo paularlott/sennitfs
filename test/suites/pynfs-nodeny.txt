@@ -29,7 +29,6 @@ pynfs-nodeny/OPEN27  # share deny: it tests that one holds
 pynfs-nodeny/OPEN30  # share deny: it tests that one holds
 pynfs-nodeny/OPEN31  # open fault: the sequence numbers of owners aren't checked. Clients count them right
 pynfs-nodeny/RD11  # open fault: an older stateid is taken as the current one. There is no cache of replies, and macOS' client, refused a request it sends again after its connection broke, hangs the mount
-pynfs-nodeny/RENEW3  # allowed: a server may keep the state of a client longer than its lease. Sennit keeps it for three, and the test counts on an open in the way of a share deny
 pynfs-nodeny/RLOWN3  # open fault: the locks are released rather than the request refused. Clients send this for owners that have none
 pynfs-nodeny/RNM20  # open fault: the folder shows as changed, so the client only looks at it once more than it has to
 pynfs-nodeny/RPLY11  # open fault: the sequence numbers of owners aren't checked. Clients count them right

@@ -383,6 +383,12 @@ func TestLeaseExpiryReleasesClientStateAndTellsTheClient(t *testing.T) {
 	if len(locker.releasedClients) != 1 || locker.releasedClients[0] != nfs4LockClient(dead.ClientID) {
 		t.Fatalf("locker released clients = %v, want [%s]", locker.releasedClients, nfs4LockClient(dead.ClientID))
 	}
+	// sennit: added.
+	for _, id := range []nfs4StateID{deadOpen, deadLock} {
+		if status := sm.checkIO(id); status != nfs4ErrExpired {
+			t.Errorf("a stateid of the dead client: status = %d, want EXPIRED", status)
+		}
+	}
 	if _, ok := sm.states[deadLock.Other]; ok {
 		t.Fatal("dead client's lock state should be dropped")
 	}

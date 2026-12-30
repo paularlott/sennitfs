@@ -753,7 +753,7 @@ func TestSessionLost(t *testing.T) {
 	_, _, st = a.create(root, "any", 0644)
 	must(t, st, ok, "create")
 	_, st = a.write4(oa, la, 0, []byte("too late"), 0)
-	must(t, st, badState, "write under a lost lock")
+	must(t, st, expired, "write under a lost lock")
 	st, _ = a.v4(op(30, a.who))
 	must(t, st, expired, "renew")
 	v2, st := a.commit(oa.h)

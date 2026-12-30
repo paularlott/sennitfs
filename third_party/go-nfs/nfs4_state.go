@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"maps"
 	"math"
 	"strconv"
 	"strings"
@@ -184,7 +185,10 @@ type nfs4StateManager struct {
 	unconfirmed map[uint64]*nfs4Client
 	// expired remembers client IDs whose lease expired, and when, so the
 	// client is told NFS4ERR_EXPIRED rather than NFS4ERR_STALE_CLIENTID.
-	expired      map[uint64]time.Time
+	expired map[uint64]time.Time
+	// ended are the stateids those clients had, which are NFS4ERR_EXPIRED as well
+	// and not NFS4ERR_BAD_STATEID. sennit: added.
+	ended        map[[nfs4OtherSize]byte]uint64
 	lastClientID uint32
 
 	// states indexes every stateid by its "other" field.
@@ -227,6 +231,7 @@ func newNFS4StateManager(locker ByteRangeLocker) *nfs4StateManager {
 		byName:      make(map[string]*nfs4Client),
 		unconfirmed: make(map[uint64]*nfs4Client),
 		expired:     make(map[uint64]time.Time),
+		ended:       make(map[[nfs4OtherSize]byte]uint64),
 		states:      make(map[[nfs4OtherSize]byte]*nfs4State),
 		byOwner:     make(map[nfs4OwnerKey]map[string]*nfs4State),
 		now:         time.Now,
@@ -350,6 +355,7 @@ func (sm *nfs4StateManager) sweepLocked() {
 	for id, when := range sm.expired {
 		if now.Sub(when) > 10*sm.grace() {
 			delete(sm.expired, id)
+			maps.DeleteFunc(sm.ended, func(_ [nfs4OtherSize]byte, of uint64) bool { return of == id })
 		}
 	}
 }
@@ -357,6 +363,11 @@ func (sm *nfs4StateManager) sweepLocked() {
 // expireClientLocked ends a client's lease, releasing its state, and
 // remembers that it expired.
 func (sm *nfs4StateManager) expireClientLocked(clientID uint64) {
+	for other, st := range sm.states {
+		if st.owner.ClientID == clientID {
+			sm.ended[other] = clientID
+		}
+	}
 	sm.dropClientLocked(clientID)
 	sm.expired[clientID] = sm.now()
 }
@@ -507,6 +518,9 @@ func (sm *nfs4StateManager) findLocked(kind nfs4StateKind, id nfs4StateID) (*nfs
 	}
 	if binary.BigEndian.Uint32(id.Other[0:4]) != sm.boot {
 		return nil, nfs4ErrStaleStateID
+	}
+	if _, ok := sm.ended[id.Other]; ok {
+		return nil, nfs4ErrExpired
 	}
 	st, ok := sm.states[id.Other]
 	if !ok || st.kind != kind {
