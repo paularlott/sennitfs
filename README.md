@@ -265,6 +265,8 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/locks.sh` | Locks between two mounts, while the active master is killed, and after a mount that has one is |
 | `test/network.sh` | Three machines on two networks: what goes over which, with the second one down, and after a lost disk |
 | `test/balance.sh` | Chunks moving: a server and a disk added, a limit shrunk, a disk drained, with the active master and a chunk server killed meanwhile |
+| `test/db.sh` | How fast MariaDB, SQLite and small synced writes are on a mount, and that nothing is lost when they are killed |
+| `test/db-one.sh` | The same in one folder, also on the mount of a real cluster |
 | `test/copies.sh` | Copies made after the write, with a chunk server down and the active master killed |
 | `test/masters.sh` | A cluster that begins as one process, grows to three machines, loses the first for good, and shrinks again, with files written all along |
 | `test/rescue.sh` | All masters lost for good, and the cluster started again from a copy of the metadata |
