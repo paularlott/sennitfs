@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/paularlott/cli"
 
 	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennit/internal/meta"
 )
 
 var statusCommand = &cli.Command{
@@ -75,7 +77,7 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 	case b.Moving:
 		fmt.Fprintf(w, "evening out disks\tmoving chunks, about %s left (%d moved since this master became active)\n", humanize.IBytes(b.Left), b.Moved)
 	default:
-		fmt.Fprintf(w, "evening out disks\tnothing to move (%d moved since this master became active)\n", b.Moved)
+		fmt.Fprintf(w, "evening out disks\tnothing to move%s (%d moved since this master became active)\n", fullness(s.Servers), b.Moved)
 	}
 	for _, d := range b.Drains {
 		what, state := d.Server, "being counted"
@@ -93,4 +95,30 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 		fmt.Fprintf(w, "draining %s\t%s\n", what, state)
 	}
 	return nil
+}
+
+// fullness says how full the disks are that chunks are kept even on. That is
+// with all that is on them, so a server with few chunks can be the fullest.
+func fullness(l []meta.ServerStatus) string {
+	var least, most uint64
+	n := 0
+	for _, s := range l {
+		for _, d := range s.DiskStats {
+			if !s.Up || !d.Up || s.Draining || slices.Contains(s.DrainDisks, d.ID) || d.Total == 0 {
+				continue
+			}
+			full := (100*(d.Total-min(d.Free, d.Total)) + d.Total/2) / d.Total
+			if n++; n == 1 {
+				least, most = full, full
+			}
+			least, most = min(least, full), max(most, full)
+		}
+	}
+	switch {
+	case n < 2:
+		return ""
+	case least == most:
+		return fmt.Sprintf(": all disks are %d%% full", most)
+	}
+	return fmt.Sprintf(": disks are %d to %d%% full, other files on them included", least, most)
 }
