@@ -56,6 +56,17 @@ Middle of the runs, with the lowest and highest in brackets. The best is in bold
 - **Sennit stores the same content once.** So its files had new content for each run, but where a copy within the storage is measured, as that is known content by nature. With known content 4 GB are written in 6 s.
 - **MooseFS moves deleted files to a trash**, for 24 hours by default.
 - **Reading here and there** is mostly a question of how much of the 256 MB file fits in the memory of the mount. With `--content-cache-mb 512` instead of 128 Sennit read 44,600 and 24,200 times a second in the same test. The other two weren't given more memory.
+- **Reading here and there is faster since then**, but that wasn't measured on these servers yet. What is on the same machine is read without asking the chunk server for each block, and less has to be unpacked ([design.md](design.md#reading)). On another server, with three servers of Sennit and a mount in one container, a link of 2.5 Gbit/s with a ping of 0.51 ms simulated, a file of 256 MB and 4 readers, in reads a second, two runs for 4 KB and one for 16 KB:
+
+  | | Better | Before | Now |
+  | --- | --- | --- | --- |
+  | 4 KB, new file | higher | 9,338, 8,633 | **16,577, 15,617** |
+  | 4 KB, right after many small writes | higher | 5,736, 5,751 | **9,601, 9,718** |
+  | 4 KB, some 15 s later | higher | 6,244, 6,674 | **13,687, 14,140** |
+  | 16 KB, new file | higher | 7,489 | **13,833** |
+  | One block from the same machine | lower | some 510 µs | **some 30 µs** |
+  | One from another machine | lower | some 950 µs | **some 820 µs** |
+
 - **Synced means on two machines, for Sennit, but not on their disks at that moment.** How long that takes, and what it means if all lose power at once, is in [journals.md](journals.md).
 - **The network** carried 295 MB/s from the client to the other two in a bare test, so 4 GB can't be written there in under 14.6 s.
 - **With chunks of 64 KiB**, before files had journals, Sennit read 13,224 times a second here and there, and did 558 and 3,403 inserts in MariaDB, one run.
@@ -96,6 +107,28 @@ The last four of 0.2.x are from an earlier run. Why nothing to copy took longer 
 ### CephFS and SeaweedFS
 
 From before, with other versions of Sennit, for the same copy from one folder to another: CephFS took 149 s on hardware that isn't known here. SeaweedFS 4.59 with one filer was stopped after 90 s with 6,658 files, and with three filers copied 22,637 files in 1,311 s.
+
+## Room on the disks
+
+A PHP project with its uploads, without `.git`: 162,687 files in 23,655 folders. Three quarters of the files have up to 4 KB, and 376 files over 1 MB make up 63% of the bytes. Copied into an empty cluster of three servers, with 2 copies and the defaults, and measured with `du` after a stop.
+
+| | MB | Of the source |
+| --- | --- | --- |
+| **The source** | | |
+| Bytes in the files | 3,694 | 100% |
+| The same with folders on ext4, one copy | 4,200 | 114% |
+| **In Sennit, 2 copies, all three servers together** | | |
+| Chunks | 2,606 | 71% |
+| The lists of which chunks a disk has | 25 | 0.7% |
+| Metadata, on 3 masters | 202 | 5.5% |
+| **All of it** | **2,833** | **77%** |
+| 2 copies as files on ext4 would be | 8,400 | 227% |
+
+- **So two copies take less than the one they were made from.** 28% of the content is there more than once and is stored once: 2,660 MB are left. Compression halves that, to 1,303 MB for each copy.
+- **Other content differs.** Photos, films and archives hardly get smaller, and without the same content twice, 2 copies take twice the room.
+- **Metadata** takes 67 MB on each master, some 360 bytes for each file and folder: 39 for the state and 28 for the log, of which the older part goes in time. This was just after the copy.
+- **Smaller parts.** Each 16 KiB are compressed by themselves, for reading a little at a time. With 64 KiB, as it was before, the chunks took 2,502 MB, 4% less.
+- Deleted files keep their room for an hour and a while more, until half of a pack is unused.
 
 ## On one Mac
 
