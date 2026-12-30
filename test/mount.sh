@@ -27,7 +27,7 @@ export RCLONE_CONFIG=/dev/null RCLONE_CONFIG_S_TYPE=s3 RCLONE_CONFIG_S_PROVIDER=
 	RCLONE_CONFIG_S_ACCESS_KEY_ID=$AWS_ACCESS_KEY_ID RCLONE_CONFIG_S_SECRET_ACCESS_KEY=$AWS_SECRET_ACCESS_KEY
 up() { # folder, flags: mounts, and sets pid
 	mkdir -p $1 2>/dev/null || true
-	/t/sennit mount --config /data/dev/m1.toml --path demo ${2:-} $1 2>>/data/mount$(echo $1 | tr / -).log & pid=$!
+	/t/sennit mount --config /data/dev/mount.toml --path demo ${2:-} $1 2>>/data/mount$(echo $1 | tr / -).log & pid=$!
 	for i in $(seq 100); do [ "$(stat -f -c %T $1 2>/dev/null)" = fuseblk ] || grep -q " $1 fuse" /proc/mounts && ls $1 >/dev/null 2>&1 && return; sleep 0.1; done
 	echo "FAIL mount $1"; cat /data/mount*.log; exit 1
 }
@@ -160,7 +160,7 @@ is "a killed one with --sync: nothing closed is lost" "$(python3 check.py /b/ksy
 umount -l /c
 
 # sennit clone with paths of a mount, of files made just before, does as rsync.
-export SENNIT_CONFIG=/data/dev/c1.toml
+export SENNIT_CONFIG=/data/dev/admin.toml
 mkdir -p /a/cp/x/.git /a/cp/log; python3 make.py /a/cp/s 1 >/dev/null
 for i in 1 2 3; do echo $i >/a/cp/x/.git/$i; echo $i >/a/cp/$i.log; echo $i >/a/cp/log/$i; done
 head -c 3000000 /dev/urandom >/a/cp/x/big; ln -s nowhere /a/cp/x/link; chmod 4751 /a/cp/x/big
@@ -191,8 +191,8 @@ up /a; a=$pid
 python3 make.py /a/m1 14 >m1.log & x=$!
 python3 make.py /b/m2 14 >m2.log & y=$!
 sleep 3
-(for i in 1 2 3 4 5 6 7 8; do /t/sennit clone --config /data/dev/c1.toml demo:cp1 demo:cp4/$i || echo "copy failed"; sleep 0.5; done) >cp.log 2>&1 & z=$!
-active=$(SENNIT_CONFIG=/data/dev/c1.toml /t/sennit status | awk '$3 == "active" {print $1; exit}')
+(for i in 1 2 3 4 5 6 7 8; do /t/sennit clone --config /data/dev/admin.toml demo:cp1 demo:cp4/$i || echo "copy failed"; sleep 0.5; done) >cp.log 2>&1 & z=$!
+active=$(SENNIT_CONFIG=/data/dev/admin.toml /t/sennit status | awk '$3 == "active" {print $1; exit}')
 pid=$(pgrep -f "run --config /data/dev/$active.toml"); echo "pausing $active"
 kill -STOP $pid; sleep 7; kill -CONT $pid # it learns only now that it isn't any more
 wait $x $y $z

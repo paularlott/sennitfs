@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/bloom"
@@ -39,6 +40,8 @@ type State struct {
 
 	mu sync.RWMutex // held for writing by Apply
 	at mlog.Position
+
+	keys atomic.Pointer[Keys]
 
 	// OnChange, if set, is told what is about to change of what gateways may
 	// have in memory.
@@ -90,7 +93,10 @@ func Open(dir string, cache int64, log *slog.Logger) (*State, error) {
 	if s.db, err = openDB(filepath.Join(dir, string(cur)), cache, log); err != nil {
 		return nil, err
 	}
-	if s.at, err = readApplied(s.db); err != nil {
+	if s.at, err = readApplied(s.db); err == nil {
+		err = s.readKeys(s.db)
+	}
+	if err != nil {
 		s.db.Close()
 		return nil, err
 	}
@@ -238,6 +244,7 @@ func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
 	}()
 	var touched []Touched
 	var short []Short
+	newKeys := false
 	for _, e := range entries {
 		var rep *Reply
 		if e.Set {
@@ -257,7 +264,10 @@ func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
 			if !t.again {
 				rep.Index = e.Index
 			}
-			x := Touched{Index: e.Index}
+			x := Touched{Index: e.Index, bucket: t.where}
+			if t.wide {
+				x.bucket = 0
+			}
 			if rep.Err == nil {
 				for _, h := range t.short {
 					short = append(short, Short{h, c.Session})
@@ -268,6 +278,7 @@ func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
 				}
 			}
 			for _, k := range t.order {
+				newKeys = newKeys || k[0] == kKey
 				if watched(k) {
 					rep.Changes = append(rep.Changes, Change{[]byte(k), t.dirty[k]})
 					x.Keys = append(x.Keys, []byte(k))
@@ -275,6 +286,10 @@ func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
 			}
 			if len(x.Keys) > 0 {
 				touched = append(touched, x)
+			}
+			if rep.Err == nil && !t.again && (c.Op == "key-revoke" || c.Op == "key-allow") {
+				// What gateways have in memory they may have no right to now.
+				touched = append(touched, Touched{Index: e.Index, All: true, Keyed: true})
 			}
 		}
 		res = append(res, rep)
@@ -290,6 +305,11 @@ func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
 		return nil, err
 	}
 	s.at = mlog.Position{Epoch: last.Epoch, Index: last.Index}
+	if newKeys {
+		if err := s.readKeys(s.db); err != nil {
+			return nil, err
+		}
+	}
 	if s.OnShort != nil && len(short) > 0 {
 		s.OnShort(short)
 	}
@@ -463,6 +483,9 @@ func (s *State) Restore(r io.Reader) error {
 	}
 	old := s.db
 	s.db, s.at, ok = db, at, true
+	if err := s.readKeys(db); err != nil {
+		return err
+	}
 	oldDir := filepath.Join(s.dir, string(cur))
 	if err := old.Close(); err != nil {
 		s.log.Warn("closing the old state", "error", err)

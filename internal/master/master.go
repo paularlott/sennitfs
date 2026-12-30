@@ -4,6 +4,7 @@
 package master
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -344,22 +345,7 @@ func (m *Master) Register(mux *http.ServeMux) {
 	wire.Handle(mux, "/master/change", func(ctx context.Context, c *wire.ChangeMasters) (any, error) { return m.change(ctx, c) })
 	wire.Handle(mux, "/master/command", func(ctx context.Context, c *meta.Command) (any, error) { return m.command(ctx, c) })
 	wire.Handle(mux, "/master/query", func(ctx context.Context, q *meta.Query) (any, error) { return m.query(ctx, q) })
-	wire.Handle(mux, "/master/watch", func(ctx context.Context, w *meta.Watch) (any, error) {
-		t := m.term.Load()
-		if t == nil {
-			return nil, m.notActive()
-		}
-		r, err := t.hub.Poll(ctx, w, func(ctx context.Context) error {
-			if err := m.node.ReadBarrier(ctx); err != nil {
-				return m.fails(err)
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
-		return r, nil
-	})
+	wire.Handle(mux, "/master/watch", func(ctx context.Context, w *meta.Watch) (any, error) { return m.watch(ctx, w) })
 	wire.Handle(mux, "/master/takeover", func(ctx context.Context, _ *struct{}) (any, error) { return nil, m.takeOver(ctx) })
 	wire.Handle(mux, "/master/ping", func(context.Context, *struct{}) (any, error) { return m.node.Status(), nil })
 	wire.Handle(mux, "/master/check", func(context.Context, *struct{}) (any, error) {
@@ -384,11 +370,19 @@ func (m *Master) Register(mux *http.ServeMux) {
 		if t == nil {
 			return nil, m.notActive()
 		}
+		// The name says which copies are its own.
+		if who := wire.Who(ctx); who == nil || !who.Cluster && who.Name != h.Server.ID {
+			return nil, &meta.Error{Code: meta.Denied, Text: fmt.Sprintf("%s says it is chunk server %q: the names have to be the same", who, h.Server.ID)}
+		}
 		draining, err := t.hello(ctx, h)
 		if err != nil {
 			return nil, err
 		}
-		return t.welcome(h, draining), nil
+		w := t.welcome(h, draining)
+		if k := m.state.Keys(); !bytes.Equal(k.Sum, h.KeysSum) {
+			w.Keys = &wire.GoodKeys{IDs: k.IDs}
+		}
+		return w, nil
 	})
 	wire.Handle(mux, "/master/bad", func(ctx context.Context, b *wire.Bad) (any, error) {
 		t := m.term.Load()
@@ -421,8 +415,32 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (*meta.Reply, err
 	if err != nil {
 		return nil, err
 	}
+	a, err := m.asker(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !t.hub.Of(who, a.ID()) {
+		return nil, &meta.Error{Code: meta.Denied, Text: "that watcher is another's"}
+	}
+	if err := m.state.MayCommand(a, c, &t.owners); err != nil {
+		return nil, err
+	}
 	m.changes.Add(1)
+	may := *c // as it was asked for
 	switch c.Op {
+	case "session-open":
+		var o meta.OpenSession
+		if err := meta.Decode(c.Body, &o); err != nil {
+			return nil, &meta.Error{Code: meta.Invalid, Text: err.Error()}
+		}
+		o.Key = a.ID()
+		c.Body = meta.Encode(&o)
+	case "key-new":
+		if c, err = m.newKey(c); err != nil {
+			return nil, err
+		}
+	case "key-put":
+		return nil, &meta.Error{Code: meta.Denied, Text: "use key-new"}
 	case "user-new":
 		if c, err = m.newUser(c); err != nil {
 			return nil, err
@@ -449,7 +467,17 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (*meta.Reply, err
 		}
 	}
 	t.wrote(c.Session, wire.Host(ctx))
-	r, err := t.hub.Command(ctx, who, c, m.state, func() (*meta.Reply, error) { return m.do(ctx, c) })
+	r, err := t.hub.Command(ctx, who, c, m.state, func() (*meta.Reply, error) {
+		// Others may have been waited for.
+		if now, err := m.asker(ctx); err != nil {
+			return nil, err
+		} else if now.Key != a.Key {
+			if err := m.state.MayCommand(now, &may, &t.owners); err != nil {
+				return nil, err
+			}
+		}
+		return m.do(ctx, c)
+	})
 	if err == nil {
 		at := r.Index
 		if at == 0 {
@@ -457,6 +485,13 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (*meta.Reply, err
 		}
 		if err := t.hub.Wait(ctx, at, who); err != nil {
 			return nil, m.fails(err)
+		}
+	}
+	if err == nil && r.Err == nil && c.Op == "session-open" {
+		var s meta.Session
+		if meta.Decode(r.Body, &s) == nil {
+			t.owners.Set(s.ID, s.Key)
+			t.wrote(s.ID, wire.Host(ctx))
 		}
 	}
 	if err == nil && r.Err == nil && (c.Op == "server-drain" || c.Op == "bucket-update" || c.Op == "server-tag") {
@@ -496,8 +531,21 @@ func (m *Master) query(ctx context.Context, q *meta.Query) (*meta.Answer, error)
 	if err != nil {
 		return nil, err
 	}
+	a, err := m.asker(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !t.hub.Of(q.Watcher, a.ID()) {
+		return nil, &meta.Error{Code: meta.Denied, Text: "that watcher is another's"}
+	}
 	if q.Name != "status" {
 		m.queries.Add(1)
+	}
+	// Whether it may ask at all is known at once, and for these two that is all.
+	if q.Name == "balance" || q.Name == "allocate" {
+		if err := m.state.MayQuery(a, q); err != nil {
+			return nil, err
+		}
 	}
 	if q.Name == "balance" {
 		var b meta.QBalance
@@ -509,11 +557,11 @@ func (m *Master) query(ctx context.Context, q *meta.Query) (*meta.Answer, error)
 	}
 	if q.Name == "allocate" {
 		// Only advice: the change that uses the copies is checked by itself.
-		var a meta.QAllocate
-		if err := meta.Decode(q.Body, &a); err != nil {
+		var b meta.QAllocate
+		if err := meta.Decode(q.Body, &b); err != nil {
 			return nil, &meta.Error{Code: meta.Invalid, Text: err.Error()}
 		}
-		r, err := t.allocate(&a)
+		r, err := t.allocate(&b)
 		if err != nil {
 			return nil, err
 		}
@@ -524,46 +572,56 @@ func (m *Master) query(ctx context.Context, q *meta.Query) (*meta.Answer, error)
 			return nil, m.fails(err)
 		}
 	}
+	if err := m.state.MayQuery(a, q); err != nil {
+		return nil, err
+	}
 	switch q.Name {
 	case "signing-key":
 		var k meta.QSigningKey
 		if err := meta.Decode(q.Body, &k); err != nil {
 			return nil, &meta.Error{Code: meta.Invalid, Text: err.Error()}
 		}
-		b, err := m.signingKey(&k)
+		b, err := m.signingKey(a, &k)
 		return &meta.Answer{Body: b}, err
 	case "status":
 		s, err := t.status()
 		if err != nil {
 			return nil, err
 		}
-		return &meta.Answer{Body: meta.Encode(s)}, nil
+		b, err := a.Trim(q.Name, meta.Encode(s))
+		return &meta.Answer{Body: b}, err
 	}
-	a, err := t.hub.Query(ctx, q.Watcher, func(saw func(uint64)) (*meta.Answer, error) { return m.state.ReadQuery(q.Name, q.Body, saw) })
+	r, err := t.hub.Query(ctx, q.Watcher, func(saw func(uint64)) (*meta.Answer, error) { return m.state.ReadQuery(q.Name, q.Body, saw) })
 	if err != nil {
 		return nil, err
 	}
-	if a == nil {
+	if r == nil {
 		return nil, &meta.Error{Code: meta.Invalid, Text: "unknown query " + q.Name}
 	}
-	if q.Name == "pieces" && a.Err == nil {
-		if a.Body, err = t.reachable(a.Body); err != nil {
+	if q.Name == "pieces" && r.Err == nil {
+		if r.Body, err = t.reachable(r.Body); err != nil {
 			return nil, err
 		}
+	}
+	if r.Body, err = a.Trim(q.Name, r.Body); err != nil {
+		return nil, err
 	}
 	// What this shows may not be known everywhere yet.
 	if err := t.hub.Wait(ctx, t.hub.Last(), q.Watcher); err != nil {
 		return nil, m.fails(err)
 	}
-	return a, nil
+	return r, nil
 }
 
-func (m *Master) signingKey(q *meta.QSigningKey) ([]byte, error) {
+func (m *Master) signingKey(a *meta.Asker, q *meta.QSigningKey) ([]byte, error) {
 	var u *meta.User
 	if err := m.state.View(func(v *meta.View) error {
 		x, ok := v.User(q.AccessKey)
 		if !ok {
 			return &meta.Error{Code: meta.NoEntry, Text: "user"}
+		}
+		if !a.MaySign(x) {
+			return &meta.Error{Code: meta.NoEntry, Text: "user"} // as far as this key is concerned
 		}
 		u = x
 		return nil

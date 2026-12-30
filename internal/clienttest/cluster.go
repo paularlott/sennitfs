@@ -327,16 +327,16 @@ func (c *Cluster) allocate(q *meta.QAllocate) ([]byte, error) {
 
 func (c *Cluster) Elsewhere() {}
 
-func (c *Cluster) PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data, packed []byte) (meta.Copy, error) {
+func (c *Cluster) PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data, packed []byte) (meta.Receipt, error) {
 	if err := c.check("put:" + to.ID); err != nil {
-		return meta.Copy{}, err
+		return meta.Receipt{}, err
 	}
 	if chunkstore.Sum(data) != h {
-		return meta.Copy{}, errors.New("content doesn't match its hash")
+		return meta.Receipt{}, errors.New("content doesn't match its hash")
 	}
 	if packed != nil {
 		if b, err := chunkstore.Unpack(packed); err != nil || !bytes.Equal(b, data) {
-			return meta.Copy{}, errors.New("what is compressed isn't the content")
+			return meta.Receipt{}, errors.New("what is compressed isn't the content")
 		}
 	}
 	c.mu.Lock()
@@ -344,7 +344,7 @@ func (c *Cluster) PutChunk(ctx context.Context, to meta.Address, h meta.Hash, da
 	c.chunks[to.ID][h] = slices.Clone(data)
 	cp := meta.Copy{Server: to.ID, Disk: "disk-" + to.ID}
 	rand.Read(cp.Stamp[:])
-	return cp, nil
+	return meta.Receipt{Hash: h, Copy: cp, Size: uint32(len(data))}, nil
 }
 
 func (c *Cluster) GetChunk(ctx context.Context, from meta.Address, h meta.Hash) ([]byte, error) {

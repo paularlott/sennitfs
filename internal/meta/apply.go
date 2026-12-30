@@ -57,6 +57,9 @@ var ops = map[string]struct {
 	"unlock-all":        {op(dropLocks), false},
 	"user-put":          {op(putUser), false},
 	"user-delete":       {op(deleteUser), false},
+	"key-put":           {op(putKey), true},
+	"key-revoke":        {op(revokeKey), false},
+	"key-allow":         {op(allowKey), false},
 	"server-put":        {op(putServer), true},
 	"server-drain":      {op(drainServer), false},
 	"server-tag":        {op(tagServer), false},
@@ -224,6 +227,7 @@ func createBucket(t *tx, r *CreateBucket) (any, *Error) {
 	}
 	b := &Bucket{ID: uint32(t.newID()), Name: r.Name, Root: t.newIno(), Copies: where.Copies, Groups: where.Groups, Idle: where.Idle, WriteCopies: r.WriteCopies, Created: t.now,
 		FileMode: r.FileMode & 07777, DirMode: r.DirMode & 07777, UID: r.UID, GID: r.GID, ChunkSize: r.ChunkSize}
+	t.in(b.ID)
 	t.save(key(kBucket, []byte(b.Name)), b)
 	t.put(key(kBucketID, be8(uint64(b.ID))), []byte(b.Name))
 	t.changed(&Inode{Ino: b.Root, Bucket: b.ID, Kind: Dir, Mode: b.DirMode, UID: b.UID, GID: b.GID, Mtime: t.now, ChunkSize: b.ChunkSize})
@@ -244,6 +248,7 @@ func updateBucket(t *tx, r *UpdateBucket) (any, *Error) {
 	if err := t.place(b, r.Copies, r.Groups, r.Idle); err != nil {
 		return nil, err
 	}
+	t.in(b.ID)
 	t.save(key(kBucket, []byte(b.Name)), b)
 	return b, nil
 }
@@ -269,6 +274,7 @@ func deleteBucket(t *tx, r *DeleteBucket) (any, *Error) {
 	for _, u := range uploads {
 		t.endUpload(u)
 	}
+	t.in(b.ID)
 	t.del(key(kBucket, []byte(b.Name)))
 	t.del(key(kBucketID, be8(uint64(b.ID))))
 	t.del(key(kCount, be8(uint64(b.ID))))
@@ -348,6 +354,7 @@ func (t *tx) unlink(parent *Inode, name string, i *Inode) {
 	}
 	t.count(i.Bucket, -1, -int64(i.Size))
 	if i.Kind == Dir || i.Kind == Symlink {
+		t.in(i.Bucket)
 		t.del(key(kInode, be8(i.Ino)))
 		return
 	}
@@ -378,7 +385,7 @@ func makeEntry(t *tx, r *Make) (any, *Error) {
 		return nil, errf(TooBig, "%d pieces", len(r.Swaps))
 	}
 	if r.Ino != 0 {
-		if old, ok := t.inode(r.Ino); ok && old.Unlinked == 0 {
+		if old, ok := t.inode(r.Ino); ok && old.Unlinked == 0 && old.Bucket == p.Bucket {
 			return old, nil // the same request again
 		} else if ok || r.Ino > t.info.NextIno {
 			return nil, errf(Stale, "%d", r.Ino)
@@ -437,12 +444,14 @@ func inos(t *tx, r *Inos) (any, *Error) {
 	}
 	first := t.info.NextIno + 1
 	t.info.NextIno += r.Count
+	t.note(first, r.Count)
 	return &FirstIno{first}, nil
 }
 
 func hold(t *tx, r *Hold) (any, *Error) {
 	i, err := t.dir(r.Dir)
 	if err == nil {
+		t.in(i.Bucket)
 		t.held = append(t.held, key(kHeld, be8(i.Ino)))
 	}
 	return i, err
@@ -1234,6 +1243,7 @@ func purge(t *tx, r *Purge) (any, *Error) {
 		t.del(pieceKey(i.Ino, p.Idx))
 	}
 	if !more {
+		t.in(i.Bucket)
 		t.del(key(kInode, be8(i.Ino)))
 		t.del(key(kRemoved, be8(i.Ino)))
 		for _, l := range t.locks(i.Ino) {

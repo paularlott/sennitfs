@@ -498,7 +498,7 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 					defer func() { <-c.slots }()
 					packed := j.packed()
 					began := time.Now()
-					cp, err := c.cfg.Cluster.PutChunk(ctx, to, j.want.Hash, j.data, packed)
+					rc, err := c.cfg.Cluster.PutChunk(ctx, to, j.want.Hash, j.data, packed)
 					timing.Of("chunk put").Since(began)
 					mu.Lock()
 					defer mu.Unlock()
@@ -508,9 +508,9 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 						j.want.Avoid = append(j.want.Avoid, to.ID)
 						return
 					}
-					j.want.Have = append(j.want.Have, cp)
+					j.want.Have = append(j.want.Have, rc.Copy)
 					out.servers[to.ID] = to.Addr
-					out.receipts = append(out.receipts, meta.Receipt{Hash: j.want.Hash, Copy: cp})
+					out.receipts = append(out.receipts, rc)
 				}()
 			}
 		}

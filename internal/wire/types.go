@@ -20,7 +20,8 @@ type (
 		Traffic meta.Traffic
 		// Read are chunks read since the last time that may have been idle: see
 		// Welcome.Watch.
-		Read []meta.Hash
+		Read    []meta.Hash
+		KeysSum []byte // of the keys it knows, see meta.Keys
 	}
 	Welcome struct {
 		Epoch uint64
@@ -30,7 +31,13 @@ type (
 		// at all, and Watch the disks of which reads are told at once.
 		Keep  time.Duration
 		Watch []string
+		// Keys are the ids of all that are good, if the server has others.
+		Keys *GoodKeys
+		// ReceiptKey is for its receipts, and Now the log's time: see meta.Receipt.
+		ReceiptKey []byte
+		Now        int64
 	}
+	GoodKeys struct{ IDs []string }
 
 	// ChangeMasters adds a master, or removes one by name. While a new one is
 	// catching up the answer says how far behind it is, and to ask again.

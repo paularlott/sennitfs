@@ -31,18 +31,22 @@ type uses struct {
 	order    []Hash // in the order touched, for the same writes on every master
 	added    map[Hash]bool
 	missing  []Hash
+	sizes    map[Hash]uint32 // as receipts say
 	bad      *Error
 	machines map[string]string
 }
 
 func (t *tx) newUses(bucket uint32, receipts []Receipt, ticket int64) *uses {
-	u := &uses{t: t, bucket: bucket, receipts: map[Hash][]Copy{}, chunks: map[Hash]*Chunk{}, added: map[Hash]bool{}}
+	u := &uses{t: t, bucket: bucket, receipts: map[Hash][]Copy{}, chunks: map[Hash]*Chunk{}, added: map[Hash]bool{}, sizes: map[Hash]uint32{}}
 	if b, ok := t.bucketByID(bucket); ok {
 		u.b, u.copies, u.writes = b, b.Copies, b.Writes()
 	}
 	u.late = len(receipts) > 0 && (t.now-ticket > t.time.Ticket || ticket < t.info.Rescued)
 	for _, r := range receipts {
 		u.receipts[r.Hash] = append(u.receipts[r.Hash], r.Copy)
+		if r.Size > 0 {
+			u.sizes[r.Hash] = r.Size
+		}
 	}
 	return u
 }
@@ -62,6 +66,11 @@ func (u *uses) chunk(h Hash) *Chunk {
 
 func (u *uses) add(h Hash, size uint32) {
 	c := u.chunk(h)
+	if n := u.sizes[h]; n != 0 && n != size {
+		// It would be recorded, and keep others from using the chunk.
+		u.bad = errf(Invalid, "chunk %s has %d bytes, not %d", h, n, size)
+		return
+	}
 	if c.Size == 0 {
 		c.Size = size
 	} else if c.Size != size {

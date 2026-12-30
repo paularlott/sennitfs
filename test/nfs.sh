@@ -57,7 +57,7 @@ copy() { # name, runs until stopped; keeps sums of what was saved with fsync
 sleep 3
 active=$(/t/sennit status | awk '$3 == "active" {print $1; exit}')
 pid=$(pgrep -f "run --config /root/dev/$active.toml"); echo "pausing $active"; kill -STOP $pid; sleep 15
-next=$(SENNIT_CONFIG=/root/dev/c1.toml /t/sennit status | awk '$3 == "active" {print $1; exit}')
+next=$(SENNIT_CONFIG=/root/dev/admin.toml /t/sennit status | awk '$3 == "active" {print $1; exit}')
 [ -n "$next" ] && [ "$next" != "$active" ] && echo "ok $next took over" || { echo "FAIL no other master took over: '$next'"; fails=1; }
 kill -CONT $pid; sleep 3
 pid=$(pgrep -f "run --config /root/dev/c2.toml"); echo "pausing c2"; kill -STOP $pid; sleep 10; kill -CONT $pid; sleep 2

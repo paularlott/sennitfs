@@ -53,7 +53,7 @@ var settings = func() (l []setting) {
 }()
 
 // connect is what reaching a cluster takes.
-var connect = []string{"masters", "cluster_key_file", "log_level"}
+var connect = []string{"masters", "key_file", "cluster_key_file", "log_level"}
 
 // RunFlags has a flag for every setting.
 func RunFlags() []cli.Flag { return flags(func(setting) bool { return true }) }
@@ -129,7 +129,7 @@ func (s setting) value(cmd *cli.Command) (any, error) {
 
 // LoadFor is Load for a command that has some of the settings as flags: a flag
 // goes before the environment, and that before the file. Without a file the
-// masters and the cluster key have to be given.
+// masters and a key have to be given.
 func LoadFor(cmd *cli.Command, file string) (*Config, error) {
 	c := &Config{}
 	if file != "" {
@@ -140,6 +140,7 @@ func LoadFor(cmd *cli.Command, file string) (*Config, error) {
 	} else if cmd.FlagSource("masters") == cli.SourceNone {
 		return nil, errors.New("give --config FILE or set SENNIT_CONFIG")
 	}
+	given := map[string]int{} // how, for the two kinds of key
 	for _, s := range settings {
 		from := cmd.FlagSource(s.flag())
 		if from != cli.SourceEnv && from != cli.SourceCommandLine {
@@ -167,9 +168,21 @@ func LoadFor(cmd *cli.Command, file string) (*Config, error) {
 		switch s.path {
 		case "cluster_key_file":
 			c.ClusterKey = ""
+			fallthrough
+		case "key_file":
+			given[s.path] = 1
+			if from == cli.SourceCommandLine {
+				given[s.path] = 2
+			}
 		case "ui.password_file":
 			c.UI.Password = ""
 		}
+	}
+	// One kind of key goes before the other as well.
+	if own, all := given["key_file"], given["cluster_key_file"]; own > all {
+		c.ClusterKey, c.ClusterKeyFile = "", ""
+	} else if all > own {
+		c.KeyFile = ""
 	}
 	return c, c.check()
 }

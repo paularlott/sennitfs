@@ -35,7 +35,7 @@ This starts 3 masters, 4 chunk servers with 2 disks each, 2 S3 servers and 2 NFS
 **Command line:**
 
 ```bash
-SENNIT_CONFIG=.dev/m1.toml bin/sennit status
+SENNIT_CONFIG=.dev/admin.toml bin/sennit status
 ```
 
 `bin/sennit --help` lists the commands, and `--help` after any of them what it takes. Long flags have two dashes. `source <(sennit completion zsh)` (or `bash`, `fish`, `powershell`) completes commands and flags, once `sennit` is in your `PATH`.
@@ -57,10 +57,10 @@ For NFSv3 use `vers=3,nolock,proto=tcp,mountproto=tcp,port=7795,mountport=7795`.
 **Mount**, on Linux, as root. About 6 to 7 times as fast as NFS for many small files:
 
 ```bash
-bin/sennit mount --config .dev/m1.toml --path demo /mnt
+bin/sennit mount --config .dev/mount.toml --path demo /mnt
 ```
 
-Metadata of files and folders is kept in memory, some 600 bytes for each. Up to 256 MB stays (`--meta-cache-min-mb`), there is never more than 512 MB (`--meta-cache-max-mb`), and between the two, what wasn't used for 30 minutes is dropped (`--meta-cache-age`). With 900,000 files the whole process then took about 770 MB. It runs until it is stopped or `/mnt` is unmounted. The configuration only has to have the masters and the cluster key. If the machine itself dies, new files closed in the last 10 ms or so may be missing; `--sync` prevents that, and is slower.
+Metadata of files and folders is kept in memory, some 600 bytes for each. Up to 256 MB stays (`--meta-cache-min-mb`), there is never more than 512 MB (`--meta-cache-max-mb`), and between the two, what wasn't used for 30 minutes is dropped (`--meta-cache-age`). With 900,000 files the whole process then took about 770 MB. It runs until it is stopped or `/mnt` is unmounted. The configuration only has to have the masters and a [key](#keys) for mounts. If the machine itself dies, new files closed in the last 10 ms or so may be missing; `--sync` prevents that, and is slower.
 
 **Content in memory, or on a disk of this machine.** What was read or written last stays in memory, 128 MB of it (`--content-cache-mb`), besides what the kernel keeps. For more, give it a folder on a local disk and a size:
 
@@ -91,7 +91,7 @@ sennit clone --chown 33:33 --exclude .git --exclude '*.log' /mnt/latest /mnt/3.2
 | | What is needed | What it may do |
 | --- | --- | --- |
 | Both folders under one Sennit mount, on Linux | Nothing: no configuration, no key | What this user could do with `cp` and `rm` |
-| `demo:latest`, a bucket and path as in `knot file copy` (`demo::latest` is the same) | The cluster key, as for all other commands | Everything |
+| `demo:latest`, a bucket and path as in `knot file copy` (`demo::latest` is the same) | A [key](#keys) for `admin` or `mount`, or the cluster key | Everything, in the buckets the key is for |
 
 - **An ordinary user** gets the files they may read, and the copies belong to them, without setuid. What they may not read, replace or delete is left and named, and the command then fails at the end. The group is kept if they are in it.
 - **Root** keeps the owners, and can give the copy to others with `--chown`. In a container that is so for root with the capabilities for it (`CAP_CHOWN`, `CAP_DAC_OVERRIDE` and `CAP_FOWNER`), and not in a user namespace of its own.
@@ -179,14 +179,14 @@ By themselves chunks only move once a disk is 5 points from the average. `server
 
 ## Run it on several machines
 
-Each machine has one configuration with the roles it takes. Make the key once with `sennit key` and put the same one on all, readable only by the user Sennit runs as.
+Each machine has one configuration with the roles it takes. Make the cluster key once with `sennit key` and put it on the machines with masters, readable only by the user Sennit runs as. Other machines get a [key of their own](#keys) instead.
 
 ```toml
 name = "node1"                       # different on each
-cluster_key_file = "/etc/sennit/key"
+cluster_key_file = "/etc/sennit/key" # with a master. Without: key_file = "/etc/sennit/node1.key"
 masters = ["node1=10.0.0.1:7700", "node2=10.0.0.2:7700", "node3=10.0.0.3:7700"]  # those it begins with, the same on all
 data = "/var/lib/sennit"
-listen = "10.0.0.1:7700"             # TCP for Sennit, UDP and TCP for gossip
+listen = "10.0.0.1:7700"             # TCP for Sennit. UDP and TCP one port further for gossip, only with the cluster key
 
 [master]                             # on those that are masters
 
@@ -213,6 +213,38 @@ password_file = "/etc/sennit/ui-password"
 sennit run --config /etc/sennit/node1.toml
 ```
 
+### Keys
+
+The cluster key is the root of all others, and only masters need it. Give every other part a key of its own, so that a machine which is broken into can do no more than its part, and can be shut out:
+
+```bash
+export SENNIT_CONFIG=/etc/sennit/node1.toml       # one with the cluster key, for the first
+sennit key create ops --role admin                # for the command line. Writes ops.key
+sennit key create node4 --role chunks             # has to be named as the chunk server
+sennit key create gate1 --role s3 --role nfs      # one process with two parts
+sennit key create laptop --role mount --bucket photos --bucket music:ro
+```
+
+Copy the file to its machine, name it in the configuration with `key_file` in place of `cluster_key_file`, and delete it where it was made. This is all that a mount or the command line needs:
+
+```toml
+key_file = "/etc/sennit/laptop.key"
+masters = ["node1=10.0.0.1:7700", "node2=10.0.0.2:7700", "node3=10.0.0.3:7700"]
+```
+
+| Role | What it is for |
+| --- | --- |
+| `chunks` | A chunk server |
+| `s3`, `nfs`, `mount` | Files. With `--bucket` only those buckets, and with `:ro` only for reading them |
+| `ui` | The web UI: files, buckets, S3 users, draining |
+| `admin` | The command line: all that `ui` may do, and also keys, masters and copies of the metadata |
+
+- **`sennit key list`** shows the keys and their buckets, **`sennit key allow NAME --bucket ...`** changes the buckets at once, without a new file, and **`sennit key revoke NAME`** makes a key useless: at once with the masters, and within seconds with chunk servers. A chunk server that can't reach a master goes on with the last list it had.
+- **An S3 server held to some buckets** serves only those S3 users who can do no more than it can: no admins, and nobody with access to another bucket. It makes and deletes no buckets.
+- **For reading only** means no locks either, and no change of times.
+- **A process with a master** needs the cluster key alone, for all its roles.
+- **Moving a cluster that has the cluster key everywhere:** nothing has to be done at once, as that key goes on working for any part. Make a key for a part, change its configuration, restart it, delete the cluster key there, and go on with the next. A machine that had the cluster key could have kept it: only a new cluster has a new one.
+
 **A second network for copies** is optional. With this in `[chunks]`, chunk servers fetch chunks from each other over it, for the copies beyond the write copies and for repairs:
 
 ```toml
@@ -235,10 +267,11 @@ Leave out the sections a machine shouldn't do. `sennit run --help` lists all set
 | `disks = ["/a", "/b"]` in `[chunks]` | `SENNIT_CHUNKS_DISKS=/a,/b` | `--chunks-disks /a --chunks-disks /b` |
 
 - **Which roles run is up to the file:** a role runs when its section is there. An environment variable for another role does nothing, and a flag for one is an error.
-- **The cluster key and the UI's password** can only be given this way as files, `--cluster-key-file` and `--ui-password-file`, as others on the machine can see a command line.
+- **Keys and the UI's password** can only be given this way as files, `--key-file`, `--cluster-key-file` and `--ui-password-file`, as others on the machine can see a command line.
 - **The size after a disk's folder** (`30GB`, `1.5TB`) is the most Sennit takes there, with all it needs besides content. New chunks go to the disks in proportion to what is left on each. With a smaller one than is in use, chunks move to other disks until it fits in with them; nothing moves if the others are no emptier. A change needs a restart of that chunk server.
 - **Folders and files** in the configuration are relative to it, and otherwise to where Sennit is started.
-- `status`, `bucket`, `user`, `server`, `master` and `mount` take `--masters`, `--cluster-key-file` and `--log-level`, and with the first two need no file.
+- `status`, `bucket`, `user`, `key`, `server`, `master` and `mount` take `--masters`, `--key-file`, `--cluster-key-file` and `--log-level`, and with the masters and a key need no file.
+- **`--key-file` and `--cluster-key-file`** exclude each other: one that is given replaces the other in the file.
 - `sennit dev` doesn't pass these variables on to its processes.
 
 - **A master restored from a backup:** start it once with `--recover-master`.
@@ -309,7 +342,7 @@ To start again from a copy:
 4. Restart S3 and NFS servers that went on running, and remount. They can go on showing changes from after the copy.
 5. `sennit master damaged` lists the files that can't be read, once all chunk servers are back.
 
-Everything done after the copy is lost. An old master that turns up later is refused. Chunks stored after the copy are in no file now; they are kept for 30 days (`rescue_wait` in `[master]`) and counted by `sennit master damaged`, but nothing puts them back into files.
+Everything done after the copy is lost. So are keys: one made after it isn't known, and has to be made again. **One revoked after it is good again**: look at `sennit key list`. An old master that turns up later is refused. Chunks stored after the copy are in no file now; they are kept for 30 days (`rescue_wait` in `[master]`) and counted by `sennit master damaged`, but nothing puts them back into files.
 
 ## Tests
 
@@ -319,6 +352,7 @@ All but the first four need Docker. They use containers of their own and remove 
 | --- | --- |
 | `go test -race ./...` | Unit tests, a simulation of the masters' log, S3 with rclone if it is installed |
 | `test/cli.sh` | Every command but `mount`, on a small cluster of its own |
+| `test/keys.sh` | A key for each part: what mounts and S3 servers held to some buckets can't do, also with requests made by hand, and what is left of a revoked key |
 | `test/mutate-mlog.sh` | Breaks each safety rule of the log in turn, to see that a test notices |
 | `test/mutate-holds.sh` | The same for the rules by which a mount makes files in its own memory |
 | `test/fault/run.sh 8 4 -chunks 4` | **The failure test:** 8 runs, 4 at once. Real processes are killed, paused, cut off and brought back with old data during writes |

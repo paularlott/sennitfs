@@ -747,6 +747,7 @@ func (m *memory) run() {
 			continue
 		}
 		try = 0
+		m.c.readOnly.Store(&w.ReadOnly)
 		m.mu.Lock()
 		if w.ID != m.id {
 			m.is(w.ID)

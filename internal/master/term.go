@@ -25,7 +25,8 @@ type term struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	hub *watch.Hub // those told of changes
+	hub    *watch.Hub // those told of changes
+	owners owners
 	// own makes a change as the active master: m.own, but for tests.
 	own func(ctx context.Context, op string, body, out any) error
 
@@ -55,6 +56,7 @@ type term struct {
 type live struct {
 	hello wire.Hello
 	seen  time.Time
+	keyed bool // it has a key of its own
 	// checked is set once what this instance has was compared with the state.
 	// Until then the copies on it don't count: a machine that lost power may
 	// have lost some.
@@ -161,7 +163,8 @@ func (t *term) hello(ctx context.Context, h *wire.Hello) (draining []string, err
 		t.forgive(h.Server.ID) // what failed on the run before needn't now
 		t.log.Info("chunk server is up", "server", h.Server.ID, "addr", h.Server.Addr, "checked", l.checked)
 	}
-	l.hello, l.seen = *h, time.Now()
+	who := wire.Who(ctx)
+	l.hello, l.seen, l.keyed = *h, time.Now(), who != nil && !who.Cluster
 	return rec.DrainDisks, nil
 }
 

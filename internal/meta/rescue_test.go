@@ -40,7 +40,7 @@ func TestRescue(t *testing.T) {
 	}
 	receipts := func(h Hash, stamp byte) (l []Receipt) {
 		for _, s := range []string{"s1", "s2"} {
-			l = append(l, Receipt{h, Copy{Server: s, Disk: s, Stamp: Stamp{stamp, s[1]}}})
+			l = append(l, Receipt{Hash: h, Copy: Copy{Server: s, Disk: s, Stamp: Stamp{stamp, s[1]}}})
 		}
 		return l
 	}

@@ -19,6 +19,7 @@ package watch
 import (
 	"context"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
@@ -58,6 +59,7 @@ type watcher struct {
 	keys    int
 	wake    chan struct{}
 	holds   map[uint64]*hold // by tag
+	by      string           // the key it came with. With another nobody is this watcher
 }
 
 func NewHub() *Hub {
@@ -87,12 +89,28 @@ func (h *Hub) Publish(l []meta.Touched) {
 	for _, x := range l {
 		n += len(x.Keys)
 	}
+	plain := l
+	if slices.ContainsFunc(l, func(x meta.Touched) bool { return x.Keyed }) {
+		plain = slices.DeleteFunc(slices.Clone(l), func(x meta.Touched) bool { return x.Keyed })
+	}
 	for _, w := range h.m {
-		w.pending = append(w.pending, l...)
+		if w.by == "" {
+			w.pending = append(w.pending, plain...)
+		} else {
+			w.pending = append(w.pending, l...)
+		}
 		if w.keys += n; w.keys > most {
 			w.pending, w.keys = []meta.Touched{{Index: h.last, All: true}}, 0
 		}
 	}
+}
+
+// Of says whether a watcher came with a key, or isn't here.
+func (h *Hub) Of(id uint64, by string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	w := h.m[id]
+	return id == 0 || w == nil || w.by == by
 }
 
 // Last is the newest change there is.
@@ -151,6 +169,10 @@ func (h *Hub) Poll(ctx context.Context, r *meta.Watch, confirm func(context.Cont
 	came := Now()
 	h.mu.Lock()
 	w := h.m[r.ID]
+	if w != nil && w.by != r.By {
+		h.mu.Unlock()
+		return nil, &meta.Error{Code: meta.NoWatcher}
+	}
 	if r.Leave {
 		h.gone(r.ID)
 		h.mu.Unlock()
@@ -191,7 +213,7 @@ func (h *Hub) Poll(ctx context.Context, r *meta.Watch, confirm func(context.Cont
 			for id == 0 || h.m[id] != nil {
 				id = rand.Uint64()
 			}
-			w = &watcher{wake: make(chan struct{}, 1), holds: map[uint64]*hold{}}
+			w = &watcher{wake: make(chan struct{}, 1), holds: map[uint64]*hold{}, by: r.By}
 			h.m[id] = w
 			// Until Over nobody was answered here: they can go on.
 			for _, x := range r.Holds {

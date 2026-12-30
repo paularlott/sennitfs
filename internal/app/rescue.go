@@ -32,6 +32,9 @@ func (c *Config) CanRescue() error {
 	if c.Master == nil || c.Data == "" {
 		return errors.New("this has to be the configuration of a master")
 	}
+	if err := c.mayRun(); err != nil {
+		return err
+	}
 	dir := filepath.Join(c.Data, "master")
 	if has, err := master.HasData(dir); err != nil {
 		return err
@@ -65,5 +68,9 @@ func Rescue(c *Config, copy *os.File, log *slog.Logger) error {
 	if err := version.Keep(c.Data); err != nil {
 		return err
 	}
-	return master.Rescue(filepath.Join(c.Data, "master"), c.Name, addr, copy, c.key, log)
+	key, err := c.Key()
+	if err != nil {
+		return err
+	}
+	return master.Rescue(filepath.Join(c.Data, "master"), c.Name, addr, copy, key, log)
 }

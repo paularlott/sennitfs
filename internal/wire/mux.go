@@ -141,7 +141,8 @@ func serveMux(_ *http.Server, conn *tls.Conn, h http.Handler) {
 	defer conn.Close()
 	conn.SetDeadline(time.Time{})
 	f := &framed{Conn: conn, w: bufio.NewWriterSize(conn, 64<<10)}
-	all, stop := context.WithCancel(context.Background())
+	cs := conn.ConnectionState()
+	all, stop := context.WithCancel(As(context.Background(), peerOf(&cs)))
 	defer stop()
 	slots := make(chan struct{}, 1024)
 	var mu sync.Mutex
@@ -167,7 +168,7 @@ func serveMux(_ *http.Server, conn *tls.Conn, h http.Handler) {
 			if err != nil {
 				return
 			}
-			req.RemoteAddr = conn.RemoteAddr().String()
+			req.RemoteAddr, req.TLS = conn.RemoteAddr().String(), &cs
 			slots <- struct{}{}
 			ctx, cancel := context.WithCancel(all)
 			mu.Lock()
@@ -218,7 +219,8 @@ func parseRequest(b []byte) (*http.Request, error) {
 	if b = b[n+1:]; len(b) < l {
 		return nil, bad
 	}
-	r := &http.Request{Method: method, URL: &url.URL{Path: path}, RequestURI: path, Host: serverName, Header: http.Header{},
+	at, query, _ := strings.Cut(path, "?")
+	r := &http.Request{Method: method, URL: &url.URL{Path: at, RawQuery: query}, RequestURI: path, Host: serverName, Header: http.Header{},
 		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Body: http.NoBody}
 	if l > 0 {
 		r.Header.Set(headerOf(path), string(b[:l]))
@@ -253,6 +255,7 @@ type result struct {
 // link is one connection to one address.
 type link struct {
 	f    *framed
+	who  *Identity    // at the other end
 	busy atomic.Int32 // requests with no answer yet
 	next atomic.Uint64
 	last atomic.Int64 // when something came in, by the clock of links
@@ -465,6 +468,10 @@ func (p *pool) link(ctx context.Context, addr string, bulk bool) (*link, error) 
 				ls.mu.Lock()
 				if ls.failed[at] = err; err == nil {
 					l := &link{f: &framed{Conn: c, w: bufio.NewWriterSize(c, 64<<10)}, waiting: map[uint64]chan result{}}
+					if t, ok := c.(*tls.Conn); ok {
+						cs := t.ConnectionState()
+						l.who = peerOf(&cs)
+					}
 					l.last.Store(since())
 					ls.list[at] = l
 					go l.read()
@@ -507,6 +514,9 @@ func (p *pool) ask(ctx context.Context, method, addr, path, header string, body 
 		return 0, nil, err
 	}
 	defer l.busy.Add(-1)
+	if !l.who.serves(method, path) {
+		return 0, nil, imposter(l.who)
+	}
 	r := l.ask(ctx, head, body)
 	return r.status, r.body, r.err
 }

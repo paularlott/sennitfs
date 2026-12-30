@@ -45,6 +45,8 @@ has "no file, flags" active status --masters m1=$m --masters m2=127.0.0.1:$((por
 no "no file, no key" "key" status --masters m1=$m
 export SENNIT_MASTERS="m1=$m,m2=127.0.0.1:$((port + 2)),m3=127.0.0.1:$((port + 4))" SENNIT_CLUSTER_KEY_FILE="$k"
 has "no file, environment" active status
+has "the key of a part goes before it, as a flag" active status --key-file "$tmp/dev/admin.key"
+no "both kinds of key" "both given" status --key-file "$tmp/dev/admin.key" --cluster-key-file "$k"
 no "a flag goes before it" "isn't name=host:port" status --masters nonsense
 unset SENNIT_MASTERS SENNIT_CLUSTER_KEY_FILE
 has "run lists settings" "SENNIT_MASTER_FLUSH_EVERY, cfg: master.flush_every" run --help
@@ -130,6 +132,29 @@ has "  replaces all rights" "^ben +SENNITCLITEST +0:0 +two \(read\)$" user list
 no "user access, unknown" "no user has" user access NOBODY --admin
 has "user delete" "" user delete SENNITCLITEST
 out=$("$s" user list); case $out in *SENNITCLITEST*) fail "  is gone" ;; *) ok "  is gone" ;; esac
+
+has "key create" "The key phone is in" key create phone --role mount --bucket two --bucket demo:ro --out "$tmp/phone.key"
+has "key list" "^phone +mount +two, demo:ro " key list
+no "key create, the name is taken" "a key named phone" key create phone --role mount --out "$tmp/phone2.key"
+no "key create, the file is there" "exists" key create phone3 --role mount --out "$tmp/phone.key"
+no "key create, no role" "role" key create phone3 --out "$tmp/phone3.key"
+no "key create, no such role" "no role" key create phone3 --role master --out "$tmp/phone3.key"
+no "key create, a bucket for a chunk server" "only keys for" key create c9 --role chunks --bucket two --out "$tmp/phone3.key"
+no "key create, a wrong bucket" "NAME:ro" key create phone3 --role mount --bucket two:x --out "$tmp/phone3.key"
+if [ -e "$tmp/phone3.key" ]; then fail "  leaves no file"; else ok "  leaves no file"; fi
+has "key create, shown" "PRIVATE KEY" key create shown --role s3 --role nfs --out -
+has "  for several parts" "^shown +s3,nfs +all " key list
+has "a limited key shows its buckets" "^two " bucket list --key-file "$tmp/phone.key"
+if echo "$out" | grep -q "^cps"; then fail "  and no other"; else ok "  and no other"; fi
+no "  and makes no key" "may not ask" key create x --role admin --out "$tmp/x.key" --key-file "$tmp/phone.key"
+no "key allow, nothing said" "give --bucket or --all-buckets" key allow phone
+has "key allow" "" key allow phone --bucket cps:ro
+has "  takes the place of the rest" "^phone +mount +cps:ro " key list
+has "key allow --all-buckets" "" key allow phone --all-buckets
+has "key revoke" "" key revoke phone
+no "  is refused" "revoked" bucket list --key-file "$tmp/phone.key"
+no "key revoke, again" "no key is named" key revoke phone
+no "unknown command of key" "." key lst
 
 has "server list" "^c3 .* up " server list
 if out=$(echo n | "$s" server drain c3 2>&1); then fail "server drain, not confirmed"; else case $out in *"ALL of c3 "*"nothing was changed"*) ok "server drain, not confirmed" ;; *) fail "server drain, not confirmed" ;; esac; fi

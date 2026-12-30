@@ -16,6 +16,7 @@ import (
 
 	"github.com/paularlott/sennit/internal/client"
 	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/wire"
 )
 
 // value is what a path should have: a link's target and attributes, or a
@@ -83,7 +84,11 @@ func newWork(c *cluster) *work {
 }
 
 func (w *work) client(name string) *client.Client {
-	return client.New(client.Config{Cluster: w.c.remote(), Gateway: name, Kind: "test", Patience: 60 * time.Second, Logger: quiet, CacheBytes: 1 << 20})
+	return w.clientBy(name, w.c.limited)
+}
+
+func (w *work) clientBy(name string, by *wire.Caller) *client.Client {
+	return client.New(client.Config{Cluster: w.c.remote(by), Gateway: name, Kind: "test", Patience: 60 * time.Second, Logger: quiet, CacheBytes: 1 << 20})
 }
 
 func (w *work) fail(format string, a ...any) {
@@ -93,7 +98,7 @@ func (w *work) fail(format string, a ...any) {
 func (w *work) failures() int { return int(w.bad.Load()) }
 
 func (w *work) start() {
-	cl := w.client("setup")
+	cl := w.clientBy("setup", w.c.caller)
 	b, err := cl.CreateBucket(w.ctx, &meta.CreateBucket{Name: "test", Copies: *copies, WriteCopies: *writes, ChunkSize: uint32(*chunk), FileMode: 0644, DirMode: 0755})
 	must(err)
 	w.bucket = b

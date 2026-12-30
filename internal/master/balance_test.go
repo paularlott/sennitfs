@@ -88,7 +88,7 @@ func newRig(t *testing.T, copies int, disks ...int) *rig {
 		}
 		mux := http.NewServeMux()
 		r.serve(mux, id)
-		s := wire.Serve(l, mux, server, slog.New(slog.DiscardHandler))
+		s := wire.Serve(l, mux, server, nil, slog.New(slog.DiscardHandler))
 		t.Cleanup(func() { s.Close() })
 		rec := meta.Server{ID: id, Machine: "machine-" + id, Addr: l.Addr().String(), Instance: "i"}
 		var status []meta.DiskStatus

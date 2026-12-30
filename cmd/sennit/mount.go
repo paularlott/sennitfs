@@ -23,7 +23,7 @@ import (
 var mountCommand = &cli.Command{
 	Name:        "mount",
 	Usage:       "Mount the storage on this machine, on Linux as root",
-	Description: "It runs until it is stopped or the folder is unmounted. Of the configuration only the masters and the cluster key are used.",
+	Description: "It runs until it is stopped or the folder is unmounted. Of the configuration only the masters and the key are used, which has to be one for the role mount.",
 	Arguments:   []cli.Argument{arg("folder", "where to mount")},
 	Flags: []cli.Flag{
 		&cli.StringFlag{Name: "path", Usage: "a bucket, or a folder in one; all buckets unless given"},
@@ -97,6 +97,9 @@ func mount(ctx context.Context, cmd *cli.Command) error {
 		return fmt.Errorf("%s can't be mounted: %w", at, err)
 	}
 	defer cl.Close()
+	if c.OwnKey() {
+		go cl.Stay(ctx)
+	}
 	if f := os.Getenv("SENNIT_TIMES"); f != "" { // SIGUSR1 writes there what took how long
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGUSR1)

@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/paularlott/sennit/internal/meta"
@@ -27,7 +29,7 @@ type Cluster interface {
 	// looks for another master.
 	Elsewhere()
 	// PutChunk stores data. packed is the same compressed, or nil.
-	PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data, packed []byte) (meta.Copy, error)
+	PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data, packed []byte) (meta.Receipt, error)
 	// GetChunk returns a chunk that has been checked against its hash.
 	GetChunk(ctx context.Context, from meta.Address, h meta.Hash) ([]byte, error)
 	// ReportBad tells the active master that a copy couldn't be read.
@@ -46,8 +48,8 @@ type Config struct {
 	// DiskCache is a folder on this machine for chunks, and how much to keep there,
 	// as folder=size. Others can use the same one.
 	DiskCache string
-	Uploads    int   // chunks uploaded at once (16)
-	Plain      bool  // chunks are not to be compressed
+	Uploads   int  // chunks uploaded at once (16)
+	Plain     bool // chunks are not to be compressed
 	// Remember is how many bytes of metadata to keep in memory at most, 0 for
 	// none. It is never out of date, but other servers' changes to files take a
 	// little longer while this one is in use.
@@ -74,8 +76,8 @@ type Client struct {
 	log   *slog.Logger
 	cache *chunkCache
 	disk  *diskCache // nil without one
-	mem   *memory // nil when nothing is to be remembered
-	ahead *ahead  // the same
+	mem   *memory    // nil when nothing is to be remembered
+	ahead *ahead     // the same
 	large *large
 	folds *folds
 	slots chan struct{} // for uploads
@@ -89,6 +91,28 @@ type Client struct {
 	info    *meta.Info
 	advice  map[uint32]*advice // by bucket
 	cuts    map[uint64]uint32  // chunk sizes by file, for those not remembered
+
+	readOnly atomic.Pointer[[]uint32]
+}
+
+// ReadOnly says whether this client's key may only read a bucket, as far as is
+// known. If it isn't yet, a change fails later, when it is saved.
+func (c *Client) ReadOnly(bucket uint32) bool {
+	l := c.readOnly.Load()
+	return l != nil && slices.Contains(*l, bucket)
+}
+
+// Stay keeps a session open until ctx ends, for the masters to know that this one
+// is there although nobody uses it.
+func (c *Client) Stay(ctx context.Context) {
+	for ctx.Err() == nil && c.ctx.Err() == nil {
+		c.session(ctx)
+		select {
+		case <-time.After(RenewEvery):
+		case <-ctx.Done():
+		case <-c.ctx.Done():
+		}
+	}
 }
 
 type session struct {

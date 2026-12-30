@@ -70,6 +70,8 @@ type Server struct {
 
 	busy atomic.Int64 // requests from clients being served
 
+	known *known // about keys
+
 	started                                         time.Time
 	read, reads, written, writes, copied, copiesHad atomic.Uint64
 
@@ -105,6 +107,10 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s.idle = newReads(readsFile(cfg.State))
+	var err error
+	if s.known, err = openKnown(cfg.State); err != nil {
+		return nil, err
+	}
 	if b, err := os.ReadFile(s.epochFile()); err == nil {
 		s.epoch, err = strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
 		if err != nil {
@@ -352,10 +358,11 @@ func (s *Server) traffic() meta.Traffic {
 // hello keeps the active master told that this server is here.
 func (s *Server) hello() {
 	for {
-		h := &wire.Hello{Instance: s.instance, Server: meta.Server{ID: s.cfg.Name, Machine: s.cfg.Machine, Addr: s.cfg.Addr}, Second: s.cfg.Second, Traffic: s.traffic(), Read: s.idle.telling()}
+		h := &wire.Hello{Instance: s.instance, Server: meta.Server{ID: s.cfg.Name, Machine: s.cfg.Machine, Addr: s.cfg.Addr}, Second: s.cfg.Second, Traffic: s.traffic(), Read: s.idle.telling(), KeysSum: s.known.sum()}
 		h.Disks, h.Server.Disks = s.status()
 		ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
 		var w wire.Welcome
+		sent := time.Now()
 		err := s.cfg.Remote.Ask(ctx, "/master/hello", h, &w)
 		cancel()
 		wait := s.cfg.HelloEvery
@@ -371,8 +378,18 @@ func (s *Server) hello() {
 			s.draining = w.Draining
 			s.mu.Unlock()
 			s.idle.welcome(w.Keep, w.Watch)
+			if err := s.known.told(&w, sent); err != nil {
+				s.log.Error("saving which keys are good", "error", err)
+			}
 		}
-		if !s.sleep(wait) {
+		select {
+		case <-time.After(wait):
+		case <-s.known.soon:
+			// Not more often than this, whoever asks.
+			if !s.sleep(100 * time.Millisecond) {
+				return
+			}
+		case <-s.ctx.Done():
 			return
 		}
 	}
@@ -469,6 +486,13 @@ func (s *Server) Register(mux *http.ServeMux) {
 				wire.Fail(w, err)
 				return
 			}
+			size := len(b)
+			if packed {
+				if size, err = chunkstore.UnpackedLen(b); err != nil {
+					wire.Fail(w, err)
+					return
+				}
+			}
 			cp, err := s.put(h, b, packed, r.URL.Query().Get("disk"))
 			if err != nil {
 				wire.Fail(w, err)
@@ -476,7 +500,9 @@ func (s *Server) Register(mux *http.ServeMux) {
 			}
 			s.written.Add(uint64(len(b)))
 			s.writes.Add(1)
-			wire.Answer(w, meta.Encode(&cp))
+			rc := &meta.Receipt{Hash: h, Copy: cp, Size: uint32(size)}
+			s.known.prove(rc)
+			wire.Answer(w, meta.Encode(rc))
 		}
 	}
 	mux.HandleFunc("PUT /chunk/{hash}", put(false))

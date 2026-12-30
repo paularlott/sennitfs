@@ -19,7 +19,7 @@ func main() {
 	root := &cli.Command{
 		Name:        "sennit",
 		Usage:       "Clustered storage over S3, NFS and a mount",
-		Description: "clone, status, bucket, user, server and master ask a running cluster. For them, --config is any configuration of the cluster: its masters and cluster key are used. They can be given by --masters and --cluster-key-file instead.",
+		Description: "clone, status, bucket, user, key, server and master ask a running cluster. For them, --config is a configuration with its masters and a key for the role admin, or the cluster key. They can be given by --masters and --key-file instead.",
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "config", Aliases: []string{"c"}, Usage: "configuration file", EnvVars: []string{"SENNIT_CONFIG"}, Global: true},
 		},

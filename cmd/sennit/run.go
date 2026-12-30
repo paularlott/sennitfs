@@ -10,17 +10,7 @@ import (
 	"github.com/paularlott/cli"
 
 	"github.com/paularlott/sennit/internal/app"
-	"github.com/paularlott/sennit/internal/wire"
 )
-
-var keyCommand = &cli.Command{
-	Name:  "key",
-	Usage: "Make a new cluster key",
-	Run: func(context.Context, *cli.Command) error {
-		fmt.Println(wire.NewClusterKey())
-		return nil
-	},
-}
 
 var runCommand = &cli.Command{
 	Name:        "run",

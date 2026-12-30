@@ -87,6 +87,15 @@ Not tried: copies between versions of Sennit, a chunk server's disk that is full
 
 Not tried: large clusters, how long a walk over 100 million chunks takes, and disks of real different sizes without a limit.
 
+## Keys
+
+- **`go test ./internal/meta ./internal/wire ./internal/app`**: every path, command and query has an entry that says who may ask, or the test fails. A key held to one bucket to write and one to read, against all that names a file, folder, upload or bucket, in its own buckets and another's. What it is told of changes, receipts made up or altered, another key's sessions, watchers and file numbers. Certificates of another cluster, signed by themselves, with a changed role or for another public key, and that another version is refused first.
+- **`go test ./internal/master -run TestKeys`**: 3 masters and 2 chunk servers over TLS, each with its key. The same with requests made by hand, made up receipts for content that another bucket shares, a master that stops, a key revoked, and a chunk server that is started again without a master.
+- **`test/keys.sh`**: a whole cluster of processes in a container, with real mounts and S3 servers: see the head of the file.
+- **The failure test** runs with keys of their own for the chunk servers and one for the clients that is held to their bucket (`-keys=false` for the cluster key everywhere).
+
+Not tried: many keys (each chunk server gets the list of all ids whenever one changes), and moving a real cluster from the cluster key.
+
 ## sennit clone
 
 - **`go test ./internal/tree`**, against a cluster in memory: random folders copied over others with and without `--delete` and excludes, while one in four requests or answers is lost; a copy that is stopped again and again and goes on; a source that others change and delete meanwhile, where each copied file was one whole version. No content was read or stored for a copy in the same bucket.

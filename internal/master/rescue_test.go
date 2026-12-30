@@ -71,8 +71,18 @@ func (r *running) Leader() (id string) {
 func (r *running) OnChange(func())           {}
 func (r *running) List() []meta.MemberStatus { return nil }
 
-func (l *lab) remote() *wire.Remote {
-	c := l.caller()
+func (l *lab) remote() *wire.Remote { return l.remoteAs(l.root()) }
+
+func (l *lab) root() *wire.PartKey {
+	p, err := l.key.Part()
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return p
+}
+
+func (l *lab) remoteAs(p *wire.PartKey) *wire.Remote {
+	c := l.callerAs(p)
 	d, err := wire.NewDirectory(c, l.peers, "", l.log)
 	if err != nil {
 		l.t.Fatal(err)
@@ -99,8 +109,8 @@ func address(t *testing.T) string {
 	return l.Addr().String()
 }
 
-func (l *lab) serve(addr string, mux *http.ServeMux) *http.Server {
-	server, _, err := l.key.TLS()
+func (l *lab) serve(addr string, mux *http.ServeMux, p *wire.PartKey, door *wire.Door) *http.Server {
+	server, _, err := p.TLS()
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -108,11 +118,13 @@ func (l *lab) serve(addr string, mux *http.ServeMux) *http.Server {
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	return wire.Serve(ln, mux, server, l.log)
+	return wire.Serve(ln, mux, server, door, l.log)
 }
 
-func (l *lab) caller() *wire.Caller {
-	_, c, err := l.key.TLS()
+func (l *lab) caller() *wire.Caller { return l.callerAs(l.root()) }
+
+func (l *lab) callerAs(p *wire.PartKey) *wire.Caller {
+	_, c, err := p.TLS()
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -133,18 +145,7 @@ func newLab(t *testing.T, masters, chunks int) *lab {
 		l.start(i)
 	}
 	for i := range chunks {
-		addr, name := address(t), fmt.Sprintf("c%d", i+1)
-		s, err := chunkd.New(chunkd.Config{Name: name, Machine: name, Addr: addr, State: filepath.Join(l.dir, name), Disks: []string{filepath.Join(l.dir, name, "disk")},
-			MinFree: 1, Remote: l.remote(), Logger: l.log, Scrub: -1, HelloEvery: 200 * time.Millisecond})
-		if err != nil {
-			t.Fatal(err)
-		}
-		mux := http.NewServeMux()
-		s.Register(mux)
-		srv := l.serve(addr, mux)
-		s.Start()
-		l.chunks = append(l.chunks, s)
-		t.Cleanup(func() { srv.Close(); s.Close() })
+		l.chunk(fmt.Sprintf("c%d", i+1), l.root())
 	}
 	t.Cleanup(func() {
 		for i := range l.masters {
@@ -152,6 +153,25 @@ func newLab(t *testing.T, masters, chunks int) *lab {
 		}
 	})
 	return l
+}
+
+// chunk starts a chunk server with a key.
+func (l *lab) chunk(name string, p *wire.PartKey) (addr string, stop func()) {
+	t := l.t
+	addr = address(t)
+	s, err := chunkd.New(chunkd.Config{Name: name, Machine: name, Addr: addr, State: filepath.Join(l.dir, name), Disks: []string{filepath.Join(l.dir, name, "disk")},
+		MinFree: 1, Remote: l.remoteAs(p), Logger: l.log, Scrub: -1, HelloEvery: 200 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	s.Register(mux)
+	srv := l.serve(addr, mux, p, &wire.Door{Chunks: s.Admit})
+	s.Start()
+	l.chunks = append(l.chunks, s)
+	stop = sync.OnceFunc(func() { srv.Close(); s.Close() })
+	t.Cleanup(stop)
+	return addr, stop
 }
 
 func (l *lab) data(i int) string { return filepath.Join(l.dir, l.peers[i].ID) }
@@ -165,7 +185,7 @@ func (l *lab) start(i int) {
 	r := &running{id: l.peers[i].ID, lab: l, m: m}
 	mux := http.NewServeMux()
 	m.Register(mux)
-	r.srv = l.serve(l.peers[i].Addr, mux)
+	r.srv = l.serve(l.peers[i].Addr, mux, l.root(), &wire.Door{Masters: m.Admit})
 	l.mu.Lock()
 	l.masters[i] = r
 	l.mu.Unlock()
@@ -182,8 +202,10 @@ func (l *lab) stop(i int) {
 	}
 }
 
-func (l *lab) client(name string) *client.Client {
-	c := client.New(client.Config{Cluster: l.remote(), Gateway: name, Kind: "test", Patience: 40 * time.Second})
+func (l *lab) client(name string) *client.Client { return l.clientAs(name, l.root()) }
+
+func (l *lab) clientAs(name string, p *wire.PartKey) *client.Client {
+	c := client.New(client.Config{Cluster: l.remoteAs(p), Gateway: name, Kind: "test", Patience: 40 * time.Second})
 	l.t.Cleanup(func() { c.Close() })
 	return c
 }

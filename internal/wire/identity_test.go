@@ -1,0 +1,316 @@
+package wire
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/version"
+)
+
+func partKey(t *testing.T, k ClusterKey, name string, roles ...Role) *PartKey {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, authority, err := k.Sign(pub, name, roles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewPartKey(priv, cert, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// open is a server that answers anything with who asks, and its address.
+func open(t *testing.T, p *PartKey, door *Door) string {
+	t.Helper()
+	conf, _, err := p.TLS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { Answer(w, []byte(Who(r.Context()).String())) }), conf, door, quietLog)
+	t.Cleanup(func() { s.Close() })
+	return l.Addr().String()
+}
+
+func calling(t *testing.T, p *PartKey) *Caller {
+	t.Helper()
+	_, conf, err := p.TLS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewCaller(conf)
+	t.Cleanup(c.Close)
+	return c
+}
+
+// both asks over both protocols, and fails if they don't say the same.
+func both(t *testing.T, c *Caller, method, addr, path string) (string, error) {
+	t.Helper()
+	b, err := c.Bytes(t.Context(), method, addr, path, nil)
+	r, err2 := c.Do(t.Context(), method, addr, path, nil)
+	if err2 == nil {
+		b2, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if string(b2) != string(b) {
+			t.Errorf("%s %s: %q by frames, %q over HTTP", method, path, b, b2)
+		}
+	}
+	if (err == nil) != (err2 == nil) {
+		t.Errorf("%s %s: %v by frames, %v over HTTP", method, path, err, err2)
+	}
+	return string(b), err
+}
+
+func TestKeyFile(t *testing.T) {
+	k := NewClusterKey()
+	p := partKey(t, k, "gate-1", RoleS3, RoleNFS)
+	b, err := p.File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := ParsePartKey(b)
+	if err != nil || q.ID != p.ID || q.ID == "" || q.Name != "gate-1" || !slices.Equal(q.Roles, p.Roles) || q.Cluster {
+		t.Fatalf("%+v, %v", q, err)
+	}
+	if strings.Contains(string(b), k.String()) {
+		t.Error("the cluster key is in it")
+	}
+	other, _ := partKey(t, k, "gate-1", RoleS3, RoleNFS).File()
+	cut := func(b []byte) (key, rest string) {
+		n := strings.Index(string(b), "-----BEGIN CERT")
+		return string(b[:n]), string(b[n:])
+	}
+	mine, _ := cut(b)
+	_, theirs := cut(other)
+	for what, s := range map[string]string{"nothing": "", "a cluster key": k.String(), "no certificate": mine, "another's certificate": mine + theirs, "words": "hello"} {
+		if _, err := ParsePartKey([]byte(s)); err == nil {
+			t.Errorf("%s was taken for a key", what)
+		}
+	}
+	for _, x := range []struct {
+		name  string
+		roles []Role
+	}{{"", []Role{RoleS3}}, {"a b", []Role{RoleS3}}, {"a", nil}, {"a", []Role{"root"}}, {"a", []Role{roleCluster}}, {"a", []Role{RoleS3, RoleS3}}} {
+		if _, _, err := k.Sign(p.priv.Public().(ed25519.PublicKey), x.name, x.roles); err == nil {
+			t.Errorf("signed %+v", x)
+		}
+	}
+}
+
+func TestIdentity(t *testing.T) {
+	k := NewClusterKey()
+	root, err := k.Part()
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := &Door{Masters: func(*Identity) error { return nil }, Chunks: func(*Identity) error { return nil }}
+	addr := open(t, root, all)
+	mount := partKey(t, k, "laptop", RoleMount)
+	if s, err := both(t, calling(t, mount), "POST", addr, "/master/query"); err != nil || !strings.Contains(s, `"laptop" (mount)`) {
+		t.Error(s, err)
+	}
+	if s, err := both(t, calling(t, root), "POST", addr, "/log/append"); err != nil || !strings.Contains(s, "cluster key") {
+		t.Error(s, err)
+	}
+
+	// Whatever a holder of a mount's key changes of its certificates, it isn't let in.
+	foreign := partKey(t, NewClusterKey(), "laptop", RoleMount)
+	stolen := *mount // a master's certificate, seen on the network, without its key
+	stolen.cert = root.cert
+	own := *mount // signed by itself
+	self := ClusterKey(mount.priv.Seed())
+	pub := mount.priv.Public().(ed25519.PublicKey)
+	if own.cert, _, err = self.sign(pub, "", []Role{roleCluster}); err != nil {
+		t.Fatal(err)
+	}
+	for what, p := range map[string]*PartKey{"of another cluster": foreign, "a master's": &stolen, "its own": &own} {
+		c := calling(t, p)
+		if what != "of another cluster" {
+			c = calling(t, p) // it does believe the server
+		}
+		if s, err := both(t, c, "POST", addr, "/master/query"); err == nil {
+			t.Errorf("let in with a certificate %s, as %s", what, s)
+		}
+	}
+
+	// Nor is one believed that poses as a master or a chunk server.
+	c := calling(t, partKey(t, k, "gate", RoleS3))
+	if _, err := both(t, c, "POST", open(t, mount, all), "/master/command"); err == nil {
+		t.Error("a mount was taken for a master")
+	}
+	if _, err := both(t, c, "GET", open(t, mount, all), "/chunk/x"); err == nil {
+		t.Error("a mount was taken for a chunk server")
+	}
+	chunks := open(t, partKey(t, k, "c1", RoleChunks), all)
+	if _, err := both(t, c, "GET", chunks, "/chunk/x"); err != nil {
+		t.Error(err)
+	}
+	if _, err := both(t, c, "POST", chunks, "/master/command"); err == nil {
+		t.Error("a chunk server was taken for a master")
+	}
+	if _, err := both(t, c, "GET", chunks, "/"); err == nil {
+		t.Error("a chunk server was taken for a master that is there")
+	}
+}
+
+// A key that isn't good any more is refused on a connection that is open.
+func TestDoor(t *testing.T) {
+	k := NewClusterKey()
+	root, _ := k.Part()
+	good := true
+	door := &Door{Masters: func(i *Identity) error {
+		if good {
+			return nil
+		}
+		return denied("revoked")
+	}}
+	addr := open(t, root, door)
+	c := calling(t, partKey(t, k, "gate", RoleS3))
+	if _, err := both(t, c, "POST", addr, "/master/query"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := both(t, c, "GET", addr, "/chunk/x"); meta.CodeOf(err) != meta.Denied {
+		t.Error("without a list of the keys that are good:", err)
+	}
+	good = false
+	if _, err := both(t, c, "POST", addr, "/master/query"); meta.CodeOf(err) != meta.Denied {
+		t.Error("with a revoked key:", err)
+	}
+	if _, err := both(t, calling(t, root), "POST", addr, "/master/query"); err != nil {
+		t.Error("with the cluster key:", err)
+	}
+}
+
+// What each role may ask, written out once more: a change of the rules has to be
+// meant.
+func TestRules(t *testing.T) {
+	may := map[Role]string{
+		RoleChunks: "GET / | POST /master/masters | POST /master/hello | POST /master/bad | GET /chunk/",
+		RoleS3:     "GET / | POST /master/masters | POST /master/command | POST /master/query | POST /master/watch | POST /master/bad | GET /chunk/ | PUT /chunk/",
+	}
+	may[RoleNFS], may[RoleMount], may[RoleUI] = may[RoleS3], may[RoleS3], may[RoleS3]
+	may[RoleAdmin] = may[RoleS3] + " | POST /master/change | POST /master/ping | POST /master/check | GET /master/copy | POST /master/damaged | GET /copies | PUT /copies/"
+	door := &Door{Masters: func(*Identity) error { return nil }, Chunks: func(*Identity) error { return nil }}
+	for _, r := range Roles {
+		want := strings.Split(may[r], " | ")
+		for _, what := range append(slices.Collect(maps.Keys(rules)), "POST /", "GET /master/command", "POST /master/other", "DELETE /chunk/x", "POST /chunks/", "GET /log") {
+			method, p, _ := strings.Cut(what, " ")
+			if err := door.admit(&Identity{ID: "x", Name: "x", Roles: []Role{r}}, method, p); (err == nil) != slices.Contains(want, what) {
+				t.Errorf("%s asks for %s: %v", r, what, err)
+			}
+		}
+	}
+	if door.admit(nil, "GET", "/") == nil || door.admit(&Identity{}, "GET", "/") == nil {
+		t.Error("somebody without a role is let in")
+	}
+}
+
+// Another way to write a path mustn't get around the rules.
+func TestOddPaths(t *testing.T) {
+	k := NewClusterKey()
+	root, _ := k.Part()
+	addr := open(t, root, &Door{Masters: func(*Identity) error { return nil }, Chunks: func(*Identity) error { return nil }})
+	c := calling(t, partKey(t, k, "gate", RoleS3))
+	for _, p := range []string{"/chunk/../log/append", "//log/append", "/chunk/%2e%2e/log/append", "/%6cog/append", "/chunk/x/", "/chunk//x", "/chunk/..%2flog/append"} {
+		for _, m := range []string{"GET", "POST", "PUT"} {
+			if s, err := c.Bytes(t.Context(), m, addr, p, nil); err == nil && p != "/chunk/%2e%2e/log/append" && p != "/chunk/..%2flog/append" {
+				t.Errorf("%s %s by frames: %s", m, p, s) // where nothing is decoded those two are odd names of chunks
+			}
+			if r, err := c.Do(t.Context(), m, addr, p, nil); err == nil {
+				r.Body.Close()
+				t.Errorf("%s %s over HTTP", m, p)
+			}
+		}
+	}
+}
+
+// Every request that is served has a rule, and there are none for others.
+func TestAllPathsHaveRules(t *testing.T) {
+	handle := regexp.MustCompile(`\bHandle(?:Func)?\(`)
+	known := regexp.MustCompile(`\b(?:wire\.)?Handle(Func)?\((?:mux, |in, )?"([^"]+)"`)
+	seen := map[string]bool{"GET /": true} // served by nobody, and so answered with an error
+	for _, dir := range []string{".", "../master", "../chunkd", "../app"} {
+		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		if err != nil || len(files) == 0 {
+			t.Fatal(dir, err)
+		}
+		for _, f := range files {
+			if strings.HasSuffix(f, "_test.go") {
+				continue
+			}
+			b, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for n, line := range strings.Split(string(b), "\n") {
+				if !handle.MatchString(line) || strings.Contains(line, `mux.HandleFunc("POST "+path`) || strings.HasPrefix(strings.TrimSpace(line), "//") {
+					continue
+				}
+				m := known.FindStringSubmatch(line)
+				if m == nil {
+					t.Errorf("%s:%d: what is served here can't be told: %s", f, n+1, line)
+					continue
+				}
+				method, p, ok := strings.Cut(m[2], " ")
+				if !ok {
+					if method, p = "POST", m[2]; m[1] != "" || strings.HasSuffix(p, "/") {
+						continue // all below it goes to another mux, whose paths are here too
+					}
+				}
+				if _, ok := ruleOf(method, p); !ok {
+					t.Errorf("%s:%d: no rule for %s %s", f, n+1, method, p)
+				}
+				for _, x := range []string{"/log/", "/chunk/", "/copies/"} {
+					if strings.HasPrefix(p, x) {
+						p = x
+					}
+				}
+				seen[method+" "+p] = true
+			}
+		}
+	}
+	for r := range rules {
+		if !seen[r] {
+			t.Errorf("there is a rule for %s, which nobody serves", r)
+		}
+	}
+}
+
+func TestVersionComesFirst(t *testing.T) {
+	// One of another cluster and version hears about the version.
+	a, _ := NewClusterKey().Part()
+	conf, _, err := a.tls("99.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Serve(l, http.NewServeMux(), conf, nil, quietLog)
+	defer s.Close()
+	c := calling(t, partKey(t, NewClusterKey(), "x", RoleMount))
+	if _, err := c.Bytes(t.Context(), "POST", l.Addr().String(), "/master/query", nil); !errors.Is(err, version.ErrOther) {
+		t.Error(err)
+	}
+}

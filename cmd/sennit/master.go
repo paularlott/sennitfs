@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -192,10 +193,13 @@ func statuses(ctx context.Context, call *wire.Caller, peers []wire.Peer) map[str
 	for _, p := range peers {
 		wg.Go(func() {
 			var s mlog.Status
-			if call.Call(ctx, p.Addr, "/master/ping", struct{}{}, &s) == nil {
-				mu.Lock()
+			err := call.Call(ctx, p.Addr, "/master/ping", struct{}{}, &s)
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil {
 				out[p.ID] = s
-				mu.Unlock()
+			} else if meta.CodeOf(err) == meta.Denied {
+				fmt.Fprintf(os.Stderr, "sennit: master %s: %v\n", p.ID, err)
 			}
 		})
 	}

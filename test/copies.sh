@@ -28,6 +28,8 @@ ip netns add cl; ip link add v0 type veth peer name v1 netns cl
 ip addr add 10.9.0.1/24 dev v0; ip link set v0 up
 for x in "addr add 10.9.0.2/24 dev v1" "link set v1 up" "link set lo up"; do ip -n cl $x; done
 kill $dev; wait $dev || true # it only made the configurations: it ends when one of them does
+# The keys went with the data of the masters. The cluster key works for all.
+sed -i 's|^key_file = .*|cluster_key_file = "/data/dev/cluster.key"|' dev/c?.toml
 rm -rf dev/m?/ dev/c?/; sed -i 's/127.0.0.1/10.9.0.1/g' dev/*.toml; sed -i '/^listen/s/10.9.0.1/10.9.0.2/' dev/c1.toml
 run() { $2 /t/sennit run --config /data/dev/$1.toml >>/data/dev/$1.log 2>&1 & }
 for i in m1 m2 m3 c2 c3; do run $i ""; done; run c1 "ip netns exec cl"

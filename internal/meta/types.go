@@ -269,6 +269,18 @@ type Session struct {
 	Kind    string `msgpack:"k"`
 	Renewed int64  `msgpack:"r"`
 	Done    uint64 `msgpack:"d"` // every answer up to this one has arrived
+	// Key is the id of the key that opened it, "" for the cluster key. Nobody with
+	// another key can use it.
+	Key string `msgpack:"y,omitempty"`
+}
+
+// name is what a later session of the same gateway is known by. A gateway can't
+// end one that was opened with another key.
+func (s *Session) name() []byte {
+	if s.Key == "" {
+		return key(kGateway, []byte(s.Gateway))
+	}
+	return key(kGateway, []byte(s.Key+"\x00"+s.Gateway))
 }
 
 // Lock is a byte range lock. End is the first byte after it.

@@ -1,33 +1,31 @@
-// Package wire is how the parts talk: over TLS 1.3, where both sides prove they
-// hold the cluster key: most requests by frames (mux.go), long ones by HTTP. Requests and answers are msgpack, chunks are bytes.
+// Package wire is how the parts talk: over TLS 1.3, where both sides prove who
+// they are (identity.go), and each request is allowed or not by that (access.go).
+// Most requests go by frames (mux.go), long ones by HTTP. Requests and answers are
+// msgpack, chunks are bytes.
 package wire
 
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"math/big"
 	"net"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/version"
 )
 
-// ClusterKey is the secret all parts of one cluster share.
+// ClusterKey is the secret that all others of a cluster come from. Only masters
+// need it.
 type ClusterKey [32]byte
 
 func NewClusterKey() (k ClusterKey) { rand.Read(k[:]); return k }
@@ -54,50 +52,10 @@ func (k ClusterKey) Derive(purpose string) []byte {
 
 const serverName = "sennit"
 
-// TLS returns the settings for both sides. Each side accepts only the one key
-// made from the cluster key, so neither names nor authorities matter. The
-// certificate also has the version, and each side refuses one it doesn't work
-// with.
-func (k ClusterKey) TLS() (server, client *tls.Config, err error) { return k.tls(version.Version) }
-
-func (k ClusterKey) tls(ver string) (server, client *tls.Config, err error) {
-	priv := ed25519.NewKeyFromSeed(k.Derive("tls"))
-	pub := priv.Public().(ed25519.PublicKey)
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: serverName, SerialNumber: ver}, DNSNames: []string{serverName},
-		NotBefore: time.Unix(0, 0), NotAfter: time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC),
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
-	if err != nil {
-		return nil, nil, err
-	}
-	base := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{protoHTTP},
-		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}},
-		VerifyConnection: func(cs tls.ConnectionState) error {
-			if len(cs.PeerCertificates) == 0 {
-				return errors.New("no certificate")
-			}
-			if p, ok := cs.PeerCertificates[0].PublicKey.(ed25519.PublicKey); !ok || !p.Equal(pub) {
-				return errors.New("the other side has another cluster key")
-			}
-			if v := cs.PeerCertificates[0].Subject.SerialNumber; !version.Works(v) {
-				return version.Refusal(v)
-			}
-			return nil
-		}}
-	server = base.Clone()
-	server.ClientAuth = tls.RequireAnyClientCert
-	server.NextProtos = []string{protoMux, protoHTTP}
-	client = base.Clone()
-	client.ServerName = serverName
-	client.InsecureSkipVerify = true // VerifyConnection checks the key itself
-	client.ClientSessionCache = tls.NewLRUClientSessionCache(256)
-	return server, client, nil
-}
-
 // Caller makes requests.
 type Caller struct {
-	http    *http.Client
-	pool    *pool // for what fits in memory
+	http    map[service]*http.Client // by who has to answer
+	pool    *pool                    // for what fits in memory
 	headers map[string]string
 }
 
@@ -109,9 +67,29 @@ func NewCaller(tlsConf *tls.Config) *Caller {
 	p := &pool{idle: 5 * time.Minute, m: map[string]*links{}, dial: func(ctx context.Context, addr string) (net.Conn, error) {
 		return td.DialContext(ctx, "tcp", addr)
 	}}
-	return &Caller{pool: p, http: &http.Client{Transport: &http.Transport{DialContext: d.DialContext, TLSClientConfig: tlsConf,
-		TLSHandshakeTimeout: 3 * time.Second, MaxIdleConns: 512, MaxIdleConnsPerHost: 64, IdleConnTimeout: 60 * time.Second,
-		DisableCompression: true, ReadBufferSize: 64 << 10, WriteBufferSize: 64 << 10}}}
+	c := &Caller{pool: p, http: map[service]*http.Client{}}
+	for _, by := range []service{masters, chunkServers} {
+		// A request is sent as soon as there is a connection, so who is there has to
+		// be known before.
+		conf := tlsConf.Clone()
+		conf.VerifyConnection = func(cs tls.ConnectionState) error {
+			if err := tlsConf.VerifyConnection(cs); err != nil {
+				return err
+			}
+			if i := identity(cs.PeerCertificates[1]); !i.Cluster && (by != chunkServers || !i.Is(RoleChunks)) {
+				return imposter(i)
+			}
+			return nil
+		}
+		c.http[by] = &http.Client{Transport: &http.Transport{DialContext: d.DialContext, TLSClientConfig: conf,
+			TLSHandshakeTimeout: 3 * time.Second, MaxIdleConns: 512, MaxIdleConnsPerHost: 64, IdleConnTimeout: 60 * time.Second,
+			DisableCompression: true, ReadBufferSize: 64 << 10, WriteBufferSize: 64 << 10}}
+	}
+	return c
+}
+
+func imposter(i *Identity) error {
+	return fmt.Errorf("%s answers, and may not answer that", i)
 }
 
 // Idle sets how long a connection is kept without use, if d is more than 0. It
@@ -133,7 +111,9 @@ func (c *Caller) With(name, value string) *Caller {
 }
 
 func (c *Caller) Close() {
-	c.http.CloseIdleConnections()
+	for _, h := range c.http {
+		h.CloseIdleConnections()
+	}
 	c.pool.close()
 }
 
@@ -154,7 +134,11 @@ func (c *Caller) Send(ctx context.Context, method, addr, path string, body io.Re
 	for k, v := range c.headers {
 		req.Header.Set(k, v)
 	}
-	r, err := c.http.Do(req)
+	by := masters // or who may answer anything
+	if r, ok := ruleOf(method, req.URL.Path); ok && r.by == chunkServers {
+		by = chunkServers
+	}
+	r, err := c.http[by].Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -279,9 +263,9 @@ func Host(ctx context.Context) string {
 	return h
 }
 
-// Serve serves mux to holders of the cluster key until l is closed.
-func Serve(l net.Listener, mux http.Handler, conf *tls.Config, log *slog.Logger) *http.Server {
-	s := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second,
+// Serve serves mux until l is closed, to those that the rules and the door let in.
+func Serve(l net.Listener, mux http.Handler, conf *tls.Config, door *Door, log *slog.Logger) *http.Server {
+	s := &http.Server{Handler: guard(mux, door), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second,
 		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){protoMux: serveMux},
 		ErrorLog:     slog.NewLogLogger(quiet{log.Handler()}, slog.LevelDebug)}
 	go s.Serve(tls.NewListener(l, conf))
