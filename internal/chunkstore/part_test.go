@@ -107,7 +107,7 @@ func TestParts(t *testing.T) {
 		{"plain", noise, nil}, {"short", short, nil}, {"one byte", []byte{7}, nil},
 		{"packed", text(1, 1<<20), Pack(text(1, 1<<20))}, {"packed, odd length", text(2, 700_001), Pack(text(2, 700_001))},
 		{"packed, short", text(4, 9000), Pack(text(4, 9000))},
-		{"packed as before 0.3.0", old, s2.Encode(nil, old)},
+		{"packed as before 0.4.0", old, s2.Encode(nil, old)},
 	}
 	if cuts(chunks[6].stored) != nil {
 		t.Fatal("the old one can be cut, so this tests nothing")
@@ -190,7 +190,7 @@ func TestDamagedParts(t *testing.T) {
 		what   string
 		data   []byte
 		stored []byte
-	}{{"plain", noise, nil}, {"packed", b, Pack(b)}, {"packed as before 0.3.0", text(2, 1<<20), s2.Encode(nil, text(2, 1<<20))}} {
+	}{{"plain", noise, nil}, {"packed", b, Pack(b)}, {"packed as before 0.4.0", text(2, 1<<20), s2.Encode(nil, text(2, 1<<20))}} {
 		h, size := Sum(c.data), len(c.data)
 		put := func() {
 			t.Helper()

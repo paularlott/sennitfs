@@ -70,7 +70,7 @@ func Blocks(off, n, size int) (from, to int) {
 }
 
 // cuts returns where in what Pack made each segment begins, and the end. It is
-// nil if they can't be unpacked one by one, as in chunks stored before 0.3.0.
+// nil if they can't be unpacked one by one, as in chunks stored before 0.4.0.
 func cuts(b []byte) []uint32 {
 	size, s := binary.Uvarint(b)
 	if s <= 0 || size > MaxSize {
