@@ -115,7 +115,7 @@ func call[Q, R any](s *simNet, ctx context.Context, to Member, q *Q, h func(*Nod
 	}
 	ch := make(chan res, 2)
 	s.w.mu.Lock()
-	peer := s.w.at(to.Addr)
+	peer, era := s.w.at(to.Addr), s.w.era
 	s.w.mu.Unlock()
 	times := 1
 	if s.w.rnd(40) == 0 {
@@ -130,7 +130,8 @@ func call[Q, R any](s *simNet, ctx context.Context, to Member, q *Q, h func(*Nod
 			time.Sleep(d1)
 			s.w.mu.Lock()
 			p := s.w.nodes[peer]
-			target, up := p.n, p.up
+			// With all machines off there is nothing that a message could be in.
+			target, up := p.n, p.up && era == s.w.era
 			s.w.mu.Unlock()
 			if !up {
 				return
@@ -236,6 +237,9 @@ func (w *world) blackout() {
 	for _, m := range w.members {
 		w.powerCut(m)
 	}
+	w.mu.Lock()
+	w.era++ // and what the last ones sent until then is gone too
+	w.mu.Unlock()
 	live := w.live()
 	for _, m := range w.members {
 		if _, ok := live.find(m); !ok {
