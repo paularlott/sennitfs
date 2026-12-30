@@ -287,6 +287,7 @@ func TestRescue(t *testing.T) {
 		}
 		return n
 	}
+	time.Sleep(time.Second) // until all chunk servers have told of the last ones
 	l.wait("the old content to go", func() bool { return chunks() == 6 }) // three chunks on two servers each
 
 	old := make([]string, 3)
@@ -335,9 +336,15 @@ func TestRescue(t *testing.T) {
 	}
 
 	// What isn't in the copy stays, for longer than other leftovers.
-	l.wait("the look through the chunks", func() bool { return l.damaged().Unknown == 2 })
+	var d wire.Damaged
+	defer func() {
+		if t.Failed() {
+			t.Logf("%+v, chunks %d", d, chunks())
+		}
+	}()
+	l.wait("the look through the chunks", func() bool { d = l.damaged(); return d.Unknown == 2 })
 	time.Sleep(6 * time.Second)
-	if d := l.damaged(); d.Unknown != 2 || d.Files != 0 || len(d.Unchecked) > 0 {
+	if d = l.damaged(); d.Unknown != 2 || d.Files != 0 || len(d.Unchecked) > 0 {
 		t.Errorf("%+v", d)
 	}
 
@@ -387,6 +394,7 @@ func TestRescueDamaged(t *testing.T) {
 	put(t, c, "kept", "kept content")
 	f := l.copy(0)
 	put(t, c, "some/folder/changed", "newer content")
+	time.Sleep(time.Second)
 	l.wait("the old content to go", func() bool {
 		s, err := c.Status(t.Context())
 		return err == nil && s.Servers[0].DiskStats[0].Chunks == 2 && s.Servers[1].DiskStats[0].Chunks == 2
