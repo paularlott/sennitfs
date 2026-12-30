@@ -3,8 +3,6 @@ pynfs-nodeny/CID1  # open fault: the status is BAD_STATEID, on which clients rec
 pynfs-nodeny/CID2a  # open fault: a client's name isn't tied to the user that gave it first. Linux and macOS make their names unique for each machine
 pynfs-nodeny/CLOSE3  # open fault: the sequence numbers of owners aren't checked. Clients count them right
 pynfs-nodeny/CLOSE5  # open fault: an older stateid is taken as the current one. There is no cache of replies, and macOS' client, refused a request it sends again after its connection broke, hangs the mount
-pynfs-nodeny/CLOSE8  # allowed: a server may keep the state of a client longer than its lease. Sennit keeps it for three, and the test counts on an open in the way of a share deny
-pynfs-nodeny/CLOSE9  # allowed: a server may keep the state of a client longer than its lease. Sennit keeps it for three, and the test counts on an open in the way of a share deny
 pynfs-nodeny/LKU6  # open fault: the sequence numbers of owners aren't checked. Clients count them right
 pynfs-nodeny/LKU6b  # open fault: the sequence numbers of owners aren't checked. Clients count them right
 pynfs-nodeny/LKU7  # open fault: an older stateid is taken as the current one. There is no cache of replies, and macOS' client, refused a request it sends again after its connection broke, hangs the mount
