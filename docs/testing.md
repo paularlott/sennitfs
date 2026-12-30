@@ -115,7 +115,7 @@ With hard links, special files and what was put right since:
 | pjdfstest on NFSv4.0 | 8,793 | those 4, and the open file |
 | Connectathon tests, NFSv3 and v4.0 | all 30 and 32 | |
 | pynfs | 409 of 601 | 181 for share reservations, 8 for Kerberos, 2 for ACLs, 1 open fault |
-| those 181 with `pynfs-nodeny` | 144 | 9 that test a share reservation, 6 that a server may do or that is on purpose, and 22 open faults |
+| those 181 with `pynfs-nodeny` | 145 | 9 that test a share reservation, 6 that a server may do or that is on purpose, and 21 open faults |
 
 `pynfs-nodeny` is a copy of pynfs changed in one line, to send no share denies. Without it most of pynfs stops at its first `OPEN`. The **open faults** are called that in the lists. Most are that an old state number or a wrong sequence number is accepted, which the clients of Linux and macOS don't send but after a broken connection. One can be noticed: the locks of an NFSv4 client that died are freed after 270 seconds, and not after 90 when another wants them.
 

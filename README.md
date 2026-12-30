@@ -142,6 +142,7 @@ listen = "10.0.0.1:9000"
 listen = "10.0.0.1:2049"
 allow = ["10.0.0.0/24"]              # these are believed about who their users are
 # root_squash = true
+# v4_lease = "30s"                  # an NFSv4 client that is gone keeps its locks a third longer than this
 
 [ui]
 listen = "10.0.0.1:8080"

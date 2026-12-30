@@ -35,7 +35,7 @@ inode number. Rather than dress up numbers as paths, there is another way in.
 
 ## Changed files
 
-- `server.go`: the fields `Backend`, `MapCred` and `OnPanic`.
+- `server.go`: the fields `Backend`, `MapCred`, `NFSv4Lease` and `OnPanic`.
 - `file.go`, `nfs4_attrs.go`: `SetFileAttributes` says whether a time is to be the
   server's (`AtimeNow`, `MtimeNow`), which takes less permission to set.
 - `conn.go`: a request can come in several fragments; requests go to the Backend when there is one; a panic in a handler is

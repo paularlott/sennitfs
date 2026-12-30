@@ -9,7 +9,6 @@ pynfs-nodeny/LKU6  # open fault: the sequence numbers of owners aren't checked. 
 pynfs-nodeny/LKU6b  # open fault: the sequence numbers of owners aren't checked. Clients count them right
 pynfs-nodeny/LKU7  # open fault: an older stateid is taken as the current one. There is no cache of replies, and macOS' client, refused a request it sends again after its connection broke, hangs the mount
 pynfs-nodeny/LOCK11  # on purpose: macOS' client locks with the anonymous stateid when it lost its open, and hangs the mount when refused
-pynfs-nodeny/LOCK13  # open fault: the locks of a client that went away are freed after three leases (270 s), also when another client wants one after the first
 pynfs-nodeny/LOCK8a  # open fault: the sequence numbers of owners aren't checked. Clients count them right
 pynfs-nodeny/LOCK8b  # open fault: the sequence numbers of owners aren't checked. Clients count them right
 pynfs-nodeny/LOCK9a  # open fault: an older stateid is taken as the current one. There is no cache of replies, and macOS' client, refused a request it sends again after its connection broke, hangs the mount

@@ -372,11 +372,11 @@ func TestLeaseExpiryReleasesClientStateAndTellsTheClient(t *testing.T) {
 	deadOpen := nfs4TestOpen(t, sm, dead, "/f")
 
 	// A live client's activity after the grace window expires the dead one.
-	current = current.Add(nfs4LeaseGrace / 2)
+	current = current.Add(sm.grace() / 2)
 	if status := sm.renewClient(live.ClientID); status != nfs4OK {
 		t.Fatalf("live RENEW: status = %d", status)
 	}
-	current = current.Add(nfs4LeaseGrace/2 + time.Second)
+	current = current.Add(sm.grace()/2 + time.Second)
 	if _, status := sm.test(live, "/f", mustRange(t, 0, 100, nfs4WriteLT)); status != nfs4OK {
 		t.Fatalf("live lock test after dead lease expiry: status = %d, want OK", status)
 	}
@@ -418,7 +418,7 @@ func TestIdleClientIsExpiredWhenItReturns(t *testing.T) {
 	owner := nfs4Owner{ClientID: nfs4TestClient(t, sm, "c"), Owner: "o"}
 	open := nfs4TestOpen(t, sm, owner, "/f")
 
-	current = current.Add(nfs4LeaseGrace + time.Second)
+	current = current.Add(sm.grace() + time.Second)
 	if status := sm.checkIO(open); status != nfs4ErrExpired {
 		t.Fatalf("READ after the lease ran out: status = %d, want EXPIRED", status)
 	}

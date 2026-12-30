@@ -35,6 +35,8 @@ type Options struct {
 	DefaultUID, DefaultGID uint32
 	// RootSquash takes root for the default user. Else root is believed.
 	RootSquash bool
+	// V4Lease is how long an NFSv4 client may be silent (30 s).
+	V4Lease time.Duration
 }
 
 type Server struct {
@@ -56,6 +58,9 @@ func Start(c *client.Client, o Options) (*Server, error) {
 	}
 	if len(o.Allow) == 0 {
 		o.Allow = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128")}
+	}
+	if o.V4Lease <= 0 {
+		o.V4Lease = 30 * time.Second
 	}
 	if o.MaxDirty <= 0 {
 		o.MaxDirty = 256 << 20
@@ -80,6 +85,7 @@ func Start(c *client.Client, o Options) (*Server, error) {
 		ConcurrentHandlers: 128,
 		EnabledNFSVersions: []uint32{3, 4},
 		NFSv4Locker:        s.locks,
+		NFSv4Lease:         o.V4Lease,
 		OnPanic: func(call string, v any, stack []byte) {
 			o.Logger.Error("a request failed badly", "call", call, "panic", v, "stack", string(stack))
 		},
@@ -91,7 +97,7 @@ func Start(c *client.Client, o Options) (*Server, error) {
 	})
 	s.wg.Go(func() { s.data.run(ctx) })
 	s.wg.Go(func() {
-		t := time.NewTicker(10 * time.Second)
+		t := time.NewTicker(5 * time.Second)
 		defer t.Stop()
 		for {
 			select {
