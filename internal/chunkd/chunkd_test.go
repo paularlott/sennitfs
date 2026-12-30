@@ -102,3 +102,34 @@ func TestDiskNotMounted(t *testing.T) {
 		t.Fatal("a replaced disk isn't used", d.err)
 	}
 }
+
+// A disk being drained gets nothing while another can, and a chunk that is
+// moved goes to the disk named.
+func TestDrainingAndNamedDisks(t *testing.T) {
+	s, err := New(config(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	drained, to := s.disks[0].id, s.disks[1].id
+	s.draining = []string{drained}
+	for i := range 100 {
+		b := fmt.Appendf(nil, "chunk %d", i)
+		h := meta.Hash(chunkstore.Sum(b))
+		if cp, err := s.put(h, b, false, ""); err != nil || cp.Disk == drained {
+			t.Fatal("on the drained disk", err)
+		}
+		if cp, err := s.put(h, b, false, to); err != nil || cp.Disk != to {
+			t.Fatal("not on the disk named", cp.Disk, err)
+		}
+	}
+	// Better there than not at all.
+	s.draining = []string{s.disks[0].id, s.disks[1].id, s.disks[2].id}
+	b := []byte("one more")
+	if _, err := s.put(meta.Hash(chunkstore.Sum(b)), b, false, ""); err != nil {
+		t.Error(err)
+	}
+	if _, err := s.put(meta.Hash(chunkstore.Sum(b)), b, false, "no such disk"); err == nil {
+		t.Error("stored on a disk that there isn't")
+	}
+}

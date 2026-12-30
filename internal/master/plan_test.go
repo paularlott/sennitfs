@@ -210,6 +210,12 @@ func TestPlanFewMachines(t *testing.T) {
 	if _, to := p.move(h, 1e9, []diskKey{{"a", "0"}}, nil); to == nil || to.key.disk != "1" {
 		t.Error("not to the new disk of the machine")
 	}
+	// A move that would only put the other disk ahead isn't made: it would go
+	// back and forth.
+	p = newPlan(disks([3]any{"a", 100, 70}, [3]any{"b", 100, 40}), 0.05)
+	if from, to := p.move(h, 40e9, []diskKey{{"a", "0"}}, nil); from != nil {
+		t.Error("moved, leaving them the other way round", from, to)
+	}
 	// A disk being drained goes to the emptiest that may, however even all is,
 	// and nowhere if none may.
 	p = newPlan(disks([3]any{"a", 100, 50}, [3]any{"a", 100, 50}, [3]any{"b", 100, 50}), 0.05)
