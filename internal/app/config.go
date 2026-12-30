@@ -98,6 +98,7 @@ type MasterConfig struct {
 	DownWait     Duration `toml:"down_wait,omitempty" usage:"before repairing for a missing chunk server" default:"5m"`
 	DeleteWait   Duration `toml:"delete_wait,omitempty" usage:"before a chunk is deleted" default:"10m"`
 	LeftoverWait Duration `toml:"leftover_wait,omitempty" usage:"before a chunk that nothing knows is deleted" default:"24h"`
+	RescueWait   Duration `toml:"rescue_wait,omitempty" usage:"before a chunk that a cluster rescued from a copy doesn't know is deleted" default:"720h"`
 	ScanEvery    Duration `toml:"scan_every,omitempty" usage:"how often all chunks are gone through" default:"10m"`
 	RepairMBps   int      `toml:"repair_mbps,omitempty" usage:"megabytes a second to repair with, in the whole cluster" default:"100"`
 	Repairs      int      `toml:"repairs,omitempty" usage:"chunks repaired at once" default:"8"`

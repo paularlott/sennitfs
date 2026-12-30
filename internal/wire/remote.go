@@ -35,8 +35,9 @@ type Remote struct {
 }
 
 // refreshEvery is how often a process that runs asks who the masters are, when
-// nothing makes it do so before.
-const refreshEvery = 30 * time.Second
+// nothing makes it do so before. If all it knows are lost sooner after others
+// were added than this, it doesn't find those.
+const refreshEvery = 5 * time.Second
 
 func NewRemote(c *Caller, dir *Directory) *Remote {
 	r := &Remote{Caller: c, dir: dir, bad: make(chan Bad, 64)}

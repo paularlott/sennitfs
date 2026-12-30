@@ -76,6 +76,7 @@ type Node struct {
 	heard   map[string]Member // others that made themselves known, by address
 	moved   map[uint32]string // where members say they are now, if the set says otherwise
 	leader  Member            // whose epoch it follows
+	heardAt time.Time         // when that one last sent something
 	seen    uint64            // highest epoch heard of
 	commit  uint64
 	forgot  map[uint32]bool // masters recovering when last all were asked
@@ -272,6 +273,9 @@ func (n *Node) Status() Status {
 	defer n.mu.Unlock()
 	s := Status{ID: n.cfg.ID, Mode: n.mode.String(), Leader: n.leader.ID, Promised: n.promised.Load(),
 		Last: n.cfg.Storage.Last(), Base: n.cfg.Storage.Base(), Commit: n.commit, Applied: n.applied.Load()}
+	if n.failed != nil {
+		s.Mode = "stopped: " + n.failed.Error()
+	}
 	if n.term != nil {
 		s.Match = map[string]uint64{}
 		for _, p := range n.term.peers {
@@ -327,6 +331,13 @@ func (n *Node) Leader() string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.leader.ID
+}
+
+// Follows says whether an active master was heard from within d.
+func (n *Node) Follows(d time.Duration) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.mode == modeFollowing && n.leader.ID != "" && time.Since(n.heardAt) < d
 }
 
 // Stalled is how long an active master has gone without a majority answering.

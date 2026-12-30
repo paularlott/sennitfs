@@ -1,7 +1,6 @@
 package mlog
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -305,7 +304,3 @@ func (n *Node) canLead() error {
 	}
 	return nil
 }
-
-// newID names a cluster. Those that are begun again from a copy of the metadata
-// sort after the ones before.
-func newID() string { return fmt.Sprintf("%016x-%s", 0, rand.Text()) }

@@ -105,12 +105,11 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 	var ms *master.Master
 	if mc := c.Master; mc != nil {
 		roles = append(roles, "master")
-		addr := advertise
-		if i := slices.IndexFunc(peers, func(p wire.Peer) bool { return p.ID == c.Name }); i >= 0 {
-			addr = peers[i].Addr
-		} else if h, _, _ := net.SplitHostPort(advertise); h == "" || net.ParseIP(h).IsUnspecified() {
-			return fmt.Errorf("master %s isn't in the list of masters, so the others need its address: set advertise", c.Name)
-		} else {
+		addr, err := c.masterAddr(peers)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(peers, func(p wire.Peer) bool { return p.ID == c.Name }) {
 			log.Info("this master isn't in the configured list. If it isn't in the cluster yet, add it", "command", "sennit master add "+c.Name+"="+addr)
 		}
 		ms, err = master.New(master.Config{ID: c.Name, Addr: addr, Masters: peers, Directory: dir, Dir: filepath.Join(c.Data, "master"),
@@ -120,7 +119,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 				Session: int64(or(mc.SessionTime, Duration(time.Minute))), Removed: int64(or(mc.RemovedTime, Duration(time.Hour))),
 				Build: int64(or(mc.UnfinishedTime, Duration(24*time.Hour)))}},
 			Timing: master.Timing{DownWait: time.Duration(mc.DownWait), DeleteWait: time.Duration(mc.DeleteWait),
-				LeftoverWait: time.Duration(mc.LeftoverWait), ScanEvery: time.Duration(mc.ScanEvery),
+				LeftoverWait: time.Duration(mc.LeftoverWait), ScanEvery: time.Duration(mc.ScanEvery), RescueWait: time.Duration(mc.RescueWait),
 				RepairRate: int64(mc.RepairMBps) * 1e6, Repairs: mc.Repairs, LateCopies: mc.LateCopies,
 				NoBalance: mc.NoBalance, BalancePercent: mc.BalancePercent, BalanceRate: int64(mc.BalanceMBps) * 1e6}})
 		if err != nil {

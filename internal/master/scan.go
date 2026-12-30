@@ -107,6 +107,7 @@ func (t *term) round() error {
 	var st meta.RepairStatus
 	var after *meta.Hash
 	last := false
+	var rescued int64
 	for !last {
 		var chunks []*meta.Chunk
 		needs, atOnce := map[meta.Hash]int{}, map[meta.Hash]int{}
@@ -115,7 +116,7 @@ func (t *term) round() error {
 		// The records first: what they had then must still be listed after.
 		if err := t.view(func(v *meta.View) error {
 			chunks = v.Chunks(after, scanPage)
-			timing, now = v.Timing(), logNow(v)
+			timing, now, rescued = v.Timing(), logNow(v), v.Info().Rescued
 			for _, c := range chunks {
 				needs[c.Hash], atOnce[c.Hash] = v.Need(c), v.NeedNow(c)
 			}
@@ -207,10 +208,21 @@ func (t *term) round() error {
 		}
 		// Whatever is still in have is in no record, or was added since.
 		for h, on := range have {
+			unknown := uint64(0)
 			for s, i := range on {
+				// What was stored after the copy that this cluster was rescued
+				// from is all there is of it. Clocks may differ a little.
+				if rescued > 0 && i.StoredAt < time.Unix(0, rescued).Add(time.Hour).UnixMilli() && now-rescued < int64(t.m.cfg.Timing.RescueWait) {
+					unknown = uint64(i.Size)
+					continue
+				}
 				if time.Since(time.UnixMilli(i.StoredAt)) > t.m.cfg.Timing.LeftoverWait {
 					leftovers = append(leftovers, meta.Receipt{Hash: h, Copy: meta.Copy{Server: i.at.server, Disk: i.at.disk, Stamp: s}})
 				}
+			}
+			if unknown > 0 {
+				st.Unknown++
+				st.UnknownBytes += unknown
 			}
 		}
 		t.strike(p, lost)
@@ -227,8 +239,13 @@ func (t *term) round() error {
 	st.LastRound = time.Now().UnixNano()
 	t.statMu.Lock()
 	st.Repairing, st.CopiesMade, st.CopiesCut = t.stat.Repairing, t.stat.CopiesMade, t.stat.CopiesCut
+	first := rescued > 0 && t.stat.LastRound == 0
 	t.stat = st
 	t.statMu.Unlock()
+	if first {
+		t.log.Info("this cluster was rescued from a copy of its metadata. \"sennit master damaged\" lists files whose content is gone",
+			"chunks_without_a_copy", st.Lost, "chunks_not_known", st.Unknown, "bytes", st.UnknownBytes)
+	}
 
 	// A server all of whose disks were compared from start to end is checked.
 	for _, s := range p.servers {

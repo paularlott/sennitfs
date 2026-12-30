@@ -217,7 +217,7 @@ func (n *Node) takeOver(ctx context.Context, t *term) error {
 	first := Entry{Index: last.Index + 1, Epoch: t.epoch}
 	if s := n.known()[0]; s.Set.Cluster == "" && len(n.known()) == 1 {
 		// From here on the log says who the masters are.
-		s.Set.Cluster = newID()
+		s.Set.Cluster = newCluster(0)
 		first.Set, first.Data = true, s.Set.encode()
 	}
 	if err := n.write([]Entry{first}); err != nil {

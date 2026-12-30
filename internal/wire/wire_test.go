@@ -126,13 +126,22 @@ func TestDirectory(t *testing.T) {
 	is(d, 3)
 	d = open() // remembered
 	is(d, 3)
-	says.Store(&MasterList{Cluster: "b", Epoch: 9, Index: 9, Masters: []Peer{{"m1", addr}}})
+	says.Store(&MasterList{Cluster: "other", Epoch: 9, Index: 9, Masters: []Peer{{"m1", addr}}})
 	d.Refresh(t.Context()) // m1, as configured, was begun anew by mistake
 	is(d, 3)
 	d = open()
 	says.Store(&MasterList{Cluster: "a", Epoch: 1, Index: 6, Masters: []Peer{{"m1", addr}}})
 	d.Refresh(t.Context()) // m1 is behind
 	is(d, 3)
+	d = open()
+	rescued := &MasterList{Cluster: "0001000000000000-x", Epoch: 1, Index: 1, Masters: []Peer{{"m1", addr}}}
+	says.Store(rescued)
+	d.Refresh(t.Context()) // all were lost, and m1 made anew from a copy
+	is(d, 1)
+	d = open()
+	says.Store(three)
+	d.Refresh(t.Context()) // from before that
+	is(d, 1)
 }
 
 // A master that was begun anew by mistake doesn't get to tell those of the

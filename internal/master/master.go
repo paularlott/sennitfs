@@ -60,6 +60,7 @@ type Timing struct {
 	RepairRate   int64         // bytes a second in all (100 MB/s)
 	Repairs      int           // at once (8)
 	LateCopies   int           // made at once of what was just written (32)
+	RescueWait   time.Duration // before condemning what a rescued cluster doesn't know (30 days)
 	Withdraw     time.Duration // not standing for election after failing (15s)
 	// NoBalance leaves disks as uneven as they get. Draining still moves.
 	NoBalance      bool
@@ -77,6 +78,7 @@ func (t *Timing) defaults() {
 	def(&t.DownWait, 5*time.Minute)
 	def(&t.DeleteWait, 10*time.Minute)
 	def(&t.LeftoverWait, 24*time.Hour)
+	def(&t.RescueWait, 30*24*time.Hour)
 	def(&t.ScanEvery, 10*time.Minute)
 	def(&t.Withdraw, 15*time.Second)
 	if t.BalancePercent <= 0 {
@@ -265,7 +267,9 @@ func (m *Master) lead() {
 			if m.term.Load() == nil {
 				m.startTerm(epoch)
 			}
-		case !stand || !m.elect.Chosen() && !alone:
+		case !stand || !m.elect.Chosen() && !alone || m.node.Follows(time.Second):
+			// When the masters change, others may be chosen while the active one is
+			// well. It goes on, and this one takes over when it falls silent.
 			chosen = time.Time{}
 		default:
 			if chosen.IsZero() {
@@ -367,6 +371,14 @@ func (m *Master) Register(mux *http.ServeMux) {
 		}
 		c.Index, c.Sum = at.Index, sum
 		return c, m.state.View(func(v *meta.View) error { c.Problems = v.Check(); return nil })
+	})
+	mux.HandleFunc("GET /master/copy", m.serveCopy)
+	wire.Handle(mux, "/master/damaged", func(ctx context.Context, q *wire.QDamaged) (any, error) {
+		t, err := m.willing(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return t.damaged(q)
 	})
 	wire.Handle(mux, "/master/hello", func(ctx context.Context, h *wire.Hello) (any, error) {
 		t := m.term.Load()

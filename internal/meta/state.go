@@ -192,6 +192,10 @@ func (s *State) Applied() mlog.Position {
 func (s *State) Set() (at mlog.Position, data []byte, err error) {
 	s.use.RLock()
 	defer s.use.RUnlock()
+	return s.set()
+}
+
+func (s *State) set() (at mlog.Position, data []byte, err error) {
 	v, c, err := s.db.Get(kSet)
 	if errors.Is(err, pebble.ErrNotFound) {
 		return at, nil, nil

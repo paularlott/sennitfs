@@ -1,6 +1,9 @@
 package mlog
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 // HandlePrepare answers a master that is taking over.
 func (n *Node) HandlePrepare(r *PrepareReq) (*PrepareResp, error) {
@@ -71,6 +74,9 @@ func (n *Node) others(s Sets) []Member {
 func (n *Node) check(h *Head) error {
 	if n.failed != nil {
 		return n.failed
+	}
+	if n.outdated(h.Cluster, h.From.ID) {
+		return fmt.Errorf("master %s is of the cluster before it was rescued", n.cfg.ID)
 	}
 	if k := n.known(); len(k) > 0 {
 		if !k[0].Set.sameCluster(h.Cluster, h.Founders) {
@@ -190,7 +196,7 @@ func (n *Node) HandleAppend(r *AppendReq) (*AppendResp, error) {
 	if err := n.promiseLocked(r.Epoch); err != nil {
 		return nil, err
 	}
-	n.leader = r.From
+	n.leader, n.heardAt = r.From, time.Now()
 	if r.NeedSnapshot {
 		n.pullSnapshotLocked(r.From)
 		return &AppendResp{Promised: r.Epoch, Hint: n.cfg.Storage.Last().Index + 1}, nil
@@ -313,6 +319,9 @@ func (n *Node) HandleAsk(r *AskReq) (*AskResp, error) {
 	if n.failed != nil {
 		return nil, n.failed
 	}
+	if n.outdated(r.Cluster, r.From.ID) && n.failed != nil {
+		return nil, n.failed
+	}
 	s, k := n.cfg.Storage, n.known()
 	out := &AskResp{ID: n.cfg.ID, Number: n.hs.Number, Numbered: n.hs.Numbered, Disk: n.hs.Disk, Founders: n.founding.Founders, Sets: k, Commit: n.commit,
 		Self:       Witness{Promised: n.promised.Load(), Last: s.Last()},
@@ -328,7 +337,8 @@ func (n *Node) HandleAsk(r *AskReq) (*AskResp, error) {
 		out.Founders = k[0].Set.Founders
 		// One without a number is of no cluster yet, and may learn of this one.
 		if r.Numbered && !k[0].Set.sameCluster(r.Cluster, r.Founders) {
-			if r.Cluster != "" {
+			// One from before a rescue is told, so that it stops.
+			if r.Cluster != "" && !Replaces(k[0].Set.Cluster, r.Cluster) {
 				return nil, fmt.Errorf("master %s is in another cluster than %s", n.cfg.ID, r.From.ID)
 			}
 			n.hear(r.From)

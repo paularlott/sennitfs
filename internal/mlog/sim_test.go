@@ -256,7 +256,7 @@ func (w *world) blackout() {
 		}
 	}
 	w.orac.mu.Lock()
-	left := map[string]bool{}
+	left := map[string]bool{"from the copy": true}
 	for i, e := range w.orac.entries {
 		gone := i > newest.Index
 		if in != nil && i > in.Base().Index && !gone {
@@ -575,14 +575,12 @@ func (w *world) event(ctx context.Context) {
 			}
 			w.count("restored old")
 			sn.lost = true
-			had := sn.addr
 			sn.disk, sn.state = c.disk.copy(), c.state.copy()
 			if k := w.sets(id); len(k) > 0 && k.quorum(func(num uint32) bool { return num == sn.disk.hs.Number }) {
 				// From when it was the only one, so it would ask nobody: one has to say
 				// that it is old, as --recover-master does.
 				sn.disk.hs.Recovering, sn.disk.hs.Tail = true, false
 			}
-			sn.addr = had
 		}
 		w.start(id)
 	}
@@ -671,6 +669,14 @@ func simulate(t *testing.T, seed uint64, logs bool, total map[string]int) {
 		}
 		for _, id := range w.members {
 			w.nodes[id] = &simNode{addr: id, list: list, disk: newMemStorage(), state: &memState{ids: map[string]bool{}, orac: w.orac}}
+		}
+		if seed%7 == 0 && w.changes { // rescued: the first has a copy, the others nothing
+			m1 := w.nodes["m1"]
+			m1.disk, m1.state = rescued(t, "m1", Position{5 * epochSlots, 1000}, Found(list))
+			m1.state.orac, m1.state.ids["from the copy"] = w.orac, true
+			m1.state.Sync()
+			w.acked = append(w.acked, "from the copy")
+			w.count("rescued")
 		}
 		for _, m := range w.members {
 			w.start(m)

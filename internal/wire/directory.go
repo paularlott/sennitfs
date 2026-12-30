@@ -9,6 +9,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/paularlott/sennit/internal/mlog"
 )
 
 // MasterList is who the masters are, as a master tells it. /master/masters
@@ -74,14 +76,18 @@ func (d *Directory) Told(l *MasterList) {
 	if l.Cluster == "" || len(l.Masters) == 0 {
 		return // nothing is certain yet
 	}
-	if d.list.Cluster != "" && d.list.Cluster != l.Cluster {
+	rescued := mlog.Replaces(l.Cluster, d.list.Cluster)
+	if d.list.Cluster != "" && d.list.Cluster != l.Cluster && !rescued {
+		if mlog.Replaces(d.list.Cluster, l.Cluster) {
+			return // from before a rescue
+		}
 		if d.odd != l.Cluster {
 			d.odd = l.Cluster
 			d.log.Error("a master is of another cluster than this process has been in. If that is right, delete the file", "cluster", l.Cluster, "masters", l.Masters, "file", d.path)
 		}
 		return
 	}
-	if d.list.Cluster != "" && !l.newer(&d.list) {
+	if d.list.Cluster != "" && !rescued && !l.newer(&d.list) {
 		return
 	}
 	if !slices.Equal(d.list.Masters, l.Masters) {

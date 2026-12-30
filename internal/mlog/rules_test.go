@@ -472,3 +472,84 @@ func TestUpgrade(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+// rescued is a master made from a copy of a state.
+func rescued(t testing.TB, id string, at Position, set Set) (*memStorage, *memState) {
+	d := newMemStorage()
+	st := &memState{ids: map[string]bool{}, orac: &oracle{entries: map[uint64]Entry{}}}
+	to, b, hs, err := Rescued(at, set.encode(), id, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.SaveHard(hs)
+	d.Reset(to)
+	x, _ := decodeSet(b)
+	st.at, st.set = to, Stated{to, x}
+	st.Sync()
+	return d, st
+}
+
+// After a rescue there is one master, whatever the copy says of others. New ones
+// that are configured with the old list wait to be added, and those of before
+// stop for good, whoever of the two asks.
+func TestRescued(t *testing.T) {
+	was := with(Found(masters("m1", "m2", "m3")), newCluster(0), "m4")
+	d, st := rescued(t, "m1", Position{5*e1 + 2, 1000}, was)
+	n, err := New(Config{ID: "m1", Addr: "m1", Founders: masters("m1", "m2", "m3"), Storage: d, State: st, Transport: nobody{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, ok := n.Masters()
+	if !ok || len(s.Set.Members) != 1 || s.Set.Members[0].Number < was.Next || !Replaces(s.Set.Cluster, was.Cluster) || !Replaces(s.Set.Cluster, "") {
+		t.Fatalf("%+v", s)
+	}
+	n.begun = time.Time{}
+	if n.joinLocked(nil); n.canLead() != nil {
+		t.Fatal(n.canLead())
+	}
+
+	ask, _ := n.HandleAsk(&AskReq{From: Member{ID: "m2", Addr: "m2"}})
+	fresh := testNode(t, "m2", newMemStorage(), "m1", "m2", "m3")
+	for range 3 {
+		fresh.joinLocked([]answer{{Member{ID: "m1", Addr: "m1"}, ask}})
+	}
+	if fresh.mode != modeOutside {
+		t.Fatal("a new one took part without being added")
+	}
+
+	for _, cluster := range []string{was.Cluster, ""} { // "" as 0.1.0 has it
+		for _, asks := range []bool{true, false} {
+			old := testNode(t, "m2", newMemStorage(), "m1", "m2", "m3")
+			inCluster(t, old, e1)
+			old.mu.Lock()
+			if cluster != "" {
+				old.write([]Entry{logged(1, e1, with(old.founding, cluster))})
+			} else {
+				old.write([]Entry{{Index: 1, Epoch: e1}})
+			}
+			old.mu.Unlock()
+			if asks {
+				a, err := n.HandleAsk(old.askReq(true))
+				if err != nil {
+					t.Fatal("an old master isn't told:", err)
+				}
+				old.mu.Lock()
+				old.outdated(a.Sets[0].Set.Cluster, "m1")
+				old.mu.Unlock()
+			} else if _, err := old.HandleAsk(n.askReq(false)); err == nil {
+				t.Fatal("answered as if nothing was")
+			}
+			if old.Failed() == nil || old.Ready() || n.Failed() != nil {
+				t.Fatal("an old master goes on, or the new one doesn't")
+			}
+			if _, err := n.HandlePrepare(&PrepareReq{Head: old.head(99 * e1), Last: Position{99 * e1, 99999}}); err == nil {
+				t.Fatal("promised an old master")
+			}
+		}
+	}
+	// Clusters that aren't one after the other leave each other alone.
+	_, other := rescued(t, "m1", Position{5*e1 + 2, 1000}, was)
+	if n.outdated(other.set.Set.Cluster, "m1") || Replaces(newCluster(0), "") || Replaces(newCluster(0), newCluster(0)) {
+		t.Fatal("stopped for a cluster that didn't replace its own")
+	}
+}

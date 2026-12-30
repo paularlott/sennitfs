@@ -211,6 +211,14 @@ func (n *Node) askAll(tell bool) (out []answer) {
 		if a.AskResp == nil {
 			continue
 		}
+		if len(a.Sets) > 0 {
+			n.mu.Lock()
+			old := n.outdated(a.Sets[0].Set.Cluster, a.ID)
+			n.mu.Unlock()
+			if old {
+				return nil
+			}
+		}
 		// One that knows of no set yet belongs to no cluster: it is new, or has
 		// lost its data, and its list may be another by now.
 		if len(a.Sets) > 0 && len(mine) > 0 && !mine[0].Set.sameCluster(a.Sets[0].Set.Cluster, a.Sets[0].Set.Founders) {
