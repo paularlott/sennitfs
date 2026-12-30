@@ -1,0 +1,59 @@
+package client
+
+import (
+	"testing"
+	"time"
+
+	"github.com/paularlott/sennit/internal/meta"
+)
+
+func TestHere(t *testing.T) {
+	var x here
+	for addr, want := range map[string]bool{"127.0.0.1:7700": true, "[::1]:7700": true, "192.0.2.1:7700": false, "": false, "nonsense": false} {
+		if x.is(addr) != want {
+			t.Errorf("%q is this machine: %v", addr, !want)
+		}
+	}
+	for n := 0; !x.is("localhost:7700"); n++ {
+		if n == 200 {
+			t.Fatal("localhost isn't here")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// A copy here is read first, wherever it is in the list.
+	c := &Client{}
+	servers := map[string]string{"a": "192.0.2.1:1", "b": "192.0.2.2:1", "c": "127.0.0.1:1"}
+	for range 50 {
+		first := ""
+		c.from(t.Context(), meta.Hash{}, []meta.Copy{{Server: "a"}, {Server: "c"}, {Server: "b"}}, servers, func(a meta.Address) error {
+			if first == "" {
+				first = a.ID
+			}
+			return nil
+		})
+		if first != "c" {
+			t.Fatalf("%s was read first", first)
+		}
+	}
+}
+
+// Memory counts what it takes for blocks, and gives up those not used for longest.
+func TestCacheBlocks(t *testing.T) {
+	c := newChunkCache(1 << 20)
+	h, b := randomChunk(4096)
+	for n := range 1000 {
+		c.putBlock(h, n, b)
+		if c.size > c.max {
+			t.Fatalf("%d bytes in memory for %d", c.size, c.max)
+		}
+		if c.block(h, 0) == nil {
+			t.Fatal("the one that is used is gone")
+		}
+	}
+	if c.block(h, 5) != nil || c.block(h, 999) == nil || c.has(h) || c.get(h) != nil {
+		t.Error("it has other blocks than it should")
+	}
+	if n := len(c.m); n > 1<<20/4096 || n < 200 {
+		t.Errorf("%d blocks in memory", n)
+	}
+}

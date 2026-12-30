@@ -363,6 +363,7 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/place.sh` | Copies by tags: rules change, idle chunks move and come back, copies share a server and part, with the active master and a chunk server killed meanwhile |
 | `test/cache.sh` | A disk cache that two mounts share: read with all chunk servers stopped, pruned, damaged, and its disk full |
 | `test/db.sh` | How fast MariaDB, SQLite and small synced writes are on a mount, and that nothing is lost when they are killed |
+| `test/read.sh` | How fast small reads here and there, a large file and many small files are with nothing cached, over a network with a delay |
 | `test/db-one.sh` | The same in one folder, also on the mount of a real cluster |
 | `test/copies.sh` | Copies made after the write, with a chunk server down and the active master killed |
 | `test/masters.sh` | A cluster that begins as one process, grows to three machines, loses the first for good, and shrinks again, with files written all along |

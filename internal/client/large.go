@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"slices"
 	"sync"
 
 	"github.com/paularlott/sennit/internal/meta"
@@ -20,12 +21,36 @@ type large struct {
 	clock   uint64
 }
 
-// largeFile is how a file is being read.
+// largeFile is how a file is being read, by several at once perhaps.
 type largeFile struct {
-	used    uint64
+	used  uint64
+	heads []*head // the one used last is first
+}
+
+// head is one place where a file is being read in order.
+type head struct {
 	at      int64 // where the last read ended
 	inOrder int64 // so many bytes were read in order before that
 	fetched uint64
+}
+
+// head returns the one that a read goes on with, or a new one.
+func (f *largeFile) head(off, near int64) *head {
+	for n, h := range f.heads {
+		if d := off - h.at; d >= -near && d <= near {
+			copy(f.heads[1:], f.heads[:n])
+			f.heads[0] = h
+			return h
+		}
+	}
+	h := &head{at: off, inOrder: -1}
+	if off == 0 {
+		h.inOrder = 0 // most likely it goes on
+	}
+	if f.heads = slices.Insert(f.heads, 0, h); len(f.heads) > largeHeads {
+		f.heads = f.heads[:largeHeads]
+	}
+	return h
 }
 
 // window is largeWindow pieces of a file, from the n times largeWindow-th.
@@ -43,8 +68,10 @@ const (
 	largeWindow  = 256 // pieces asked for at once
 	largeWindows = 256
 	largeFiles   = 256
-	largeAhead   = 8 // chunks
-	largeAtOnce  = 16
+	largeHeads   = 8
+	largeAhead   = 16       // chunks, or
+	largeBytes   = 16 << 20 // if that is more
+	largeAtOnce  = 32
 	largeStart   = 4 // for every quarter of a chunk read in order one is fetched ahead
 	largeShuffle = 2 // chunks: so far out of order reads can come, as several are on their way at once
 )
@@ -158,32 +185,34 @@ func (l *large) folded(ino, idx uint64) {
 }
 
 // read notes a read, and fetches what comes next when the file is read in order.
-func (l *large) read(ino uint64, off int64, n, cs int, r *meta.PiecesReply) {
-	if l.c.mem == nil || r.Inode.Size <= uint64(smallPieces*cs) || n <= 0 {
-		return
+// If it isn't, it returns true.
+func (l *large) read(ino uint64, off int64, n, cs int, r *meta.PiecesReply) (few bool) {
+	if l.c.mem == nil || r.Inode.Size <= aheadSize || n <= 0 {
+		return false
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	f := l.file(ino)
-	end := off + int64(n)
-	if d := off - f.at; d < -int64(largeShuffle*cs) || d > int64(largeShuffle*cs) {
-		f.at, f.inOrder, f.fetched = end, 0, 0
-		return
+	h := l.file(ino).head(off, int64(largeShuffle*cs))
+	h.at = max(h.at, off+int64(n))
+	if h.inOrder < 0 { // it is somewhere else
+		h.inOrder = 0
+		return true
 	}
-	f.at, f.inOrder = max(f.at, end), f.inOrder+int64(n)
-	far := min(f.inOrder*largeStart/int64(cs), largeAhead, l.c.cfg.CacheBytes/4/int64(cs))
-	now := uint64(f.at-1) / uint64(cs)
+	h.inOrder += int64(n)
+	few = h.inOrder < min(wholeFrom, int64(cs))
+	far := min(h.inOrder*largeStart/int64(cs), max(largeAhead, largeBytes/int64(cs)), l.c.cfg.CacheBytes/4/int64(cs))
+	now := uint64(h.at-1) / uint64(cs)
 	for _, p := range r.Places {
 		idx := p.Piece.Idx
-		if idx <= max(now, f.fetched) || idx > now+uint64(far) {
+		if idx <= max(now, h.fetched) || idx > now+uint64(far) {
 			continue
 		}
 		select {
 		case l.slots <- struct{}{}:
 		default:
-			return // at the next one
+			return few // at the next one
 		}
-		f.fetched = idx
+		h.fetched = idx
 		go func() {
 			defer func() { <-l.slots }()
 			ctx, cancel := l.c.patience(l.c.ctx)
@@ -191,4 +220,5 @@ func (l *large) read(ino uint64, off int64, n, cs int, r *meta.PiecesReply) {
 			l.c.fetch(ctx, p, r.Servers)
 		}()
 	}
+	return few
 }

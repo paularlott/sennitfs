@@ -39,8 +39,11 @@ type Cluster struct {
 	// when the request has been carried out but its answer can still be lost.
 	Fail func(what string) error
 	// Now is the clock.
-	Now func() time.Time
-	Bad []meta.Copy // reported
+	Now   func() time.Time
+	Bad   []meta.Copy // reported
+	Parts int         // how often part of a chunk was read
+	// Spoil, when set, changes a part of a chunk on its way.
+	Spoil func(from string, p *chunkstore.Part)
 }
 
 // Timing used unless Init is given another.
@@ -389,6 +392,27 @@ func (c *Cluster) GetChunk(ctx context.Context, from meta.Address, h meta.Hash) 
 		return nil, chunkstore.ErrNotFound
 	}
 	return slices.Clone(b), nil
+}
+
+func (c *Cluster) GetPart(ctx context.Context, from meta.Address, h meta.Hash, off, n int) (*chunkstore.Part, error) {
+	if err := c.check("get:" + from.ID); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	b, ok := c.chunks[from.ID][h]
+	if !ok {
+		return nil, chunkstore.ErrNotFound
+	}
+	c.Parts++
+	p := chunkstore.PartOf(h, slices.Clone(b), off, n)
+	if p == nil {
+		return nil, chunkstore.ErrRange
+	}
+	if c.Spoil != nil {
+		c.Spoil(from.ID, p)
+	}
+	return p, nil
 }
 
 func (c *Cluster) ReportBad(h meta.Hash, cp meta.Copy) {

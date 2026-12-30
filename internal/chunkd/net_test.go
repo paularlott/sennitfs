@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -254,4 +256,85 @@ func TestPackedOnTheWay(t *testing.T) {
 	same(a, addrA, h, noise)
 	copyTo(b, a, addrA, h)
 	stored(b, h, false)
+}
+
+// Part of a chunk goes over the network with its checksums, and damage on the
+// disk is found there.
+func TestPartOnTheWay(t *testing.T) {
+	k := wire.NewClusterKey()
+	sc, cc, err := k.TLS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(config(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	mux := http.NewServeMux()
+	s.Register(mux)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := wire.Serve(l, mux, sc, nil, slog.New(slog.DiscardHandler))
+	defer w.Close()
+	caller := wire.NewCaller(cc)
+	defer caller.Close()
+	remote, at := wire.NewRemote(caller, nil), meta.Address{Addr: l.Addr().String()}
+
+	noise := make([]byte, 1<<20)
+	rand.Read(noise)
+	text := []byte(strings.Repeat("the same again, ", 1<<16))[:1<<20-5]
+	for _, data := range [][]byte{noise, text} {
+		h := meta.Hash(chunkstore.Sum(data))
+		if _, err := s.put(h, data, false, ""); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range [][2]int{{0, 1}, {5000, 4096}, {300_000, 200_000}, {len(data) - 1, 4096}, {0, 1 << 20}} {
+			p, err := remote.GetPart(t.Context(), at, h, r[0], r[1])
+			if err != nil {
+				t.Fatal(r, err)
+			}
+			from, to := chunkstore.Blocks(r[0], r[1], len(data))
+			if p.Off != from || p.Size != len(data) || !bytes.Equal(p.Data, data[from:to]) {
+				t.Errorf("%v: %d bytes from %d of %d", r, len(p.Data), p.Off, p.Size)
+			}
+		}
+		// What isn't there is no reason to give up the disk.
+		for range 10 {
+			if _, err := remote.GetPart(t.Context(), at, h, 2<<20, 1); err == nil {
+				t.Error("there is something beyond the end")
+			}
+		}
+		if s.disks[0].bad.Load() != 0 {
+			t.Error("the disk is taken for a failing one")
+		}
+	}
+	if _, err := remote.GetPart(t.Context(), at, meta.Hash{1}, 0, 1); err == nil {
+		t.Error("a chunk that isn't there was read")
+	}
+
+	h := meta.Hash(chunkstore.Sum(noise))
+	for _, d := range s.disks { // damage it, wherever it is
+		packs, _ := filepath.Glob(filepath.Join(d.path, "packs", "*.pack"))
+		for _, f := range packs {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i := bytes.Index(b, noise[500_000:500_100]); i >= 0 {
+				b[i] ^= 1
+				if err := os.WriteFile(f, b, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	if _, err := remote.GetPart(t.Context(), at, h, 500_000, 4096); err == nil {
+		t.Error("a damaged part was read")
+	}
+	if p, err := remote.GetPart(t.Context(), at, h, 100_000, 4096); err != nil || !p.Good(h) {
+		t.Error("another part can't be read any more:", err)
+	}
 }

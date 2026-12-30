@@ -262,7 +262,7 @@ So a gateway that hangs holds up changes for about a second, and then its lease 
 
 **Where small files' content is** is remembered as well, and belongs to one version of a file: when that changes it isn't used any more. From the second file on that is read in a folder, the client asks about up to 16 others there in the same request.
 
-**Content** is kept by its hash (128 MB, `--content-cache-mb`, or `content_cache_mb` in `[s3]` and `[nfs]`), so it can't be out of date: changed content has another hash. The kernel's own cache of a mount is dropped for files that another machine changed. Each chunk is read from one of the machines that have it, at random.
+**Content** is kept by its hash (128 MB, `--content-cache-mb`, or `content_cache_mb` in `[s3]` and `[nfs]`), so it can't be out of date: changed content has another hash. The kernel's own cache of a mount is dropped for files that another machine changed. How chunks are read is [below](#reading).
 
 ## The mount
 
@@ -320,7 +320,8 @@ Deleting only makes a note. When enough of a pack is garbage, what is left is co
 
 Mounts and gateways compress each chunk with **S2**, a faster successor of Snappy, before they send it. That happens once for all copies. So the network, the disks and the copies between chunk servers all have the smaller one, and chunk servers never compress anything.
 
-- **What doesn't get at least a sixteenth smaller is stored as it is.** S2 finds that out by itself: it takes longer steps while it finds nothing, and is through 1 MB of a photo or an archive in about 15 µs.
+- **What doesn't get at least a sixteenth smaller is stored as it is.** S2 finds that out by itself: it takes longer steps while it finds nothing, and is through 1 MB of a photo or an archive in about 0.1 ms.
+- **Each 64 KiB are compressed by themselves**, so that a part can be read without unpacking the rest. In tests that made chunks 2 to 5% larger. Put together they are still one block of S2, so nothing about how chunks are stored changed. In those stored before 0.3.0, 64 KiB can refer to what came before, and all of the chunk is unpacked for a part.
 - **A chunk's name is the hash of its content before compression.** So the same content is the same chunk, whether it was compressed or not. It is checked against that where it is stored, where it is read, and by the regular look through all chunks.
 - `compression = "off"` in `[s3]` or `[nfs]`, or `--compression off` for a mount, turns it off for what is written there from then on. All read both kinds.
 - What was stored before stays as it is until it is written again.
@@ -340,6 +341,27 @@ In the log, a bucket without write copies needs all of them.
 
 Chunks are never changed in place.
 
+### Reading
+
+**A copy on the same machine is read first**, as that takes nothing of the network. A client knows it by its address being one of the machine's own. Otherwise one is chosen at random. If a copy can't be read or is wrong, the next one is.
+
+**What is read in order is fetched ahead**: up to 16 MiB or 16 chunks, whichever is more, 32 chunks at once, and never more than a quarter of `content_cache_mb`. A file can be read in order at up to 8 places at a time.
+
+**What is read here and there is fetched in blocks of 4 KiB**, and only those that are asked for. So a database that reads 4 KB gets about 4.1 KB in one round trip, not 1 MiB. Whole chunks are got
+
+- when at least half of one is asked for, or it has 16 KiB or less;
+- once 256 KiB, or a chunk if that is less, were read in order;
+- for files of up to 64 KiB.
+
+**A block is checked too, at both ends.** A chunk's name says whether all of it is right, and nothing about a part. So the first time a part of a chunk is asked for, the chunk server reads all of it, checks it against its name, and makes a checksum (CRC-32C) of each block in memory. After that it reads only the blocks, checks them, and sends the checksums along, for the client to check again. The chunk's name and the block's number go into each, so a block from somewhere else is noticed.
+
+- If a block is wrong, all of the chunk is read and checked. If it is damaged the client is told, reads another copy, and reports this one.
+- The checksums take about 1.3 KB for a chunk of 1 MiB. Up to 64 MB of them are kept for each disk (`sums_mb` in `[chunks]`), which is enough for some 50 GB. For what is read here and there beyond that, chunks are read whole more often on the chunk server's disk, though not over the network. They aren't stored, so after a restart they are made again.
+- A client relies on the chunk server for what a block's checksum is. When it gets a whole chunk it relies on nobody.
+- With a disk cache, a chunk of which 8 parts were read is fetched whole, as that cache has only whole ones.
+
+**Small files are fetched ahead** when a program reads the files of a folder in the order they were listed in: up to 64 files, also in the folders listed after that one. Where they are is asked of the master for up to 17 at once. It goes by folder, so several programs, or one with several threads, can each read in another one.
+
 ### Where chunk locations live
 
 In the log, not only in the chunk servers' reports. A new active master then knows at once where everything is, and "are there enough copies left?" is decided in one order rather than from what one master believes. The cost is a log entry for each batch of repairs. Reports are used to correct it: when a chunk server starts it lists what it has. Copies it should have but doesn't are asked about again by stamp, then struck off and repaired. Ones nobody knows are leftovers.
@@ -358,7 +380,7 @@ The active master goes through all chunks steadily, and at once through those af
 
 - **Too few copies:** a server or disk missing for less than the wait (5 minutes by default) is left alone, as most come back. Then another machine is told to fetch a copy from one that has it, checks its hash, and the new copy is recorded.
 - **Too many:** when a server returns after repair, or a target is lowered. The copies to be kept are **read and checked first**. Then the surplus one is condemned.
-- **Damaged:** every read is checked against the chunk's name, by the reader. A damaged copy is reported, checked, replaced from a good one, and only then removed. If it is the last copy it is kept and reported.
+- **Damaged:** every read is checked by the reader, a whole chunk against its name and a part against its checksums. A damaged copy is reported, checked, replaced from a good one, and only then removed. If it is the last copy it is kept and reported.
 
 A new master counts servers as missing only from when it took over, so a failover doesn't set off repairs.
 

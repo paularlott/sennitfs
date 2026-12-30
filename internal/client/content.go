@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"math/rand/v2"
 	"slices"
 	"sync"
 	"time"
@@ -28,13 +27,25 @@ type chunkCache struct {
 	max     int64
 	size    int64
 	lru     *list.List
-	m       map[meta.Hash]*list.Element
+	m       map[blockOf]*list.Element
 }
 
 type cached struct {
-	h meta.Hash
+	h blockOf
 	b []byte
 }
+
+// blockOf is a block of a chunk, or with whole all of it.
+type blockOf struct {
+	h meta.Hash
+	n int
+}
+
+const (
+	whole = -1
+	// cachedRoom is about what the memory's own list takes for each.
+	cachedRoom = 250
+)
 
 // want returns a chunk, or nil and what to call after getting it. Others who
 // want it wait for that.
@@ -44,7 +55,7 @@ func (c *chunkCache) want(ctx context.Context, h meta.Hash) ([]byte, func()) {
 			return b, nil
 		}
 		c.mu.Lock()
-		if c.m[h] != nil {
+		if c.m[blockOf{h, whole}] != nil {
 			c.mu.Unlock()
 			continue
 		}
@@ -79,39 +90,50 @@ func (c *chunkCache) want(ctx context.Context, h meta.Hash) ([]byte, func()) {
 func (c *chunkCache) has(h meta.Hash) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.m[h] != nil
+	return c.m[blockOf{h, whole}] != nil
+}
+
+// soon says whether all of a chunk is here, or is being got.
+func (c *chunkCache) soon(h meta.Hash) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.m[blockOf{h, whole}] != nil || c.getting[h] != nil
 }
 
 func newChunkCache(max int64) *chunkCache {
-	return &chunkCache{max: max, lru: list.New(), m: map[meta.Hash]*list.Element{}}
+	return &chunkCache{max: max, lru: list.New(), m: map[blockOf]*list.Element{}}
 }
 
-func (c *chunkCache) get(h meta.Hash) []byte {
+func (c *chunkCache) get(h meta.Hash) []byte    { return c.block(h, whole) }
+func (c *chunkCache) put(h meta.Hash, b []byte) { c.putBlock(h, whole, b) }
+
+func (c *chunkCache) block(h meta.Hash, n int) []byte {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if e, ok := c.m[h]; ok {
+	if e, ok := c.m[blockOf{h, n}]; ok {
 		c.lru.MoveToFront(e)
 		return e.Value.(*cached).b
 	}
 	return nil
 }
 
-func (c *chunkCache) put(h meta.Hash, b []byte) {
+func (c *chunkCache) putBlock(h meta.Hash, n int, b []byte) {
+	k := blockOf{h, n}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, ok := c.m[h]; ok || int64(len(b)) > c.max {
+	if _, ok := c.m[k]; ok || int64(len(b)) > c.max {
 		return
 	}
 	if cap(b) > len(b)+len(b)/8 {
 		b = slices.Clone(b) // or it would hold on to more than is counted
 	}
-	c.m[h] = c.lru.PushFront(&cached{h, b})
-	c.size += int64(len(b))
+	c.m[k] = c.lru.PushFront(&cached{k, b})
+	c.size += int64(len(b)) + cachedRoom
 	for c.size > c.max {
 		e := c.lru.Back()
 		x := c.lru.Remove(e).(*cached)
 		delete(c.m, x.h)
-		c.size -= int64(len(x.b))
+		c.size -= int64(len(x.b)) + cachedRoom
 	}
 }
 
@@ -138,31 +160,40 @@ func (c *Client) chunk(ctx context.Context, h meta.Hash, at []meta.Copy, servers
 			return b, nil
 		}
 	}
-	copies := slices.Clone(at)
-	rand.Shuffle(len(copies), func(i, j int) { copies[i], copies[j] = copies[j], copies[i] })
+	err := c.from(ctx, h, at, servers, func(a meta.Address) (err error) {
+		defer timing.Of("chunk get").Since(time.Now())
+		b, err = c.cfg.Cluster.GetChunk(ctx, a, h)
+		if err == nil && chunkstore.Sum(b) != h {
+			err = errors.New("content doesn't match its hash")
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	c.keep(h, b)
+	return b, nil
+}
+
+// try has get read a chunk from one copy after another until one is good.
+func (c *Client) try(ctx context.Context, h meta.Hash, copies []meta.Copy, servers map[string]string, get func(meta.Address) error) error {
 	var errs []error
 	for _, cp := range copies {
 		addr := servers[cp.Server]
 		if addr == "" {
 			continue
 		}
-		began := time.Now()
-		b, err := c.cfg.Cluster.GetChunk(ctx, meta.Address{ID: cp.Server, Addr: addr}, h)
-		timing.Of("chunk get").Since(began)
-		if err == nil && chunkstore.Sum(b) == h {
-			c.keep(h, b)
-			return b, nil
-		}
+		err := get(meta.Address{ID: cp.Server, Addr: addr})
 		if err == nil {
-			err = errors.New("content doesn't match its hash")
+			return nil
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return ctx.Err()
 		}
 		errs = append(errs, fmt.Errorf("%s: %w", cp.Server, err))
 		c.cfg.Cluster.ReportBad(h, cp)
 	}
-	return nil, &meta.Error{Code: meta.Unavailable, Text: fmt.Sprintf("chunk %s can't be read from any of %d copies: %v", h, len(at), errors.Join(errs...))}
+	return &meta.Error{Code: meta.Unavailable, Text: fmt.Sprintf("chunk %s can't be read from any of %d copies: %v", h, len(copies), errors.Join(errs...))}
 }
 
 // pieces returns where part of a file's content is. What is remembered can be
@@ -172,7 +203,8 @@ func (c *Client) pieces(ctx context.Context, ino, first uint64, count int, fresh
 }
 
 // piecesNear is pieces, and near says to ask about others in the folder as well.
-func (c *Client) piecesNear(ctx context.Context, ino, first uint64, count int, fresh, near bool) (r *meta.PiecesReply, remembered bool, err error) {
+// also are some of those to be asked about, up to meta.MaxAlso.
+func (c *Client) piecesNear(ctx context.Context, ino, first uint64, count int, fresh, near bool, also ...uint64) (r *meta.PiecesReply, remembered bool, err error) {
 	if err := c.settle(ctx, ino); err != nil {
 		return nil, false, err
 	}
@@ -182,7 +214,7 @@ func (c *Client) piecesNear(ctx context.Context, ino, first uint64, count int, f
 		}
 	}
 	r = &meta.PiecesReply{}
-	q := &meta.QPieces{Ino: ino, First: first, Count: count}
+	q := &meta.QPieces{Ino: ino, First: first, Count: count, Also: also}
 	if near && first == 0 && !fresh {
 		var done func()
 		q.Also, done = c.mem.near(ino)
@@ -218,15 +250,16 @@ func (c *Client) ReadAt(ctx context.Context, ino uint64, p []byte, off int64) (i
 	}
 	first := uint64(off) / uint64(cs)
 	last := (uint64(off) + uint64(max(len(p), 1)) - 1) / uint64(cs)
+	few := false // others near it aren't expected to be read next
 	for try, fresh := 0, false; ; try++ {
 		r, remembered, err := c.large.places(ctx, ino, first, int(last-first+1), cs, fresh)
 		if err != nil {
 			return 0, nil, err
 		}
 		if try == 0 {
-			c.large.read(ino, off, len(p), cs, r)
+			few = c.large.read(ino, off, len(p), cs, r)
 		}
-		n, err := c.fill(ctx, r, p, off, cs)
+		n, err := c.fill(ctx, r, p, off, cs, few)
 		if err == nil {
 			if off+int64(n) >= int64(r.Inode.Size) {
 				return n, r.Inode, io.EOF
@@ -247,7 +280,7 @@ func (c *Client) ReadAt(ctx context.Context, ino uint64, p []byte, off int64) (i
 	}
 }
 
-func (c *Client) fill(ctx context.Context, r *meta.PiecesReply, p []byte, off int64, cs int) (int, error) {
+func (c *Client) fill(ctx context.Context, r *meta.PiecesReply, p []byte, off int64, cs int, few bool) (int, error) {
 	n := int(min(int64(len(p)), max(int64(r.Inode.Size)-off, 0)))
 	clear(p[:n])
 	errs := make(chan error, len(r.Places))
@@ -261,7 +294,7 @@ func (c *Client) fill(ctx context.Context, r *meta.PiecesReply, p []byte, off in
 		go func() {
 			start := int64(pl.Piece.Idx) * int64(cs) // of this piece
 			from, to := max(off, start), min(off+int64(n), start+int64(cs))
-			errs <- c.part(ctx, pl, r.Servers, p[from-off:to-off], int(from-start))
+			errs <- c.partOf(ctx, pl, r.Servers, p[from-off:to-off], int(from-start), few)
 		}()
 	}
 	var err error

@@ -37,7 +37,7 @@ type diskCache struct {
 	plain bool
 	log   *slog.Logger
 
-	queue   chan cached
+	queue   chan waiting
 	waiting atomic.Int64 // bytes in queue
 	done    sync.WaitGroup
 	stop    chan struct{}
@@ -46,6 +46,12 @@ type diskCache struct {
 	since  [cacheFolders]atomic.Int64 // bytes written since the last tidying
 	tidies [cacheFolders]sync.Mutex
 	paused atomic.Int64 // until then nothing is written, in Unix ns
+}
+
+// waiting is a chunk to be written.
+type waiting struct {
+	h meta.Hash
+	b []byte
 }
 
 const (
@@ -72,7 +78,7 @@ func ParseCache(s string) (folder string, size int64, err error) {
 }
 
 func newDiskCache(at string, size int64, plain bool, log *slog.Logger) (*diskCache, error) {
-	d := &diskCache{at: at, max: size / cacheFolders, plain: plain, log: log, queue: make(chan cached, 4096), stop: make(chan struct{})}
+	d := &diskCache{at: at, max: size / cacheFolders, plain: plain, log: log, queue: make(chan waiting, 4096), stop: make(chan struct{})}
 	for i := range cacheFolders {
 		if err := os.MkdirAll(d.folder(i), 0700); err != nil {
 			return nil, fmt.Errorf("disk cache: %w", err)
@@ -112,6 +118,12 @@ func (d *diskCache) file(h meta.Hash) (folder int, path string) {
 	return folder, filepath.Join(d.folder(folder), hex.EncodeToString(h[:]))
 }
 
+func (d *diskCache) has(h meta.Hash) bool {
+	_, path := d.file(h)
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
 // get returns a chunk, or nil.
 func (d *diskCache) get(h meta.Hash) []byte {
 	_, path := d.file(h)
@@ -149,7 +161,7 @@ func (d *diskCache) put(h meta.Hash, b []byte) {
 		return
 	}
 	select {
-	case d.queue <- cached{h, b}:
+	case d.queue <- waiting{h, b}:
 	default:
 		d.waiting.Add(-int64(len(b)))
 	}
