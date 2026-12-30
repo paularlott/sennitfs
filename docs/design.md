@@ -78,7 +78,8 @@ A majority only protects a write if masters don't forget what they acknowledged.
 - If another master turns out to be recovering too, everybody is asked again, and it goes on only if no more have forgotten than may fail (with 3 masters, one).
 - **After a power cut** a master may lack the last second of its log, and knows it, as it wasn't stopped properly and the machine has been restarted. It recovers in the same way, but as its promises are all there it doesn't count against that limit. So a cluster whose machines all lost power starts by itself once **every** master is back, with the newest log any of them has. If one never comes back, `--trust-master-data` starts it without.
 - When every other master answers with an empty log, no write was ever acknowledged, and it starts as a member of a new cluster.
-- It copies what it lacks from the master with the newest log, whether that is active or not: of two masters neither can be active without the other.
+- What only it had is gone with its disk, and was never acknowledged. The others remember it a little longer, so it notes how far that went. If it is restarted just then, it isn't taken for old data once more: that would count as a second master that has forgotten.
+- It copies what it lacks from the master with the newest log, whether that is active or not: of two masters neither can be active without the other, and gossip elects nobody until a majority is ready.
 
 A recovering master counts as a failed one. With 3 masters, a restored one plus another failure stops writes until that other one is back.
 
@@ -114,6 +115,7 @@ A majority only means something while it is clear of whom. So the set of masters
 - **A new master catches up first**, without a vote, until it is less than 1,000 entries behind. The request to do so names a random number its disk has, so that a late message can't make a master of one whose disk was replaced meanwhile.
 - **One can only be active if it is in every set that counts.** A master that was just added might not be known yet to one that has to ask everybody.
 - **The active master isn't removed by itself.** It asks the one with the longest log to take over, and that one removes it. If the last one were to go, it is refused.
+- **A change is done when a majority knows it**, not only the active master: one more entry is committed after it. Else that one could lose its disk, and the others would go on needing a master that was removed and is gone. So keep a removed master's disk until `master remove` says it is done.
 - **An active master looks at the set again after copying a newer log**, as the masters may be others by then.
 
 **Numbers.** An epoch is `round × 65536 + the master's number`. Each gets the next number when it is added, and none is given twice, also not to a machine that comes back under the same name. So epochs, witnesses and acknowledgements of the one before are never taken for the new one's. A number that was offered to a master that then wasn't added can be offered to another one, so name and number are always compared together.
@@ -131,13 +133,14 @@ A majority only means something while it is clear of whom. So the set of masters
 
 **A removed master** finds out from the others, or from the log, and then waits to be added. It gets no promise from any who know, so it can't disturb. If it is added again it has a new number and catches up like a new one.
 
-**Who a master is to talk to** at first is in its configuration, and after that in its log. If its data is gone and its configuration is old, it asks those, and learns from them who the others are. If the set says it is one of them, it recovers; if not, it waits to be added. A new cluster is only begun when all in the list answer, have the same list, and have nothing.
+**Who a master is to talk to** at first is in its configuration, and after that in its log. If its data is gone and its configuration is old, it asks those, and learns from them who the others are. If the set says it is one of them, it recovers; if not, it waits to be added. Its own list counts only if nobody knows of a set. A new cluster is only begun when all in the list answer, have the same list, and have nothing.
 
 **What is refused, or can't be done:**
 
 - With two masters, one of them dead: nothing can be written, and so the dead one can't be removed either. Start it, or rescue the cluster from a copy of the other's metadata. Two masters are no safer than one, only a step to three.
 - Moving a master to another address by editing files. `sennit master add NAME=NEW` tells the others. One that moved is found if it can reach the others itself; if several move at once, do one after the other.
 - **A copy of a master's disk from when it was the only one** believes it still is, as its majority is itself. It first listens for two seconds for others that know better, but if they can't reach it, nobody tells it. Start such a copy with `--recover-master`.
+- **A master that was there when the cluster began, and was away ever since,** has nothing, and neither has one that lost its disk and was started with the list from back then. If masters were added meanwhile the two can't be told apart, so it counts as one that has forgotten, and recovers. That only matters if another loses its disk before it has. When it is merely restarted before the first change, it has lost nothing and goes on.
 - After all machines lost power, one that was catching up can have more of the log than any master. It stops, and has to begin with an empty folder.
 
 **How everybody else learns of it.** Any master says who the masters are, active or not. Chunk servers, gateways and mounts ask those they know every 5 seconds, and when one doesn't answer as it should. Those with a data folder keep the answer in `masters.json`. They only listen to their own cluster, or one rescued from it. The leader package is told how many there are, and to forget those that are gone.

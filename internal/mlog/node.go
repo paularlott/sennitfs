@@ -81,7 +81,7 @@ type Node struct {
 	commit  uint64
 	forgot  map[uint32]bool // masters recovering when last all were asked
 	target  *Position       // what a recovering master has to reach, once known
-	joining Set             // the set by which that was decided
+	joining Set             // the first of the sets it goes by while its log has none
 	term    *term           // of the active master, or one taking over
 	failed  error
 	pulling bool // taking a snapshot

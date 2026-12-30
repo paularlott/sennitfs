@@ -139,7 +139,7 @@ func TestAgainstModel(t *testing.T) {
 					check(s.Reset(m.base))
 				case k == 15:
 					m.hard = mlog.HardState{Promised: epoch, Recovering: r.IntN(2) == 0, Disk: r.Uint64(), Numbered: r.IntN(2) == 0,
-						Number: r.Uint32(), Settled: r.Uint64(), Founding: "list"[:r.IntN(5)]}
+						Number: r.Uint32(), Settled: r.Uint64(), Gone: mlog.Position{Epoch: r.Uint64(), Index: r.Uint64()}, Founding: "list"[:r.IntN(5)]}
 					check(s.SaveHard(m.hard))
 				case k == 16:
 					w := mlog.Witness{Promised: epoch, Last: m.last()}

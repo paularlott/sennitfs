@@ -21,6 +21,7 @@ import (
 var (
 	simRuns = flag.Int("sim.runs", 300, "simulated runs")
 	simFrom = flag.Uint64("sim.from", 1, "first seed")
+	simTail = flag.Int("sim.tail", 60, "how many lines of its log a run that fails shows")
 	simSeed = flag.Uint64("sim.seed", 0, "run only this seed, with logs")
 )
 
@@ -313,12 +314,14 @@ func (w *world) live() Sets {
 		} else {
 			upTo = max(upTo, sn.state.Applied().Index)
 		}
-		if s := w.sets(m); len(s) > 0 && (s[0].At != Position{} || w.nodes[m].disk.exists) {
+		if s := w.sets(m); len(s) > 0 && (s[0].At != Position{} || w.exists(m)) {
 			all = append(all, s)
 		}
 	}
 	return relevant(upTo, all...)
 }
+
+func (w *world) exists(id string) bool { _, ok, _ := w.nodes[id].disk.Load(); return ok }
 
 func (w *world) isLost(id string) bool {
 	sn := w.nodes[id]
@@ -329,6 +332,33 @@ func (w *world) isLost(id string) bool {
 	return !ok || hs.Recovering || sn.lost
 }
 
+// untold returns the set before the newest committed one, as long as fewer than
+// a majority know that it no longer counts. Until then nobody was told that the
+// change is done.
+func (w *world) untold(live Sets) (old Stated, ok bool) {
+	if len(live) == 0 {
+		return old, false
+	}
+	now, know := live[0], 0
+	for _, m := range now.Set.Members {
+		sn := w.nodes[m.ID]
+		if hs, _, _ := sn.disk.Load(); !w.isLost(m.ID) && max(hs.Settled, sn.state.Applied().Index) >= now.At.Index {
+			know++
+		}
+	}
+	if know >= now.Set.majority() {
+		return old, false
+	}
+	for _, m := range w.members {
+		for _, x := range w.sets(m) {
+			if x.At.Less(now.At) && (!ok || old.At.Less(x.At)) {
+				old, ok = x, true
+			}
+		}
+	}
+	return old, ok
+}
+
 // mayLose says whether one more master may lose its data: fewer than half of
 // each set that counts may have at once.
 func (w *world) mayLose(id string) bool {
@@ -336,6 +366,9 @@ func (w *world) mayLose(id string) bool {
 		return true // it has nothing more to lose
 	}
 	count := w.live()
+	if x, ok := w.untold(count); ok {
+		count = append(count, x)
+	}
 	if len(count) > 0 {
 		// Nor of one that is about to be: who is to vote for it was asked already.
 		w.mu.Lock()
@@ -391,11 +424,11 @@ func (w *world) noticed(id string, c saved) bool {
 		return true // it knows itself that it can't rely on it
 	}
 	for _, m := range w.members {
-		if m == id || !w.nodes[m].disk.exists {
+		if m == id || !w.exists(m) {
 			continue
 		}
 		wit, ok := w.nodes[m].disk.Witness(witnessOf(hs.Number))
-		if ok && (last.Less(wit.Last) || hs.Promised < wit.Promised) {
+		if ok && (last.Less(wit.Last) && hs.Gone.Less(wit.Last) || hs.Promised < wit.Promised) {
 			continue
 		}
 		if k := w.sets(m); len(k) > 0 && !k.has(hs.Number) && hs.Number < k[0].Set.Next {
@@ -699,6 +732,17 @@ func simulate(t *testing.T, seed uint64, logs bool, total map[string]int) {
 			go func() { defer wg.Done(); w.client(ctx, c) }()
 		}
 		time.Sleep(4 * time.Second)
+		if seed%3 == 0 && founders > 1 && w.nodes["m2"].list != nil { // before anything is written
+			w.count("restarted while empty")
+			w.crash("m2")
+			w.start("m2")
+			time.Sleep(time.Duration(w.rnd(1500)) * time.Millisecond)
+			if w.mayLose("m3") {
+				w.crash("m3")
+				w.wipe("m3")
+				w.start("m3")
+			}
+		}
 		w.nodes["m1"].n.Activate(ctx)
 		for range 120 {
 			w.event(ctx)
@@ -767,7 +811,7 @@ func simulate(t *testing.T, seed uint64, logs bool, total map[string]int) {
 		if t.Failed() && !logs {
 			// A run isn't repeated exactly by its seed.
 			lines := strings.Split(said.String(), "\n")
-			t.Logf("the last of its log:\n%s", strings.Join(lines[max(0, len(lines)-60):], "\n"))
+			t.Logf("the last of its log:\n%s", strings.Join(lines[max(0, len(lines)-*simTail):], "\n"))
 		}
 		for k, v := range w.stats {
 			total[k] += v

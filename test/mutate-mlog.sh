@@ -69,5 +69,21 @@ one begun-anew handlers.go '!k.has(h.From.Number) && n.began()' 'false' &
 one alone-at-once loops.go '|| len(counted) == 1 && !listened' '' &
 one removed-disturbs handlers.go 'return len(k) > 0 && !k.has' 'return false && !k.has' &
 wait
+one recovered-is-old loops.go ' && hs.Gone.Less(a.You.Last)) {' ') {' &
+one done-before-known active.go '_, err := n.submit(ctx, nil)
+			return err' 'return nil' &
+one own-list-first loops.go 'if len(sets) == 0 && n.founding.Members != nil {' 'if n.founding.Members != nil && (len(sets) == 0 || sets[0].At == Position{}) {
+		sets = append(Sets{{Set: n.founding}}, sets[min(1, len(sets)):]...)
+	}
+	if false {' &
+wait
+one offered-is-absent loops.go '(!a.Numbered || a.Number > m.Number)' '!a.Numbered' &
+one empty-is-lost loops.go '			if a.Known && (promised' '			if last == (Position{}) {
+				n.mode = modeRecovering
+				return false, nil
+			}
+			if a.Known && (promised' &
+one no-pull loops.go 'if err == nil && target != nil {' 'if false {' &
+wait
 one change-unasked active.go 'err != nil || votes && !r.OK {' 'false && (err != nil || votes && !r.OK) {' &
 wait
