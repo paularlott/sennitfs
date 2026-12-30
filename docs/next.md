@@ -29,6 +29,10 @@ Tags, rules, and moving idle chunks are built: see the README. Left out:
 
 Between data centres each change waits for a majority of masters. With masters in two places, the one with fewer stops when the link is down. That needs a third place, if only for one master.
 
+## 1b. Writing again what is there already
+
+Chunks up to 64 KiB are uploaded without asking first where they are, to the servers that follow from their hash. After evening out, draining, or a server that was away, the copies may be on others. Writing the same content again then gives such a chunk one copy too many, which is removed later: in a test 1,463 of 3,000 files, written again through a new mount. Nothing is at risk, but it is traffic and wear for nothing, and it undoes part of the evening out. The master could answer a change with which of the new copies it doesn't need, and the least worn way is to ask first where many chunks of a folder turn out to be there.
+
 ## 2. An identity provider, such as Quisora
 
 From Quisora's documentation, it has all that is needed: sign-in with OpenID Connect, sign-in on another device for command lines, and `authorization_details`, JSON that an administrator gives to a user or group and that arrives in the access token.
