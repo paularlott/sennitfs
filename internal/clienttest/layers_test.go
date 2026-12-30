@@ -322,3 +322,66 @@ func TestChunkSizes(t *testing.T) {
 	}
 	sound(t, c)
 }
+
+// What is written while a piece is being folded stays, and a cut that doesn't
+// know of a layer beyond the new end is refused.
+func TestFoldMeanwhile(t *testing.T) {
+	c, b := layered(t, "meanwhile", lcs)
+	cl, other := c.Client("x"), c.Client("y")
+	defer cl.Close()
+	defer other.Close()
+	i, err := cl.Make(t.Context(), &meta.Make{Parent: b.Root, Name: "f", Kind: meta.File})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := random(lcs - 5000)
+	write := func(cl *client.Client, off int, d []byte) {
+		t.Helper()
+		if _, err := cl.WriteAt(t.Context(), i.Ino, []client.Span{{Off: int64(off), Data: d}}, 0); err != nil {
+			t.Error(err)
+		}
+		if n := off + len(d); n > len(want) {
+			want = append(want, make([]byte, n-len(want))...)
+		}
+		copy(want[off:], d)
+	}
+	write(cl, 0, slices.Clone(want))
+	write(cl, 300, random(1000)) // is covered while it is folded
+	var once sync.Once
+	folded := make(chan bool)
+	c.Fail = func(what string) error {
+		if what == "command:fold" {
+			once.Do(func() {
+				write(other, 0, random(2000))
+				write(other, 70_000, random(100))
+				write(other, len(want)+1000, random(100))
+				close(folded)
+			})
+		}
+		return nil
+	}
+	for k := range 63 { // with the one before, enough
+		write(cl, 10_000+k*700, random(600))
+	}
+	select {
+	case <-folded:
+	case <-time.After(10 * time.Second):
+		t.Fatal("not folded")
+	}
+	for stop := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if l, _ := most(t, c, i); l <= 3 {
+			break
+		} else if time.Now().After(stop) {
+			t.Fatalf("%d layers", l)
+		}
+	}
+	now, _ := other.Inode(t.Context(), i.Ino)
+	if !bytes.Equal(content(t, other, now), want) {
+		t.Fatal("content differs after folding")
+	}
+	write(cl, len(want)+500, []byte("end"))
+	if err := cl.Do(t.Context(), "truncate", &meta.Truncate{Ino: i.Ino, Size: uint64(len(want) - 2)}, nil); meta.CodeOf(err) != meta.Changed {
+		t.Errorf("cut within a layer: %v", err)
+	}
+	sound(t, c)
+}
