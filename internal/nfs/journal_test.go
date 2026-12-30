@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -355,6 +356,37 @@ func TestJournalOnNone(t *testing.T) {
 	}
 	x.ok(x.c.Start("s2"))
 	x.has(b, want)
+}
+
+// When both machines went down since, neither surely has all. The longer one counts.
+func TestJournalLongest(t *testing.T) {
+	for n := range 2 {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			x := newJournalTest(t, 2, 2)
+			a, b := x.machine("a"), x.machine("b")
+			want := x.steps(a)
+			a.kill()
+			for k, s := range x.journals()[0].Servers {
+				x.c.Stop(s)
+				l, err := filepath.Glob(filepath.Join(x.c.Journals(s), "*", "*"))
+				if err != nil || len(l) != 2 {
+					t.Fatal(l, err)
+				}
+				for _, f := range l {
+					b, err := os.ReadFile(f)
+					x.ok(err)
+					if filepath.Base(f) == "boot" {
+						b = []byte("another")
+					} else if k == n {
+						b = b[:len(b)/2]
+					}
+					x.ok(os.WriteFile(f, b, 0600))
+				}
+				x.ok(x.c.Start(s))
+			}
+			x.has(b, want)
+		})
+	}
 }
 
 // Without them the file can be used as it was saved, if somebody says so.

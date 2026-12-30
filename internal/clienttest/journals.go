@@ -92,12 +92,15 @@ func (c *asMaster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, erro
 }
 
 func (c *Cluster) openJournals(server string) error {
-	s, err := journal.Open(filepath.Join(c.dir, "journals", server), 0)
+	s, err := journal.Open(c.Journals(server), 0)
 	if err == nil {
 		c.journals[server] = s
 	}
 	return err
 }
+
+// Journals is the folder a chunk server has them in.
+func (c *Cluster) Journals(server string) string { return filepath.Join(c.dir, "journals", server) }
 
 // Down says whether a chunk server's journals can't be reached.
 func (c *Cluster) Down(server string) bool {
@@ -128,7 +131,7 @@ func (c *Cluster) Start(server string) error {
 
 // Wipe loses a stopped chunk server's journals.
 func (c *Cluster) Wipe(server string) error {
-	return os.RemoveAll(filepath.Join(c.dir, "journals", server))
+	return os.RemoveAll(c.Journals(server))
 }
 
 func (c *Cluster) store(server string) (*journal.Store, error) {
