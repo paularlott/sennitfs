@@ -68,7 +68,7 @@ func (v *View) Lookup(parent uint64, name string) (*Inode, error) {
 	if !ok {
 		return nil, errf(NoEntry, "%s", name)
 	}
-	return i, nil
+	return i.as(parent, name), nil
 }
 
 // Path finds what an S3 key names. A key ending in "/" names only a folder,
@@ -83,18 +83,20 @@ func (v *View) Path(bucket, path string) (*Inode, error) {
 		return nil, errf(NoEntry, "%s", path)
 	}
 	i, _ := v.t.inode(b.Root)
+	parent := uint64(0)
 	for _, n := range names {
 		if i == nil || i.Kind != Dir {
 			return nil, errf(NoEntry, "%s", path)
 		}
+		parent = i.Ino
 		if i, ok = v.t.lookup(i.Ino, n); !ok {
 			return nil, errf(NoEntry, "%s", path)
 		}
 	}
-	if isDir != (i.Kind == Dir) || i.Kind == Symlink || isDir && i.Implicit {
+	if isDir != (i.Kind == Dir) || i.Kind != Dir && i.Kind != File || isDir && i.Implicit {
 		return nil, errf(NoEntry, "%s", path)
 	}
-	return i, nil
+	return i.as(parent, names[len(names)-1]), nil
 }
 
 // ReadDir lists a folder from after a name on. after is a name as Entry.Key
@@ -109,7 +111,7 @@ func (v *View) ReadDir(ino uint64, after string, max int) (list []*Inode, more b
 			return false
 		}
 		if i, ok := v.t.inode(child); ok {
-			list = append(list, i)
+			list = append(list, i.as(ino, strings.TrimSuffix(name, "/")))
 		}
 		return true
 	})
@@ -239,7 +241,7 @@ func (v *View) List(bucket, prefix, delimiter, after string, max int) (*Listing,
 					continue
 				}
 				i, ok := v.t.inode(e.ino)
-				if !ok || i.Kind == Symlink {
+				if !ok || i.Kind != Dir && i.Kind != File {
 					continue
 				}
 				if path > after && !(isDir && i.Implicit) {
@@ -452,9 +454,13 @@ func (v *View) Check() (problems []string) {
 	uses := map[ref]uint64{}
 	bucketOf := map[uint64]uint32{}
 	size := map[uint64]uint64{}
+	names, links := map[uint64]int{}, map[uint64]uint32{} // of files with several
 	for _, i := range all[Inode](v, kInode) {
 		bucketOf[i.Ino], size[i.Ino] = i.Bucket, i.Size
 		if i.Unlinked == 0 && i.Parent != 0 {
+			if names[i.Ino] = int(i.Links) + 1; i.Kind == Dir && i.Links != 0 {
+				bad(errf(Internal, "folder %d has %d names", i.Ino, i.Links+1))
+			}
 			if c, ok := v.t.get(entryKey(i.Parent, i.Name, i.Kind == Dir)); !ok || be8u(c) != i.Ino {
 				bad(errf(Internal, "file %d isn't in its folder %d as %q", i.Ino, i.Parent, i.Name))
 			}
@@ -464,8 +470,31 @@ func (v *View) Check() (problems []string) {
 		if _, ok := bucketOf[be8u(val)]; !ok {
 			bad(errf(Internal, "entry %q names missing file %d", k[9:], be8u(val)))
 		}
+		names[be8u(val)]--
 		return true
 	})
+	v.t.scan(key(kLink), nil, true, func(k, _ []byte) bool {
+		ino := be8u(k[1:])
+		links[ino]++
+		if c, ok := v.t.get(entryKey(be8u(k[9:]), string(k[17:]), false)); !ok || be8u(c) != ino {
+			bad(errf(Internal, "file %d isn't in folder %d as %q", ino, be8u(k[9:]), k[17:]))
+		}
+		return true
+	})
+	for ino, n := range names {
+		if n != 0 {
+			bad(errf(Internal, "file %d has %d names less than it says", ino, n))
+		}
+	}
+	for _, i := range all[Inode](v, kInode) {
+		if links[i.Ino] != i.Links {
+			bad(errf(Internal, "file %d has %d more names, and %d are recorded", i.Ino, i.Links, links[i.Ino]))
+		}
+		delete(links, i.Ino)
+	}
+	for ino, n := range links {
+		bad(errf(Internal, "%d names of missing file %d", n, ino))
+	}
 	v.t.scan(key(kPiece), nil, true, func(k, val []byte) bool {
 		ino, p := be8u(k[1:]), decodePiece(be8u(k[9:]), val)
 		b, ok := bucketOf[ino]

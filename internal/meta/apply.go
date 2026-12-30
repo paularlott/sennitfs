@@ -31,6 +31,7 @@ var ops = map[string]struct {
 	"bucket-update":     {op(updateBucket), false},
 	"bucket-delete":     {op(deleteBucket), false},
 	"make":              {op(makeEntry), false},
+	"link":              {op(linkFile), false},
 	"inos":              {op(inos), false},
 	"hold":              {op(hold), false},
 	"setattr":           {op(setAttr), false},
@@ -312,12 +313,18 @@ func (t *tx) touch(dir *Inode) {
 	t.changed(dir)
 }
 
-// unlink takes an entry out of its folder. A file can be read a while longer.
-func (t *tx) unlink(parent, i *Inode) {
-	t.del(entryKey(parent.Ino, i.Name, i.Kind == Dir))
+// unlink takes an entry out of its folder. A file whose last one that was can be
+// used a while longer, by who has it open.
+func (t *tx) unlink(parent *Inode, name string, i *Inode) {
+	t.del(entryKey(parent.Ino, name, i.Kind == Dir))
 	t.touch(parent)
+	if i.Links > 0 {
+		t.dropLink(i, parent.Ino, name)
+		t.changed(i)
+		return
+	}
 	t.count(i.Bucket, -1, -int64(i.Size))
-	if i.Kind != File {
+	if i.Kind == Dir || i.Kind == Symlink {
 		t.del(key(kInode, be8(i.Ino)))
 		return
 	}
@@ -338,7 +345,7 @@ func makeEntry(t *tx, r *Make) (any, *Error) {
 	if !ValidName(r.Name) {
 		return nil, errf(Invalid, "name %q", r.Name)
 	}
-	if r.Kind < File || r.Kind > Symlink || len(r.Target) > 4096 || (r.Kind == Symlink) != (r.Target != "") {
+	if r.Kind < File || r.Kind > BlockDev || r.Rdev != 0 && !r.Kind.Device() || len(r.Target) > 4096 || (r.Kind == Symlink) != (r.Target != "") {
 		return nil, errf(Invalid, "kind %d", r.Kind)
 	}
 	if len(r.Verf) > 64 {
@@ -356,19 +363,19 @@ func makeEntry(t *tx, r *Make) (any, *Error) {
 	}
 	if old, ok := t.lookup(p.Ino, r.Name); ok {
 		if r.Verf != "" && old.Verf == r.Verf && old.Kind == r.Kind {
-			return old, nil // the same request again
+			return old.as(p.Ino, r.Name), nil // the same request again
 		}
 		if r.Replace == 0 || old.Ino != r.Replace || old.Kind != File || r.Kind != File {
 			return nil, errf(Exists, "%s", r.Name)
 		}
-		t.unlink(p, old)
+		t.unlink(p, r.Name, old)
 	}
 	ino := r.Ino
 	if ino == 0 {
 		ino = t.newIno()
 	}
 	i := &Inode{Ino: ino, Bucket: p.Bucket, Verf: r.Verf, Kind: r.Kind, Mode: r.Mode & 07777, UID: r.UID, GID: r.GID,
-		Target: r.Target, Mtime: t.now}
+		Target: r.Target, Rdev: r.Rdev, Mtime: t.now}
 	if r.Kind == Symlink {
 		i.Mode, i.Size = 0777, uint64(len(r.Target))
 	}
@@ -381,6 +388,9 @@ func makeEntry(t *tx, r *Make) (any, *Error) {
 	p.Implicit = false
 	if r.Mtime != nil {
 		i.Mtime = *r.Mtime
+	}
+	if r.Atime != nil {
+		i.Atime = *r.Atime
 	}
 	t.link(p, r.Name, i)
 	if len(r.Swaps) > 0 {
@@ -411,9 +421,19 @@ func hold(t *tx, r *Hold) (any, *Error) {
 	return i, err
 }
 
+// WithoutSetID is a file's mode after its owner was changed, or its content by
+// somebody who isn't root. Setgid without the group being able to run it isn't
+// about running it.
+func WithoutSetID(mode uint32) uint32 {
+	if mode&0010 != 0 {
+		mode &^= 02000
+	}
+	return mode &^ 04000
+}
+
 func (a *Attrs) apply(i *Inode) {
-	if (a.UID != nil || a.GID != nil) && i.Kind == File {
-		i.Mode &^= 06000 // as chown does
+	if (a.UID != nil || a.GID != nil) && i.Kind != Dir {
+		i.Mode = WithoutSetID(i.Mode) // as chown does
 	}
 	if a.UID != nil {
 		i.UID = *a.UID
@@ -425,7 +445,13 @@ func (a *Attrs) apply(i *Inode) {
 		i.Mode = *a.Mode & 07777
 	}
 	if a.Mtime != nil {
+		if i.Atime == 0 {
+			i.Atime = i.Mtime // as it was shown
+		}
 		i.Mtime = *a.Mtime
+	}
+	if a.Atime != nil {
+		i.Atime = *a.Atime
 	}
 	if a.Type != nil {
 		i.Type = *a.Type
@@ -468,7 +494,7 @@ func remove(t *tx, r *Remove) (any, *Error) {
 	case i.Kind == Dir && !t.emptyDir(i.Ino):
 		return nil, errf(NotEmpty, "%s", r.Name)
 	}
-	t.unlink(p, i)
+	t.unlink(p, r.Name, i)
 	return nil, nil
 }
 
@@ -516,7 +542,7 @@ func rename(t *tx, r *Rename) (any, *Error) {
 				r.Attrs.apply(i)
 				t.changed(i)
 			}
-			return i, nil
+			return i.as(to.Ino, r.ToName), nil // also for two names of one file: both stay
 		case r.Only != 0 && old.Ino != r.Only:
 			return nil, errf(Exists, "%s", r.ToName)
 		case i.Kind == Dir && old.Kind != Dir:
@@ -526,11 +552,11 @@ func rename(t *tx, r *Rename) (any, *Error) {
 		case old.Kind == Dir && !t.emptyDir(old.Ino):
 			return nil, errf(NotEmpty, "%s", r.ToName)
 		}
-		t.unlink(to, old)
+		t.unlink(to, r.ToName, old)
 	}
-	t.del(entryKey(from.Ino, i.Name, i.Kind == Dir))
+	t.del(entryKey(from.Ino, r.FromName, i.Kind == Dir))
 	t.touch(from)
-	i.Parent, i.Name = to.Ino, r.ToName
+	t.moveLink(i, from.Ino, r.FromName, to.Ino, r.ToName)
 	t.put(entryKey(to.Ino, r.ToName, i.Kind == Dir), be8(i.Ino))
 	to.Implicit = false
 	t.touch(to)
@@ -538,7 +564,7 @@ func rename(t *tx, r *Rename) (any, *Error) {
 		r.Attrs.apply(i)
 	}
 	t.changed(i)
-	return i, nil
+	return i.as(to.Ino, r.ToName), nil
 }
 
 // ---- content
@@ -799,10 +825,10 @@ func (c *copying) item(r *CopyItem) *Error {
 	}
 	c.dirs[p.Ino] = p
 	if exists {
-		t.unlink(p, old)
+		t.unlink(p, r.Name, old)
 	}
 	i := &Inode{Ino: r.Ino, Bucket: p.Bucket, Kind: from.Kind, Mode: from.Mode, UID: from.UID, GID: from.GID, Size: from.Size,
-		Mtime: from.Mtime, Data: t.index, Target: from.Target, ETag: from.ETag, Type: from.Type, Meta: from.Meta}
+		Mtime: from.Mtime, Atime: from.Atime, Data: t.index, Target: from.Target, Rdev: from.Rdev, ETag: from.ETag, Type: from.Type, Meta: from.Meta}
 	r.Attrs.applyTo(i)
 	for _, x := range pieces {
 		c.uses.add(x.Hash, x.Size)
@@ -986,7 +1012,7 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 		if old.Kind == File { // replaced over S3, a file keeps its owner and mode
 			i.Mode, i.UID, i.GID = old.Mode, old.UID, old.GID
 		}
-		t.unlink(p, old)
+		t.unlink(p, name, old)
 	}
 	r.Attrs.apply(i)
 	i.ETag = r.ETag
@@ -1032,9 +1058,9 @@ func removeObject(t *tx, r *RemoveObject) (any, *Error) {
 		t.changed(i)
 		return nil, nil
 	}
-	t.unlink(above[len(above)-1], i)
+	t.unlink(above[len(above)-1], names[len(names)-1], i)
 	for k := len(above) - 1; k > 0 && above[k].Implicit && t.emptyDir(above[k].Ino); k-- {
-		t.unlink(above[k-1], above[k])
+		t.unlink(above[k-1], above[k].Name, above[k])
 	}
 	return nil, nil
 }

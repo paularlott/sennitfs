@@ -52,6 +52,7 @@ const (
 	kUpload    = 'p' // id -> Upload
 	kPart      = 'P' // upload id 0 n8 -> Part
 	kCount     = 'n' // bucket id8 -> files8 bytes8
+	kLink      = 'N' // ino8 parent8 name -> nothing: a file's names but the one its inode has
 	kHeld      = 'h' // ino8: never stored, only told to gateways
 )
 

@@ -37,6 +37,7 @@ const (
 	NotActive   Code = "not-active"  // ask another master
 	Unavailable Code = "unavailable" // not enough masters or chunk servers now
 	TooBig      Code = "too-big"     //
+	TooMany     Code = "too-many"    // names of one file
 	Internal    Code = "internal"    //
 	NoWatcher   Code = "no-watcher"  // begin anew, knowing nothing
 )
@@ -74,9 +75,21 @@ const (
 	File Kind = iota + 1
 	Dir
 	Symlink
+	// Those that only the kernel of a machine that mounts them gives a meaning.
+	Fifo
+	Socket
+	CharDev
+	BlockDev
 )
 
-// Inode is a file, folder or symbolic link. Times are Unix nanoseconds.
+// Device says whether it has a device's number.
+func (k Kind) Device() bool { return k == CharDev || k == BlockDev }
+
+// MaxLinks is the most names a file can have. Each is a record of its own, so
+// this is only to be under what clients count with.
+const MaxLinks = 1_000_000
+
+// Inode is a file, folder, symbolic link or special file. Times are Unix nanoseconds.
 type Inode struct {
 	Ino     uint64            `msgpack:"i"`
 	Bucket  uint32            `msgpack:"b"`
@@ -102,6 +115,10 @@ type Inode struct {
 	// Unlinked marks one that has no name: 1 for a file being built, 2 for one
 	// that was removed. A removed one can still be read until it is purged.
 	Unlinked uint8 `msgpack:"ul,omitempty"`
+	// Links is how many names a file has besides Parent and Name: see links.go.
+	Links uint32 `msgpack:"ln,omitempty"`
+	Rdev  uint64 `msgpack:"rd,omitempty"` // of a device: its major number << 32 | the minor one
+	Atime int64  `msgpack:"at,omitempty"` // as somebody set it, 0: that of Mtime. Reading doesn't change it
 }
 
 const (
