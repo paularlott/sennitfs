@@ -52,6 +52,10 @@ From Quisora's documentation, it has all that is needed: sign-in with OpenID Con
 - Discard has to make holes, so that space freed in the VM is freed here. The metadata has holes; there is no request yet to make one.
 - How fast it is over the real network decides if it is worth it: each synced write waits for two or three round trips.
 
+## 4. Small overwrites straight to the chunk servers
+
+One trip over the network for a small synced write, instead of two: [journals.md](journals.md).
+
 ## Smaller things that came up
 
 - Fair waiting for locks.
