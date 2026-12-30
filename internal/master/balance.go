@@ -2,6 +2,7 @@ package master
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -546,6 +547,13 @@ func (t *term) keepers(m *move) (keep []meta.Stamp, old meta.Stamp) {
 		return nil, old
 	}
 	return keep, old
+}
+
+// forgive takes a server's disks into use again that a copy couldn't be made on.
+func (t *term) forgive(server string) {
+	t.bal.mu.Lock()
+	defer t.bal.mu.Unlock()
+	maps.DeleteFunc(t.bal.refused, func(k diskKey, _ time.Time) bool { return k.server == server })
 }
 
 // balanced fills in what is to be told of moving.
