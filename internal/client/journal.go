@@ -60,13 +60,26 @@ func (c *Client) Leased() bool {
 	return c.mem.id != 0 && watch.Now() < c.mem.until
 }
 
-// Forget has what is known of a file asked for again.
-func (c *Client) Forget(ino uint64) {
+// Forget has everything asked for again, also what is being asked for now.
+func (c *Client) Forget() {
 	if c.mem != nil {
 		c.mem.mu.Lock()
-		c.mem.dropInode(ino)
+		c.mem.forget()
 		c.mem.mu.Unlock()
 	}
+}
+
+// gone is for a file whose journal was taken away before an entry of the log. This
+// client may be told so by the answer to a change before it hears of it as others
+// do. What it knows of the file is from before.
+func (m *memory) gone(ino, at uint64) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.note(string(meta.InodeKey(ino)), at)
+	m.dropInode(ino)
 }
 
 // Next is the number for the next change.

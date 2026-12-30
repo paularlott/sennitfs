@@ -3,6 +3,7 @@ package meta
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 )
 
 // A mount that keeps changing a file in small steps has a journal for it: what it
@@ -240,7 +241,7 @@ func (t *tx) by(ino uint64, by *ByJournal) *Error {
 	}
 	j, ok := t.journal(ino)
 	if !ok || j.ID != by.ID || j.Sealed != by.Taker || by.Taker && j.Upto != by.After {
-		return errf(JournalGone, "file %d", ino)
+		return &Error{Code: JournalGone, Text: fmt.Sprintf("file %d", ino), Ino: ino}
 	}
 	if by.Upto > j.Upto {
 		j.Upto = by.Upto

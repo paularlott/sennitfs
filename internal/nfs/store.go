@@ -643,11 +643,12 @@ func (s *store) attr(i *meta.Inode, newest bool) *gonfs.Attr {
 func (s *store) lost(was func(ino uint64) bool) {
 	s.lock()
 	defer s.mu.Unlock()
+	had := false
 	for _, f := range s.files {
 		if f.jn.j != nil {
 			// That was the first thing done when the session ended.
 			s.taken(f)
-			s.c.Forget(f.ino)
+			had = true
 		}
 		if !f.dirty() || !f.locked && !was(f.ino) && !s.locked(f.ino) {
 			continue
@@ -660,6 +661,9 @@ func (s *store) lost(was func(ino uint64) bool) {
 		s.drop(f)
 	}
 	s.dropped()
+	if had {
+		s.c.Forget() // the files are other than what is known of them
+	}
 }
 
 // run saves in the background, until ctx ends.
