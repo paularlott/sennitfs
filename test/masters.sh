@@ -84,7 +84,8 @@ sleep 3
 
 # Growing. The new ones know only the first.
 for i in 2 3; do conf $i '"n1=10.9.0.1:7000"'; echo "advertise = \"10.9.0.$i:7000\"" | cat - n$i.toml >x; mv x n$i.toml; run $i; done
-sleep 2
+answers() { nc -z -w 1 10.9.0.$1 7000; }
+until_ok 30 "a second one answers" answers 2; until_ok 30 "a third one answers" answers 3
 is "new ones wait to be added" "$(names 1)" "n1 "
 s 1 master add n2=10.9.0.2:7000; is "a second master" "$(names 1)" "n1 n2 "
 s 1 master add n3=10.9.0.3:7000; is "a third" "$(names 1)" "n1 n2 n3 "
@@ -97,7 +98,7 @@ sleep 2; echo "note $(wc -l <written) files written so far"
 pkill -9 -f 'run --config n1.toml'; rm -rf n1 n1.toml; before=$(wc -l <written)
 conf 4 '"n2=10.9.0.2:7000", "n3=10.9.0.3:7000"'; echo 'advertise = "10.9.0.4:7000"' | cat - n4.toml >x; mv x n4.toml
 s 4 master remove --yes n1; is "one that is gone can be removed" "$(names 4)" "n2 n3 "
-run 4; sleep 1
+run 4; until_ok 30 "one in its place answers" answers 4
 s 4 master add n4=10.9.0.4:7000; is "and replaced" "$(names 4)" "n2 n3 n4 "
 until_ok 60 "its chunk server can be forgotten" s 4 server forget n1
 until_ok 60 "all copies are made again" healthy 4 3 3
