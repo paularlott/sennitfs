@@ -270,7 +270,7 @@ A new disk or server is empty, and one whose limit was made smaller is too full.
 
 **If the master fails** in the middle, what it leaves is a chunk with a copy too many, or a copy that no record has. The next one removes the first from the fullest disk, and the second after the usual wait.
 
-**Draining** empties a server (`sennit server drain NAME`) or one disk (`sennit server drain NAME FOLDER`). It gets no new chunks. A server's chunks are copied to other machines as for one that is lost. A disk's are moved, to another disk of the same machine if that is the best there is, at the repair rate, also with `no_balance`. `status` shows how many chunks are left, and then that it is empty and can be taken away. `server undrain` takes it back. What has nowhere to go stays: with 3 machines and 3 copies a whole server can't be drained, and nor can a machine's only disk.
+**Draining** empties a server (`sennit server drain NAME`) or one disk (`sennit server drain NAME FOLDER`), and asks first unless `--yes` is given. It gets no new chunks. A server's chunks are copied to other machines as for one that is lost. A disk's are moved, to another disk of the same machine if that is the best there is, at the repair rate, also with `no_balance`. `status` shows how many chunks are left, and then that it is empty and can be taken away. `server undrain` takes it back. What has nowhere to go stays: with 3 machines and 3 copies a whole server can't be drained, and nor can a machine's only disk.
 
 Where a copy may go and which of several is in the worst place are decided in one file, `internal/master/where.go`, for writing, repair and evening out alike, where rules by tags would go.
 

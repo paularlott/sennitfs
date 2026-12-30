@@ -142,6 +142,10 @@
                     <progress class="meter" max="100" :value="diskPercent(d)" :class="{ full: diskPercent(d) > 90 }" :aria-label="'Used on ' + d.path"></progress>
                     <span class="dim" x-text="diskText(d) + ' · ' + number(d.chunks) + ' chunks'"></span>
                     <strong class="bad-text" x-show="diskState(d)" x-text="diskState(d)"></strong>
+                    <div class="row disk-drain">
+                      <span class="pill pill-warn" x-show="d.draining" x-text="diskDrain(s, d)"></span>
+                      <button class="btn push" type="button" x-show="s.disks.length > 1 || d.draining" :disabled="busy || stale()" @click="askDrainDisk(s, d)" x-text="d.draining ? 'Stop draining' : 'Drain disk'"></button>
+                    </div>
                   </div>
                 </template>
               </li>

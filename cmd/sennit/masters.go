@@ -20,14 +20,11 @@ var changeMasters = []*cli.Command{
 	{
 		Name: "list", Usage: "List the masters",
 		Run: func(ctx context.Context, cmd *cli.Command) error {
-			var l wire.MasterList
-			if err := masters(ctx, cmd, func(r *wire.Remote) (bool, error) {
-				err := r.Ask(ctx, "/master/masters", struct{}{}, &l)
-				return err == nil && len(l.Masters) > 0, err
-			}); err != nil {
+			l, err := listMasters(ctx, cmd)
+			if err != nil {
 				return err
 			}
-			for _, m := range l.Masters {
+			for _, m := range l {
 				fmt.Printf("%s=%s\n", m.ID, m.Addr)
 			}
 			return nil
@@ -48,10 +45,45 @@ var changeMasters = []*cli.Command{
 	{
 		Name: "remove", Usage: "Remove a master, also one that is gone for good",
 		Arguments: []cli.Argument{arg("name", "the master")},
+		Flags:     []cli.Flag{&cli.BoolFlag{Name: "yes", Usage: "don't ask"}},
 		Run: func(ctx context.Context, cmd *cli.Command) error {
-			return change(ctx, cmd, &wire.ChangeMasters{Remove: cmd.GetStringArg("name")})
+			name := cmd.GetStringArg("name")
+			l, err := listMasters(ctx, cmd)
+			if err != nil {
+				return err
+			}
+			var left []string
+			for _, m := range l {
+				if m.ID != name {
+					left = append(left, m.ID)
+				}
+			}
+			q := fmt.Sprintf("Remove master %s? What remains: %s.", name, strings.Join(left, ", "))
+			switch len(left) {
+			case len(l):
+				return fmt.Errorf("no master is called %q", name)
+			case 0:
+				return fmt.Errorf("%s is the only master", name)
+			case 1:
+				q += " Its disk will have the only copy of the metadata."
+			case 2:
+				q += " Nothing can be written while one of these is down."
+			}
+			if err := confirm(ctx, cmd, q); err != nil {
+				return err
+			}
+			return change(ctx, cmd, &wire.ChangeMasters{Remove: name})
 		},
 	},
+}
+
+func listMasters(ctx context.Context, cmd *cli.Command) ([]wire.Peer, error) {
+	var l wire.MasterList
+	err := masters(ctx, cmd, func(r *wire.Remote) (bool, error) {
+		err := r.Ask(ctx, "/master/masters", struct{}{}, &l)
+		return err == nil && len(l.Masters) > 0, err
+	})
+	return l.Masters, err
 }
 
 // change asks until it is done: a new master may have much to copy, and an

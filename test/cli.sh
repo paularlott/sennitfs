@@ -78,7 +78,7 @@ no "bucket copies, not a number" "invalid integer" bucket copies one many
 has "bucket for copies" "" bucket create cps
 has "clone, dry run" "would have copied 0 files" clone -n demo: cps:new
 has "clone" "^copied 0 files .* 0 folders" clone demo: cps:new --chown 33:34 --exclude .git --exclude "*.log"
-has "  is there" "^cps +2 +2 +1 " bucket list
+has "  is there" "^cps +2 +2 +1.0 MiB +1 " bucket list
 has "clone again, verbose" "^copied 0 files" clone -v --delete --all demo: cps:new
 no "clone, into itself" "in the other" clone cps: cps:new/x
 no "clone, no such folder" "isn't there" clone cps:none cps:x
@@ -107,7 +107,16 @@ has "user delete" "" user delete SENNITCLITEST
 out=$("$s" user list); case $out in *SENNITCLITEST*) fail "  is gone" ;; *) ok "  is gone" ;; esac
 
 has "server list" "^c3 .* up " server list
-has "server drain" "" server drain c3
+if out=$(echo n | "$s" server drain c3 2>&1); then fail "server drain, not confirmed"; else case $out in *"ALL of c3 "*"nothing was changed"*) ok "server drain, not confirmed" ;; *) fail "server drain, not confirmed" ;; esac; fi
+no "server drain, nobody to ask" "nothing was changed" server drain c3 </dev/null
+no "server drain, no such server" "no chunk server" server drain c9 --yes
+no "server drain, no such disk" "it has: /" server drain c3 /nowhere --yes
+out=$("$s" server list); case $out in *draining*) fail "  isn't draining yet" ;; *) ok "  isn't draining yet" ;; esac
+disk=$("$s" server list | grep -Eo "/[^ ]*/c3/[^ ]*" | head -1)
+if out=$(echo y | "$s" server drain c3 "$disk" 2>&1); then ok "server drain, one disk, confirmed"; else fail "server drain, one disk, confirmed"; fi
+has "  is draining" "draining c3 $disk" status
+has "  undrain" "" server undrain c3 "$disk"
+has "server drain --yes" "" server drain c3 --yes
 has "  is draining" "^c3 .*draining" server list
 has "server undrain" "" server undrain c3
 out=$("$s" server list); case $out in *draining*) fail "  isn't draining" ;; *) ok "  isn't draining" ;; esac

@@ -113,7 +113,7 @@ sennit server drain node2 /mnt/ssd1   # empty one disk, or leave out the folder 
 sennit status                         # "empty, can be taken away"
 ```
 
-In `[master]`: `balance_percent` (5) is how far from the average a disk may be before chunks move, `balance_mbps` (50) how fast they move, and `no_balance = true` switches it off.
+`drain` asks first; `--yes` skips that, for scripts. In `[master]`: `balance_percent` (5) is how far from the average a disk may be before chunks move, `balance_mbps` (50) how fast they move, and `no_balance = true` switches it off.
 
 ## Run it on several machines
 
