@@ -24,22 +24,50 @@ P
 }
 one no-copy active.go 'if best.Less(p.resp.Last)' 'if false && best.Less(p.resp.Last)' &
 one old-epoch-commit active.go '!ok || e != t.epoch {
-		return' '!ok || e == 0 {
-		return' &
-one trust-empty-disk node.go 'hs.Recovering = true
-' 'hs.Recovering = false
-' &
+			return' '!ok || e == 0 {
+			return' &
+one trust-empty-disk node.go 'hs = HardState{Recovering: true,' 'hs = HardState{Recovering: false,' &
 wait
 one accept-old-epoch handlers.go 'if r.Epoch < promised {' 'if false {' &
 one no-read-check active.go 'if err := n.confirm(ctx, t); err != nil {' 'if err := error(nil); err != nil {' &
 one ignore-witness loops.go 'if a.Known && (promised' 'if false && a.Known && (promised' &
 wait
-one recover-from-any loops.go 'if len(answers) < len(n.peers) {' 'if len(answers) < 1 {' &
-one one-round loops.go 'settled = settled && n.forgot[peer]' '_ = n.forgot[peer]' &
+one recover-from-any loops.go 'if a == nil {
+			n.forgot = nil' 'if a == nil {
+			if len(answers) > 0 {
+				continue
+			}
+			n.forgot = nil' &
+one one-round loops.go 'settled = settled && n.forgot[m.Number]' '_ = n.forgot[m.Number]' &
 one no-revalidate active.go 'if !r.OK || r.Promised != t.epoch {' 'if !r.OK && false {' &
 wait
 one ignore-power-cut node.go 'if hs.Recovering {
 ' 'if hs.Recovering && !hs.Tail {
 ' &
-one too-many-forgot loops.go 'usable = usable && wiped <=' 'usable = usable && 0*wiped <=' &
+one too-many-forgot loops.go 'usable = usable && c <' 'usable = usable && 0*c <' &
+wait
+# The set of masters.
+one new-majority-not-needed sets.go 'slices.Clone(n.sets[l-2:])' 'slices.Clone(n.sets[l-2:l-1])' &
+one old-majority-not-needed sets.go 'slices.Clone(n.sets[l-2:])' 'slices.Clone(n.sets[l-1:])' &
+one two-changes-at-once active.go 'if len(k) > 1 {' 'if false {' &
+wait
+one uncertain-may-lead sets.go 'for _, s := range k {' 'for _, s := range k[len(k)-1:] {' &
+one promises-of-old-set active.go 'if err == nil && !enough(n.known()) {' 'if err == nil && false {' &
+one learner-votes handlers.go 'Votes: n.votes()}' 'Votes: true}' &
+wait
+one learner-with-other-disk handlers.go 'r.Learner != n.hs.Disk ||' '' &
+one recover-from-old-set loops.go 'others := sets.others(' 'others := sets[:1].others(' &
+one count-only-old-set loops.go 'for _, x := range sets {
+		c := 0' 'for _, x := range sets[:1] {
+		c := 0' &
+wait
+one undone-set sets.go 'x.At.Index > upTo &&' '' &
+one number-without-name sets.go 'return ok && m.ID == n.cfg.ID' 'return ok && m.ID != ""' &
+one back-with-old-number loops.go 'if hs.Numbered && hs.Number != me.Number {' 'if false {' &
+wait
+one begun-anew handlers.go '!k.has(h.From.Number) && n.began()' 'false' &
+one alone-at-once loops.go '|| len(counted) == 1 && !listened' '' &
+one removed-disturbs handlers.go 'return len(k) > 0 && !k.has' 'return false && !k.has' &
+wait
+one change-unasked active.go 'err != nil || votes && !r.OK {' 'false && (err != nil || votes && !r.OK) {' &
 wait

@@ -310,7 +310,7 @@ func TestRescue(t *testing.T) {
 		}
 		return n
 	}
-	time.Sleep(time.Second) // until all chunk servers have told of the last ones
+	time.Sleep(time.Second)                                               // until all chunk servers have told of the last ones
 	l.wait("the old content to go", func() bool { return chunks() == 6 }) // three chunks on two servers each
 
 	old := make([]string, 3)
