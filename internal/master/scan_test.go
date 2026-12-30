@@ -2,6 +2,8 @@ package master
 
 import (
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,5 +123,29 @@ func TestCountsWhileDraining(t *testing.T) {
 		if s := x.repairStatus(); s.Under != 0 {
 			t.Error("it has enough again:", s.Under)
 		}
+	}
+}
+
+// The chunks of a deleted bucket are left as they are until its files are purged:
+// taking the second copy away first would read each of them for nothing.
+func TestDeletedBucketIsLeftAlone(t *testing.T) {
+	r := newRig(t, 2, 1, 1, 1)
+	h := r.write(5, d1, d2)
+	shared := r.write(1, d1, d2)[0]
+	r.must("bucket-create", &meta.CreateBucket{Name: "other", Copies: 2})
+	r.must("put-object", &meta.PutObject{Bucket: "other", Path: "x", Pieces: []meta.Piece{{Hash: shared, Size: piece}}, Size: piece, Ticket: time.Now().UnixNano()})
+	for _, x := range append(h, shared) {
+		r.must("remove", &meta.Remove{Parent: r.bucket.Root, Name: x.String()})
+	}
+	r.must("bucket-delete", &meta.DeleteBucket{Name: "files"})
+	if err := r.term.round(); err != nil {
+		t.Fatal(err)
+	}
+	r.term.wg.Wait()
+	if s := r.term.repairStatus(); s.Over != 0 || s.Under != 0 || s.Unused != 5 {
+		t.Error("too many, too few, unused:", s.Over, s.Under, s.Unused)
+	}
+	if r.condemned() != 0 || slices.ContainsFunc(r.ordered, func(s string) bool { return strings.HasPrefix(s, "verify") }) {
+		t.Error("read or taken away:", r.condemned(), r.ordered)
 	}
 }

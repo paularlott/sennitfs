@@ -330,6 +330,12 @@ func (v *View) Need(c *Chunk) int {
 	return v.t.need(c, func(b *Bucket) int { return Total(b.Rule(c.Idle && v.t.idles(c) != nil)) })
 }
 
+// Going says whether a chunk is only in files of deleted buckets, which are still
+// to be purged.
+func (v *View) Going(c *Chunk) bool {
+	return c.Used() && !slices.ContainsFunc(c.Uses, func(u Use) bool { _, ok := v.t.asking(u.Bucket); return ok })
+}
+
 // Idles says when a chunk is idle, nil if never.
 func (v *View) Idles(c *Chunk) *Idling { return v.t.idles(c) }
 

@@ -135,7 +135,7 @@ func (t *term) round() error {
 	for !last {
 		var chunks []*meta.Chunk
 		need, atOnce := map[meta.Hash]needs{}, map[meta.Hash]int{}
-		idles := map[meta.Hash]time.Duration{}
+		idles, going := map[meta.Hash]time.Duration{}, map[meta.Hash]bool{}
 		var timing meta.Timing
 		var now int64
 		// The records first: what they had then must still be listed after.
@@ -144,6 +144,9 @@ func (t *term) round() error {
 			timing, now, rescued = v.Timing(), logNow(v), v.Info().Rescued
 			for _, c := range chunks {
 				need[c.Hash], atOnce[c.Hash] = needsOf(v, c), v.NeedNow(c)
+				if v.Going(c) {
+					going[c.Hash] = true
+				}
 				if x := v.Idles(c); x != nil {
 					idles[c.Hash] = time.Duration(x.After)
 				}
@@ -239,6 +242,10 @@ func (t *term) round() error {
 				if now-c.Unused >= timing.Unused {
 					unused = append(unused, c.Hash)
 				}
+				continue
+			}
+			if going[c.Hash] {
+				st.Unused++ // all its copies go soon, so none is made or taken away
 				continue
 			}
 			if after := idles[c.Hash]; c.Idle {
