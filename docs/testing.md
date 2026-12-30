@@ -78,6 +78,14 @@ Since then 80 more runs after changes to the mount, for `sennit clone` and for w
 
 Race detection found one mistake in the chunk store that could have ended a chunk server while it compacted. It is put right.
 
+## Test suites
+
+`test/posix.sh` runs pjdfstest (8,798 checks) and, for a minute with mmap on, fsx on a mount. `test/nfs-suites.sh 3` or `4` runs the Connectathon tests (cthon04: basic, general and special, and lock for 4) and pjdfstest through Linux's client, and for 4 pynfs's NFSv4.0 server tests (601 of its 689: those it calls `all`). All on a whole cluster in a container, from pinned commits built into an image (`test/suites/Dockerfile`), in 2 to 3 minutes each. Both take a pattern to run only some, such as `test/posix.sh link`.
+
+What is expected to fail is listed in `test/suites/`, one test a line with its reason. A script fails if anything else fails, if a listed one passes, if a listed one didn't run, or if a suite ran fewer tests than it says it has. A test skipped because one it needs failed counts as failed. The same pjdfstest passes all 8,798 on tmpfs (`SUITES_ON=tmpfs test/posix.sh`), so what fails on Sennit isn't the environment's doing.
+
+On 30 December 2026, before hard links and special files, the lists held only what Sennit can't have. fsx passed. Failed: pjdfstest 3,671 on the mount, 3,680 on NFSv3 and 3,684 on NFSv4.0, nearly all for want of special files and hard links; 3 of the Connectathon tests, all for `link`; and 430 of pynfs's, most of them because `OPEN` with a share reservation is refused.
+
 ## S3 and NFS
 
 - **`test/nfs.sh`**, NFSv3 and v4.0, passed. A whole cluster, both NFS servers mounted by Linux: files written over one protocol read over the other, uid, gid and mode kept, renames, a few bytes changed inside a file. Then writing through both servers while the active master is paused for 15 s and a chunk server for 10 s: no write failed, and all of them were right through the other server and over S3.

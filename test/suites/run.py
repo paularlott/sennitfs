@@ -151,38 +151,53 @@ def cthon(dir, pattern, version):
 
 def pynfs(url, pattern):
     cwd = "/opt/pynfs/nfs4.0"
-    codes = subprocess.run(["python3", "testserver.py", "--showcodes"], cwd=cwd,
-                           capture_output=True, text=True, check=True).stdout.split()
-    which = "all"
-    if not wanted(pattern, "pynfs/"):
-        chosen = [c for c in codes if wanted(pattern, "pynfs/" + c)]
-        if not chosen:
-            return
-        which = "--rundeps " + " ".join(chosen)
-    status, o, e = sh(f"python3 testserver.py {url} --maketree --showomit {which}", cwd, 240)
-    seen = collections.Counter()
-    lines = o.splitlines()
-    for i, line in enumerate(lines):
-        m = re.match(r"(\S+)\s+(st_\S+)\s+: (PASS|FAILURE|WARNING|UNSUPPORTED|OMIT|DEPENDENCY.*)", line)
-        if not m:
-            continue
-        code, name, how = m.groups()
-        seen[how] += 1
-        detail = [name]
-        for more in lines[i + 1:]:
-            if not more.startswith(" "):
-                break
-            detail.append(more.strip())
-        # Skipped because a test it needs failed is a failure as well: it wasn't shown to work.
-        result(f"pynfs/{code}", how in ("PASS", "WARNING", "UNSUPPORTED"), f"{how} {' '.join(detail)}")
-    total = re.search(r"Command line asked for (\d+) of (\d+) tests", o)
-    counts = re.search(r"Of those: (\d+) Skipped, (\d+) Failed, (\d+) Warned, (\d+) Passed", o)
-    if not total or not counts:
-        short.append(f"pynfs did not finish, status {status}: {(o + e)[-1500:]}")
-    elif int(total[1]) != sum(seen.values()):
-        short.append(f"pynfs ran {total[1]} tests, {sum(seen.values())} of them were read: {dict(seen)}")
-    if total and counts:
-        print(f"pynfs: {total[1]} of {total[2]} tests asked for; {counts[0][10:]}")
+    listed = subprocess.run(["python3", "testserver.py", "--showcodesflags"], cwd=cwd,
+                            capture_output=True, text=True, check=True).stdout
+    flags = {code: rest.split(", ") for code, rest in re.findall(r"^(\S+) FLAGS: (.*)$", listed, re.M)}
+    chosen = [c for c in flags if "all" in flags[c] and wanted(pattern, "pynfs/" + c)]
+    timed = [c for c in chosen if "timed" in flags[c]]
+    rest = [c for c in chosen if c not in timed]
+    if not chosen:
+        return
+    everything = wanted(pattern, "pynfs/")
+
+    def run(part):
+        name, args, only = part
+        status, o, e = sh(f"python3 testserver.py {url}{name} --maketree --showomit {args}", cwd, 300)
+        return name, only, status, o, e
+
+    # The timed ones wait a lease or two, each. So each of them runs by itself in a
+    # folder of its own, all at once with each other and with the rest.
+    parts = [("", "all notimed" if everything else "--rundeps " + " ".join(rest), None if everything else rest)] if rest else []
+    parts += [("-" + c, "--rundeps " + c, [c]) for c in timed]
+    with concurrent.futures.ThreadPoolExecutor(len(parts)) as pool:
+        done = list(pool.map(run, parts))
+    ran = collections.Counter()
+    for name, only, status, o, e in done:
+        seen = 0
+        lines = o.splitlines()
+        for i, line in enumerate(lines):
+            m = re.match(r"(\S+)\s+(st_\S+)\s+: (PASS|FAILURE|WARNING|UNSUPPORTED|OMIT|DEPENDENCY.*)", line)
+            if not m:
+                continue
+            code, test, how = m.groups()
+            seen += 1
+            if only is not None and code not in only:
+                continue  # run for another's sake
+            ran[how] += 1
+            detail = [test]
+            for more in lines[i + 1:]:
+                if not more.startswith(" "):
+                    break
+                detail.append(more.strip())
+            # Skipped because a test it needs failed is a failure as well: it wasn't shown to work.
+            result(f"pynfs/{code}", how in ("PASS", "WARNING", "UNSUPPORTED"), f"{how} {' '.join(detail)}")
+        total = re.search(r"Command line asked for (\d+) of (\d+) tests", o)
+        if not total:
+            short.append(f"pynfs{name} did not finish, status {status}: {(o + e)[-1500:]}")
+        elif int(total[1]) != seen:
+            short.append(f"pynfs{name} ran {total[1]} tests, {seen} of them were read")
+    print(f"pynfs: {len(chosen)} tests to run ({len(timed)} timed), of {len(flags)} it has; {sum(ran.values())} run: {dict(ran)}")
 
 
 def check(name, results, expected, pattern):
