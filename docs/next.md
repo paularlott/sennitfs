@@ -61,3 +61,9 @@ From Quisora's documentation, it has all that is needed: sign-in with OpenID Con
   260 MB/s left out a quarter. Find out what holds the writing up: compressing, the disk, or tidying.
 - The web UI asks for its overview every 3 seconds while its tab is seen. Events from the server would show drains and
   rebalancing at once, and one look at the state could serve all pages.
+- **A Mac as an NFS client.** macOS 27.2 mounts it as an ordinary user with `vers=4.0,soft,intr,noresvport`, and files, names, links,
+  extended attributes, locks, SQLite and `cp -R` worked. Then the whole Mac crashed, in Apple's NFS driver, in a test that wrote
+  and synced small files over 4.0 while a master and maybe a chunk server were killed. A 3 mount was there too. It is a fault of
+  macOS, but something in our answers may lead to it. Find out what in a macOS virtual machine, never on somebody's own Mac.
+  `cp -R` is slow, as macOS makes a second file, `._name`, for its attributes: `cp -RX` took half the time. Named attributes in
+  NFSv4 would save those.

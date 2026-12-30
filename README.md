@@ -52,7 +52,7 @@ SENNIT_CONFIG=.dev/admin.toml bin/sennit status
 mount -t nfs -o vers=4.0,proto=tcp,port=7795 127.0.0.1:/demo /mnt
 ```
 
-For NFSv3 use `vers=3,nolock,proto=tcp,mountproto=tcp,port=7795,mountport=7795`. A Mac as NFS client hasn't been tried.
+For NFSv3 use `vers=3,nolock,proto=tcp,mountproto=tcp,port=7795,mountport=7795`. **Don't mount it on a Mac yet:** files, links, locks and SQLite worked over 4.0 on macOS 27.2, but the Mac itself crashed in Apple's NFS driver while servers were being killed (see [docs/next.md](docs/next.md)).
 
 **Mount**, on Linux, as root. About 6 to 7 times as fast as NFS for many small files:
 
