@@ -388,6 +388,12 @@ func (v *View) Session(id uint64) (*Session, bool) {
 	return load[Session](v.t, key(kSession, be8(id)))
 }
 
+// Locked counts the files that have locks, up to max.
+func (v *View) Locked(max int) (n int) {
+	v.t.scan(key(kLock), nil, false, func(_, _ []byte) bool { n++; return n < max })
+	return n
+}
+
 // TestLock returns the lock in the way of l, nil for none.
 func (v *View) TestLock(ino uint64, l *Lock) *Lock { return conflict(v.t.locks(ino), l) }
 

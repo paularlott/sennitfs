@@ -49,7 +49,8 @@ func (m *Master) watchPeers() {
 }
 
 func (t *term) status() (*meta.Status, error) {
-	s := &meta.Status{Members: t.m.elect.List()}
+	s := &meta.Status{Members: t.m.elect.List(), Work: meta.Work{Instance: t.m.instance, Uptime: int64(time.Since(t.m.started)),
+		Queries: t.m.queries.Load(), Changes: t.m.changes.Load()}}
 	own := t.m.node.Status()
 	t.m.peers.mu.Lock()
 	for _, p := range t.m.cfg.Masters {
@@ -74,7 +75,7 @@ func (t *term) status() (*meta.Status, error) {
 		return nil, err
 	}
 	if err := t.view(func(v *meta.View) error {
-		s.Info = v.Info()
+		s.Info, s.Locked = v.Info(), v.Locked(meta.MaxLocked)
 		for _, r := range v.Servers() {
 			x := p.servers[r.ID]
 			if x == nil {
@@ -93,7 +94,7 @@ func (t *term) status() (*meta.Status, error) {
 	t.mu.Lock()
 	for i := range s.Servers {
 		if l := t.live[s.Servers[i].ID]; l != nil {
-			s.Servers[i].DiskStats, s.Servers[i].Second = l.hello.Disks, l.hello.Second
+			s.Servers[i].DiskStats, s.Servers[i].Second, s.Servers[i].Traffic = l.hello.Disks, l.hello.Second, l.hello.Traffic
 			if !s.Servers[i].Up {
 				for k := range s.Servers[i].DiskStats {
 					s.Servers[i].DiskStats[k].Up = false

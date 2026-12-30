@@ -169,7 +169,7 @@ const maxReply = 64 << 20
 // Bytes sends a request and returns the answer's body. It shares connections
 // with others: see mux.go.
 func (c *Caller) Bytes(ctx context.Context, method, addr, path string, body []byte) ([]byte, error) {
-	status, b, err := c.pool.ask(ctx, method, addr, path, c.headers[headerMasters], body)
+	status, b, err := c.pool.ask(ctx, method, addr, path, c.headers[headerOf(path)], body)
 	if err != nil {
 		return nil, err
 	}

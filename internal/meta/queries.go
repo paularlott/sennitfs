@@ -114,6 +114,22 @@ type (
 		Repair  RepairStatus
 		Info    Info
 		Members []MemberStatus // everybody gossip knows
+		Work    Work
+		Locked  int // files with locks, counted up to MaxLocked
+	}
+	// Work is what the active master did since it was started.
+	Work struct {
+		Instance         string // another one each time the process starts
+		Uptime           int64  // ns, by its own clock
+		Queries, Changes uint64 // requests answered
+	}
+	// Traffic is what a chunk server did since it was started. Copies are
+	// chunks it fetched from others; those aren't in what the others read.
+	Traffic struct {
+		Instance              string
+		Uptime                int64
+		Read, Written, Copied uint64 // bytes
+		Reads, Writes, Copies uint64
 	}
 	MasterStatus struct {
 		ID, Addr, Mode   string
@@ -129,6 +145,7 @@ type (
 		DownFor   float64 // seconds
 		DiskStats []DiskStatus
 		Second    string // its address on the chunk servers' own network
+		Traffic   Traffic
 	}
 	DiskStatus struct {
 		ID, Path, Error           string
@@ -353,3 +370,6 @@ func (s *State) Reads(c *Command, saw func(dir uint64)) error {
 		return nil
 	})
 }
+
+// MaxLocked is how many files with locks a status counts.
+const MaxLocked = 10000

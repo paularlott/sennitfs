@@ -1,6 +1,6 @@
 // Package ui is the web pages of a Sennit cluster and the JSON API behind them.
 // Everything it serves is built into the binary; a page it serves asks nothing
-// of any other host. web/build.sh makes the files in assets.
+// of any other host.
 package ui
 
 import (
@@ -23,11 +23,16 @@ import (
 	"github.com/paularlott/sennit/internal/meta"
 )
 
-//go:embed assets/index.html assets/nopassword.html assets/app.js assets/app.css assets/alpine.min.js
+//go:embed assets/index.html assets/nopassword.html assets/app.js assets/theme.js assets/logo.svg assets/app.css assets/alpine.min.js
 var assets embed.FS
 
 // Options is how the UI is set up.
 type Options struct {
+	// Context ends the taking of samples for the graphs. With none, none are
+	// taken.
+	Context context.Context
+	// Every is how often one is taken (5s).
+	Every  time.Duration
 	Logger *slog.Logger
 	// Password is what is needed to get in. With none, only a page saying that
 	// one has to be set is served.
@@ -48,6 +53,7 @@ type server struct {
 	c    *client.Client
 	log  *slog.Logger
 	auth *auth
+	past *history
 }
 
 // csp allows only what this server itself sends: no inline script or style,
@@ -76,7 +82,13 @@ func New(c *client.Client, o Options) http.Handler {
 	// A changed password ends every login.
 	h := hmac.New(sha256.New, key)
 	io.WriteString(h, "sennit ui login\x00"+o.Password)
-	s := &server{c: c, log: o.Logger, auth: newAuth(o.Password, h.Sum(nil))}
+	s := &server{c: c, log: o.Logger, auth: newAuth(o.Password, h.Sum(nil)), past: &history{}}
+	if o.Context != nil {
+		if o.Every <= 0 {
+			o.Every = 5 * time.Second
+		}
+		go s.watch(o.Context, o.Every)
+	}
 	return s.handler()
 }
 
@@ -95,6 +107,8 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	static("GET /{$}", "index.html", "text/html; charset=utf-8")
 	static("GET /app.js", "app.js", "text/javascript; charset=utf-8")
+	static("GET /theme.js", "theme.js", "text/javascript; charset=utf-8")
+	static("GET /logo.svg", "logo.svg", "image/svg+xml")
 	static("GET /app.css", "app.css", "text/css; charset=utf-8")
 	static("GET /alpine.min.js", "alpine.min.js", "text/javascript; charset=utf-8")
 
@@ -114,6 +128,7 @@ func (s *server) handler() http.Handler {
 		})
 	}
 	api("GET /api/overview", s.overview)
+	api("GET /api/history", s.history)
 	api("GET /api/buckets", s.buckets)
 	api("POST /api/buckets", s.createBucket)
 	api("PATCH /api/buckets/{bucket}", s.updateBucket)

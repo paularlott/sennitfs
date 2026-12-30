@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,7 +25,7 @@ import (
 //
 // A frame is its length (4 bytes, of what follows), a kind (1), a number (8)
 // and the rest. A request has a method (1), the length of the path (2), the
-// path, the length of the header's value (1), the value and the body. An answer
+// path, the length of the one header's value (1), the value and the body. An answer
 // has a status (2) and the body.
 const (
 	protoMux  = "sennit/1"
@@ -217,7 +218,7 @@ func parseRequest(b []byte) (*http.Request, error) {
 	r := &http.Request{Method: method, URL: &url.URL{Path: path}, RequestURI: path, Host: serverName, Header: http.Header{},
 		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Body: http.NoBody}
 	if l > 0 {
-		r.Header.Set(headerMasters, string(b[:l]))
+		r.Header.Set(headerOf(path), string(b[:l]))
 	}
 	if b = b[l:]; len(b) > 0 {
 		r.Body, r.ContentLength = &whole{b: b}, int64(len(b))
@@ -505,4 +506,12 @@ func (p *pool) ask(ctx context.Context, method, addr, path, header string, body 
 	defer l.busy.Add(-1)
 	r := l.ask(ctx, head, body)
 	return r.status, r.body, r.err
+}
+
+// headerOf is the one header that goes with a request.
+func headerOf(path string) string {
+	if strings.HasPrefix(path, "/chunk/") {
+		return Copying
+	}
+	return headerMasters
 }

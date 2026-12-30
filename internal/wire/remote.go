@@ -136,6 +136,10 @@ func (r *Remote) GetChunk(ctx context.Context, from meta.Address, h meta.Hash) (
 }
 
 // FetchChunk gets a chunk and checks it.
+// Copying is a header of requests by a chunk server for a chunk it is to have a
+// copy of, so that they aren't counted as reads.
+const Copying = "Sennit-Copying"
+
 func FetchChunk(ctx context.Context, c *Caller, addr string, h meta.Hash) ([]byte, error) {
 	b, err := c.Bytes(ctx, http.MethodGet, addr, "/chunk/"+h.String(), nil)
 	if err != nil {

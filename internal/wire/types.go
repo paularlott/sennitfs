@@ -14,7 +14,8 @@ type (
 		Disks    []meta.DiskStatus
 		// Second is where other chunk servers can reach it on a network of
 		// their own, if there is one.
-		Second string
+		Second  string
+		Traffic meta.Traffic
 	}
 	Welcome struct{ Epoch uint64 }
 

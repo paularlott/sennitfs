@@ -1,8 +1,10 @@
+<img src="internal/ui/assets/logo.svg" alt="" width="96">
+
 # Sennit
 
 LAN shared storage over **S3**, **NFS** and a **mount for Linux**, on several machines that each have a disk or more to spare. One Go binary, nothing else to run.
 
-A *sennit* is braided cordage: several strands, so it holds when one parts.
+**The name:** *sennit* is a sailors' word for cord braided by hand from several strands. None of them is the rope, and it holds when one parts. Here the strands are your machines.
 
 > **This is a proof of concept.** It is well tested for one (see [docs/testing.md](docs/testing.md)), but not on real servers, nor through a real power cut. Don't keep the only copy of anything on it.
 
@@ -26,7 +28,7 @@ bin/sennit dev
 
 This starts 3 masters, 4 chunk servers with 2 disks each, 2 S3 servers and 2 NFS servers, all on this machine and only reachable from it. It prints their addresses. Ctrl-C stops them. The data stays in `.dev`; delete that folder to start afresh.
 
-**Web UI:** http://127.0.0.1:7780, password `sennit`.
+**Web UI:** http://127.0.0.1:7780, password `sennit`. It shows the health of the cluster, throughput and requests over the last 15 minutes, hour or day, and what each server and disk does. Light, dark, or as the system is.
 
 **Command line:**
 
@@ -181,6 +183,7 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/mutate-mlog.sh` | Breaks each safety rule of the log in turn, to see that a test notices |
 | `test/mutate-holds.sh` | The same for the rules by which a mount makes files in its own memory |
 | `test/fault/run.sh 8 4 -chunks 4` | **The failure test:** 8 runs, 4 at once. Real processes are killed, paused, cut off and brought back with old data during writes |
+| `test/locks.sh` | Locks between two mounts, while the active master is killed, and after a mount that has one is |
 | `test/network.sh` | Three machines on two networks: what goes over which, with the second one down, and after a lost disk |
 | `test/copies.sh` | Copies made after the write, with a chunk server down and the active master killed |
 | `test/clone.sh` | Who may do what with `sennit clone` |

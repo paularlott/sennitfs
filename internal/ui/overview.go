@@ -42,6 +42,10 @@ type (
 		DownFor  float64 `json:"downFor"`
 		Draining bool    `json:"draining"`
 		Disks    []disk  `json:"disks"`
+		// Bytes a second, null when not known (yet).
+		Read    *float64 `json:"read"`
+		Written *float64 `json:"written"`
+		Copied  *float64 `json:"copied"`
 	}
 	repair struct {
 		// Checked is when the last full round over all chunks ended, Unix ms;
@@ -70,6 +74,7 @@ type (
 		Servers []chunkServer `json:"servers"`
 		Repair  repair        `json:"repair"`
 		Members []member      `json:"members"`
+		Locked  int           `json:"locked"` // files with locks
 	}
 )
 
@@ -80,7 +85,9 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	reply(w, http.StatusOK, summarise(st))
+	o := summarise(st)
+	s.past.fill(o)
+	reply(w, http.StatusOK, o)
 	return nil
 }
 
@@ -94,6 +101,7 @@ func plural(n uint64, one, many string) string {
 // summarise makes of the status what the page shows, with what is wrong first.
 func summarise(st *meta.Status) *overview {
 	o := &overview{Alerts: []alert{}, Masters: []master{}, Servers: []chunkServer{}, Members: []member{}}
+	o.Locked = st.Locked
 	var bads, warns []string
 	say := func(l *[]string, f string, a ...any) { *l = append(*l, fmt.Sprintf(f, a...)) }
 

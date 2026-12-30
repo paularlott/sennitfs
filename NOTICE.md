@@ -17,7 +17,6 @@ Before Sennit gets an open licence, Paul has to decide that this code may be und
 ## In the web pages
 
 - `internal/ui/assets/alpine.min.js`: [Alpine.js](https://github.com/alpinejs/alpine), CSP build 3.15.12, MIT. See `web/ALPINE-LICENSE`.
-- `internal/ui/assets` styles: made with [Tailwind CSS](https://github.com/tailwindlabs/tailwindcss), MIT.
 
 ## Go modules in the binary
 

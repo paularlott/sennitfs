@@ -2,6 +2,160 @@
    page, so whatever needs more is a method here. */
 'use strict';
 
+// ---- graphs
+
+// An element of an SVG. The namespace is taken from the page.
+function part(name, at, text) {
+  const e = document.createElementNS(document.querySelector('svg').namespaceURI, name);
+  for (const k in at) e.setAttribute(k, at[k]);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+// A round number at or above x.
+function roundUp(x) {
+  const p = Math.pow(10, Math.floor(Math.log10(x)));
+  return [1, 2, 4, 5, 10].find(n => n * p >= x * 0.999) * p;
+}
+
+// The frame of a graph over time: made once, then its content is replaced.
+function frame(id, p) {
+  const box = document.getElementById(id);
+  if (!box || !box.clientWidth) return null;
+  if (!box.g) {
+    const svg = part('svg', { role: 'img', tabindex: 0 });
+    const tip = document.createElement('div');
+    tip.className = 'tip';
+    tip.hidden = true;
+    const wait = document.createElement('div');
+    wait.className = 'wait';
+    box.append(svg, tip, wait);
+    box.g = { svg, tip, wait, at: null };
+    const g = box.g;
+    const move = x => { g.at = x; g.show(); };
+    svg.addEventListener('pointermove', e => move(e.clientX - svg.getBoundingClientRect().left));
+    svg.addEventListener('pointerleave', () => move(null));
+    svg.addEventListener('blur', () => move(null));
+    svg.addEventListener('keydown', e => {
+      const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+      if (!by) return;
+      e.preventDefault();
+      g.step(by);
+    });
+  }
+  const g = box.g;
+  g.wait.textContent = p.at.length < 2 ? 'Collecting. The first points come within some seconds.' : '';
+  g.svg.replaceChildren();
+  g.w = g.svg.clientWidth;
+  g.h = g.svg.clientHeight;
+  g.end = Date.now();
+  g.begin = g.end - p.seconds * 1000;
+  return g;
+}
+
+function times(g, left, right, y, clock) {
+  const n = g.w < 480 ? 3 : 5;
+  for (let i = 0; i < n; i++) {
+    const x = left + (right - left) * i / (n - 1);
+    g.svg.append(part('text', { x, y, 'text-anchor': i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle' }, clock(g.begin + (g.end - g.begin) * i / (n - 1)).slice(0, 5)));
+  }
+}
+
+// What is pointed at: the line, the marks and the box with the values.
+function pointer(g, p, xs, left, top, bottom, clock, rows, mark) {
+  const layer = part('g', {});
+  g.svg.append(layer);
+  let now = -1;
+  g.step = by => { g.at = xs[Math.max(0, Math.min(xs.length - 1, (now < 0 ? xs.length : now) + by))]; g.show(); };
+  g.show = () => {
+    layer.replaceChildren();
+    now = -1;
+    if (g.at === null || !xs.length) { g.tip.hidden = true; return; }
+    for (let i = 0; i < xs.length; i++) if (now < 0 || Math.abs(xs[i] - g.at) < Math.abs(xs[now] - g.at)) now = i;
+    const x = xs[now];
+    layer.append(part('line', { x1: x, x2: x, y1: top, y2: bottom, class: 'g-cross' }));
+    if (mark) mark(layer, now, x);
+    const head = document.createElement('div');
+    head.textContent = clock(p.at[now]);
+    g.tip.replaceChildren(head, ...rows(now).map(([label, value, key]) => {
+      const row = document.createElement('div'), k = document.createElement('i'), b = document.createElement('b'), s = document.createElement('span');
+      k.className = 'key ' + key;
+      b.textContent = value;
+      s.textContent = label;
+      s.className = 'dim';
+      row.append(k, b, s);
+      return row;
+    }));
+    g.tip.hidden = false;
+    const w = g.tip.offsetWidth;
+    g.tip.style.left = (x + 28 + w > g.w + 16 ? x + 4 - w : x + 28) + 'px';
+  };
+}
+
+// graph draws lines over time. A place where nothing is known stays empty.
+function graph(id, p, series, show, least, clock) {
+  const g = frame(id, p);
+  if (!g) return;
+  const top = 8, bottom = g.h - 20, right = g.w - 2;
+  let most = least;
+  for (const [, l] of series) for (const v of l) if (v > most) most = v;
+  most = roundUp(most);
+  const ticks = [0, most / 2, most];
+  const y = v => bottom - (bottom - top) * v / most;
+  const labels = ticks.map(v => part('text', { x: 0, y: y(v) + 4 }, show(v)));
+  g.svg.append(...labels);
+  const left = Math.ceil(Math.max(...labels.map(t => t.getComputedTextLength()))) + 10;
+  for (const v of ticks) g.svg.append(part('line', { x1: left, x2: right, y1: y(v), y2: y(v), class: 'g-grid' }));
+  const xs = p.at.map(t => Math.max(left, left + (right - left) * (t - g.begin) / (g.end - g.begin)));
+  // Further apart than this there was nothing taken: the server was off.
+  const gap = Math.max(20000, p.seconds * 1000 / 240 * 3.5);
+  for (const [, l, n] of series) {
+    let run = [];
+    const flush = () => {
+      if (run.length) {
+        const d = 'M' + run.map(i => xs[i].toFixed(1) + ' ' + y(l[i]).toFixed(1)).join('L');
+        if (series.length === 1) g.svg.append(part('path', { d: d + 'V' + bottom + 'H' + xs[run[0]].toFixed(1) + 'z', class: 'g-area f' + n }));
+        g.svg.append(part('path', { d: run.length === 1 ? d + 'h.1' : d, class: 'g-line l' + n }));
+      }
+      run = [];
+    };
+    l.forEach((v, i) => {
+      if (v === null || (run.length && p.at[i] - p.at[i - 1] > gap)) flush();
+      if (v !== null) run.push(i);
+    });
+    flush();
+  }
+  times(g, left, right, g.h - 3, clock);
+  const value = v => (v === null ? 'not known' : show(v));
+  const last = p.at.length - 1;
+  g.svg.setAttribute('aria-label', last < 0 ? 'Nothing yet' : series.map(([name, l]) => name + ' now ' + value(l[last])).join(', ') + '. Arrow keys go through the values.');
+  pointer(g, p, xs, left, top, bottom, clock, i => series.map(([name, l, n]) => [name, value(l[i]), 'key-' + n]),
+    (layer, i, x) => { for (const [, l, n] of series) if (l[i] !== null) layer.append(part('circle', { cx: x, cy: y(l[i]), r: 5, class: 'g-dot f' + n })); });
+  g.show();
+}
+
+// strip draws the health over time as a band.
+function strip(id, p, name, clock) {
+  const g = frame(id, p);
+  if (!g) return;
+  const right = g.w - 2, step = Math.max(p.seconds * 1000 / 240, 5000);
+  const x = t => Math.max(0, right * (t - g.begin) / (g.end - g.begin));
+  let i = 0;
+  while (i < p.at.length) {
+    let n = i;
+    while (n + 1 < p.at.length && p.health[n + 1] === p.health[i] && p.at[n + 1] - p.at[n] < step * 3.5) n++;
+    const a = x(p.at[i] - step), next = n + 1 < p.at.length && p.at[n + 1] - p.at[n] < step * 3.5;
+    const b = next ? x(p.at[n + 1] - step) - 2 : x(p.at[n]);
+    g.svg.append(part('rect', { x: a, y: 2, width: Math.max(2, b - a), height: 20, rx: 3, class: 'h' + p.health[i] }));
+    i = n + 1;
+  }
+  times(g, 0, right, g.h - 3, clock);
+  const last = p.at.length - 1;
+  g.svg.setAttribute('aria-label', last < 0 ? 'Nothing yet' : 'Health now: ' + name(p.health[last]));
+  pointer(g, p, p.at.map(x), 0, 0, 24, clock, k => [['', name(p.health[k]), ['hk0', 'hk1', 'hk2', ''][p.health[k]]]]);
+  g.show();
+}
+
 document.addEventListener('alpine:init', () => {
   const every = 3000; // overview refresh, ms
   const staleAfter = 10000;
@@ -35,6 +189,15 @@ document.addEventListener('alpine:init', () => {
     secret: null,
     copied: false,
 
+    theme: document.documentElement.dataset.theme || 'auto',
+    ranges: [{ id: '15m', label: '15 min' }, { id: '1h', label: '1 hour' }, { id: '24h', label: '24 hours' }],
+    range: '15m',
+    past: null,
+    historyError: '',
+    asTable: false,
+    rows: [],
+    sizes: null,
+
     ask: { title: '', text: '', ok: '', kind: '', danger: false, target: null, value: 0, writes: 0 },
 
     async init() {
@@ -42,6 +205,7 @@ document.addEventListener('alpine:init', () => {
       document.addEventListener('visibilitychange', () => { if (!document.hidden) this.poll(); });
       setInterval(() => { this.now = Date.now(); }, 1000);
       setInterval(() => { if (!document.hidden) this.poll(); }, every);
+      this.sizes = new ResizeObserver(() => this.draw());
       try {
         const s = await this.api('GET', 'api/session');
         if (s.authenticated) this.enter(); else this.toLogin();
@@ -166,6 +330,7 @@ document.addEventListener('alpine:init', () => {
       }
       this.now = Date.now();
       this.polling = false;
+      if (this.tab === 'overview') this.loadHistory();
     },
 
     stale() {
@@ -193,19 +358,141 @@ document.addEventListener('alpine:init', () => {
       return this.status.alerts.length ? 'pill-warn' : 'pill-good';
     },
 
-    allWell() {
-      return !this.stale() && this.status && this.status.alerts.length === 0;
+    level() {
+      if (!this.status) return '';
+      if (this.status.alerts.some(a => a.level === 'bad')) return 'bad';
+      return this.status.alerts.length ? 'warn' : 'good';
     },
+
+    signClass() {
+      return 'sign-' + this.level();
+    },
+
+    verdict() {
+      return { good: 'Everything is well', warn: 'Working, with something to look at', bad: 'Something is wrong' }[this.level()];
+    },
+
+    summary() {
+      const s = this.status;
+      const some = (n, all, one, many) => n + ' of ' + all + ' ' + (all === 1 ? one : many);
+      const disks = s.servers.flatMap(x => x.disks);
+      return some(s.masters.filter(m => m.reachable).length, s.masters.length, 'master', 'masters') + ', ' +
+        some(s.servers.filter(x => x.up).length, s.servers.length, 'chunk server', 'chunk servers') + ' and ' +
+        some(disks.filter(d => d.up).length, disks.length, 'disk', 'disks') + ' answer.';
+    },
+
+    // ---- figures and graphs
+
+    rate(x) {
+      return x === null || x === undefined ? '–' : this.bytes(x) + '/s';
+    },
+
+    nowRate(what) {
+      const l = this.status.servers.map(s => s[what]).filter(x => x !== null);
+      return l.length ? this.rate(l.reduce((a, b) => a + b, 0)) : '–';
+    },
+
+    lockedText() {
+      return this.number(this.status.locked) + (this.status.locked >= 10000 ? '+' : '');
+    },
+
+    space() {
+      let total = 0, free = 0;
+      for (const s of this.status.servers) for (const d of s.disks) if (d.up) { total += d.total; free += d.free; }
+      return { total, used: total - free };
+    },
+
+    spacePercent() {
+      const s = this.space();
+      return s.total ? Math.round(s.used / s.total * 100) : 0;
+    },
+
+    spaceText() {
+      const s = this.space();
+      return s.total ? this.bytes(s.used) + ' of ' + this.bytes(s.total) : '–';
+    },
+
+    serversText() {
+      const s = this.status.servers;
+      return s.length ? s.filter(x => x.up).length + ' of ' + s.length + ' up' : '';
+    },
+
+    nextTheme() {
+      const l = ['auto', 'light', 'dark'];
+      this.theme = l[(l.indexOf(this.theme) + 1) % 3];
+      const root = document.documentElement;
+      if (this.theme === 'auto') delete root.dataset.theme; else root.dataset.theme = this.theme;
+      try { localStorage.setItem('sennit-theme', this.theme); } catch (e) { /* only for this visit then */ }
+    },
+
+    themeLabel() {
+      return { auto: 'Colours: as the system', light: 'Colours: light', dark: 'Colours: dark' }[this.theme];
+    },
+
+    setRange(r) {
+      this.range = r;
+      this.loadHistory();
+    },
+
+    toggleTable() {
+      this.asTable = !this.asTable;
+      this.makeRows();
+      this.$nextTick(() => this.draw());
+    },
+
+    async loadHistory() {
+      const r = this.range;
+      try {
+        const p = await this.api('GET', 'api/history?last=' + r);
+        if (r !== this.range) return;
+        this.past = p;
+        this.historyError = '';
+      } catch (e) {
+        this.historyError = 'The graphs can’t be brought up to date. ' + e.message;
+        return;
+      }
+      this.makeRows();
+      this.$nextTick(() => {
+        const charts = document.querySelector('.charts');
+        if (charts) this.sizes.observe(charts); // it may have no size yet
+        this.draw();
+      });
+    },
+
+    healthName(h) {
+      return ['Well', 'Warning', 'Problem', 'No answer'][h];
+    },
+
+    makeRows() {
+      if (!this.asTable || !this.past) { this.rows = []; return; }
+      const p = this.past, many = x => (x === null ? '–' : this.perSecond(x));
+      this.rows = p.at.map((at, i) => ({
+        at, time: this.clock(at), health: this.healthName(p.health[i]), read: this.rate(p.read[i]), written: this.rate(p.written[i]),
+        copied: this.rate(p.copied[i]), queries: many(p.queries[i]), changes: many(p.changes[i]), under: p.under[i] === null ? '–' : this.number(Math.round(p.under[i])),
+      })).reverse();
+    },
+
+    perSecond(x) {
+      return (x < 10 ? Number(x.toFixed(1)) : Math.round(x)).toLocaleString('en-GB') + '/s';
+    },
+
+    draw() {
+      if (!this.past || this.tab !== 'overview' || this.asTable) return;
+      const p = this.past;
+      const whole = x => this.number(Math.round(x));
+      graph('g-traffic', p, [['Read', p.read, 1], ['Written', p.written, 2], ['Copied', p.copied, 3]], x => this.bytes(x) + '/s', 1e6, x => this.clock(x));
+      graph('g-requests', p, [['Questions', p.queries, 1], ['Changes', p.changes, 2]], x => this.perSecond(x), 10, x => this.clock(x));
+      graph('g-under', p, [['Too few copies', p.under, 1]], whole, 10, x => this.clock(x));
+      strip('g-health', p, h => this.healthName(h), x => this.clock(x));
+    },
+
+    // ---- the rest of the overview
 
     // Counts from before the first full round may be short, so none isn't
     // shown as zero.
     count(k) {
       const r = this.status.repair;
       return !r.checked && !r[k] ? '–' : this.number(r[k]);
-    },
-
-    countClass(k, level) {
-      return this.status.repair[k] > 0 && level ? 'stat stat-' + level : 'stat';
     },
 
     checkedText() {

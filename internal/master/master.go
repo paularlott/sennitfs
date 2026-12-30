@@ -109,6 +109,10 @@ type Master struct {
 
 	term  atomic.Pointer[term] // while active
 	peers peers
+
+	instance         string
+	started          time.Time
+	queries, changes atomic.Uint64
 }
 
 // New opens the data. The master takes part once Start is called, and answers
@@ -121,7 +125,7 @@ func New(cfg Config) (*Master, error) {
 	if err := sameMasters(cfg.Dir, cfg.Masters); err != nil {
 		return nil, err
 	}
-	m := &Master{cfg: cfg, log: cfg.Logger.With("master", cfg.ID), poke: make(chan struct{}, 1)}
+	m := &Master{cfg: cfg, log: cfg.Logger.With("master", cfg.ID), poke: make(chan struct{}, 1), instance: rand.Text(), started: time.Now()}
 	block, err := aes.NewCipher(cfg.Key.Derive("s3 secrets"))
 	if err != nil {
 		return nil, err
@@ -403,6 +407,7 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (*meta.Reply, err
 	if err != nil {
 		return nil, err
 	}
+	m.changes.Add(1)
 	switch c.Op {
 	case "user-new":
 		if c, err = m.newUser(c); err != nil {
@@ -476,6 +481,9 @@ func (m *Master) query(ctx context.Context, q *meta.Query) (*meta.Answer, error)
 	t, err := m.willing(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if q.Name != "status" {
+		m.queries.Add(1)
 	}
 	if q.Name == "allocate" {
 		// Only advice: the change that uses the copies is checked by itself.

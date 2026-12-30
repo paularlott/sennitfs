@@ -139,7 +139,7 @@ Large files are built out of sight in batches and then given their name in one e
 
 ### Locks across NFS servers
 
-Byte-range locks, of NFSv4 and mounts, are kept by the masters, in the log, by file number and session. All NFS servers see the same ones and they survive a failover. When an NFS server dies its session ends within a minute and its locks go. Writes from it are refused afterwards, so it can't write on under a lock it has lost. NFSv3 locks (NLM) aren't supported: mount with v4.0, or `nolock`.
+Byte-range locks, of NFSv4 and mounts, are kept by the masters, in the log, by file number and session. All NFS servers and mounts see the same ones and they survive a failover. Who waits for one asks again after 2 ms, then less often, up to every 0.1 s, so it isn't first come, first served. When an NFS server dies its session ends within a minute and its locks go. Writes from it are refused afterwards, so it can't write on under a lock it has lost. NFSv3 locks (NLM) aren't supported: mount with v4.0, or `nolock`.
 
 ## Keeping metadata in memory
 
@@ -274,6 +274,8 @@ NFS clients aren't authenticated. NFS servers accept only listed addresses, loop
 **Connections are kept.** Between two processes there is one for short requests and up to four for content, each carrying many requests at once, so no request waits for a new connection. One that wasn't used for 5 minutes is closed (`idle_time`), and one that gives no sign of life for 4 seconds while an answer is due is given up.
 
 **A second network** can be used between chunk servers (`replication_listen`). Each tells the active master its address there. The master puts the addresses into its requests to fetch a chunk if both sides have one, and doesn't store them. The server that fetches tries that way first. If it doesn't work it uses the first network, and doesn't try the second again for 30 seconds. Writes from clients, and what masters send each other, stay on the first.
+
+**The web UI's graphs** come from counters: chunk servers count what clients read and write and what they fetch from each other, and tell the active master with the rest of their state. The UI asks for the status every 5 seconds and keeps the figures itself, in memory: an hour of them, and a day by the minute. So they go on when another master takes over, and start anew when that UI is restarted. Each UI has its own.
 
 ## Would CRDTs do for the file metadata?
 

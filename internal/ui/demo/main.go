@@ -15,10 +15,13 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"math"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -36,6 +39,36 @@ type cluster struct {
 	*clienttest.Cluster
 	trouble bool
 	silent  atomic.Bool
+
+	mu    sync.Mutex
+	begun time.Time
+	last  time.Time
+	done  [4]meta.Traffic // made up, as is all of the status
+	work  meta.Work
+}
+
+// move adds to the counters what a busy cluster would.
+func (c *cluster) move() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	if c.last.IsZero() {
+		c.begun, c.last = now, now
+	}
+	d, at := now.Sub(c.last).Seconds(), now.Sub(c.begun).Seconds()
+	c.last = now
+	for i := range c.done {
+		t, wave := &c.done[i], 1+0.6*math.Sin(at/17+float64(i)/3)+0.25*rand.Float64()
+		t.Instance, t.Uptime = "demo", int64(now.Sub(c.begun))+1
+		t.Read += uint64(d * wave * 38e6)
+		t.Written += uint64(d * (1 + math.Sin(at/41)) * 21e6 * (0.9 + 0.2*rand.Float64()))
+		if int(at)%90 > 55 {
+			t.Copied += uint64(d * 14e6)
+		}
+	}
+	c.work.Instance, c.work.Uptime = "demo", int64(now.Sub(c.begun))+1
+	c.work.Queries += uint64(d * 900 * (1 + 0.5*math.Sin(at/17)))
+	c.work.Changes += uint64(d * 260 * (1 + math.Sin(at/41)))
 }
 
 func (c *cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error) {
@@ -53,6 +86,8 @@ func (c *cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 	if err := meta.Decode(a.Body, &st); err != nil {
 		return nil, err
 	}
+	c.move()
+	st.Work, st.Locked = c.work, 12
 	st.Masters = []meta.MasterStatus{
 		{ID: "m1", Addr: "10.0.0.11:7000", Mode: "active", Epoch: 195, LastIndex: 48213, Applied: 48213, Reachable: true},
 		{ID: "m2", Addr: "10.0.0.12:7000", Mode: "following", Epoch: 195, LastIndex: 48213, Applied: 48210, Reachable: true, SecondsSinceSeen: 0.2},
@@ -61,6 +96,7 @@ func (c *cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 	st.Repair = meta.RepairStatus{Scanned: 812345, LastRound: time.Now().Add(-40 * time.Second).UnixNano(), Unused: 214, CopiesMade: 1302, CopiesCut: 96}
 	for n := range st.Servers {
 		s := &st.Servers[n]
+		s.Traffic = c.done[n]
 		s.Addr = fmt.Sprintf("10.0.0.%d:7100", 21+n)
 		s.DiskStats = []meta.DiskStatus{{ID: s.Disks[0].ID, Path: "/srv/sennit/disk1", Total: 2e12, Free: uint64(2e12) - uint64(n+3)*137e9, Used: uint64(n+3) * 130e9, Chunks: uint64(c.Stored(s.ID)), Up: true}}
 	}
@@ -122,7 +158,7 @@ func run(addr string, trouble bool) error {
 	}()
 
 	srv := &http.Server{Addr: addr, ReadHeaderTimeout: 5 * time.Second,
-		Handler: ui.New(cl, ui.Options{Password: "demo", Logger: slog.Default()})}
+		Handler: ui.New(cl, ui.Options{Context: ctx, Every: time.Second, Password: "demo", Logger: slog.Default()})}
 	go func() {
 		<-ctx.Done()
 		srv.Close()

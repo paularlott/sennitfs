@@ -70,6 +70,9 @@ type Server struct {
 
 	busy atomic.Int64 // requests from clients being served
 
+	started                                         time.Time
+	read, reads, written, writes, copied, copiesHad atomic.Uint64
+
 	mu    sync.Mutex
 	epoch uint64
 	// without has the addresses on the second network that failed, and until
@@ -92,7 +95,7 @@ func New(cfg Config) (*Server, error) {
 	if len(cfg.Disks) == 0 {
 		return nil, errors.New("a chunk server needs at least one disk")
 	}
-	s := &Server{cfg: cfg, log: cfg.Logger, instance: rand.Text(), without: map[string]time.Time{}}
+	s := &Server{cfg: cfg, log: cfg.Logger, instance: rand.Text(), started: time.Now(), without: map[string]time.Time{}}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	if err := os.MkdirAll(cfg.State, 0700); err != nil {
 		return nil, err
@@ -335,10 +338,15 @@ func (s *Server) status() (list []meta.DiskStatus, disks []meta.Disk) {
 	return list, disks
 }
 
+func (s *Server) traffic() meta.Traffic {
+	return meta.Traffic{Instance: s.instance, Uptime: int64(time.Since(s.started)), Read: s.read.Load(), Reads: s.reads.Load(),
+		Written: s.written.Load(), Writes: s.writes.Load(), Copied: s.copied.Load(), Copies: s.copiesHad.Load()}
+}
+
 // hello keeps the active master told that this server is here.
 func (s *Server) hello() {
 	for {
-		h := &wire.Hello{Instance: s.instance, Server: meta.Server{ID: s.cfg.Name, Machine: s.cfg.Machine, Addr: s.cfg.Addr}, Second: s.cfg.Second}
+		h := &wire.Hello{Instance: s.instance, Server: meta.Server{ID: s.cfg.Name, Machine: s.cfg.Machine, Addr: s.cfg.Addr}, Second: s.cfg.Second, Traffic: s.traffic()}
 		h.Disks, h.Server.Disks = s.status()
 		ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
 		var w wire.Welcome
@@ -434,6 +442,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 			wire.Fail(w, err)
 			return
 		}
+		s.written.Add(uint64(len(b)))
+		s.writes.Add(1)
 		wire.Answer(w, meta.Encode(&cp))
 	})
 	mux.HandleFunc("GET /chunk/{hash}", func(w http.ResponseWriter, r *http.Request) {
@@ -448,6 +458,10 @@ func (s *Server) Register(mux *http.ServeMux) {
 		if err != nil {
 			wire.Fail(w, err)
 			return
+		}
+		if r.Header.Get(wire.Copying) == "" {
+			s.read.Add(uint64(len(b)))
+			s.reads.Add(1)
 		}
 		wire.Answer(w, b)
 	})
@@ -502,6 +516,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 			if err != nil {
 				return nil, err
 			}
+			s.copied.Add(uint64(len(b)))
+			s.copiesHad.Add(1)
 			return &cp, nil
 		}
 		return nil, fmt.Errorf("fetching %s: %w", r.Hash, err)
@@ -511,12 +527,13 @@ func (s *Server) Register(mux *http.ServeMux) {
 // fetch gets a chunk from another chunk server, over the second network if both
 // are on it and it works.
 func (s *Server) fetch(ctx context.Context, h meta.Hash, from meta.Address, second string) ([]byte, error) {
+	call := s.cfg.Remote.Caller.With(wire.Copying, "1")
 	if second != "" && s.cfg.Second != "" {
 		s.mu.Lock()
 		skip := time.Now().Before(s.without[second])
 		s.mu.Unlock()
 		if !skip {
-			b, err := wire.FetchChunk(ctx, s.cfg.Remote.Caller, second, h)
+			b, err := wire.FetchChunk(ctx, call, second, h)
 			if err == nil {
 				return b, nil
 			}
@@ -531,7 +548,7 @@ func (s *Server) fetch(ctx context.Context, h meta.Hash, from meta.Address, seco
 			}
 		}
 	}
-	return wire.FetchChunk(ctx, s.cfg.Remote.Caller, from.Addr, h)
+	return wire.FetchChunk(ctx, call, from.Addr, h)
 }
 
 func (s *Server) verify(i wire.Item, look bool) wire.CopyState {

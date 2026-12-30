@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"math"
 	"mime"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -158,7 +160,7 @@ func TestNoPassword(t *testing.T) {
 
 func TestPageAndHeaders(t *testing.T) {
 	r := newRig(t)
-	for target, kind := range map[string]string{"/": "text/html", "/app.js": "text/javascript", "/app.css": "text/css", "/alpine.min.js": "text/javascript"} {
+	for target, kind := range map[string]string{"/": "text/html", "/app.js": "text/javascript", "/app.css": "text/css", "/theme.js": "text/javascript", "/logo.svg": "image/svg+xml", "/alpine.min.js": "text/javascript"} {
 		w := r.send("GET", target, "")
 		if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), kind) || w.Body.Len() == 0 {
 			t.Errorf("%s: %d %v", target, w.Code, w.Header())
@@ -203,7 +205,7 @@ func TestNothingExternal(t *testing.T) {
 }
 
 var apiCalls = []struct{ method, target string }{
-	{"GET", "/api/overview"}, {"GET", "/api/buckets"}, {"POST", "/api/buckets"}, {"PATCH", "/api/buckets/abc"},
+	{"GET", "/api/overview"}, {"GET", "/api/history?last=1h"}, {"GET", "/api/buckets"}, {"POST", "/api/buckets"}, {"PATCH", "/api/buckets/abc"},
 	{"DELETE", "/api/buckets/abc"}, {"GET", "/api/buckets/abc/files"}, {"DELETE", "/api/buckets/abc/files?path=x"},
 	{"GET", "/api/buckets/abc/download?path=x"}, {"GET", "/api/users"}, {"POST", "/api/users"},
 	{"PATCH", "/api/users/K"}, {"DELETE", "/api/users/K"}, {"POST", "/api/servers/s1/drain"},
@@ -729,4 +731,64 @@ func TestClusterNotAnswering(t *testing.T) {
 		t.Errorf("unknown: %d %s", w.Code, w.Body)
 	}
 	set(func(string) error { return nil })
+}
+
+func TestHistory(t *testing.T) {
+	h := &history{}
+	status := func(sec int, instance string, read, written uint64, up bool) *meta.Status {
+		return &meta.Status{Masters: []meta.MasterStatus{{ID: "m1", Mode: "active", Reachable: true}},
+			Servers: []meta.ServerStatus{{Server: meta.Server{ID: "s1"}, Up: up, DiskStats: []meta.DiskStatus{{Used: 500, Up: up}},
+				Traffic: meta.Traffic{Instance: instance, Uptime: int64(sec) * 1e9, Read: read, Written: written}}}}
+	}
+	at := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
+	step := func(st *meta.Status) sample {
+		h.add(at, st)
+		at = at.Add(5 * time.Second)
+		return h.fine[len(h.fine)-1]
+	}
+	if s := step(status(100, "x", 1000, 0, true)); !math.IsNaN(s.read) || s.used != 500 || s.health != good {
+		t.Errorf("the first: %+v", s)
+	}
+	if s := step(status(104, "x", 5000, 400, true)); s.read != 1000 || s.written != 100 {
+		t.Errorf("by its own clock: %+v", s)
+	}
+	if s := step(status(104, "x", 5000, 400, true)); s.read != 1000 {
+		t.Errorf("nothing new was said: %+v", s)
+	}
+	if s := step(status(2, "y", 600, 0, true)); s.read != 300 || s.written != 0 {
+		t.Errorf("restarted: %+v", s)
+	}
+	if s := step(status(2, "y", 600, 0, false)); s.read != 0 && !math.IsNaN(s.read) || s.health != wrong {
+		t.Errorf("down: %+v", s)
+	}
+	if s := step(nil); s.health != silent || !math.IsNaN(s.used) {
+		t.Errorf("no answer: %+v", s)
+	}
+	p := h.since(at, 15*time.Minute)
+	if n := len(p.At); n != 6 || len(p.Read) != n || len(p.Under) != n || p.Used[5] != nil || p.Health[5] != silent {
+		t.Errorf("%+v", p)
+	}
+	for sec := 10; at.Before(time.Date(2026, 1, 3, 5, 0, 0, 0, time.UTC)); sec += 5 {
+		step(status(sec, "y", uint64(sec)*1000, 0, true))
+	}
+	if len(h.fine) > 721 || len(h.coarse) > 1441 || len(h.minute) > 12 {
+		t.Errorf("kept %d, %d, %d", len(h.fine), len(h.coarse), len(h.minute))
+	}
+	for _, d := range []time.Duration{15 * time.Minute, time.Hour, 24 * time.Hour} {
+		p := h.since(at, d)
+		if n := len(p.At); n < 170 || n > points+1 || *p.Read[n-1] != 1000 || p.At[0] < at.Add(-d).UnixMilli() {
+			t.Errorf("%v: %d points", d, n)
+		}
+		if !slices.IsSorted(p.At) {
+			t.Errorf("%v: not in order", d)
+		}
+	}
+
+	r := newRig(t).login()
+	r.refused(400, "GET", "/api/history?last=2y", "")
+	var got past
+	r.ok("GET", "/api/history?last=1h", "", &got)
+	if got.Seconds != 3600 || got.At == nil {
+		t.Errorf("%+v", got)
+	}
 }

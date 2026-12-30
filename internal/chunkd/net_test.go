@@ -138,4 +138,20 @@ func TestSecondNetwork(t *testing.T) {
 	fetch(second, 1, 0)
 	b.without[second] = time.Now()
 	fetch(second, 0, 1) // it is tried again later
+
+	// What a chunk server fetches isn't counted as read, what a client does is.
+	if x := a.traffic(); x.Reads != 0 || x.Read != 0 {
+		t.Errorf("%d reads counted", x.Reads)
+	}
+	data := []byte("read by a client")
+	h := meta.Hash(chunkstore.Sum(data))
+	if _, err := wire.NewRemote(caller, nil).PutChunk(t.Context(), meta.Address{ID: "a", Addr: first}, h, data); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wire.FetchChunk(t.Context(), caller, first, h); err != nil {
+		t.Fatal(err)
+	}
+	if x, n := a.traffic(), uint64(len(data)); x.Reads != 1 || x.Read != n || x.Writes != 1 || x.Written != n || x.Instance == "" || x.Uptime <= 0 {
+		t.Errorf("%+v", x)
+	}
 }

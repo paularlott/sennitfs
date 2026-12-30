@@ -212,7 +212,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		if err != nil {
 			return err
 		}
-		if err := serve("ui", u.Listen, u.TLSCert, u.TLSKey, ui.New(gateway("ui", nil), ui.Options{Logger: log, Password: pw, SessionKey: c.key.Derive("ui")})); err != nil {
+		if err := serve("ui", u.Listen, u.TLSCert, u.TLSKey, ui.New(gateway("ui", nil), ui.Options{Context: ctx, Logger: log, Password: pw, SessionKey: c.key.Derive("ui")})); err != nil {
 			return err
 		}
 	}
