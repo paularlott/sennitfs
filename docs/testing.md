@@ -157,7 +157,7 @@ All on the Mac in containers, on 30 December 2026:
 - **`test/place.sh`** passed: copies lie where a bucket's rule says, move when it changes and when they are idle, and come back when read. A master and a chunk server were killed while they moved, and all content was right. A chunk server killed then can keep copies that no record knows of. They only take space, and go after `leftover_wait`.
 - **`test/cache.sh`** passed: with all chunk servers stopped, a mount read all files from its disk cache, also after a restart. Damaged files in it are noticed and fetched again. It keeps to its size.
 - **`test/keys.sh`** passed: what each kind of key may and may not do, and that a revoked one is refused.
-- **From 0.2.1 to 0.3.0:** 3,004 files were the same after it.
+- **From 0.2.1 to 0.3.0:** 3,004 files were the same after it. Again with the build that removes faster, after 0.2.1 was killed hard: 1,501 files were the same.
 - **The failure test found a write given up too early:** after several failures close together, a client whose receipts had become too old tried five times at once and then reported an error. No data was lost, as the write had not been acknowledged. Now it goes on for as long as any other request. The same failures passed after that.
 
 Not tried: very many keys, and moving a running cluster off the cluster key.
