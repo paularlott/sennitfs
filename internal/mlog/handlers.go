@@ -6,30 +6,146 @@ import "fmt"
 func (n *Node) HandlePrepare(r *PrepareReq) (*PrepareResp, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if err := n.checkEpoch(r.From, r.Epoch); err != nil {
+	if err := n.check(&r.Head); err != nil {
 		return nil, err
+	}
+	// One that has been removed doesn't get to disturb the others.
+	if n.removed(r.From.Number) {
+		return nil, fmt.Errorf("master %s was removed from the cluster", r.From.ID)
 	}
 	n.seen = max(n.seen, r.Epoch)
 	// One that may lack its last entries, but knows how far they went, can
 	// promise a master that has them all. Nothing it says of its own log counts.
-	trusted := n.votes() || n.failed == nil && n.tail && n.target != nil && !r.Last.Less(*n.target)
+	trusted := n.votes() || n.failed == nil && n.mode == modeRecovering && n.hs.Tail && n.target != nil && !r.Last.Less(*n.target)
 	if !trusted || r.Epoch <= n.promised.Load() {
 		return &PrepareResp{Promised: n.promised.Load()}, nil
 	}
 	if err := n.promiseLocked(r.Epoch); err != nil {
 		return nil, err
 	}
-	n.leader = ""
+	n.leader = Member{}
 	return &PrepareResp{OK: true, Promised: r.Epoch, Last: n.cfg.Storage.Last()}, nil
 }
 
-// checkEpoch refuses an epoch that isn't the sender's to use, which can only
-// come from masters configured differently.
-func (n *Node) checkEpoch(from string, epoch uint64) error {
-	if i := int(epoch % epochSlots); i >= len(n.cfg.Members) || n.cfg.Members[i] != from {
-		return fmt.Errorf("epoch %d doesn't belong to master %q: is the list of masters the same on each?", epoch, from)
+// removed says whether a number was once a master's and certainly isn't now.
+func (n *Node) removed(number uint32) bool {
+	k := n.known()
+	return len(k) > 0 && !k.has(number) && number < k[0].Set.Next
+}
+
+// hear remembers how to reach somebody who may know more than this one.
+func (n *Node) hear(m Member) {
+	if m.ID == n.cfg.ID || m.Addr == "" {
+		return
+	}
+	if k, ok := n.known().number(m.Number); ok && k.ID == m.ID {
+		if delete(n.moved, m.Number); k.Addr != m.Addr {
+			n.moved[m.Number] = m.Addr
+		}
+	} else if len(n.heard) < 64 {
+		n.heard[m.Addr] = m
+	}
+}
+
+// at returns m with the address to reach it at. The one in the set is behind
+// when it has moved, and it may take this very master to change that.
+func (n *Node) at(m Member) Member {
+	if a, ok := n.moved[m.Number]; ok {
+		m.Addr = a
+	}
+	return m
+}
+
+// others are those to talk to. mu is held.
+func (n *Node) others(s Sets) []Member {
+	l := s.others(n.hs.Number)
+	for i := range l {
+		l[i] = n.at(l[i])
+	}
+	return l
+}
+
+// check refuses what isn't meant for this master or can't be right: from
+// another cluster, for one that had this name or address before, or with an
+// epoch that isn't the sender's to use.
+func (n *Node) check(h *Head) error {
+	if n.failed != nil {
+		return n.failed
+	}
+	if k := n.known(); len(k) > 0 {
+		if !k[0].Set.sameCluster(h.Cluster, h.Founders) {
+			return fmt.Errorf("master %s is in another cluster than %s, or was configured with another list of masters", n.cfg.ID, h.From.ID)
+		}
+		if m, ok := k.newest().number(h.From.Number); ok && m.ID != h.From.ID {
+			return fmt.Errorf("master %s has the number of %s", h.From.ID, m.ID)
+		}
+		if h.Cluster != "" && !k.has(h.From.Number) && n.began() {
+			if err := n.forget(h.From.ID); err != nil {
+				return err
+			}
+		}
+	}
+	n.hear(h.From)
+	if uint32(h.Epoch%epochSlots) != h.From.Number {
+		return fmt.Errorf("epoch %d doesn't belong to master %q", h.Epoch, h.From.ID)
+	}
+	if !n.hs.Numbered || n.hs.Number != h.To {
+		return fmt.Errorf("this is meant for another master %s, or for the data it had before", n.cfg.ID)
 	}
 	return nil
+}
+
+// began says whether this master began a new cluster and has nothing in its log
+// yet.
+func (n *Node) began() bool {
+	k := n.known()
+	return len(k) == 1 && k[0].Set.Cluster == "" && n.cfg.Storage.Last() == Position{}
+}
+
+// forget is for a master that lost its data and began a new cluster, as it was
+// once configured, when the one it was in has grown since and goes on. It is
+// one that has to recover. mu is held.
+func (n *Node) forget(from string) error {
+	n.log.Warn("this master has lost its data: others know it from before", "from", from)
+	n.stepDownLocked("not a new cluster")
+	hs := n.hs
+	hs.Recovering, hs.Tail, hs.Numbered, hs.Founding = true, false, false, ""
+	if err := n.save(hs); err != nil {
+		return err
+	}
+	n.sets = nil
+	n.enter(modeRecovering)
+	return nil
+}
+
+// learn has this master take the number it is to be added with. It hasn't
+// acknowledged anything under that one, so there is nothing it can have
+// forgotten, whatever it was before. mu is held.
+func (n *Node) learn(r *AppendReq) error {
+	if n.failed != nil || r.Learner == 0 || r.Learner != n.hs.Disk || n.hs.Numbered && n.hs.Number >= r.To || r.Epoch < n.promised.Load() {
+		return n.failed
+	}
+	if k := n.known(); len(k) > 0 && !k[0].Set.sameCluster(r.Cluster, r.Founders) {
+		return nil // check says so
+	}
+	n.stepDownLocked("to be added anew")
+	hs := n.hs
+	hs.Number, hs.Numbered, hs.Recovering, hs.Tail = r.To, true, false, false
+	if err := n.save(hs); err != nil {
+		return err
+	}
+	n.log.Info("catching up, to be added", "to", r.From.ID)
+	n.mode, n.target = modeOutside, nil
+	return nil
+}
+
+// enter has the join loop find out how things stand. mu is held.
+func (n *Node) enter(m mode) {
+	n.mode, n.target, n.forgot = m, nil, nil
+	select {
+	case n.rejoin <- struct{}{}:
+	default:
+	}
 }
 
 // HandleConfirm answers whether an epoch can still be the newest.
@@ -37,8 +153,12 @@ func (n *Node) HandleConfirm(r *ConfirmReq) (*ConfirmResp, error) {
 	// promised is read without mu, which may be held across a slow write. One
 	// being written isn't answered for yet, so the older value is right.
 	n.mu.Lock()
-	votes := n.votes() || n.failed == nil && n.tail // which has all its promises
+	err := n.check(&r.Head)
+	votes := n.votes() || n.mode == modeRecovering && n.hs.Tail // which has all its promises
 	n.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 	p := n.promised.Load()
 	return &ConfirmResp{OK: votes && p <= r.Epoch, Promised: p}, nil
 }
@@ -47,10 +167,13 @@ func (n *Node) HandleConfirm(r *ConfirmReq) (*ConfirmResp, error) {
 func (n *Node) HandleAppend(r *AppendReq) (*AppendResp, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.failed != nil {
-		return nil, n.failed
+	if err := n.learn(r); err != nil {
+		return nil, err
 	}
-	if err := n.checkEpoch(r.From, r.Epoch); err != nil {
+	if p := n.promised.Load(); r.Learner != 0 && r.Learner == n.hs.Disk && r.Epoch < p {
+		return &AppendResp{Promised: p}, nil // it takes a higher epoch to add this one
+	}
+	if err := n.check(&r.Head); err != nil {
 		return nil, err
 	}
 	n.seen = max(n.seen, r.Epoch)
@@ -88,6 +211,15 @@ func (n *Node) HandleAppend(r *AppendReq) (*AppendResp, error) {
 		}
 	}
 	n.commitLocked(min(r.Commit, match))
+	if l := len(n.sets); n.mode == modeOutside && l > 0 {
+		if n.in(n.sets[l-1].Set) {
+			n.log.Info("this master is one of the cluster's now")
+			n.enter(modeStarting)
+			if n.hs.Recovering {
+				n.enter(modeRecovering)
+			}
+		}
+	}
 	return &AppendResp{OK: true, Promised: r.Epoch, Match: match, Votes: n.votes()}, nil
 }
 
@@ -128,19 +260,23 @@ func (n *Node) appendLocked(prev Position, entries []Entry) (hint uint64, ok boo
 		if e.Index <= n.commit {
 			return 0, false, n.failLocked(fmt.Errorf("entry %v would replace a committed one", e.pos()))
 		}
-		if err := s.Append(entries[i:]); err != nil {
-			return 0, false, n.failLocked(err)
+		if err := n.write(entries[i:]); err != nil {
+			return 0, false, err
 		}
 		break
 	}
 	return 0, true, nil
 }
 
-// HandleFetch gives entries to a master taking over in an epoch promised here.
+// HandleFetch gives entries to a master taking over in an epoch promised here,
+// or to one that recovers.
 func (n *Node) HandleFetch(r *FetchReq) (*FetchResp, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if !n.votes() || r.Epoch != n.promised.Load() {
+	if err := n.check(&r.Head); err != nil {
+		return nil, err
+	}
+	if !r.Recovering && (!n.votes() || r.Epoch != n.promised.Load()) {
 		return &FetchResp{Promised: n.promised.Load()}, nil
 	}
 	s := n.cfg.Storage
@@ -168,6 +304,8 @@ func (n *Node) HandleFetch(r *FetchReq) (*FetchResp, error) {
 	return resp, nil
 }
 
+func witnessOf(number uint32) string { return fmt.Sprintf("#%d", number) }
+
 // HandleAsk answers a master that is starting or telling what it has.
 func (n *Node) HandleAsk(r *AskReq) (*AskResp, error) {
 	n.mu.Lock()
@@ -175,9 +313,41 @@ func (n *Node) HandleAsk(r *AskReq) (*AskResp, error) {
 	if n.failed != nil {
 		return nil, n.failed
 	}
-	s := n.cfg.Storage
+	s, k := n.cfg.Storage, n.known()
+	out := &AskResp{ID: n.cfg.ID, Number: n.hs.Number, Numbered: n.hs.Numbered, Disk: n.hs.Disk, Founders: n.founding.Founders, Sets: k, Commit: n.commit,
+		Self:       Witness{Promised: n.promised.Load(), Last: s.Last()},
+		Recovering: n.hs.Recovering, Tail: n.hs.Tail, Ready: n.votes(),
+		Waiting: n.mode == modeOutside && n.hs.Numbered && !n.hs.Recovering,
+	}
+	for num, addr := range n.moved {
+		if m, ok := k.number(num); ok {
+			out.Moved = append(out.Moved, Member{num, m.ID, addr})
+		}
+	}
+	if len(k) > 0 {
+		out.Founders = k[0].Set.Founders
+		// One without a number is of no cluster yet, and may learn of this one.
+		if r.Numbered && !k[0].Set.sameCluster(r.Cluster, r.Founders) {
+			if r.Cluster != "" {
+				return nil, fmt.Errorf("master %s is in another cluster than %s", n.cfg.ID, r.From.ID)
+			}
+			n.hear(r.From)
+			return out, nil
+		}
+	}
+	n.hear(r.From)
 	n.seen = max(n.seen, r.Self.Promised)
-	known, ok := s.Witness(r.From)
+	from := r.From.Number
+	if !r.Numbered {
+		m, ok := k.find(r.From.ID)
+		if !ok {
+			return out, nil
+		}
+		from = m.Number
+	} else if m, ok := k.number(from); ok && m.ID != r.From.ID {
+		return out, nil // it was never added, and the number went to another
+	}
+	known, ok := s.Witness(witnessOf(from))
 	if r.Tell {
 		w := known
 		w.Promised = max(w.Promised, r.Self.Promised)
@@ -185,16 +355,16 @@ func (n *Node) HandleAsk(r *AskReq) (*AskResp, error) {
 			w.Last = r.Self.Last
 		}
 		if !ok || w != known {
-			if err := s.SaveWitness(r.From, w); err != nil {
+			if err := s.SaveWitness(witnessOf(from), w); err != nil {
 				return nil, n.failLocked(err)
 			}
 			known, ok = w, true
 		}
 	}
-	if n.term != nil {
+	if n.term != nil && n.term.peers[from] != nil {
 		// What it acknowledged to this one is known here before it is written
 		// down as a witness's knowledge.
-		if m := n.term.match[r.From]; m > 0 {
+		if m := n.term.peers[from].match; m > 0 {
 			if e, found := s.EpochAt(m); found {
 				if p := (Position{Epoch: e, Index: m}); known.Last.Less(p) {
 					known.Last = p
@@ -204,12 +374,8 @@ func (n *Node) HandleAsk(r *AskReq) (*AskResp, error) {
 			}
 		}
 	}
-	return &AskResp{
-		Self:       Witness{Promised: n.promised.Load(), Last: s.Last()},
-		Recovering: n.mode == modeRecovering, Tail: n.tail,
-		Ready: n.votes(),
-		Known: ok, You: known,
-	}, nil
+	out.Known, out.You = ok, known
+	return out, nil
 }
 
 // commitLocked moves the commit index forward.
@@ -218,6 +384,7 @@ func (n *Node) commitLocked(index uint64) {
 		return
 	}
 	n.commit = index
+	n.settle()
 	select {
 	case n.applyCh <- struct{}{}:
 	default:

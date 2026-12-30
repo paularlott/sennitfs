@@ -122,6 +122,9 @@ func (s *memStorage) Append(es []Entry) error {
 		}
 	}
 	s.entries = append(slices.Clone(s.entries[:es[0].Index-s.base.Index-1]), es...)
+	if slices.ContainsFunc(es, func(e Entry) bool { return e.Set }) {
+		s.flushL()
+	}
 	return nil
 }
 func (s *memStorage) Read(i uint64, maxBytes int) ([]Entry, error) {
@@ -193,6 +196,7 @@ type memState struct {
 	mu   sync.Mutex
 	at   Position
 	ids  map[string]bool
+	set  Stated
 	orac *oracle
 	dead bool
 	disk *memState // what a power cut leaves
@@ -229,10 +233,18 @@ func (o *oracle) check(e Entry) {
 func (s *memState) copy() *memState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return &memState{at: s.at, ids: maps.Clone(s.ids), orac: s.orac, disk: s.disk}
+	return &memState{at: s.at, ids: maps.Clone(s.ids), set: s.set, orac: s.orac, disk: s.disk}
 }
 func (s *memState) kill()             { s.mu.Lock(); s.dead = true; s.mu.Unlock() }
 func (s *memState) Applied() Position { s.mu.Lock(); defer s.mu.Unlock(); return s.at }
+func (s *memState) Set() (Position, []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.set.Set.Members == nil {
+		return Position{}, nil
+	}
+	return s.set.At, s.set.Set.encode()
+}
 func (s *memState) Sync() error {
 	c := s.copy()
 	s.mu.Lock()
@@ -252,7 +264,13 @@ func (s *memState) Apply(es []Entry) ([]any, error) {
 			return nil, fmt.Errorf("entry %d after %v", e.Index, s.at)
 		}
 		s.orac.check(e)
-		if e.Data != nil {
+		if e.Set {
+			set, err := decodeSet(e.Data)
+			if err != nil {
+				return nil, err
+			}
+			s.set = Stated{e.pos(), set}
+		} else if e.Data != nil {
 			s.ids[string(e.Data)] = true
 		}
 		s.at = e.pos()
@@ -264,11 +282,12 @@ func (s *memState) Apply(es []Entry) ([]any, error) {
 type memSnap struct {
 	At  Position
 	Ids map[string]bool
+	Set Stated
 }
 
 func (s *memState) Snapshot(w io.Writer) error {
 	c := s.copy()
-	return gob.NewEncoder(w).Encode(memSnap{c.at, c.ids})
+	return gob.NewEncoder(w).Encode(memSnap{c.at, c.ids, c.set})
 }
 func (s *memState) Restore(r io.Reader) error {
 	var m memSnap
@@ -283,8 +302,8 @@ func (s *memState) Restore(r io.Reader) error {
 	if m.At.Index <= s.at.Index {
 		return nil // nothing newer
 	}
-	s.at, s.ids = m.At, m.Ids
-	s.disk = &memState{at: m.At, ids: maps.Clone(m.Ids), orac: s.orac}
+	s.at, s.ids, s.set = m.At, m.Ids, m.Set
+	s.disk = &memState{at: m.At, ids: maps.Clone(m.Ids), set: m.Set, orac: s.orac}
 	return nil
 }
 func (s *memState) has(id string) bool { s.mu.Lock(); defer s.mu.Unlock(); return s.ids[id] }

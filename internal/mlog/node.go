@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -11,8 +12,16 @@ import (
 )
 
 type Config struct {
-	ID      string
-	Members []string // all masters, this one too, in the same order on each
+	ID   string
+	Addr string // where the others reach this one
+	// Founders is the configured list of masters. If it has this one, and none of
+	// them has any data, they begin a new cluster, which takes the same list in
+	// the same order on each. Otherwise it is only whom to ask: who the masters
+	// are is in the log.
+	Founders []Member
+	// OnSet is told of each set of masters that is committed. It must not block
+	// nor call the node.
+	OnSet func(Set)
 
 	Storage   Storage
 	State     StateMachine
@@ -34,7 +43,8 @@ type Config struct {
 type mode int
 
 const (
-	modeStarting   mode = iota // asking the others whether its data is current
+	modeOutside    mode = iota // not one of the masters, or not yet
+	modeStarting               // asking the others whether its data is current
 	modeRecovering             // it isn't
 	modeFollowing
 	modeTaking // over
@@ -42,16 +52,15 @@ const (
 )
 
 func (m mode) String() string {
-	return [...]string{"starting", "recovering", "following", "taking over", "active"}[m]
+	return [...]string{"waiting to be added", "starting", "recovering", "following", "taking over", "active"}[m]
 }
 
 // Node is one master's part in the log.
 type Node struct {
 	cfg      Config
 	log      *slog.Logger
-	position int // in Members
-	peers    []string
-	majority int
+	founding Set // of the configured list, without members if this one isn't in it
+	begun    time.Time
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -64,17 +73,22 @@ type Node struct {
 	promised atomic.Uint64
 
 	mu      sync.Mutex // held across writes to Storage
+	hs      HardState  // as on the disk
 	mode    mode
-	fresh   bool   // never had data
-	tail    bool   // while recovering: see HardState
-	leader  string // whose epoch it follows
-	seen    uint64 // highest epoch heard of
+	sets    Sets              // in the state and the log, from the newest committed one on
+	heard   map[string]Member // others that made themselves known, by address
+	moved   map[uint32]string // where members say they are now, if the set says otherwise
+	leader  Member            // whose epoch it follows
+	seen    uint64            // highest epoch heard of
 	commit  uint64
-	forgot  map[string]bool // masters recovering when last all were asked
+	forgot  map[uint32]bool // masters recovering when last all were asked
 	target  *Position       // what a recovering master has to reach, once known
+	joining Set             // the set by which that was decided
 	term    *term           // of the active master, or one taking over
 	failed  error
 	pulling bool // taking a snapshot
+	rejoin  chan struct{}
+	odd     Member // a master of another cluster that was warned of last
 
 	applyMu  sync.Mutex // held while the state machine changes
 	applied  atomic.Uint64
@@ -89,16 +103,27 @@ type term struct {
 	epoch  uint64
 	ctx    context.Context
 	cancel context.CancelFunc
-	start  uint64 // index of its empty entry
-	match  map[string]uint64
-	kick   map[string]chan struct{}
+	start  uint64 // index of its first entry
+	peers  map[uint32]*peer
 	queue  chan *waiter
 
 	confirmMu   sync.Mutex
 	confirmNext *confirmRound
 	confirming  bool
+}
 
-	heard map[string]time.Time // when each master last answered, for Stalled
+// peer is another master, as the active one sees it.
+type peer struct {
+	Member
+	match uint64 // what it acknowledged, as one that counts
+	has   uint64 // what it has, whether it counts or not
+	heard time.Time
+	kick  chan struct{}
+	// Of one that is to be added: its Disk, and when that was last asked for.
+	learner uint64
+	wanted  time.Time
+	// gone is when it was removed. It is told of that for a while.
+	gone time.Time
 }
 
 type waiter struct {
@@ -133,26 +158,20 @@ func New(cfg Config) (*Node, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
-	pos := slices.Index(cfg.Members, cfg.ID)
-	if pos < 0 {
-		return nil, fmt.Errorf("master %q isn't in the configured list %v", cfg.ID, cfg.Members)
+	n := &Node{cfg: cfg, log: cfg.Logger, begun: time.Now(), heard: map[string]Member{}, moved: map[uint32]string{}, rejoin: make(chan struct{}, 1),
+		applyCh: make(chan struct{}, 1), waiters: map[uint64]*waiter{}, applyBus: make(chan struct{})}
+	seen := map[string]bool{}
+	for _, m := range cfg.Founders {
+		if seen[m.ID] {
+			return nil, fmt.Errorf("master %q is listed twice", m.ID)
+		}
+		seen[m.ID] = true
 	}
-	if len(cfg.Members) >= epochSlots {
+	if len(cfg.Founders) >= maxNumber {
 		return nil, fmt.Errorf("too many masters")
 	}
-	n := &Node{
-		cfg: cfg, log: cfg.Logger, position: pos, majority: len(cfg.Members)/2 + 1,
-		applyCh: make(chan struct{}, 1), waiters: map[uint64]*waiter{}, applyBus: make(chan struct{}),
-	}
-	seen := map[string]bool{}
-	for _, m := range cfg.Members {
-		if seen[m] {
-			return nil, fmt.Errorf("master %q is listed twice", m)
-		}
-		seen[m] = true
-		if m != cfg.ID {
-			n.peers = append(n.peers, m)
-		}
+	if seen[cfg.ID] {
+		n.founding = Found(cfg.Founders)
 	}
 	n.ctx, n.cancel = context.WithCancel(context.Background())
 
@@ -166,22 +185,19 @@ func New(cfg Config) (*Node, error) {
 	case !exists:
 		// Until every other master has said there is nothing yet, or what
 		// there is has been copied, it can't be relied on.
-		n.fresh = true
-		hs.Recovering = true
+		hs = HardState{Recovering: true, Disk: newDisk()}
 		if err := cfg.Storage.SaveHard(hs); err != nil {
 			return nil, err
 		}
-	}
-	if cfg.TrustData && hs.Recovering {
-		n.log.Warn("taking part with data that is known to be incomplete, as told to")
-		hs.Recovering, hs.Tail = false, false
-		if err := cfg.Storage.SaveHard(hs); err != nil {
+	case hs.Disk == 0:
+		if hs, err = n.upgrade(hs); err != nil {
 			return nil, err
 		}
 	}
+	n.hs = hs
 	n.mode = modeStarting
 	if hs.Recovering {
-		n.mode, n.tail = modeRecovering, hs.Tail
+		n.mode = modeRecovering
 	}
 	n.promised.Store(hs.Promised)
 	n.seen = hs.Promised
@@ -204,7 +220,10 @@ func New(cfg Config) (*Node, error) {
 	}
 	n.applied.Store(applied.Index)
 	n.commit = applied.Index
-	return n, nil
+	if _, ok := cfg.Storage.EpochAt(hs.Settled); ok {
+		n.commitLocked(hs.Settled)
+	}
+	return n, n.loadSets()
 }
 
 // Start begins taking part. Handlers may be called from before.
@@ -254,33 +273,43 @@ type Status struct {
 func (n *Node) Status() Status {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	s := Status{ID: n.cfg.ID, Mode: n.mode.String(), Leader: n.leader, Promised: n.promised.Load(),
+	s := Status{ID: n.cfg.ID, Mode: n.mode.String(), Leader: n.leader.ID, Promised: n.promised.Load(),
 		Last: n.cfg.Storage.Last(), Base: n.cfg.Storage.Base(), Commit: n.commit, Applied: n.applied.Load()}
 	if n.term != nil {
 		s.Match = map[string]uint64{}
-		for k, v := range n.term.match {
-			s.Match[k] = v
+		for _, p := range n.term.peers {
+			s.Match[p.ID] = p.has
 		}
 	}
 	return s
 }
 
-// Ready reports whether this master counts towards a majority, and so may be
-// asked to become active.
+func newDisk() uint64 { return rand.Uint64() | 1 }
+
+// Ready reports whether this master counts towards a majority.
 func (n *Node) Ready() bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.votes()
 }
 
+// CanLead reports whether it may be asked to become active.
+func (n *Node) CanLead() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.canLead() == nil
+}
+
 func (n *Node) votes() bool { return n.failed == nil && n.mode >= modeFollowing }
 
 // recovered ends recovering: this master has all it may have acknowledged.
 func (n *Node) recovered() error {
-	if err := n.save(HardState{Promised: n.promised.Load()}); err != nil {
+	hs := n.hs
+	hs.Recovering, hs.Tail = false, false
+	if err := n.save(hs); err != nil {
 		return err
 	}
-	n.mode, n.fresh, n.tail, n.target = modeFollowing, false, false, nil
+	n.mode, n.target = modeFollowing, nil
 	n.log.Info("recovered", "at", n.cfg.Storage.Last())
 	return nil
 }
@@ -300,22 +329,37 @@ func (n *Node) Active() (epoch uint64, ok bool) {
 func (n *Node) Leader() string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.leader
+	return n.leader.ID
 }
 
 // Stalled is how long an active master has gone without a majority answering.
 func (n *Node) Stalled() time.Duration {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.term == nil || len(n.peers) == 0 {
+	if n.term == nil {
 		return 0
 	}
-	times := []time.Time{}
-	for _, p := range n.peers {
-		times = append(times, n.term.heard[p])
+	now := time.Now()
+	heard := []time.Time{now}
+	for _, p := range n.term.peers {
+		heard = append(heard, p.heard)
 	}
-	slices.SortFunc(times, func(a, b time.Time) int { return b.Compare(a) })
-	return time.Since(times[n.majority-2])
+	slices.SortFunc(heard, func(a, b time.Time) int { return b.Compare(a) })
+	for _, at := range heard {
+		if n.heardSince(at) {
+			return now.Sub(at)
+		}
+	}
+	return now.Sub(heard[len(heard)-1])
+}
+
+// heardSince says whether a majority has answered since then. mu is held, and
+// there is a term.
+func (n *Node) heardSince(at time.Time) bool {
+	return n.known().quorum(func(num uint32) bool {
+		p := n.term.peers[num]
+		return num == n.hs.Number || p != nil && !p.heard.Before(at)
+	})
 }
 
 // save writes the hard state. mu is held. A failure ends this master's part:
@@ -327,6 +371,7 @@ func (n *Node) save(hs HardState) error {
 	if err := n.cfg.Storage.SaveHard(hs); err != nil {
 		return n.failLocked(err)
 	}
+	n.hs = hs
 	n.promised.Store(hs.Promised)
 	n.seen = max(n.seen, hs.Promised)
 	return nil
@@ -356,7 +401,9 @@ func (n *Node) promiseLocked(epoch uint64) error {
 	if n.term != nil && n.term.epoch < epoch {
 		n.stepDownLocked("a higher epoch was promised")
 	}
-	return n.save(HardState{Promised: epoch, Recovering: n.mode == modeRecovering, Tail: n.tail})
+	hs := n.hs
+	hs.Promised = epoch
+	return n.save(hs)
 }
 
 func (n *Node) stepDownLocked(why string) {
@@ -367,7 +414,7 @@ func (n *Node) stepDownLocked(why string) {
 	n.log.Info("no longer active", "epoch", t.epoch, "why", why)
 	n.term = nil
 	n.mode = modeFollowing
-	n.leader = ""
+	n.leader = Member{}
 	t.cancel()
 	n.waitMu.Lock()
 	for i, w := range n.waiters {

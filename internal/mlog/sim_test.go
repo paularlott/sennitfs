@@ -3,6 +3,7 @@ package mlog
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -28,14 +29,16 @@ type world struct {
 	t       *testing.T
 	mu      sync.Mutex
 	rng     *rand.Rand
-	members []string
+	members []string // all there are, whether they are masters or not
 	nodes   map[string]*simNode
 	cut     map[[2]string]bool // packets from the first to the second are lost
 	calm    bool
 	orac    *oracle
 	acked   []string
-	era     int  // goes up when power fails everywhere
-	late    bool // disks are flushed now and then, not before each answer
+	era     int             // goes up when power fails everywhere
+	intents map[string]bool // who is just being removed, or if false, added
+	changes bool            // of who the masters are
+	late    bool            // disks are flushed now and then, not before each answer
 	reads   int
 	stats   map[string]int
 	log     *slog.Logger
@@ -49,6 +52,18 @@ type simNode struct {
 	up     bool
 	copies []saved
 	lost   bool // came back with less than it had, and isn't ready again yet
+	addr   string
+	list   []Member // its configuration
+}
+
+// at finds who has an address. mu is held.
+func (w *world) at(addr string) string {
+	for id, sn := range w.nodes {
+		if sn.addr == addr {
+			return id
+		}
+	}
+	return ""
 }
 
 type saved struct {
@@ -92,12 +107,15 @@ func (s *simNet) delay() time.Duration {
 	return d
 }
 
-func call[Q, R any](s *simNet, ctx context.Context, peer string, q *Q, h func(*Node, *Q) (*R, error)) (*R, error) {
+func call[Q, R any](s *simNet, ctx context.Context, to Member, q *Q, h func(*Node, *Q) (*R, error)) (*R, error) {
 	type res struct {
 		r   *R
 		err error
 	}
 	ch := make(chan res, 2)
+	s.w.mu.Lock()
+	peer := s.w.at(to.Addr)
+	s.w.mu.Unlock()
 	times := 1
 	if s.w.rnd(40) == 0 {
 		times = 2 // sent twice, the second perhaps much later
@@ -105,7 +123,7 @@ func call[Q, R any](s *simNet, ctx context.Context, peer string, q *Q, h func(*N
 	for range times {
 		d1, d2 := s.delay(), s.delay()
 		go func() {
-			if !s.open(s.self, peer) {
+			if peer == "" || !s.open(s.self, peer) {
 				return
 			}
 			time.Sleep(d1)
@@ -131,22 +149,22 @@ func call[Q, R any](s *simNet, ctx context.Context, peer string, q *Q, h func(*N
 	}
 }
 
-func (s *simNet) Prepare(c context.Context, p string, q *PrepareReq) (*PrepareResp, error) {
+func (s *simNet) Prepare(c context.Context, p Member, q *PrepareReq) (*PrepareResp, error) {
 	return call(s, c, p, q, (*Node).HandlePrepare)
 }
-func (s *simNet) Append(c context.Context, p string, q *AppendReq) (*AppendResp, error) {
+func (s *simNet) Append(c context.Context, p Member, q *AppendReq) (*AppendResp, error) {
 	return call(s, c, p, q, (*Node).HandleAppend)
 }
-func (s *simNet) Fetch(c context.Context, p string, q *FetchReq) (*FetchResp, error) {
+func (s *simNet) Fetch(c context.Context, p Member, q *FetchReq) (*FetchResp, error) {
 	return call(s, c, p, q, (*Node).HandleFetch)
 }
-func (s *simNet) Confirm(c context.Context, p string, q *ConfirmReq) (*ConfirmResp, error) {
+func (s *simNet) Confirm(c context.Context, p Member, q *ConfirmReq) (*ConfirmResp, error) {
 	return call(s, c, p, q, (*Node).HandleConfirm)
 }
-func (s *simNet) Ask(c context.Context, p string, q *AskReq) (*AskResp, error) {
+func (s *simNet) Ask(c context.Context, p Member, q *AskReq) (*AskResp, error) {
 	return call(s, c, p, q, (*Node).HandleAsk)
 }
-func (s *simNet) Snapshot(c context.Context, p string) (io.ReadCloser, error) {
+func (s *simNet) Snapshot(c context.Context, p Member) (io.ReadCloser, error) {
 	c, cancel := context.WithTimeout(c, 3*time.Second)
 	defer cancel()
 	b, err := call(s, c, p, &struct{}{}, func(n *Node, _ *struct{}) (*bytes.Buffer, error) {
@@ -161,7 +179,7 @@ func (s *simNet) Snapshot(c context.Context, p string) (io.ReadCloser, error) {
 
 func (w *world) start(id string) {
 	sn := w.nodes[id]
-	node, err := New(Config{ID: id, Members: w.members, Storage: sn.disk, State: sn.state, KeepEntries: 15,
+	node, err := New(Config{ID: id, Addr: sn.addr, Founders: sn.list, Storage: sn.disk, State: sn.state, KeepEntries: 15,
 		Transport: &simNet{w: w, self: id, n: sn, disk: sn.disk}, Logger: w.log.With("m", id),
 		RequestTimeout: time.Second})
 	if err != nil {
@@ -216,11 +234,25 @@ func (w *world) blackout() {
 	var in *memStorage // whose log that is, nil for a state
 	for _, m := range w.members {
 		w.powerCut(m)
+	}
+	live := w.live()
+	for _, m := range w.members {
+		if _, ok := live.find(m); !ok {
+			continue
+		}
 		if p := w.nodes[m].disk.Last(); newest.Less(p) {
 			newest, in = p, w.nodes[m].disk
 		}
 		if p := w.nodes[m].state.Applied(); newest.Less(p) {
 			newest, in = p, nil
+		}
+	}
+	for _, m := range w.members {
+		// One that only caught up, or was removed, may have what is gone from all
+		// the masters. It has to begin anew.
+		if sn := w.nodes[m]; newest.Less(sn.disk.Last()) || newest.Less(sn.state.Applied()) {
+			w.count("outsiders wiped after blackouts")
+			w.wipe(m)
 		}
 	}
 	w.orac.mu.Lock()
@@ -257,32 +289,208 @@ func (w *world) upNodes() (up []string) {
 	return up
 }
 
-// forgetful counts masters that don't vote for want of trusted data.
-func (w *world) forgetful() int {
-	c := 0
+// sets are those that a node knows, or would after a start.
+func (w *world) sets(id string) Sets {
+	sn := w.nodes[id]
+	n, err := New(Config{ID: id, Addr: sn.addr, Founders: sn.list, Storage: sn.disk.copy(), State: sn.state.copy()})
+	if err != nil {
+		w.fail("the data of %s: %v", id, err)
+		return nil
+	}
+	if k := n.known(); len(k) > 0 || n.founding.Members == nil {
+		return k
+	}
+	return Sets{{Set: n.founding}}
+}
+
+// live are the sets that count, by what all together know.
+func (w *world) live() Sets {
+	var all []Sets
+	upTo := uint64(0)
 	for _, m := range w.members {
-		sn := w.nodes[m]
-		hs, ok, _ := sn.disk.Load()
-		if sn.lost && sn.up && sn.n.Ready() {
-			sn.lost = false
+		if sn := w.nodes[m]; sn.up {
+			upTo = max(upTo, sn.n.Status().Commit)
+		} else {
+			upTo = max(upTo, sn.state.Applied().Index)
 		}
-		if !ok || hs.Recovering || sn.lost {
-			c++
+		if s := w.sets(m); len(s) > 0 && (s[0].At != Position{} || w.nodes[m].disk.exists) {
+			all = append(all, s)
 		}
 	}
-	return c
+	return relevant(upTo, all...)
+}
+
+func (w *world) isLost(id string) bool {
+	sn := w.nodes[id]
+	hs, ok, _ := sn.disk.Load()
+	if sn.lost && sn.up && sn.n.Ready() {
+		sn.lost = false
+	}
+	return !ok || hs.Recovering || sn.lost
+}
+
+// mayLose says whether one more master may lose its data: fewer than half of
+// each set that counts may have at once.
+func (w *world) mayLose(id string) bool {
+	if d := w.nodes[id].disk; w.nodes[id].lost && d.hs.Recovering && !d.hs.Tail {
+		return true // it has nothing more to lose
+	}
+	count := w.live()
+	if len(count) > 0 {
+		// Nor of one that is about to be: who is to vote for it was asked already.
+		w.mu.Lock()
+		for c := range w.intents {
+			s := count.newest()
+			if s.Members = slices.DeleteFunc(slices.Clone(s.Members), func(m Member) bool { return m.ID == c }); !w.intents[c] {
+				s.Members = append(s.Members, Member{ID: c})
+			}
+			count = append(count, Stated{Set: s})
+		}
+		w.mu.Unlock()
+	}
+	for _, x := range count {
+		c, in := 1, false
+		for _, m := range x.Set.Members {
+			if in = in || m.ID == id; m.ID != id && w.isLost(m.ID) {
+				c++
+			}
+		}
+		if in && c > (len(x.Set.Members)-1)/2 {
+			return false
+		}
+	}
+	return true
+}
+
+// wipe gives a master an empty disk, and the present masters as its list.
+func (w *world) wipe(id string) {
+	sn := w.nodes[id]
+	sn.lost = true
+	live := w.live()
+	sn.disk, sn.state = newMemStorage(), &memState{ids: map[string]bool{}, orac: w.orac}
+	if len(live) == 0 || live[0].At == (Position{}) {
+		return // there is no cluster yet, or it has only just begun
+	}
+	sn.list = nil
+	for _, m := range live[0].Set.Members {
+		if m.ID != id {
+			sn.list = append(sn.list, Member{ID: m.ID, Addr: w.nodes[m.ID].addr})
+		}
+	}
+	if w.rnd(2) == 0 {
+		sn.list = append(sn.list, Member{ID: id, Addr: sn.addr})
+	}
+}
+
+// noticed says whether everybody would tell that c isn't what id had last.
+// Until they have heard, a copy that is a moment old can't be told from the
+// newest: the gap the design admits to.
+func (w *world) noticed(id string, c saved) bool {
+	hs, last := c.disk.hs, c.disk.Last()
+	if !hs.Numbered {
+		return true // it knows itself that it can't rely on it
+	}
+	for _, m := range w.members {
+		if m == id || !w.nodes[m].disk.exists {
+			continue
+		}
+		wit, ok := w.nodes[m].disk.Witness(witnessOf(hs.Number))
+		if ok && (last.Less(wit.Last) || hs.Promised < wit.Promised) {
+			continue
+		}
+		if k := w.sets(m); len(k) > 0 && !k.has(hs.Number) && hs.Number < k[0].Set.Next {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// found says whether all masters are where the cluster has them. If another
+// moved before that, and they were restarted, none could find any.
+func (w *world) found() bool {
+	for _, x := range w.live() {
+		for _, m := range x.Set.Members {
+			if w.nodes[m.ID].addr != m.Addr {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// change adds or removes a master, or tells of one that has moved.
+func (w *world) change(ctx context.Context) {
+	for _, m := range w.members {
+		w.mu.Lock()
+		sn := w.nodes[m]
+		n, up := sn.n, sn.up
+		w.mu.Unlock()
+		if !up {
+			continue
+		}
+		if _, ok := n.Active(); !ok {
+			continue
+		}
+		s, _, _ := n.Masters()
+		id := w.members[w.rnd(len(w.members))]
+		had, in := s.named(id)
+		w.mu.Lock()
+		addr := w.nodes[id].addr
+		w.mu.Unlock()
+		c, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		w.mu.Lock()
+		if _, busy := w.intents[id]; busy {
+			w.mu.Unlock()
+			return
+		}
+		w.intents[id] = in && had.Addr == addr
+		w.mu.Unlock()
+		defer func() { w.mu.Lock(); delete(w.intents, id); w.mu.Unlock() }()
+		switch {
+		case in && had.Addr != addr:
+			if _, err := n.AddMaster(c, id, addr); err == nil {
+				w.count("moved")
+			}
+		case in:
+			err := n.RemoveMaster(c, id)
+			if errors.Is(err, ErrSelf) {
+				w.count("handed over")
+				n.Deactivate()
+				return
+			}
+			if err == nil {
+				w.count("removed")
+			}
+		default:
+			if _, err := n.AddMaster(c, id, addr); err == nil {
+				w.count("added")
+			}
+		}
+		return
+	}
 }
 
 func (w *world) event(ctx context.Context) {
 	id := w.members[w.rnd(len(w.members))]
 	sn := w.nodes[id]
+	for _, m := range w.members {
+		w.isLost(m)
+	}
 	if w.late && w.rnd(12) == 0 {
-		if w.rnd(6) == 0 && w.forgetful() == 0 {
+		none := true
+		for _, m := range w.members {
+			if _, in := w.live().find(m); in && w.isLost(m) {
+				none = false
+			}
+		}
+		if w.rnd(6) == 0 && none {
 			w.log.Info("EVENT blackout")
 			w.blackout()
 			return
 		}
-		if w.forgetful() < (len(w.members)-1)/2 || sn.lost {
+		if w.mayLose(id) {
 			w.log.Info("EVENT power cut", "id", id)
 			w.count("power cuts")
 			w.powerCut(id)
@@ -292,6 +500,17 @@ func (w *world) event(ctx context.Context) {
 			}
 		}
 		return
+	}
+	if w.changes && w.rnd(4) == 0 {
+		go w.change(ctx)
+	}
+	if w.changes && w.rnd(60) == 0 && w.found() {
+		w.log.Info("EVENT move", "id", id)
+		w.crash(id)
+		w.mu.Lock()
+		sn.addr += "'"
+		w.mu.Unlock()
+		w.start(id)
 	}
 	switch k := w.rnd(100); {
 	case k < 35: // appointed, whoever else is
@@ -339,31 +558,30 @@ func (w *world) event(ctx context.Context) {
 			w.start(id)
 		}
 	default: // comes back with an old disk or an empty one
-		w.log.Info("EVENT lose disk", "id", id, "forgetful", w.forgetful())
-		if w.forgetful() >= (len(w.members)-1)/2 && !sn.lost {
+		w.log.Info("EVENT lose disk", "id", id)
+		if !w.mayLose(id) {
 			return // more lost disks at once than is promised
 		}
 		w.crash(id)
 		if w.rnd(2) == 0 || len(sn.copies) == 0 {
 			w.count("wiped")
-			sn.lost = true
-			sn.disk, sn.state = newMemStorage(), &memState{ids: map[string]bool{}, orac: w.orac}
+			w.wipe(id)
 		} else {
 			c := sn.copies[w.rnd(len(sn.copies))]
-			last := c.disk.Last()
-			for _, m := range w.members {
-				if m == id {
-					continue
-				}
-				wit, ok := w.nodes[m].disk.Witness(id)
-				if !ok || !(last.Less(wit.Last) || c.disk.hs.Promised < wit.Promised) {
-					w.start(id)
-					return // the gap the design admits to: nobody had heard yet
-				}
+			if !w.noticed(id, c) {
+				w.start(id)
+				return
 			}
 			w.count("restored old")
 			sn.lost = true
+			had := sn.addr
 			sn.disk, sn.state = c.disk.copy(), c.state.copy()
+			if k := w.sets(id); len(k) > 0 && k.quorum(func(num uint32) bool { return num == sn.disk.hs.Number }) {
+				// From when it was the only one, so it would ask nobody: one has to say
+				// that it is old, as --recover-master does.
+				sn.disk.hs.Recovering, sn.disk.hs.Tail = true, false
+			}
+			sn.addr = had
 		}
 		w.start(id)
 	}
@@ -427,19 +645,31 @@ func (w *world) client(ctx context.Context, name int) {
 	}
 }
 
-func simulate(t *testing.T, seed uint64, size int, logs bool, total map[string]int) {
+func simulate(t *testing.T, seed uint64, logs bool, total map[string]int) {
 	synctest.Test(t, func(t *testing.T) {
-		w := &world{t: t, rng: rand.New(rand.NewPCG(seed, 1)), nodes: map[string]*simNode{}, cut: map[[2]string]bool{},
+		w := &world{t: t, rng: rand.New(rand.NewPCG(seed, 1)), nodes: map[string]*simNode{}, intents: map[string]bool{}, cut: map[[2]string]bool{},
 			orac: &oracle{entries: map[uint64]Entry{}}, stats: map[string]int{}}
 		var said bytes.Buffer
 		w.log = slog.New(slog.NewTextHandler(&said, nil))
 		if logs {
 			w.log = slog.New(slog.NewTextHandler(os.Stderr, nil))
 		}
+		founders := []int{3, 1, 3, 5}[seed/2%4]
+		w.changes = seed%5 != 0 || founders == 1
+		size := founders
+		if w.changes {
+			size = 7
+		}
+		var list []Member
 		for i := range size {
 			id := fmt.Sprintf("m%d", i+1)
 			w.members = append(w.members, id)
-			w.nodes[id] = &simNode{disk: newMemStorage(), state: &memState{ids: map[string]bool{}, orac: w.orac}}
+			if i < founders {
+				list = append(list, Member{ID: id, Addr: id})
+			}
+		}
+		for _, id := range w.members {
+			w.nodes[id] = &simNode{addr: id, list: list, disk: newMemStorage(), state: &memState{ids: map[string]bool{}, orac: w.orac}}
 		}
 		for _, m := range w.members {
 			w.start(m)
@@ -461,7 +691,7 @@ func simulate(t *testing.T, seed uint64, size int, logs bool, total map[string]i
 			wg.Add(1)
 			go func() { defer wg.Done(); w.client(ctx, c) }()
 		}
-		time.Sleep(time.Second)
+		time.Sleep(4 * time.Second)
 		w.nodes["m1"].n.Activate(ctx)
 		for range 120 {
 			w.event(ctx)
@@ -480,29 +710,42 @@ func simulate(t *testing.T, seed uint64, size int, logs bool, total map[string]i
 		time.Sleep(10 * time.Second)
 		cancel()
 		wg.Wait()
+		// Whoever moved last may not be known to have.
+		var masters []Member
 		settled := false
-		for try := 0; try < 60 && !settled; try++ {
-			w.nodes[w.members[try%size]].n.Activate(context.Background())
+		for try := 0; try < 100 && !settled; try++ {
+			masters = w.live()[0].Set.Members
+			id := masters[try%len(masters)].ID
+			w.nodes[id].n.Activate(context.Background())
+			for _, m := range masters {
+				if addr := w.nodes[m.ID].addr; addr != m.Addr {
+					c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					w.nodes[id].n.AddMaster(c, m.ID, addr)
+					cancel()
+				}
+			}
 			time.Sleep(3 * time.Second)
-			settled = true
+			settled = len(w.live()) == 1
 			var at uint64
-			for _, m := range w.members {
-				s := w.nodes[m].n.Status()
-				if s.Mode != "active" && s.Mode != "following" || s.Applied == 0 || (at != 0 && s.Applied != at) {
+			for _, m := range masters {
+				s := w.nodes[m.ID].n.Status()
+				if s.Mode != "active" && s.Mode != "following" || s.Applied == 0 || (at != 0 && s.Applied != at) || w.nodes[m.ID].addr != m.Addr {
 					settled = false
 				}
 				at = s.Applied
 			}
 		}
 		if !settled {
+			w.fail("didn't settle with %+v", w.live())
 			for _, m := range w.members {
-				w.fail("didn't settle: %+v (%v)", w.nodes[m].n.Status(), w.nodes[m].n.Failed())
+				n := w.nodes[m].n
+				w.fail("didn't settle: %+v (%v), lost %v, %+v, target %v, forgot %v", n.Status(), n.Failed(), w.nodes[m].lost, n.hs, n.target, n.forgot)
 			}
 		}
-		for _, m := range w.members {
+		for _, m := range masters {
 			for _, id := range w.acked {
-				if !w.nodes[m].state.has(id) {
-					w.fail("LOST: %s was acknowledged and isn't on %s", id, m)
+				if !w.nodes[m.ID].state.has(id) {
+					w.fail("LOST: %s was acknowledged and isn't on %s", id, m.ID)
 				}
 			}
 		}
@@ -526,11 +769,12 @@ func simulate(t *testing.T, seed uint64, size int, logs bool, total map[string]i
 }
 
 // TestSimulated appoints active masters at random, several at a time, on a bad
-// network, with masters crashing and coming back with old or empty disks.
+// network, with masters crashing and coming back with old or empty disks, and
+// being added and removed.
 func TestSimulated(t *testing.T) {
 	total := map[string]int{}
 	if *simSeed != 0 {
-		simulate(t, *simSeed, 3+2*int(*simSeed%4/3), true, total)
+		simulate(t, *simSeed, true, total)
 		t.Log(total)
 		return
 	}
@@ -542,7 +786,7 @@ func TestSimulated(t *testing.T) {
 				t.Parallel()
 				mine := map[string]int{}
 				for seed := *simFrom + shard; seed < *simFrom+uint64(*simRuns) && !t.Failed(); seed += shards {
-					simulate(t, seed, 3+2*int(seed%4/3), false, mine)
+					simulate(t, seed, false, mine)
 				}
 				mu.Lock()
 				defer mu.Unlock()
