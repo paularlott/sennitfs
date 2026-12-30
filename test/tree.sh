@@ -29,7 +29,13 @@ apk add -q nfs-utils rsync tar coreutils procps python3 diffutils
 for i in $(seq 100); do grep -q "is running" /data/out && break; sleep 0.3; done
 grep -q "is running" /data/out || { cat /data/out; exit 1; }
 if [ $v = fuse ]; then
-	mkdir -p /mnt/s; SENNIT_TIMES=/data/times /t/sennit mount --config /data/dev/m1.toml --path demo /mnt/s 2>/data/mount.log & mnt=$!
+	# With a key for this bucket alone, for which the most is checked. A binary from
+	# before there were such keys is timed with the cluster key.
+	conf=/data/dev/m1.toml
+	if /t/sennit key create bench --role mount --bucket demo --out /data/bench.key --config $conf 2>/dev/null; then
+		conf=/data/bench.toml; sed 's|^key_file = .*|key_file = "/data/bench.key"|' /data/dev/mount.toml >$conf
+	fi
+	mkdir -p /mnt/s; SENNIT_TIMES=/data/times /t/sennit mount --config $conf --path demo /mnt/s 2>/data/mount.log & mnt=$!
 	for i in $(seq 50); do grep -q " /mnt/s fuse" /proc/mounts && break; sleep 0.1; done
 	grep -q " /mnt/s fuse" /proc/mounts || { cat /data/mount.log; exit 1; }
 elif [ $v = 3 ]; then o=vers=3,nolock,mountport=7795,mountproto=tcp; else o=vers=4.0; fi

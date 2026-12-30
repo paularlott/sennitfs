@@ -29,7 +29,7 @@ soon() {
 	echo "FAIL $what: not in $n s"; fails=1
 }
 not() { ! "$@"; }
-apk add -q rclone coreutils procps python3 util-linux
+apk add -q rclone coreutils procps python3 util-linux curl
 cd /data
 /t/sennit dev --dir /data/dev --chunks 4 --disks 1 --s3 2 --nfs 1 >dev.out 2>&1 & dev=$!
 for i in $(seq 200); do grep -q "is running" dev.out && break; sleep 0.3; done
@@ -128,6 +128,30 @@ fails_ "it makes no buckets" at 7960 anna mkdir S:fresh
 fails_ "  nor deletes any" at 7960 anna purge S:mine
 is "  which is still there" "$(cat /all/mine/top)" top
 
+# A web UI with its own key does all that one can do.
+s key create web --role ui --out web.key 2>/dev/null
+cat >web.toml <<-T
+name = "web"
+key_file = "/data/web.key"
+$(grep ^masters dev/s3-1.toml)
+data = "/data/web"
+listen = "127.0.0.1:7970"
+[ui]
+listen = "127.0.0.1:7980"
+password = "for this test"
+T
+/t/sennit run --config web.toml >web.log 2>&1 &
+ui() { m=$1 p=$2; shift 2; curl -sf -b jar -c jar -X $m -H "X-Sennit: 1" -H "Content-Type: application/json" "$@" "http://127.0.0.1:7980/api/$p"; }
+soon 20 "a web UI with its own key" ui POST login -d '{"password":"for this test"}'
+has "  shows the servers" "$(ui GET overview)" '"c1"'
+has "  and who is there" "$(ui GET overview)" '"gate"'
+has "  the buckets" "$(ui GET buckets)" other
+is "  gives files" "$(ui GET "buckets/other/download?path=top")" top
+has "  makes users" "$(ui POST users -d '{"name":"carl","grants":[{"bucket":"mine","write":true}]}')" secret
+is "  and buckets" "$(ui POST buckets -d '{"name":"fromui","copies":2}' >/dev/null && s bucket list | grep -c ^fromui)" 1
+ui DELETE buckets/fromui >/dev/null && is "  and deletes them" "$(s bucket list | grep -c ^fromui)" 0
+fails_ "  but its key makes no keys" /t/sennit key list --masters m1=127.0.0.1:7700 --key-file web.key
+
 # Rights change without a new file.
 s key allow laptop --bucket mine:ro --bucket other
 is "what is allowed now is there at once" "$(cat /lim/other/d/file)" "content of other"
@@ -137,6 +161,16 @@ fails_ "  or gone" cat /lim/readonly/top
 fails_ "all buckets only when asked for" s key allow laptop
 s key allow laptop --all-buckets; is "all buckets" "$(ls /lim | tr '\n' ' ')" "demo mine other readonly "
 s key allow laptop --bucket mine
+# It loses the right to write while it holds a folder and makes files there.
+mkdir /lim/mine/busy; sync -f /lim/mine
+( i=0; while [ $i -lt 3000 ]; do echo $i >/lim/mine/busy/$i || break; i=$((i + 1)); done ) 2>/dev/null & busy=$!
+sleep 0.7; s key allow laptop --bucket mine:ro
+is "a folder it was filling opens for others" "$(timeout 15 ls /all/mine/busy >/dev/null && echo yes)" yes
+fails_ "  and it makes no more there" sh -c 'echo x >/lim/mine/busy/more && sync -f /lim/mine'
+is "  others do" "$(echo x | timeout 15 tee /all/mine/busy/others)" x
+wait $busy || true
+s key allow laptop --bucket mine
+is "with the right back it goes on" "$(echo x >/lim/mine/busy/again && sync -f /lim/mine && timeout 15 cat /all/mine/busy/again)" x
 
 # An old configuration among the new ones: the cluster key does for any part.
 stop() { pkill -f "run --config /data/dev/$1.toml" || true; while pgrep -f "run --config /data/dev/$1.toml" >/dev/null; do sleep 0.1; done; }
@@ -155,9 +189,9 @@ s master backup copy1 >/dev/null; is "an admin's key does for a copy of the meta
 
 # A master fails while limited clients write.
 active=$(s status | awk '$3 == "active" {print $1}')
-( i=0; while [ $i -lt 200 ]; do echo $i >/lim/mine/many/m$i || echo failed; i=$((i + 1)); sleep 0.02; done; sync -f /lim/mine ) >during 2>&1 & w=$!
+( i=0; while [ $i -lt 200 ]; do echo $i >/lim/mine/many/m$i || echo failed; i=$((i + 1)); sleep 0.02; done; sync -f /lim/mine ) >during 2>&1 & busy=$!
 sleep 1; pkill -9 -f "run --config /data/dev/$active.toml"; echo "killed $active"
-wait $w || true
+wait $busy || true
 is "nothing is lost when a master fails" "$(cat during; cat /all/mine/many/m* | wc -l)" 200
 fails_ "the next one knows the rights" cat /lim/other/top
 fails_ "  also those for reading" sh -c 'echo x >/view/readonly/x && sync -f /view/readonly'
@@ -175,6 +209,6 @@ soon 30 "a revoked chunk server is out" is_down
 echo after >/all/mine/after; sync -f /all; is "  and what is written goes elsewhere" "$(cat /all/mine/after)" after
 is "revoked keys aren't listed" "$(s key list | grep -cE '^(laptop|c4) ')" 0
 
-grep -h "level=ERROR\|panic" dev/*.log gate.log | head -5
+grep -h "level=ERROR\|panic" dev/*.log gate.log web.log | head -5
 [ $fails = 0 ] && echo "all as it should be" || { grep -h "level=WARN" dev/*.log | tail -10; tail -n 3 mount-*.log; }
 exit $fails

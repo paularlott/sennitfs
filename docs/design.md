@@ -274,7 +274,7 @@ What that means for files and folders not saved yet:
 - With `--sync`, closing a file always waits until the cluster has it. That is slower.
 - If the machine is cut off for over a second, it can't be asked. Others then go on without it. If somebody makes a file of the same name in that time, both are kept, one as `NAME.conflict-NUMBER`, and it is logged.
 
-A machine with a mount has the cluster key, and so can do anything. Give others NFS or S3.
+A mount has a key of its own, which can be held to some buckets: see [Keys](#keys). Within those it can do anything, whoever the files belong to, as it is the mount's machine that checks users. Give machines whose root isn't trusted that far NFS or S3.
 
 ## Chunks: placing, keeping, deleting
 
@@ -381,7 +381,46 @@ Secrets are stored encrypted (AES-256-GCM) with a key derived from the cluster k
 
 ## Between the parts
 
-All use mutual TLS 1.3. The certificate's key is derived from the **cluster key**, one 32-byte secret in each machine's configuration, and each side accepts only that key. This proves both ends belong to the cluster and encrypts what they say. Gossip is encrypted with another key derived from the same secret. Anyone with the cluster key can do anything.
+All use mutual TLS 1.3, and each side shows a certificate from the cluster's authority. This proves both ends belong to the cluster, says which part each is, and encrypts what they say.
+
+Gossip is encrypted with a key derived from the cluster key, so only parts that have that join it: masters, and others that were given it. The election is among masters. Nothing else depends on gossip. Of parts with keys of their own the masters know by what they ask: chunk servers say hello, and gateways and mounts keep a session.
+
+### Keys
+
+**The cluster key** is one 32-byte secret, the root of all. The authority's key (ed25519) is derived from it, and so are those for S3 secrets, copies of the metadata and gossip. Masters need it. Anyone with it can do anything.
+
+**Every other part has a key of its own**: a private key made where `sennit key create` runs, and a certificate for it with an id, a name and roles. Only the public key is sent. The active master signs and notes the name, roles and buckets in the log.
+
+**Rights are in the masters' records, not in the certificate**, so they change at once and without a new file. A certificate only proves who somebody is. It lasts for ever, but is worth nothing without a record.
+
+**The version** can't be in a certificate that is stored. So a part makes a second one each time it starts, for the same key and signed by itself, with the version in it. The other side looks at the version first, and refuses another one with the reason, as before.
+
+Who may ask what is in two tables, and what isn't in them is refused:
+
+- **By path** (`internal/wire/access.go`), before anything of a request is read. Only masters may use the log, delete, verify, copy and list chunks, or have a master take over. A chunk server may say hello, only as the name in its key, and read others' chunks.
+- **By command and query** (`internal/meta/access.go`), on the active master: which roles, and for a key held to some buckets, how to find the buckets it is about. A test fails if one has no entry.
+
+**A key held to some buckets** is checked on the active master before a command goes to the log, from memory and the state there. No request takes a trip more. That the state can change before the command is carried out does no harm: a file never changes its bucket, and no file number is used twice.
+
+- A bucket it has no right to is answered as if it wasn't there, and so are files in it.
+- For reading only means no change at all, times included, and **no locks**. Reading needs none.
+- What names two places needs the right to both: a source to be read, a target to be written.
+- Sessions, locks and watchers belong to the key that opened them. Another key can't go on with one or end it.
+- A watcher is told of changes in its own buckets only. Where the bucket can't be found out, because it is gone, it is told to forget everything.
+- New files get only numbers that were given to the same key. Otherwise it could take another's number first.
+- **An S3 server** gets the signing key only of users who can do no more than its own key. With a signing key one can sign as well as check, and so be that user at another S3 server for a day.
+
+**Receipts.** A gateway stores chunks and then tells the master where they are. A made up receipt would take the place of the record of a real copy, which would then be deleted, also for other buckets with the same content. So chunk servers sign receipts with a key that only they and the masters have, and for a key held to some buckets the master takes no others. They count for 7/8 of `delete_wait`. After that the copy may have been deleted, and the chunk is stored again.
+
+**Chunks are read by their hash.** That is 32 bytes which only the masters tell, to those who may see the file, so knowing one is the right to read it. Chunk servers don't know buckets. It follows:
+
+- Who once might see a file can go on reading the chunks whose hashes they noted, as long as those are stored and until their key is revoked.
+- **Whether some content is stored can be found out by who already has that content** (or can guess it, all of a chunk): the master says so to spare the upload. Whose it is, isn't said. Preventing that would mean uploading everything again that another bucket has.
+- How busy others are shows: numbers of log entries, how full disks are, and how long answers take.
+
+**Revoking** deletes the record. The active master refuses the key from then on, also on open connections and for a request that waits. Chunk servers say hello every 2 seconds with a checksum of the ids they know, and get the new list if theirs is another. They keep it on disk, and go on with it when they can't reach a master. One that is shown a key it doesn't know asks at once, so new keys work immediately.
+
+**What a stolen key can do.** One for a mount: anything with the files in its buckets, and what is above. It can also fill the disks, as anybody who stores chunks can, and ask for copies to be checked. One for a chunk server: read any chunk whose hash it knows, which are those it has and is told to copy; say that it has lost copies or where it is; and pose as that server, but not as a master. Whom one talks to is only checked to be a chunk server, not which. So on a network where it can take another one's address it can stand in for that too, and say that it stored what it didn't. It can't list files or buckets. One for `admin`: everything, except to read S3 secrets or make itself a master.
 
 NFS clients aren't authenticated. NFS servers accept only listed addresses, loopback by default, and believe the uid a client gives.
 
@@ -389,7 +428,7 @@ NFS clients aren't authenticated. NFS servers accept only listed addresses, loop
 
 **A second network** can be used between chunk servers (`replication_listen`). Each tells the active master its address there. The master puts the addresses into its requests to fetch a chunk if both sides have one, and doesn't store them. The server that fetches tries that way first. If it doesn't work it uses the first network, and doesn't try the second again for 30 seconds. Writes from clients, and what masters send each other, stay on the first.
 
-**Versions.** All parts have to be of versions with the same first two numbers: 0.1.0 works with 0.1.5, not with 0.2.0. The version is in the certificate and in gossip, and each side refuses another one and says why. The second number goes up when anything changes in what is stored or said, so between those the whole cluster is stopped and started again with the new version. There is only a way up: each part notes its version in its data folder, and an older one refuses to start there.
+**Versions.** All parts have to be of versions with the same first two numbers: 0.1.0 works with 0.1.5, not with 0.2.0. The version is in what each side shows of itself (see above) and in gossip, and each side refuses another one and says why. The second number goes up when anything changes in what is stored or said, so between those the whole cluster is stopped and started again with the new version. There is only a way up: each part notes its version in its data folder, and an older one refuses to start there.
 
 **The web UI's graphs** come from counters: chunk servers count what clients read and write and what they fetch from each other, and tell the active master with the rest of their state. The UI asks for the status every 5 seconds and keeps the figures itself, in memory: an hour of them, and a day by the minute. So they go on when another master takes over, and start anew when that UI is restarted. Each UI has its own.
 
