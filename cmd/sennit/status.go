@@ -1,0 +1,73 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"text/tabwriter"
+	"time"
+
+	"github.com/dustin/go-humanize"
+	"github.com/paularlott/cli"
+
+	"github.com/paularlott/sennit/internal/client"
+)
+
+var statusCommand = &cli.Command{
+	Name:  "status",
+	Usage: "Show masters, chunk servers and chunks",
+	Run: ask(func(ctx context.Context, _ *cli.Command, c *client.Client, w *tabwriter.Writer) error {
+		return status(ctx, c, w)
+	}),
+}
+
+func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
+	s, err := c.Status(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(w, "MASTER\tADDRESS\tSTATE\tEPOCH\tLAST ENTRY\tAPPLIED")
+	for _, m := range s.Masters {
+		mode := m.Mode
+		if !m.Reachable {
+			mode = fmt.Sprintf("NOT ANSWERING for %.0fs", m.SecondsSinceSeen)
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\t%d\n", m.ID, m.Addr, mode, m.Epoch, m.LastIndex, m.Applied)
+	}
+	fmt.Fprintln(w)
+	servers(w, s)
+	fmt.Fprintln(w)
+	r := s.Repair
+	if r.LastRound == 0 {
+		fmt.Fprintln(w, "chunks\tnot looked through yet by this master")
+	} else {
+		fmt.Fprintf(w, "chunks\t%d, looked through %s\n", r.Scanned, humanize.Time(time.Unix(0, r.LastRound)))
+		fmt.Fprintf(w, "too few copies\t%d\n", r.Under)
+		fmt.Fprintf(w, "too many copies\t%d\n", r.Over)
+		fmt.Fprintf(w, "no copy left\t%d\n", r.Lost)
+		fmt.Fprintf(w, "unused\t%d\n", r.Unused)
+	}
+	fmt.Fprintf(w, "just written\t%d get their other copies now\n", r.Waiting)
+	fmt.Fprintf(w, "being repaired\t%d (%d copies made, %d removed since this master became active)\n", r.Repairing, r.CopiesMade, r.CopiesCut)
+	b := s.Balance
+	switch {
+	case b.Off:
+		fmt.Fprintln(w, "evening out disks\tswitched off")
+	case b.Moving:
+		fmt.Fprintf(w, "evening out disks\tmoving chunks, about %s left (%d moved since this master became active)\n", humanize.IBytes(b.Left), b.Moved)
+	default:
+		fmt.Fprintf(w, "evening out disks\tnothing to move (%d moved since this master became active)\n", b.Moved)
+	}
+	for _, d := range b.Drains {
+		what, state := d.Server, "being counted"
+		if d.Disk != "" {
+			what += " " + d.Disk
+		}
+		if d.Known && d.Left == 0 {
+			state = "empty, can be taken away"
+		} else if d.Known {
+			state = fmt.Sprintf("%d chunks left", d.Left)
+		}
+		fmt.Fprintf(w, "draining %s\t%s\n", what, state)
+	}
+	return nil
+}
