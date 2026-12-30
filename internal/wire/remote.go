@@ -2,6 +2,7 @@ package wire
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/http"
@@ -205,6 +206,44 @@ func (r *Remote) PutChunk(ctx context.Context, to meta.Address, h meta.Hash, dat
 func (r *Remote) GetChunk(ctx context.Context, from meta.Address, h meta.Hash) ([]byte, error) {
 	data, _, err := FetchChunk(ctx, r.Caller, from.Addr, h)
 	return data, err
+}
+
+// GetPart gets the blocks of a chunk that n bytes from off on are in, checked.
+// They come as they are, never compressed, followed by their checksums and the
+// size of the whole chunk, 4 bytes each.
+func (r *Remote) GetPart(ctx context.Context, from meta.Address, h meta.Hash, off, n int) (*chunkstore.Part, error) {
+	b, err := r.Caller.Bytes(ctx, http.MethodGet, from.Addr, fmt.Sprintf("/chunk/%s/part/%d/%d", h, off, n), nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) < 4 {
+		return nil, chunkstore.ErrCorrupt
+	}
+	p := &chunkstore.Part{Size: int(binary.BigEndian.Uint32(b[len(b)-4:]))}
+	b = b[:len(b)-4]
+	first, end := chunkstore.Blocks(off, n, p.Size)
+	k := (end - first + chunkstore.BlockSize - 1) / chunkstore.BlockSize
+	if end <= first || len(b) != end-first+4*k {
+		return nil, chunkstore.ErrCorrupt
+	}
+	p.Off, p.Data = first, b[:end-first:end-first]
+	for b = b[end-first:]; len(b) > 0; b = b[4:] {
+		p.Sums = append(p.Sums, binary.BigEndian.Uint32(b))
+	}
+	if !p.Good(h) {
+		return nil, chunkstore.ErrCorrupt
+	}
+	return p, nil
+}
+
+// AnswerPart answers what GetPart asks.
+func AnswerPart(w http.ResponseWriter, p *chunkstore.Part) {
+	b := make([]byte, 0, len(p.Data)+4*len(p.Sums)+4)
+	b = append(b, p.Data...)
+	for _, s := range p.Sums {
+		b = binary.BigEndian.AppendUint32(b, s)
+	}
+	Answer(w, binary.BigEndian.AppendUint32(b, uint32(p.Size)))
 }
 
 // Copying is a header of requests by a chunk server for a chunk it is to have a

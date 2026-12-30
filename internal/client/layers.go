@@ -64,20 +64,25 @@ func (c *Client) cut(ctx context.Context, ino uint64) (int, error) {
 	return c.FileChunk(ctx, &meta.Inode{ChunkSize: n})
 }
 
-// part puts a piece's content from off on into p, which is all zeros. It gets
-// only the chunks that show there.
-func (c *Client) part(ctx context.Context, pl meta.Place, servers map[string]string, p []byte, off int) error {
+// partOf puts a piece's content from off on into p, which is all zeros. It gets
+// only the chunks that show there, and with few only the blocks of them.
+func (c *Client) partOf(ctx context.Context, pl meta.Place, servers map[string]string, p []byte, off int, few bool) error {
 	type get struct {
-		h      meta.Hash
-		copies []meta.Copy
-		b      []byte
-		err    error
+		h              meta.Hash
+		copies         []meta.Copy
+		from, to, size int // what is wanted of the chunk
+		at             int // where b begins in it
+		b              []byte
+		err            error
 	}
 	var gets []*get
-	want := func(h meta.Hash, copies []meta.Copy) {
-		if !slices.ContainsFunc(gets, func(g *get) bool { return g.h == h }) {
-			gets = append(gets, &get{h: h, copies: copies})
+	want := func(h meta.Hash, copies []meta.Copy, from, to, size int) {
+		if n := slices.IndexFunc(gets, func(g *get) bool { return g.h == h }); n >= 0 {
+			g := gets[n]
+			g.from, g.to, g.size = min(g.from, from), max(g.to, to), max(g.size, size)
+			return
 		}
+		gets = append(gets, &get{h: h, copies: copies, from: from, to: to, size: size})
 	}
 	piece := &pl.Piece
 	var over []Span // what layers cover, within p
@@ -89,42 +94,44 @@ func (c *Client) part(ctx context.Context, pl meta.Place, servers map[string]str
 			if n < len(pl.Layers) {
 				copies = pl.Layers[n]
 			}
-			want(l.Hash, copies)
+			at := int(l.At) - int(l.Off)
+			want(l.Hash, copies, at+from, at+to, max(layerChunk, int(l.At)+int(l.Len)))
 		}
 	}
 	base := int(piece.Size) > off && !covers(over, int64(min(int(piece.Size)-off, len(p))))
 	if base {
-		want(piece.Hash, pl.Copies)
+		want(piece.Hash, pl.Copies, off, min(off+len(p), int(piece.Size)), int(piece.Size))
 	}
 	var wg sync.WaitGroup
 	for n, g := range gets {
 		if n == len(gets)-1 {
-			g.b, g.err = c.chunk(ctx, g.h, g.copies, servers)
+			g.b, g.at, g.err = c.some(ctx, g.h, g.copies, servers, g.from, g.to, g.size, few)
 			break
 		}
-		wg.Go(func() { g.b, g.err = c.chunk(ctx, g.h, g.copies, servers) })
+		wg.Go(func() { g.b, g.at, g.err = c.some(ctx, g.h, g.copies, servers, g.from, g.to, g.size, few) })
 	}
 	wg.Wait()
-	of := map[meta.Hash][]byte{}
+	of := map[meta.Hash]*get{}
 	for _, g := range gets {
 		if g.err != nil {
 			return g.err
 		}
-		of[g.h] = g.b
+		of[g.h] = g
 	}
 	if base {
-		if b := of[piece.Hash]; off < len(b) {
-			copy(p, b[off:])
+		if g := of[piece.Hash]; off-g.at < len(g.b) {
+			copy(p, g.b[off-g.at:])
 		}
 	}
 	for _, l := range piece.Layers {
 		from, to := max(int(l.Off), off), min(int(l.Off)+int(l.Len), off+len(p))
 		if from < to {
-			b := of[l.Hash]
-			if int(l.At)+int(l.Len) > len(b) {
+			g := of[l.Hash]
+			at := int(l.At) - int(l.Off) - g.at
+			if at+to > len(g.b) {
 				return &meta.Error{Code: meta.Internal, Text: "a changed part is beyond the end of its chunk"}
 			}
-			copy(p[from-off:to-off], b[int(l.At)+from-int(l.Off):])
+			copy(p[from-off:to-off], g.b[at+from:])
 		}
 	}
 	return nil

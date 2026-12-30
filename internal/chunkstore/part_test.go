@@ -240,13 +240,16 @@ func TestPartGood(t *testing.T) {
 		t.Fatal("a good one isn't")
 	}
 	for what, change := range map[string]func(p *Part){
-		"a bit":                    func(p *Part) { p.Data[5000] ^= 1 },
-		"a sum":                    func(p *Part) { p.Sums[2]++ },
-		"another place":            func(p *Part) { p.Off = 0 },
-		"cut off":                  func(p *Part) { p.Data = p.Data[:len(p.Data)-1] },
-		"a block less":             func(p *Part) { p.Data = p.Data[:BlockSize] },
-		"beyond the end":           func(p *Part) { p.Size = 2 * BlockSize },
-		"blocks the other way":     func(p *Part) { copy(p.Data, data[2*BlockSize:3*BlockSize]); copy(p.Data[BlockSize:], data[BlockSize:2*BlockSize]) },
+		"a bit":          func(p *Part) { p.Data[5000] ^= 1 },
+		"a sum":          func(p *Part) { p.Sums[2]++ },
+		"another place":  func(p *Part) { p.Off = 0 },
+		"cut off":        func(p *Part) { p.Data = p.Data[:len(p.Data)-1] },
+		"a block less":   func(p *Part) { p.Data = p.Data[:BlockSize] },
+		"beyond the end": func(p *Part) { p.Size = 2 * BlockSize },
+		"blocks the other way": func(p *Part) {
+			copy(p.Data, data[2*BlockSize:3*BlockSize])
+			copy(p.Data[BlockSize:], data[BlockSize:2*BlockSize])
+		},
 		"and their sums with them": func(p *Part) { copy(p.Data, data[2*BlockSize:3*BlockSize]); p.Sums[0] = sums[2] },
 	} {
 		if p := good(); true {

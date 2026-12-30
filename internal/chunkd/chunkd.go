@@ -36,6 +36,7 @@ type Config struct {
 	Limits     []uint64      // for each of Disks, or none: see chunkstore.Options
 	FlushEvery time.Duration // see chunkstore.Options
 	MinFree    uint64
+	SumsBytes  int64 // memory for checksums of blocks, for each disk (64 MiB)
 	Remote     *wire.Remote
 	Logger     *slog.Logger
 	// NewDisks accepts an empty folder where a disk with chunks was before.
@@ -164,7 +165,7 @@ func (s *Server) open(d *disk) {
 		d.id, d.err = was, err
 		return
 	}
-	st, err := chunkstore.Open(d.path, chunkstore.Options{FlushEvery: s.cfg.FlushEvery, Logger: s.log, MinFree: s.cfg.MinFree, Limit: d.limit})
+	st, err := chunkstore.Open(d.path, chunkstore.Options{FlushEvery: s.cfg.FlushEvery, Logger: s.log, MinFree: s.cfg.MinFree, Limit: d.limit, SumsBytes: s.cfg.SumsBytes})
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.st, d.err = st, err; err != nil {
@@ -282,7 +283,7 @@ func (d *disk) use(fn func(chunkstore.Store) error) error {
 	case err == nil:
 		d.bad.Store(0)
 	case errors.Is(err, chunkstore.ErrNotFound), errors.Is(err, chunkstore.ErrCorrupt), errors.Is(err, chunkstore.ErrFull),
-		errors.Is(err, chunkstore.ErrMismatch), errors.Is(err, chunkstore.ErrTooLarge):
+		errors.Is(err, chunkstore.ErrMismatch), errors.Is(err, chunkstore.ErrTooLarge), errors.Is(err, chunkstore.ErrRange):
 	default:
 		d.bad.Add(1)
 	}
@@ -457,17 +458,23 @@ func score(h meta.Hash, disk string, free uint64) float64 {
 // get returns a chunk as it is stored, which can be compressed, and the disk it
 // is on.
 func (s *Server) get(h meta.Hash) (b []byte, packed bool, disk string, err error) {
+	disk, err = s.find(func(st chunkstore.Store) (e error) { b, packed, e = st.GetPacked(h); return e })
+	return b, packed, disk, err
+}
+
+// find reads a chunk by fn from the disk it is on.
+func (s *Server) find(fn func(chunkstore.Store) error) (disk string, err error) {
 	err = chunkstore.ErrNotFound
 	for _, d := range s.disks {
-		e := d.use(func(st chunkstore.Store) (e error) { b, packed, e = st.GetPacked(h); disk = st.ID(); return e })
+		e := d.use(func(st chunkstore.Store) error { disk = st.ID(); return fn(st) })
 		if e == nil {
-			return b, packed, disk, nil
+			return disk, nil
 		}
 		if !errors.Is(e, chunkstore.ErrNotFound) {
 			err = e
 		}
 	}
-	return nil, false, "", err
+	return "", err
 }
 
 // Register adds this server's requests to mux.
@@ -526,6 +533,27 @@ func (s *Server) Register(mux *http.ServeMux) {
 			s.idle.note(h, disk)
 		}
 		wire.AnswerChunk(w, b, packed)
+	})
+	mux.HandleFunc("GET /chunk/{hash}/part/{off}/{n}", func(w http.ResponseWriter, r *http.Request) {
+		s.busy.Add(1)
+		defer s.busy.Add(-1)
+		h, err := chunkstore.ParseHash(r.PathValue("hash"))
+		off, err1 := strconv.ParseUint(r.PathValue("off"), 10, 31)
+		n, err2 := strconv.ParseUint(r.PathValue("n"), 10, 31)
+		if err = errors.Join(err, err1, err2); err != nil {
+			wire.Fail(w, err)
+			return
+		}
+		var p *chunkstore.Part
+		disk, err := s.find(func(st chunkstore.Store) (e error) { p, e = st.GetPart(h, int(off), int(n)); return e })
+		if err != nil {
+			wire.Fail(w, err)
+			return
+		}
+		s.read.Add(uint64(len(p.Data)))
+		s.reads.Add(1)
+		s.idle.note(h, disk)
+		wire.AnswerPart(w, p)
 	})
 	s.registerCopies(mux)
 	wire.Handle(mux, "/chunks/list", func(_ context.Context, r *wire.ListChunks) (any, error) {

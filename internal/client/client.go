@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/paularlott/sennit/internal/chunkstore"
 	"github.com/paularlott/sennit/internal/meta"
 	"github.com/paularlott/sennit/internal/timing"
 )
@@ -32,6 +33,9 @@ type Cluster interface {
 	PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data, packed []byte) (meta.Receipt, error)
 	// GetChunk returns a chunk that has been checked against its hash.
 	GetChunk(ctx context.Context, from meta.Address, h meta.Hash) ([]byte, error)
+	// GetPart returns the blocks of a chunk that n bytes from off on are in, checked
+	// against their checksums.
+	GetPart(ctx context.Context, from meta.Address, h meta.Hash, off, n int) (*chunkstore.Part, error)
 	// ReportBad tells the active master that a copy couldn't be read.
 	ReportBad(h meta.Hash, c meta.Copy)
 }
@@ -81,6 +85,7 @@ type Client struct {
 	large *large
 	folds *folds
 	slots chan struct{} // for uploads
+	here  here
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -89,8 +94,9 @@ type Client struct {
 	sess    *session
 	opening chan struct{}
 	info    *meta.Info
-	advice  map[uint32]*advice // by bucket
-	cuts    map[uint64]uint32  // chunk sizes by file, for those not remembered
+	advice  map[uint32]*advice  // by bucket
+	cuts    map[uint64]uint32   // chunk sizes by file, for those not remembered
+	parts   map[meta.Hash]uint8 // how many were read, for the disk cache
 
 	readOnly atomic.Pointer[[]uint32]
 }

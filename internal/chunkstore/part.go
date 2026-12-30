@@ -3,7 +3,7 @@ package chunkstore
 import (
 	"container/list"
 	"encoding/binary"
-	"fmt"
+	"errors"
 	"hash/crc32"
 	"os"
 	"sync"
@@ -223,7 +223,7 @@ func (s *sums) put(h Hash, k *known) {
 
 func (s *store) GetPart(h Hash, off, n int) (*Part, error) {
 	if off < 0 || n <= 0 {
-		return nil, fmt.Errorf("chunkstore: %d bytes from %d on can't be read", n, off)
+		return nil, ErrRange
 	}
 	if err := s.enter(); err != nil {
 		return nil, err
@@ -251,12 +251,23 @@ func (s *store) GetPart(h Hash, off, n int) (*Part, error) {
 	s.sums.put(h, k)
 	from, to := Blocks(off, n, k.size)
 	if from >= to {
-		return nil, errBeyond
+		return nil, ErrRange
 	}
 	return k.part(from, append(make([]byte, 0, to-from), data[from:to]...)), nil
 }
 
-var errBeyond = fmt.Errorf("chunkstore: a part beyond the end of a chunk")
+// ErrRange is for a part that is beyond the end of its chunk.
+var ErrRange = errors.New("chunkstore: a part beyond the end of a chunk")
+
+// PartOf returns the part of a chunk that is whole and good, nil if there is none.
+func PartOf(h Hash, data []byte, off, n int) *Part {
+	from, to := Blocks(off, n, len(data))
+	if from >= to {
+		return nil
+	}
+	k := &known{size: len(data), sums: blockSums(h, data)}
+	return k.part(from, data[from:to:to])
+}
 
 func (k *known) part(from int, data []byte) *Part {
 	return &Part{Off: from, Size: k.size, Data: data, Sums: k.sums[from/BlockSize : (from+len(data)+BlockSize-1)/BlockSize]}
@@ -267,7 +278,7 @@ func (k *known) part(from int, data []byte) *Part {
 func (s *store) part(h Hash, k *known, off, n int) (*Part, error) {
 	from, to := Blocks(off, n, k.size)
 	if from >= to {
-		return nil, errBeyond
+		return nil, ErrRange
 	}
 	var b []byte
 	first := 0                          // the segment that b begins with
