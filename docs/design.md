@@ -270,6 +270,24 @@ A new master counts servers as missing only from when it took over, so a failove
 
 Repair and scrubbing have limits on bytes per second and on how many run at once, and slow down further while clients are busy.
 
+### Evening out, and draining
+
+A new disk or server is empty, and one whose limit was made smaller is too full. The active master moves chunks until every disk is about equally full for its size, which is its limit where it has one, and then stops.
+
+**When.** It begins once a disk is more than `balance_percent` (5) points from the average fill, and goes on until none is further than 2 fifths of that, 2 points. A copy moves only if the disk it goes to is not fuller after than the one it left, so every move evens out and moving ends, however old the numbers are. Where the machines don't allow more, as with 3 machines and 3 copies, it stops there.
+
+**A move** is: a chunk server fetches the copy, flushes it to the disk, and reads it back. The master records it. Only then is the old copy condemned, after the other copies that stay were read, as for any copy too many. So a chunk has one copy more than it needs for a moment, never one fewer. Between disks of one machine a record has one copy for both, so the entry that records the new one condemns the old. Many moves are noted in one entry.
+
+**What is on its way counts.** A condemned copy takes its room until `delete_wait` is over, so it is counted as gone already, and a copy just made as arrived before its server says so. Without this the same data would be moved again and again while the source still looked full.
+
+**It gives way.** It has a rate of its own (`balance_mbps`, 50), waits a little for repair and for the copies of what was just written, and chunk servers let clients go first. Nothing moves while a chunk server is down or restarting. A disk that a copy couldn't be made on, being full or failing, is left alone for 30 s, or until its server is restarted. `no_balance` switches it off.
+
+**If the master fails** in the middle, what it leaves is a chunk with a copy too many, or a copy that no record has. The next one removes the first from the fullest disk, and the second after the usual wait.
+
+**Draining** empties a server (`sennit server drain NAME`) or one disk (`sennit server drain NAME FOLDER`). It gets no new chunks. A server's chunks are copied to other machines as for one that is lost. A disk's are moved, to another disk of the same machine if that is the best there is, at the repair rate, also with `no_balance`. `status` shows how many chunks are left, and then that it is empty and can be taken away. `server undrain` takes it back. What has nowhere to go stays: with 3 machines and 3 copies a whole server can't be drained, and nor can a machine's only disk.
+
+Where a copy may go and which of several is in the worst place are decided in one file, `internal/master/where.go`, for writing, repair and evening out alike, where rules by tags would go.
+
 ### Deleting
 
 This is where deduplication is dangerous: a chunk nothing uses can be wanted again just as it is deleted. Nothing is deleted without first being **condemned** in the log.

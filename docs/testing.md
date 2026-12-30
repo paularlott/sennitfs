@@ -61,6 +61,14 @@ Since then 80 more runs after changes to the mount, for `sennit clone` and for w
 - **Killing the active master while a mount saves** made a save wait 30 s on real servers, with nothing lost. Reproduced here in 4 of 4 containers. After the fix, in 12 kills in 6 containers, the longest wait was 3.2 to 4.3 s, and there is a test that fails without it.
 - **`test/tree.sh`** compared copies of up to 400,000 files with the originals. This found one real mistake, since put right: files a little over 32 MiB lost the time that rsync had set.
 
+## Evening out disks
+
+- **`go test ./internal/master`**: the planner on 1,500 random layouts of machines, servers and disks of unequal size. Each move left the copies on different machines, made the disks more even and overfilled none; moving ended, little more was moved than was above the average, and with single copies every layout came out even. The other layouts that stay uneven are those where the machines don't allow more. The master's part is tested against chunk servers that only remember which copies they have: the new copy that can't be read, the kept ones that can't, a master that fails between the two entries, a target that fails, a server restarting, moving switched off, draining a disk.
+- **Each safety rule was left out once** and a test failed: reading the new copy back, reading the kept copies, flushing before the old one goes, one copy a machine, counting what is condemned and what arrived, waiting for a restarting server, not filling a drained disk, keeping a drain when a server says hello, leaving a failed target alone, the off switch, and never moving so that the two disks only swap places.
+- **`test/balance.sh`** passed: a real cluster in a container with disks of 1 and 2 GB, files written and read all along. A server added while the active master was killed, a disk added while its server was killed, a limit shrunk, a disk drained while the master was killed and then removed. No write or read failed, all content was right when read anew, and no chunk was left with too few or too many copies.
+
+Not tried: large clusters, how long a walk over 100 million chunks takes, and disks of real different sizes without a limit.
+
 ## sennit clone
 
 - **`go test ./internal/tree`**, against a cluster in memory: random folders copied over others with and without `--delete` and excludes, while one in four requests or answers is lost; a copy that is stopped again and again and goes on; a source that others change and delete meanwhile, where each copied file was one whole version. No content was read or stored for a copy in the same bucket.
@@ -79,6 +87,14 @@ Since then 80 more runs after changes to the mount, for `sennit clone` and for w
 **A mount could not be ended, not even by SIGKILL,** if no master was active as it started: it waited in the kernel for its own answer. It is put right, and was tried with no master and with one of three.
 
 Race detection found one mistake in the chunk store that could have ended a chunk server while it compacted. It is put right.
+
+## Test suites
+
+`test/posix.sh` runs pjdfstest (8,798 checks) and, for a minute with mmap on, fsx on a mount. `test/nfs-suites.sh 3` or `4` runs the Connectathon tests (cthon04: basic, general and special, and lock for 4) and pjdfstest through Linux's client, and for 4 pynfs's NFSv4.0 server tests (601 of its 689: those it calls `all`). All on a whole cluster in a container, from pinned commits built into an image (`test/suites/Dockerfile`), in 2 to 3 minutes each. Both take a pattern to run only some, such as `test/posix.sh link`.
+
+What is expected to fail is listed in `test/suites/`, one test a line with its reason. A script fails if anything else fails, if a listed one passes, if a listed one didn't run, or if a suite ran fewer tests than it says it has. A test skipped because one it needs failed counts as failed. The same pjdfstest passes all 8,798 on tmpfs (`SUITES_ON=tmpfs test/posix.sh`), so what fails on Sennit isn't the environment's doing.
+
+On 30 December 2026, before hard links and special files, the lists held only what Sennit can't have. fsx passed. Failed: pjdfstest 3,671 on the mount, 3,680 on NFSv3 and 3,684 on NFSv4.0, nearly all for want of special files and hard links; 3 of the Connectathon tests, all for `link`; and 430 of pynfs's, most of them because `OPEN` with a share reservation is refused.
 
 ## S3 and NFS
 
