@@ -38,6 +38,15 @@ Chunks are still never changed in place. The journal is only added to.
 
 **Locks:** when a session ends, its journals are sealed and taken in before another gets a lock on the file. So nobody writes on under a lock that is lost.
 
+## The masters keep metadata only
+
+Today the masters hold the content of small synced changes for some seconds, as that saves a trip over the network ("carried", `carry_mb`, `no_carry`). With journals nothing needs that any more. **Once journals are complete, all of it goes: the content in the masters' log and state, its code, and both settings.**
+
+- One machine changing a file: its journal.
+- Several machines changing the same file: each small change is stored on chunk servers first, and then the masters are told. That is one trip more than today.
+
+It goes only after journals have passed their crash tests. Without either, each small synced write would be slower than now.
+
 ## What it costs
 
 - Another machine that opens the file waits until the journal is taken in: some milliseconds, or about a second if the mount is gone.
