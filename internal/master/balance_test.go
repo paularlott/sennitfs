@@ -393,6 +393,12 @@ func TestBalanceTargetFails(t *testing.T) {
 	if !again || n[d2] != 0 || n[d1]+n[d3] != 60 {
 		t.Error(again, n)
 	}
+	// What is on it still counts, so that the others aren't evened out as if it
+	// weren't there, only to be evened out again.
+	p, _ := r.term.places()
+	if k := r.term.planFrom(p).by[d2]; !k.takes || !k.shut {
+		t.Error("left out altogether", k.takes, k.shut)
+	}
 	// It is left alone for a while.
 	pulls := len(r.syncs)
 	r.term.even(&evening)

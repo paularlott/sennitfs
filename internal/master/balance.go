@@ -136,7 +136,7 @@ func (t *term) planFrom(p *place) *plan {
 			}
 			used := float64(d.Total) - float64(min(d.Free, d.Total)) - going[k]
 			l = append(l, tank{key: k, machine: s.Machine, total: float64(d.Total), used: used,
-				takes: s.mayTake(id) && now.After(t.bal.refused[k])})
+				takes: s.mayTake(id), shut: now.Before(t.bal.refused[k])})
 		}
 	}
 	return newPlan(l, float64(t.m.cfg.Timing.BalancePercent)/100)
@@ -178,6 +178,11 @@ func (t *term) even(evening *bool) (moved int, again, walked bool) {
 		*evening = true
 	}
 	t.note(pl, *evening)
+	defer func() {
+		if moved > 0 {
+			t.log.Info("moved chunks between disks", "chunks", moved, "disks", pl.describe())
+		}
+	}()
 	if !*evening && len(drains) == 0 {
 		t.bal.mu.Lock()
 		t.bal.drains = nil
@@ -516,11 +521,10 @@ func (t *term) balanced(s *meta.Status) {
 			add("", "")
 		}
 		for _, id := range x.DrainDisks {
-			path := id
+			// One that was taken away is no longer told of.
 			if i := slices.IndexFunc(x.Disks, func(d meta.Disk) bool { return d.ID == id }); i >= 0 {
-				path = x.Disks[i].Path
+				add(id, x.Disks[i].Path)
 			}
-			add(id, path)
 		}
 	}
 }
