@@ -59,6 +59,8 @@ var ops = map[string]struct {
 	"user-delete":       {op(deleteUser), false},
 	"server-put":        {op(putServer), true},
 	"server-drain":      {op(drainServer), false},
+	"server-tag":        {op(tagServer), false},
+	"chunks-idle":       {op(idleChunks), true},
 	"server-forget":     {op(forgetServer), true},
 	"copies-add":        {op(addCopies), true},
 	"copies-lose":       {op(loseCopies), true},
@@ -187,7 +189,7 @@ func createBucket(t *tx, r *CreateBucket) (any, *Error) {
 	if !validBucket(r.Name) {
 		return nil, errf(Invalid, "bucket name %q", r.Name)
 	}
-	if r.Copies == 0 {
+	if r.Copies == 0 && len(r.Groups) == 0 {
 		// As many as fit: one while there is only one machine to have them.
 		machines := map[string]bool{}
 		for _, s := range (&View{t: t}).Servers() {
@@ -195,11 +197,12 @@ func createBucket(t *tx, r *CreateBucket) (any, *Error) {
 		}
 		r.Copies = max(1, min(2, len(machines)))
 	}
-	if r.Copies < 1 || r.Copies > 9 {
-		return nil, errf(Invalid, "%d copies", r.Copies)
-	}
 	if r.WriteCopies < 0 || r.WriteCopies > 9 {
 		return nil, errf(Invalid, "%d copies to write", r.WriteCopies)
+	}
+	where := &Bucket{WriteCopies: r.WriteCopies}
+	if err := t.place(where, r.Copies, r.Groups, r.Idle); err != nil {
+		return nil, err
 	}
 	if r.ChunkSize != 0 && !ValidChunkSize(uint64(r.ChunkSize)) {
 		return nil, errf(Invalid, "chunk size %d: it has to be a power of 2 from 4096 to 4194304", r.ChunkSize)
@@ -216,7 +219,7 @@ func createBucket(t *tx, r *CreateBucket) (any, *Error) {
 	if r.DirMode == 0 {
 		r.DirMode = 0755
 	}
-	b := &Bucket{ID: uint32(t.newID()), Name: r.Name, Root: t.newIno(), Copies: r.Copies, WriteCopies: r.WriteCopies, Created: t.now,
+	b := &Bucket{ID: uint32(t.newID()), Name: r.Name, Root: t.newIno(), Copies: where.Copies, Groups: where.Groups, Idle: where.Idle, WriteCopies: r.WriteCopies, Created: t.now,
 		FileMode: r.FileMode & 07777, DirMode: r.DirMode & 07777, UID: r.UID, GID: r.GID, ChunkSize: r.ChunkSize}
 	t.save(key(kBucket, []byte(b.Name)), b)
 	t.put(key(kBucketID, be8(uint64(b.ID))), []byte(b.Name))
@@ -229,15 +232,14 @@ func updateBucket(t *tx, r *UpdateBucket) (any, *Error) {
 	if !ok {
 		return nil, errf(NoBucket, "%s", r.Name)
 	}
-	if r.Copies < 1 || r.Copies > 9 {
-		return nil, errf(Invalid, "%d copies", r.Copies)
-	}
 	if r.WriteCopies < 0 || r.WriteCopies > 9 {
 		return nil, errf(Invalid, "%d copies to write", r.WriteCopies)
 	}
-	b.Copies = r.Copies
 	if r.WriteCopies > 0 {
 		b.WriteCopies = r.WriteCopies
+	}
+	if err := t.place(b, r.Copies, r.Groups, r.Idle); err != nil {
+		return nil, err
 	}
 	t.save(key(kBucket, []byte(b.Name)), b)
 	return b, nil
@@ -923,7 +925,7 @@ func (c *copying) stored(h Hash) bool {
 			return false
 		}
 	}
-	return c.machines(x.Copies) >= c.uses.writes
+	return c.machines(x.Copies) >= c.uses.writes || c.uses.enough(x.Copies, c.uses.writes)
 }
 
 func (c *copying) machines(copies []Copy) int {

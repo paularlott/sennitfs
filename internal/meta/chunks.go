@@ -21,8 +21,9 @@ func (t *tx) chunk(h Hash) (*Chunk, bool) {
 type uses struct {
 	t        *tx
 	bucket   uint32
-	copies   int // the bucket's target
-	writes   int // and how many of them have to be there now
+	b        *Bucket // nil if it is gone
+	copies   int     // the bucket's target
+	writes   int     // and how many of them have to be there now
 	short    []Hash
 	receipts map[Hash][]Copy
 	late     bool
@@ -37,7 +38,7 @@ type uses struct {
 func (t *tx) newUses(bucket uint32, receipts []Receipt, ticket int64) *uses {
 	u := &uses{t: t, bucket: bucket, receipts: map[Hash][]Copy{}, chunks: map[Hash]*Chunk{}, added: map[Hash]bool{}}
 	if b, ok := t.bucketByID(bucket); ok {
-		u.copies, u.writes = b.Copies, b.Writes()
+		u.b, u.copies, u.writes = b, b.Copies, b.Writes()
 	}
 	u.late = len(receipts) > 0 && (t.now-ticket > t.time.Ticket || ticket < t.info.Rescued)
 	for _, r := range receipts {
@@ -71,15 +72,15 @@ func (u *uses) add(h Hash, size uint32) {
 		u.added[h] = true
 		if !u.late {
 			for _, cp := range u.receipts[h] {
-				u.t.addCopy(c, cp)
+				u.t.addCopy(c, cp, u.b, nil)
 			}
 		}
 		// Only what is recorded counts, and enough of it for this bucket,
 		// whatever others that use the chunk ask for.
-		switch n := u.t.machines(c.Copies); {
-		case n < u.writes:
+		switch {
+		case !u.enough(c.Copies, u.writes):
 			u.missing = append(u.missing, h)
-		case n < u.copies:
+		case !u.enough(c.Copies, u.copies):
 			u.short = append(u.short, h)
 		}
 	}
@@ -88,7 +89,11 @@ func (u *uses) add(h Hash, size uint32) {
 		c.Uses = slices.Insert(c.Uses, at, Use{Bucket: u.bucket})
 	}
 	c.Uses[at].N++
-	c.Unused = 0
+	c.Unused, c.Idle = 0, false
+}
+
+func (u *uses) enough(copies []Copy, n int) bool {
+	return u.b == nil || u.t.enough(copies, n, func() int { return u.t.wantOf(u.b, false).Spread })
 }
 
 func (u *uses) drop(h Hash) {
@@ -148,11 +153,13 @@ func (t *tx) condemn(h Hash, c Copy, size uint32) {
 	t.save(condemnedKey(c.Server, c.Stamp), &Condemned{Hash: h, Disk: c.Disk, At: t.now, Size: size})
 }
 
-// addCopy records a copy that was just stored. One recorded before on the same
-// machine is condemned in exchange: of the two only the new one is known to be
-// there, as a machine that lost power may have lost the old. A copy that is
-// condemned already is never taken back.
-func (t *tx) addCopy(c *Chunk, n Copy) {
+// addCopy records a copy that was just stored, for a bucket if one is given. One
+// recorded before on the same machine is condemned in exchange: of the two only
+// the new one is known to be there, as a machine that lost power may have lost
+// the old. Where there are too few machines and copies share them, only one on
+// the same disk goes, or that is in instead. A copy that is condemned already
+// is never taken back.
+func (t *tx) addCopy(c *Chunk, n Copy, of *Bucket, instead []Stamp) {
 	m := t.machine(n.Server)
 	if m == "" || t.condemned(n) {
 		return
@@ -163,7 +170,7 @@ func (t *tx) addCopy(c *Chunk, n Copy) {
 		}
 	}
 	for i, have := range c.Copies {
-		if t.machine(have.Server) == m {
+		if t.machine(have.Server) == m && (have.Server == n.Server && have.Disk == n.Disk || slices.Contains(instead, have.Stamp) || !t.shares(c, of)) {
 			t.condemn(c.Hash, have, c.Size)
 			c.Copies[i] = n
 			return
@@ -177,7 +184,7 @@ func (t *tx) addCopy(c *Chunk, n Copy) {
 func (t *tx) need(c *Chunk, of func(*Bucket) int) int {
 	n := 0
 	for _, u := range c.Uses {
-		if b, ok := t.bucketByID(u.Bucket); ok {
+		if b, ok := t.asking(u.Bucket); ok {
 			n = max(n, of(b))
 		} else {
 			n = max(n, 1) // of a deleted bucket, not purged yet
@@ -195,7 +202,7 @@ func addCopies(t *tx, r *AddCopies) (any, *Error) {
 			}
 			continue
 		}
-		t.addCopy(c, x.Copy)
+		t.addCopy(c, x.Copy, nil, r.Instead)
 		t.save(chunkKey(x.Hash), c)
 	}
 	return nil, nil
@@ -233,11 +240,7 @@ func condemn(t *tx, r *Condemn) (any, *Error) {
 				keep = append(keep, h)
 			}
 		}
-		enough := t.need(c, func(b *Bucket) int { return b.Copies })
-		if x.Bad {
-			enough = 1
-		}
-		if at < 0 || t.machines(keep) < max(enough, 1) {
+		if at < 0 || t.machines(keep) == 0 || !x.Bad && !t.enoughFor(keep, c) {
 			continue
 		}
 		t.condemn(x.Hash, c.Copies[at], c.Size)
@@ -246,6 +249,40 @@ func condemn(t *tx, r *Condemn) (any, *Error) {
 		done++
 	}
 	return done, nil
+}
+
+// idleChunks changes only what every bucket using a chunk has a place for.
+func idleChunks(t *tx, r *IdleChunks) (any, *Error) {
+	n := 0
+	for _, h := range r.Hashes {
+		c, ok := t.chunk(h)
+		if !ok || !c.Used() || c.Idle == r.Idle || r.Idle && t.idles(c) == nil {
+			continue
+		}
+		c.Idle = r.Idle
+		t.save(chunkKey(h), c)
+		n++
+	}
+	return n, nil
+}
+
+// idles says when a chunk is idle and when no longer: what the bucket has that
+// is slowest to say so. nil if one that uses it has nothing of the kind.
+func (t *tx) idles(c *Chunk) *Idling {
+	var x *Idling
+	for _, u := range c.Uses {
+		b, ok := t.asking(u.Bucket)
+		if !ok {
+			continue
+		}
+		if b.Idle == nil {
+			return nil
+		}
+		if x == nil || b.Idle.After > x.After {
+			x = b.Idle
+		}
+	}
+	return x
 }
 
 func condemnUnused(t *tx, r *CondemnUnused) (any, *Error) {
@@ -288,6 +325,7 @@ func putServer(t *tx, r *PutServer) (any, *Error) {
 	k := key(kServer, []byte(r.Server.ID))
 	if old, ok := load[Server](t, k); ok {
 		r.Server.Draining, r.Server.DrainDisks = old.Draining, old.DrainDisks
+		r.Server.Tags, r.Server.DiskTags = old.Tags, old.DiskTags
 	}
 	t.save(k, &r.Server)
 	return nil, nil

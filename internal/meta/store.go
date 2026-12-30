@@ -59,18 +59,20 @@ const (
 // tx is one entry's changes. They are kept aside until it has succeeded, so an
 // entry that is refused changes nothing.
 type tx struct {
-	b     pebble.Reader     // the entries before this one included
-	dirty map[string][]byte // nil value: deleted
-	order []string
-	index uint64
-	now   int64
-	info  Info
-	time  Timing
-	sess  uint64
-	again bool         // it was answered before
-	held  [][]byte     // keys to tell of although nothing changed
-	short []Hash       // chunks used now that are to have more copies
-	saw   func(uint64) // if set, is told of each folder that is looked at, or into
+	b       pebble.Reader     // the entries before this one included
+	dirty   map[string][]byte // nil value: deleted
+	order   []string
+	index   uint64
+	now     int64
+	info    Info
+	time    Timing
+	sess    uint64
+	again   bool               // it was answered before
+	held    [][]byte           // keys to tell of although nothing changed
+	buckets map[uint32]*Bucket // for reading only
+	wants   map[wantKey]Demand // read before
+	short   []Hash             // chunks used now that are to have more copies
+	saw     func(uint64)       // if set, is told of each folder that is looked at, or into
 }
 
 // get reads what this entry has written, or what was there.
@@ -227,6 +229,22 @@ func (t *tx) bucketByID(id uint32) (*Bucket, bool) {
 		return nil, false
 	}
 	return t.bucket(string(n))
+}
+
+// asking is bucketByID for what a bucket asks of its chunks. While reading, each
+// is read once.
+func (t *tx) asking(id uint32) (*Bucket, bool) {
+	if b := t.buckets[id]; b != nil {
+		return b, true
+	}
+	b, ok := t.bucketByID(id)
+	if ok && t.dirty == nil {
+		if t.buckets == nil {
+			t.buckets = map[uint32]*Bucket{}
+		}
+		t.buckets[id] = b
+	}
+	return b, ok
 }
 
 func entryKey(parent uint64, name string, dir bool) []byte {

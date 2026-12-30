@@ -37,6 +37,9 @@ type plan struct {
 	// Evening out begins when a disk is start from the average fill, and goes
 	// on until none is stop from it.
 	start, stop float64
+	// pools are the disks that some bucket's copies are kept even on; all, if
+	// there are none.
+	pools [][]*tank
 }
 
 func newPlan(l []tank, start float64) *plan {
@@ -51,10 +54,31 @@ func newPlan(l []tank, start float64) *plan {
 	return p
 }
 
-// mean is how full the disks that may hold copies are together.
-func (p *plan) mean() float64 {
+// pooled limits evening out to disks that copies of some bucket can be anywhere
+// on.
+func (p *plan) pooled(l [][]diskKey) {
+	for _, keys := range l {
+		var pool []*tank
+		for _, k := range p.tanks {
+			if slices.Contains(keys, k.key) {
+				pool = append(pool, k)
+			}
+		}
+		p.pools = append(p.pools, pool)
+	}
+}
+
+func (p *plan) all() [][]*tank {
+	if len(p.pools) == 0 {
+		return [][]*tank{p.tanks}
+	}
+	return p.pools
+}
+
+// mean is how full those of the disks that may hold copies are together.
+func mean(l []*tank) float64 {
 	var total, used float64
-	for _, k := range p.tanks {
+	for _, k := range l {
 		if k.takes {
 			total, used = total+k.total, used+min(max(k.used, 0), k.total)
 		}
@@ -64,8 +88,10 @@ func (p *plan) mean() float64 {
 
 // uneven says whether a disk is further than by from the average.
 func (p *plan) uneven(by float64) bool {
-	m := p.mean()
-	return slices.ContainsFunc(p.tanks, func(k *tank) bool { return k.takes && (k.full() > m+by || k.full() < m-by) })
+	return slices.ContainsFunc(p.all(), func(l []*tank) bool {
+		m := mean(l)
+		return slices.ContainsFunc(l, func(k *tank) bool { return k.takes && (k.full() > m+by || k.full() < m-by) })
+	})
 }
 
 // describe says how full each disk is, for the log.
@@ -82,20 +108,24 @@ func (p *plan) describe() string {
 }
 
 // excess is the bytes on disks above the average: about what is left to move.
-func (p *plan) excess() (n float64) {
-	m := p.mean()
-	for _, k := range p.tanks {
-		if k.takes && k.full() > m {
-			n += k.used - m*k.total
+func (p *plan) excess() (most float64) {
+	for _, l := range p.all() {
+		n, m := 0.0, mean(l)
+		for _, k := range l {
+			if k.takes && k.full() > m {
+				n += k.used - m*k.total
+			}
 		}
+		most = max(most, n)
 	}
-	return n
+	return most
 }
 
 // move picks a move for a chunk with copies on the disks in on, if one would
 // help, and counts it as done. With drain set, the copy there is to leave its
-// disk, however full the others are.
-func (p *plan) move(h meta.Hash, size float64, on []diskKey, drain *diskKey) (from, to *tank) {
+// disk, however full the others are. may, if given, says where a copy can go
+// instead of where it is; without it, that is any machine that has none.
+func (p *plan) move(h meta.Hash, size float64, on []diskKey, drain *diskKey, may func(from, to diskKey) bool) (from, to *tank) {
 	var froms []*tank
 	if drain != nil {
 		if k := p.by[*drain]; k != nil {
@@ -109,17 +139,22 @@ func (p *plan) move(h meta.Hash, size float64, on []diskKey, drain *diskKey) (fr
 		}
 		slices.SortStableFunc(froms, func(a, b *tank) int { return cmp.Compare(b.full(), a.full()) })
 	}
-	m := p.mean()
+	m := mean(p.tanks)
 	for _, from = range froms {
+		tanks := p.tanks
+		if may != nil {
+			tanks = slices.DeleteFunc(slices.Clone(p.tanks), func(k *tank) bool { return k != from && !may(from.key, k.key) })
+			m = mean(tanks)
+		}
 		var machines []string
 		for _, x := range on {
-			if k := p.by[x]; k != nil && x != from.key {
+			if k := p.by[x]; may == nil && k != nil && x != from.key {
 				machines = append(machines, k.machine)
 			}
 		}
 		var best *tank
 		var tie uint64
-		for _, k := range p.tanks {
+		for _, k := range tanks {
 			if k == from || !k.mayHold(size, machines) {
 				continue
 			}

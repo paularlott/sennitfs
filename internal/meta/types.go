@@ -151,6 +151,9 @@ type Bucket struct {
 	UID         uint32 `msgpack:"u"` // of the root folder
 	GID         uint32 `msgpack:"g"`
 	ChunkSize   uint32 `msgpack:"cs,omitempty"` // 0 for the cluster's
+	// Groups say on which disks the copies belong; none for any.
+	Groups []Group `msgpack:"gs,omitempty"`
+	Idle   *Idling `msgpack:"id,omitempty"` // for chunks not in use
 
 	// Filled when read.
 	Files int64 `msgpack:"f,omitempty"`
@@ -190,6 +193,7 @@ type Chunk struct {
 	Uses   []Use  `msgpack:"u"` // by bucket, in order of its number
 	Copies []Copy `msgpack:"c"`
 	Unused int64  `msgpack:"z,omitempty"` // since when nothing uses it, 0 while something does
+	Idle   bool   `msgpack:"l,omitempty"` // it hasn't been read for long
 }
 
 func (c *Chunk) Used() bool { return len(c.Uses) > 0 }
@@ -225,6 +229,9 @@ type Server struct {
 	// DrainDisks are the ids of disks whose copies are to move elsewhere, and
 	// that get no new ones.
 	DrainDisks []string `msgpack:"dd,omitempty"`
+	// Tags of all its disks, and of single ones by id.
+	Tags     []string            `msgpack:"tg,omitempty"`
+	DiskTags map[string][]string `msgpack:"dt,omitempty"`
 }
 
 type Grant struct {

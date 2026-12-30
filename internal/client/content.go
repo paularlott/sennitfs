@@ -434,8 +434,15 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 			if v := c.advised(bucket); v != nil {
 				a = &meta.Allocation{Ticket: v.Ticket}
 				for _, j := range jobs {
-					l := meta.Choose(j.want.Hash, v.Servers, v.Copies, nil)
-					if len(l) < v.Copies {
+					var l []meta.Address
+					all := false
+					if v.Demand != nil {
+						l, all = v.Demand.Place(j.want.Hash, v.Servers, v.Copies, nil)
+					} else {
+						l = meta.Choose(j.want.Hash, v.Servers, v.Copies, nil)
+						all = len(l) == v.Copies
+					}
+					if !all {
 						a = nil
 						break
 					}
@@ -485,7 +492,7 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 						j.want.Avoid = append(j.want.Avoid, to.ID)
 						return
 					}
-					j.want.Have = append(j.want.Have, to.ID)
+					j.want.Have = append(j.want.Have, cp)
 					out.servers[to.ID] = to.Addr
 					out.receipts = append(out.receipts, meta.Receipt{Hash: j.want.Hash, Copy: cp})
 				}()

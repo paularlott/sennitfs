@@ -1,6 +1,7 @@
 package master
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/paularlott/sennit/internal/chunkstore"
 	"github.com/paularlott/sennit/internal/meta"
 	"github.com/paularlott/sennit/internal/mlog"
 	"github.com/paularlott/sennit/internal/wire"
@@ -30,6 +32,9 @@ type rig struct {
 	mu      sync.Mutex
 	stored  map[diskKey]map[meta.Stamp]meta.Hash
 	pulls   int
+	join    func(id string, disks int)
+	since   int64 // see wire.ChunkList
+	read    map[meta.Hash]int64
 	noSync  bool                                     // the chunk servers don't know of it
 	synced  map[meta.Stamp]bool                      // copies flushed since they were made
 	fail    func(what, server string) error          // "pull", "condemn" (of the master, with no server)
@@ -60,7 +65,7 @@ func newRig(t *testing.T, copies int, disks ...int) *rig {
 	m.cfg.Timing.defaults()
 	ctx, cancel := context.WithCancel(context.Background())
 	x := &term{m: m, log: slog.New(slog.DiscardHandler), epoch: 1, begun: time.Now(), ctx: ctx, cancel: cancel, live: map[string]*live{},
-		jobs: map[meta.Hash]bool{}, late: newLate(1), repairs: make(chan struct{}, 8), scan: make(chan struct{}, 1), bad: make(chan wire.Bad, 100),
+		jobs: map[meta.Hash]bool{}, late: newLate(1), toPlace: newToPlace(), wakes: newWakes(), repairs: make(chan struct{}, 8), scan: make(chan struct{}, 1), bad: make(chan wire.Bad, 100),
 		pace: pace{rate: 1e15}, bal: balance{pace: pace{rate: 1e15}, refused: map[diskKey]time.Time{}}}
 	x.own = r.own
 	r.term = x
@@ -75,8 +80,7 @@ func newRig(t *testing.T, copies int, disks ...int) *rig {
 	if err := r.state.View(func(v *meta.View) error { r.bucket, err = v.Bucket("files"); return err }); err != nil {
 		t.Fatal(err)
 	}
-	for n, count := range disks {
-		id := fmt.Sprint("s", n+1)
+	r.join = func(id string, count int) {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -95,6 +99,9 @@ func newRig(t *testing.T, copies int, disks ...int) *rig {
 		r.must("server-put", &meta.PutServer{Server: rec})
 		x.live[id] = &live{hello: wire.Hello{Instance: "i", Server: rec, Disks: status}, seen: time.Now(), checked: true}
 	}
+	for n, count := range disks {
+		r.join(fmt.Sprint("s", n+1), count)
+	}
 	return r
 }
 
@@ -109,13 +116,40 @@ func (r *rig) serve(mux *http.ServeMux, id string) {
 				return nil, err
 			}
 		}
-		if len(p.From) == 0 || p.Disk == "" {
-			return nil, errors.New("from where, or to which disk?")
+		if len(p.From) == 0 {
+			return nil, errors.New("from where?")
+		}
+		if p.Disk == "" { // as a chunk server chooses
+			r.state.View(func(v *meta.View) error {
+				for _, s := range v.Servers() {
+					for _, d := range s.Disks {
+						if s.ID == id && (p.Disk == "" || slices.Contains(s.DrainDisks, p.Disk)) {
+							p.Disk = d.ID
+						}
+					}
+				}
+				return nil
+			})
 		}
 		c := meta.Copy{Server: id, Disk: p.Disk}
 		rand.Read(c.Stamp[:])
 		r.put(c, p.Hash)
 		return &c, nil
+	})
+	wire.Handle(mux, "/chunks/list", func(_ context.Context, l *wire.ListChunks) (any, error) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		out := &wire.ChunkList{Since: r.since}
+		for s, h := range r.stored[diskKey{id, l.Disk}] {
+			if bytes.Compare(h[:], l.After[:]) > 0 {
+				out.Items = append(out.Items, chunkstore.Info{Hash: h, Stamp: s, Size: piece, StoredAt: 1000})
+			}
+		}
+		slices.SortFunc(out.Items, func(a, b chunkstore.Info) int { return bytes.Compare(a.Hash[:], b.Hash[:]) })
+		for _, i := range out.Items {
+			out.Read = append(out.Read, r.read[i.Hash])
+		}
+		return out, nil
 	})
 	wire.Handle(mux, "/chunks/verify", func(_ context.Context, v *wire.Verify) (any, error) {
 		r.mu.Lock()

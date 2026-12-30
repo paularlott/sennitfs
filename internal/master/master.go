@@ -388,7 +388,7 @@ func (m *Master) Register(mux *http.ServeMux) {
 		if err != nil {
 			return nil, err
 		}
-		return &wire.Welcome{Epoch: t.epoch, Draining: draining}, nil
+		return t.welcome(h, draining), nil
 	})
 	wire.Handle(mux, "/master/bad", func(ctx context.Context, b *wire.Bad) (any, error) {
 		t := m.term.Load()
@@ -459,7 +459,7 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (*meta.Reply, err
 			return nil, m.fails(err)
 		}
 	}
-	if err == nil && r.Err == nil && (c.Op == "server-drain" || c.Op == "bucket-update") {
+	if err == nil && r.Err == nil && (c.Op == "server-drain" || c.Op == "bucket-update" || c.Op == "server-tag") {
 		t.scanSoon()
 	}
 	return r, err

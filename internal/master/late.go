@@ -126,14 +126,14 @@ func (t *term) finishing() {
 		type work struct {
 			lateChunk
 			c    *meta.Chunk
-			need int
+			need needs
 		}
 		var todo []work
 		t.view(func(v *meta.View) error {
 			for _, x := range l {
 				w := work{lateChunk: x}
 				if c, ok := v.Chunk(x.h); ok && c.Used() {
-					w.c, w.need = c, v.Need(c)
+					w.c, w.need = c, needsOf(v, c)
 				}
 				todo = append(todo, w)
 			}
@@ -194,13 +194,14 @@ func sources(from []meta.Address, host string) {
 	slices.SortStableFunc(from, func(a, b meta.Address) int { return last(a) - last(b) })
 }
 
-func (t *term) fetch(p *place, x lateChunk, from []meta.Address, to []*server) madeCopies {
+func (t *term) fetch(p *place, x lateChunk, from []meta.Address, to []dest) madeCopies {
 	m := madeCopies{lateChunk: x}
 	sources(from, x.host)
-	for _, s := range to {
+	for _, d := range to {
+		s := d.s
 		var cp meta.Copy
 		r := p.pull(t.epoch, x.h, from, s)
-		r.Soon = true
+		r.Soon, r.Disk = true, d.disk
 		if err := t.call(s.Addr, "/chunks/pull", 20*time.Second, r, &cp); err != nil {
 			m.failed = true
 			if x.try+1 >= lateTries {
@@ -236,7 +237,7 @@ func (t *term) recording() {
 			r.Copies = append(r.Copies, m.l...)
 		}
 		if len(r.Copies) > 0 {
-			if err := t.m.own(t.ctx, "copies-add", r, nil); err != nil {
+			if err := t.own(t.ctx, "copies-add", r, nil); err != nil {
 				t.log.Warn("recording copies", "copies", len(r.Copies), "error", err)
 				t.scanSoon()
 			} else {

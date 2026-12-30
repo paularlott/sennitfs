@@ -89,7 +89,7 @@ func even(t *testing.T, p *plan, l *layout, copies int, seed string) (moved floa
 		for i := range l.chunks {
 			c := &l.chunks[i]
 			before := potential(p)
-			from, to := p.move(c.h, c.size, c.on, nil)
+			from, to := p.move(c.h, c.size, c.on, nil, nil)
 			if from == nil {
 				continue
 			}
@@ -131,7 +131,7 @@ func TestPlanSettles(t *testing.T) {
 		r := rand.New(rand.NewPCG(seed, 1))
 		l, copies := random(r)
 		p := newPlan(slices.Clone(l.disks), 0.05)
-		mean, excess := p.mean(), p.excess()
+		before, excess := mean(p.tanks), p.excess()
 		uneven := p.uneven(p.start)
 		moved := even(t, p, &l, copies, name)
 		// Each move is from above the average to below it, so little more moves
@@ -143,7 +143,7 @@ func TestPlanSettles(t *testing.T) {
 		if limit := excess*1.15 + biggest*float64(len(p.tanks)); moved > limit {
 			t.Errorf("%s: moved %.0f GB with %.0f GB above the average", name, moved/1e9, excess/1e9)
 		}
-		if d := p.mean() - mean; d > 1e-9 || d < -1e-9 {
+		if d := mean(p.tanks) - before; d > 1e-9 || d < -1e-9 {
 			t.Fatal(name, "bytes came or went")
 		}
 		// Nothing moves a second time.
@@ -188,32 +188,32 @@ func TestPlanFewMachines(t *testing.T) {
 	h := meta.Hash{1}
 	// Three machines and three copies: nothing can move between them.
 	p := newPlan(disks([3]any{"a", 100, 60}, [3]any{"b", 200, 60}, [3]any{"c", 400, 60}), 0.05)
-	if from, to := p.move(h, 1e9, []diskKey{{"a", "0"}, {"b", "1"}, {"c", "2"}}, nil); from != nil {
+	if from, to := p.move(h, 1e9, []diskKey{{"a", "0"}, {"b", "1"}, {"c", "2"}}, nil, nil); from != nil {
 		t.Error("moved", from.key, to.key)
 	}
 	// Two big and one small, two copies: the small one gives to a big one only
 	// where that has none.
 	p = newPlan(disks([3]any{"a", 1000, 100}, [3]any{"b", 1000, 100}, [3]any{"c", 100, 80}), 0.05)
 	on := []diskKey{{"a", "0"}, {"c", "2"}}
-	from, to := p.move(h, 1e9, on, nil)
+	from, to := p.move(h, 1e9, on, nil, nil)
 	if from == nil || from.key.server != "c" || to.key.server != "b" {
 		t.Error("not from the small one to the big one without", from, to)
 	}
 	// A disk too full to take anything is given nothing.
 	p = newPlan(disks([3]any{"a", 100, 99}, [3]any{"b", 1, 0}), 0.05)
 	p.by[diskKey{"b", "1"}].total = margin
-	if from, _ := p.move(h, 1e9, []diskKey{{"a", "0"}}, nil); from != nil {
+	if from, _ := p.move(h, 1e9, []diskKey{{"a", "0"}}, nil, nil); from != nil {
 		t.Error("moved to a full disk")
 	}
 	// Between disks of one machine.
 	p = newPlan(disks([3]any{"a", 100, 80}, [3]any{"a", 100, 0}), 0.05)
-	if _, to := p.move(h, 1e9, []diskKey{{"a", "0"}}, nil); to == nil || to.key.disk != "1" {
+	if _, to := p.move(h, 1e9, []diskKey{{"a", "0"}}, nil, nil); to == nil || to.key.disk != "1" {
 		t.Error("not to the new disk of the machine")
 	}
 	// A move that would only put the other disk ahead isn't made: it would go
 	// back and forth.
 	p = newPlan(disks([3]any{"a", 100, 70}, [3]any{"b", 100, 40}), 0.05)
-	if from, to := p.move(h, 40e9, []diskKey{{"a", "0"}}, nil); from != nil {
+	if from, to := p.move(h, 40e9, []diskKey{{"a", "0"}}, nil, nil); from != nil {
 		t.Error("moved, leaving them the other way round", from, to)
 	}
 	// A disk being drained goes to the emptiest that may, however even all is,
@@ -221,10 +221,10 @@ func TestPlanFewMachines(t *testing.T) {
 	p = newPlan(disks([3]any{"a", 100, 50}, [3]any{"a", 100, 50}, [3]any{"b", 100, 50}), 0.05)
 	drain := diskKey{"a", "0"}
 	p.by[drain].takes = false
-	if from, to := p.move(h, 1e9, []diskKey{drain, {"b", "2"}}, &drain); from == nil || to.key != (diskKey{"a", "1"}) {
+	if from, to := p.move(h, 1e9, []diskKey{drain, {"b", "2"}}, &drain, nil); from == nil || to.key != (diskKey{"a", "1"}) {
 		t.Error("a drained copy didn't go to the other disk", from, to)
 	}
-	if from, _ := p.move(h, 1e9, []diskKey{drain, {"a", "1"}, {"b", "2"}}, &drain); from != nil {
+	if from, _ := p.move(h, 1e9, []diskKey{drain, {"a", "1"}, {"b", "2"}}, &drain, nil); from != nil {
 		t.Error("a drained copy went to a machine that has one")
 	}
 }

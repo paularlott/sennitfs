@@ -2,7 +2,6 @@ package master
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -70,7 +69,7 @@ func (t *term) signature() string {
 			disks = append(disks, d)
 		}
 		slices.Sort(disks)
-		l = append(l, fmt.Sprint(id, s.where, s.instance, s.Draining, s.DrainDisks, disks))
+		l = append(l, fmt.Sprint(id, s.where, s.instance, s.Draining, s.DrainDisks, disks, s.Tags, s.DiskTags))
 	}
 	slices.Sort(l)
 	return strings.Join(l, "|")
@@ -110,7 +109,8 @@ func (t *term) round() error {
 	var rescued int64
 	for !last {
 		var chunks []*meta.Chunk
-		needs, atOnce := map[meta.Hash]int{}, map[meta.Hash]int{}
+		need, atOnce := map[meta.Hash]needs{}, map[meta.Hash]int{}
+		idles := map[meta.Hash]time.Duration{}
 		var timing meta.Timing
 		var now int64
 		// The records first: what they had then must still be listed after.
@@ -118,7 +118,10 @@ func (t *term) round() error {
 			chunks = v.Chunks(after, scanPage)
 			timing, now, rescued = v.Timing(), logNow(v), v.Info().Rescued
 			for _, c := range chunks {
-				needs[c.Hash], atOnce[c.Hash] = v.Need(c), v.NeedNow(c)
+				need[c.Hash], atOnce[c.Hash] = needsOf(v, c), v.NeedNow(c)
+				if x := v.Idles(c); x != nil {
+					idles[c.Hash] = time.Duration(x.After)
+				}
 			}
 			return nil
 		}); err != nil {
@@ -149,7 +152,7 @@ func (t *term) round() error {
 						return
 					}
 					mu.Lock()
-					for _, i := range l.Items {
+					for n, i := range l.Items {
 						// What is beyond this page is listed again after the
 						// next records are read. Used now, it would lack what
 						// was stored in between.
@@ -159,7 +162,11 @@ func (t *term) round() error {
 						if have[i.Hash] == nil {
 							have[i.Hash] = map[meta.Stamp]found{}
 						}
-						have[i.Hash][i.Stamp] = found{i, d.k}
+						f := found{Info: i, at: d.k, since: l.Since}
+						if n < len(l.Read) {
+							f.read = l.Read[n]
+						}
+						have[i.Hash][i.Stamp] = f
 						d.after = i.Hash
 					}
 					mu.Unlock()
@@ -176,14 +183,19 @@ func (t *term) round() error {
 		}
 
 		var lost, leftovers []meta.Receipt
-		var unused []meta.Hash
+		var unused, idle []meta.Hash
 		for _, c := range chunks {
 			st.Scanned++
 			on := have[c.Hash]
 			keep := c.Copies[:0:0]
+			var use lastUse
+			heard := len(c.Copies) > 0 // of all its copies
 			for _, x := range c.Copies {
 				at, s := p.of(x)
-				_, there := on[x.Stamp]
+				f, there := on[x.Stamp]
+				if heard = heard && there; there {
+					use.add(f)
+				}
 				switch {
 				case at == up && listed[diskKey{x.Server, x.Disk}] && !there:
 					lost = append(lost, meta.Receipt{Hash: c.Hash, Copy: x})
@@ -204,7 +216,17 @@ func (t *term) round() error {
 				}
 				continue
 			}
-			t.judge(p, c, needs[c.Hash], atOnce[c.Hash], on, &st)
+			if after := idles[c.Hash]; c.Idle {
+				st.Idle++
+			} else if after > 0 && heard && use.idle(after) {
+				idle = append(idle, c.Hash)
+				st.Idle++
+			}
+			if x := need[c.Hash]; x.wants != nil {
+				t.judgePlaced(p, c, x, atOnce[c.Hash], on, &st)
+			} else {
+				t.judge(p, c, x.n, atOnce[c.Hash], on, &st)
+			}
 		}
 		// Whatever is still in have is in no record, or was added since.
 		for h, on := range have {
@@ -226,8 +248,11 @@ func (t *term) round() error {
 			}
 		}
 		t.strike(p, lost)
+		if err := t.idled(idle); err != nil {
+			return err
+		}
 		if len(unused) > 0 {
-			if err := t.m.own(t.ctx, "condemn-unused", &meta.CondemnUnused{Hashes: unused}, nil); err != nil {
+			if err := t.own(t.ctx, "condemn-unused", &meta.CondemnUnused{Hashes: unused}, nil); err != nil {
 				return err
 			}
 		}
@@ -238,7 +263,7 @@ func (t *term) round() error {
 
 	st.LastRound = time.Now().UnixNano()
 	t.statMu.Lock()
-	st.Repairing, st.CopiesMade, st.CopiesCut = t.stat.Repairing, t.stat.CopiesMade, t.stat.CopiesCut
+	st.Repairing, st.CopiesMade, st.CopiesCut, st.Placed = t.stat.Repairing, t.stat.CopiesMade, t.stat.CopiesCut, t.stat.Placed
 	first := rescued > 0 && t.stat.LastRound == 0
 	t.stat = st
 	t.statMu.Unlock()
@@ -262,7 +287,8 @@ func (t *term) round() error {
 
 type found struct {
 	chunkstore.Info
-	at diskKey
+	at          diskKey
+	read, since int64 // see wire.ChunkList
 }
 
 func named(s *server, disk string) bool {
@@ -279,7 +305,7 @@ func (t *term) checked(s *server) {
 	}
 	rec := s.Server
 	rec.Instance = s.instance
-	if err := t.m.own(t.ctx, "server-put", &meta.PutServer{Server: rec}, nil); err != nil {
+	if err := t.own(t.ctx, "server-put", &meta.PutServer{Server: rec}, nil); err != nil {
 		return
 	}
 	t.mu.Lock()
@@ -317,7 +343,7 @@ func (t *term) strike(p *place, lost []meta.Receipt) {
 				continue
 			}
 			t.log.Warn("copies are missing from a chunk server", "server", id, "copies", len(gone))
-			if err := t.m.own(t.ctx, "copies-lose", &meta.LoseCopies{Copies: gone}, nil); err != nil {
+			if err := t.own(t.ctx, "copies-lose", &meta.LoseCopies{Copies: gone}, nil); err != nil {
 				return
 			}
 			t.scanSoon()
@@ -334,7 +360,7 @@ func (t *term) leftovers(l []meta.Receipt) error {
 		return err
 	}
 	for part := range slices.Chunk(l, 1000) {
-		if err := t.m.own(t.ctx, "condemn-leftovers", &meta.CondemnLeftovers{Copies: part}, nil); err != nil {
+		if err := t.own(t.ctx, "condemn-leftovers", &meta.CondemnLeftovers{Copies: part}, nil); err != nil {
 			return err
 		}
 	}
@@ -459,10 +485,10 @@ func (t *term) count(fn func(*meta.RepairStatus)) {
 }
 
 // chunk reads a chunk's record as it is now.
-func (t *term) chunk(h meta.Hash) (c *meta.Chunk, need int) {
+func (t *term) chunk(h meta.Hash) (c *meta.Chunk, need needs) {
 	t.view(func(v *meta.View) error {
 		if x, ok := v.Chunk(h); ok && x.Used() {
-			c, need = x, v.Need(x)
+			c, need = x, needsOf(v, x)
 		}
 		return nil
 	})
@@ -480,7 +506,7 @@ func (t *term) adopt(p *place, h meta.Hash, l []meta.Copy) bool {
 			continue
 		}
 		t.log.Info("recording a copy that was found", "chunk", h, "server", c.Server)
-		if t.m.own(t.ctx, "copies-add", &meta.AddCopies{Copies: []meta.Receipt{{Hash: h, Copy: c}}}, nil) == nil {
+		if t.own(t.ctx, "copies-add", &meta.AddCopies{Copies: []meta.Receipt{{Hash: h, Copy: c}}}, nil) == nil {
 			t.scanSoon() // it may need more
 			return true
 		}
@@ -508,19 +534,22 @@ func (t *term) repair(h meta.Hash) {
 		return
 	}
 	from, to := t.lacks(p, c, need)
-	for _, s := range to {
+	for _, d := range to {
+		s := d.s
 		if !t.pace.take(t.ctx, int(c.Size)) {
 			return
 		}
 		var cp meta.Copy
-		if err := t.call(s.Addr, "/chunks/pull", time.Minute, p.pull(t.epoch, h, from, s), &cp); err != nil {
+		r := p.pull(t.epoch, h, from, s)
+		r.Disk = d.disk
+		if err := t.call(s.Addr, "/chunks/pull", time.Minute, r, &cp); err != nil {
 			t.log.Warn("making a copy", "chunk", h, "to", s.ID, "error", err)
 			for _, x := range c.Copies {
 				t.reportBad(&wire.Bad{Hash: h, Copy: x}) // perhaps it is the source
 			}
 			return
 		}
-		if t.m.own(t.ctx, "copies-add", &meta.AddCopies{Copies: []meta.Receipt{{Hash: h, Copy: cp}}}, nil) == nil {
+		if t.own(t.ctx, "copies-add", &meta.AddCopies{Copies: []meta.Receipt{{Hash: h, Copy: cp}}}, nil) == nil {
 			t.count(func(s *meta.RepairStatus) { s.CopiesMade++ })
 		}
 	}
@@ -544,9 +573,18 @@ func (p *place) pull(epoch uint64, h meta.Hash, from []meta.Address, to *server)
 	return r
 }
 
+// dest is where a copy is to be made, on any disk of the server if none is named.
+type dest struct {
+	s    *server
+	disk string
+}
+
 // lacks says where the copies that a chunk lacks can be made now, and from
 // which servers.
-func (t *term) lacks(p *place, c *meta.Chunk, need int) (from []meta.Address, to []*server) {
+func (t *term) lacks(p *place, c *meta.Chunk, need needs) (from []meta.Address, to []dest) {
+	if need.wants != nil {
+		return t.lacksPlaced(p, c, need)
+	}
 	not := map[string]bool{}
 	counted := map[string]bool{}
 	for _, x := range c.Copies {
@@ -564,10 +602,13 @@ func (t *term) lacks(p *place, c *meta.Chunk, need int) (from []meta.Address, to
 			}
 		}
 	}
-	if len(from) == 0 || len(counted) >= need {
+	if len(from) == 0 || len(counted) >= need.n {
 		return nil, nil
 	}
-	return from, p.choose(c.Hash, need-len(counted), not, nil)
+	for _, s := range p.choose(c.Hash, need.n-len(counted), not, nil) {
+		to = append(to, dest{s: s})
+	}
+	return from, to
 }
 
 // cut removes copies beyond those needed, after reading the ones that stay.
@@ -580,24 +621,19 @@ func (t *term) cut(h meta.Hash) {
 	if c == nil {
 		return
 	}
-	type held struct {
-		c meta.Copy
-		s *server
-	}
-	var good []held
-	for _, x := range c.Copies {
-		if at, s := p.of(x); at == up {
-			good = append(good, held{x, s})
-		}
+	if need.wants != nil {
+		keep, drop := t.cutPlaced(p, c, need)
+		t.condemn(h, keep, drop)
+		return
 	}
 	// Those to go come last: on servers and disks being emptied, then on the
 	// fullest.
-	slices.SortStableFunc(good, func(a, b held) int { return cmp.Compare(a.s.crowding(a.c), b.s.crowding(b.c)) })
+	good := p.good(c)
 	var keep []meta.Stamp
 	machines := map[string]bool{}
 	var drop []meta.Copy
 	for _, x := range good {
-		if len(machines) >= need || x.s.Draining || machines[x.s.Machine] {
+		if len(machines) >= need.n || x.s.Draining || machines[x.s.Machine] {
 			drop = append(drop, x.c)
 			continue
 		}
@@ -612,7 +648,14 @@ func (t *term) cut(h meta.Hash) {
 			t.reportBad(&wire.Bad{Hash: h, Copy: x.c})
 		}
 	}
-	if len(machines) < need {
+	if len(machines) >= need.n {
+		t.condemn(h, keep, drop)
+	}
+}
+
+// condemn gives copies up, as those in keep were read and are good.
+func (t *term) condemn(h meta.Hash, keep []meta.Stamp, drop []meta.Copy) {
+	if len(keep) == 0 || len(drop) == 0 {
 		return
 	}
 	r := &meta.Condemn{}
@@ -663,7 +706,7 @@ func (t *term) checkOne(b wire.Bad) {
 	switch t.verify(s, b.Hash, b.Copy) {
 	case wire.Missing:
 		t.log.Warn("a copy is missing", "chunk", b.Hash, "server", s.ID)
-		t.m.own(t.ctx, "copies-lose", &meta.LoseCopies{Copies: []meta.Receipt{{Hash: b.Hash, Copy: b.Copy}}}, nil)
+		t.own(t.ctx, "copies-lose", &meta.LoseCopies{Copies: []meta.Receipt{{Hash: b.Hash, Copy: b.Copy}}}, nil)
 	case wire.Corrupt:
 		// It is given up only for one that was just read and is good.
 		var keep []meta.Stamp
@@ -677,7 +720,7 @@ func (t *term) checkOne(b wire.Bad) {
 			return
 		}
 		t.log.Warn("a copy is damaged and will be replaced", "chunk", b.Hash, "server", s.ID)
-		t.m.own(t.ctx, "condemn", &meta.Condemn{Items: []meta.CondemnItem{{Hash: b.Hash, Drop: b.Copy.Stamp, Keep: keep, Bad: true}}}, nil)
+		t.own(t.ctx, "condemn", &meta.Condemn{Items: []meta.CondemnItem{{Hash: b.Hash, Drop: b.Copy.Stamp, Keep: keep, Bad: true}}}, nil)
 	default:
 		return
 	}
@@ -706,18 +749,16 @@ func (t *term) forget(ctx context.Context, id string) error {
 		if err := t.view(func(v *meta.View) error {
 			l = v.Chunks(after, 2000)
 			for _, c := range l {
-				at := slices.IndexFunc(c.Copies, func(x meta.Copy) bool { return x.Server == id })
-				if at < 0 {
-					continue
-				}
-				on = append(on, meta.Receipt{Hash: c.Hash, Copy: c.Copies[at]})
-				others := map[string]bool{}
+				had := len(on)
+				var others []meta.Copy
 				for _, x := range c.Copies {
-					if w, o := p.of(x); w == up && x.Server != id {
-						others[o.Machine] = true
+					if w, _ := p.of(x); x.Server == id {
+						on = append(on, meta.Receipt{Hash: c.Hash, Copy: x})
+					} else if w == up {
+						others = append(others, x)
 					}
 				}
-				if len(others) < v.Need(c) {
+				if len(on) > had && c.Used() && !v.Enough(others, c) {
 					short++
 				}
 			}
@@ -734,7 +775,7 @@ func (t *term) forget(ctx context.Context, id string) error {
 		return &meta.Error{Code: meta.NotEmpty, Text: fmt.Sprintf("%d chunks on %s don't have enough copies elsewhere yet", short, id)}
 	}
 	for part := range slices.Chunk(on, 1000) {
-		if err := t.m.own(ctx, "copies-lose", &meta.LoseCopies{Copies: part}, nil); err != nil {
+		if err := t.own(ctx, "copies-lose", &meta.LoseCopies{Copies: part}, nil); err != nil {
 			return err
 		}
 	}

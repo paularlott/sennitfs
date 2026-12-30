@@ -42,7 +42,10 @@ type term struct {
 	jobs   map[meta.Hash]bool // chunks being worked on; true if to be looked at again after
 	late   late
 	bal    balance
-	hosts  map[uint64]string // by session, where it asks from
+	// toPlace are chunks with copies that belong elsewhere.
+	toPlace toPlace
+	wakes   wakes
+	hosts   map[uint64]string // by session, where it asks from
 
 	statMu sync.Mutex
 	stat   meta.RepairStatus
@@ -62,7 +65,7 @@ func (m *Master) startTerm(epoch uint64) {
 	t := &term{m: m, log: m.log.With("epoch", epoch), epoch: epoch, begun: time.Now(), hub: watch.NewHub(), live: map[string]*live{},
 		scan: make(chan struct{}, 1), bad: make(chan wire.Bad, 1000), repairs: make(chan struct{}, m.cfg.Timing.Repairs),
 		jobs: map[meta.Hash]bool{}, late: newLate(m.cfg.Timing.LateCopies), hosts: map[uint64]string{}, pace: pace{rate: float64(m.cfg.Timing.RepairRate)},
-		bal: balance{pace: pace{rate: float64(m.cfg.Timing.BalanceRate)}, refused: map[diskKey]time.Time{}}}
+		toPlace: newToPlace(), wakes: newWakes(), bal: balance{pace: pace{rate: float64(m.cfg.Timing.BalanceRate)}, refused: map[diskKey]time.Time{}}}
 	t.ctx, t.cancel = context.WithCancel(m.ctx)
 	t.own = m.own
 	m.term.Store(t)
@@ -75,6 +78,8 @@ func (m *Master) startTerm(epoch uint64) {
 	t.wg.Go(t.finishing)
 	t.wg.Go(t.recording)
 	t.wg.Go(t.balancing)
+	t.wg.Go(t.placing)
+	t.wg.Go(t.waking)
 }
 
 func (m *Master) stopTerm() {
@@ -140,6 +145,7 @@ func (t *term) hello(ctx context.Context, h *wire.Hello) (draining []string, err
 		rec.Instance = h.Instance // nothing to compare
 	} else {
 		rec.Instance, rec.Draining, rec.DrainDisks = known.Instance, known.Draining, known.DrainDisks
+		rec.Tags, rec.DiskTags = known.Tags, known.DiskTags
 	}
 	if known == nil || !reflect.DeepEqual(&rec, known) {
 		if err := t.m.own(ctx, "server-put", &meta.PutServer{Server: rec}, nil); err != nil {
@@ -288,7 +294,13 @@ func (t *term) relied(r *meta.Rely) error {
 		}
 		for _, h := range r.Hashes {
 			if c, ok := v.Chunk(h); ok {
-				if m, _ := p.there(c, nil); len(m) >= b.Writes() {
+				var there []meta.Copy
+				for _, x := range c.Copies {
+					if at, s := p.of(x); at == up && s.checked {
+						there = append(there, x)
+					}
+				}
+				if v.EnoughNow(there, b) {
 					continue
 				}
 			}
@@ -320,10 +332,22 @@ func (t *term) allocate(q *meta.QAllocate) (*meta.Allocation, error) {
 			return &meta.Error{Code: meta.NoBucket}
 		}
 		a.Copies = b.Writes()
+		if d := v.WantOf(b); !d.Plain() {
+			a.Demand, a.Servers = &d, p.disksFor()
+			for _, w := range q.Chunks {
+				c, _ := v.Chunk(w.Hash)
+				l, all := p.allotted(d, a.Copies, &w, c)
+				if !all {
+					return &meta.Error{Code: meta.Unavailable, Text: "not enough chunk servers or disks for the number of copies"}
+				}
+				a.Items = append(a.Items, meta.Placing{Servers: l})
+			}
+			return nil
+		}
 		for _, w := range q.Chunks {
 			machines := map[string]bool{}
-			for _, id := range w.Have {
-				if s := p.servers[id]; s != nil {
+			for _, x := range w.Have {
+				if s := p.servers[x.Server]; s != nil {
 					machines[s.Machine] = true
 				}
 			}

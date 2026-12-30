@@ -161,7 +161,46 @@ func (t *term) planFrom(p *place) *plan {
 	if t.bal.asked {
 		start /= 10
 	}
-	return newPlan(l, start)
+	pl := newPlan(l, start)
+	pl.pooled(t.pools(p))
+	return pl
+}
+
+// pools are the disks that each bucket spreads copies over. There are none if
+// every bucket does over all.
+func (t *term) pools(p *place) (l [][]diskKey) {
+	seen := map[string]bool{}
+	tagged := false
+	t.view(func(v *meta.View) error {
+		for _, b := range v.Buckets() {
+			groups := b.Rule(false)
+			if b.Idle != nil {
+				groups = append(slices.Clone(groups), b.Idle.Groups...)
+			}
+			for _, g := range groups {
+				g.N = 1
+				if seen[g.String()] {
+					continue
+				}
+				seen[g.String()] = true
+				tagged = tagged || len(g.Any) > 0
+				var on []diskKey
+				for _, s := range p.servers {
+					for d := range s.disks {
+						if g.Takes(s.TagsOf(d)) {
+							on = append(on, diskKey{s.ID, d})
+						}
+					}
+				}
+				l = append(l, on)
+			}
+		}
+		return nil
+	})
+	if !tagged {
+		return nil
+	}
+	return l
 }
 
 type move struct {
@@ -169,8 +208,10 @@ type move struct {
 	size     uint32
 	from, to diskKey
 	within   bool // between disks of one machine
+	more     bool // it isn't the last one the chunk needs
 	drain    bool
-	cp       meta.Copy // the new one, once made
+	cp       meta.Copy  // the new one, once made
+	old      meta.Stamp // of the one that goes
 	ok       bool
 }
 
@@ -243,11 +284,11 @@ func (t *term) even(evening *bool) (moved int, again, walked bool) {
 	var after *meta.Hash
 	for t.ctx.Err() == nil {
 		var chunks []*meta.Chunk
-		need := map[meta.Hash]int{}
+		need := map[meta.Hash]needs{}
 		if err := t.view(func(v *meta.View) error {
 			chunks = v.Chunks(after, scanPage)
 			for _, c := range chunks {
-				need[c.Hash] = v.Need(c)
+				need[c.Hash] = needsOf(v, c)
 			}
 			return nil
 		}); err != nil {
@@ -282,18 +323,51 @@ func (t *term) even(evening *bool) (moved int, again, walked bool) {
 					drain = &k
 				}
 			}
-			n := need[c.Hash]
-			if len(healthy) > n {
+			x := need[c.Hash]
+			n := x.n
+			var may func(from, to diskKey) bool
+			enough := len(healthy) >= n
+			more := len(healthy) > n
+			if x.wants != nil {
+				var spots []meta.Spot
+				var at []diskKey
+				for _, y := range p.good(c) {
+					if !y.s.Draining {
+						spots, at = append(spots, y.s.spot(y.c.Disk)), append(at, diskKey{y.c.Server, y.c.Disk})
+					}
+				}
+				now := x.fit(spots)
+				enough, more = now.missing == 0, now.missing == 0 && len(spots) > len(now.used)
+				strict := true
+				may = func(from, to diskKey) bool {
+					i, s := slices.Index(at, from), p.servers[to.server]
+					if i < 0 || s == nil || slices.Contains(at, to) {
+						return false
+					}
+					l := slices.Clone(spots)
+					l[i] = s.spot(to.disk)
+					then := x.fit(l)
+					return !then.worse(now) || !strict && then.missing <= now.missing
+				}
+				if drain != nil && !more {
+					// Off a disk being emptied it goes anywhere if there is no
+					// room where it belongs.
+					strict = slices.ContainsFunc(pl.tanks, func(k *tank) bool {
+						return k.key != *drain && k.takes && !k.shut && k.total-k.used-float64(c.Size) >= margin && may(*drain, k.key)
+					})
+				}
+			}
+			if more {
 				// One is to be removed, as the round over the chunks sees to.
 				if k := pl.by[diskKey{most.Server, most.Disk}]; k != nil {
 					k.used -= float64(c.Size)
 				}
 				continue
 			}
-			if drain == nil && (!*evening || !allUp || len(healthy) < n) {
+			if drain == nil && (!*evening || !allUp || !enough) {
 				continue
 			}
-			from, to := pl.move(c.Hash, float64(c.Size), on, drain)
+			from, to := pl.move(c.Hash, float64(c.Size), on, drain, may)
 			if from == nil {
 				continue
 			}
@@ -438,6 +512,9 @@ func (t *term) moveAll(l []*move) (moved int) {
 	for _, m := range l {
 		if m.ok {
 			add.Copies = append(add.Copies, meta.Receipt{Hash: m.h, Copy: m.cp})
+			if m.within {
+				add.Instead = append(add.Instead, m.old)
+			}
 		}
 	}
 	if len(add.Copies) == 0 || t.own(t.ctx, "copies-add", add, nil) != nil {
@@ -489,7 +566,7 @@ func (t *term) copyFor(m *move) {
 	if err != nil {
 		return
 	}
-	c, _ := t.chunk(m.h)
+	c, need := t.chunk(m.h)
 	to := p.servers[m.to.server]
 	if c == nil || to == nil || !to.mayTake(m.to.disk) {
 		return
@@ -499,8 +576,10 @@ func (t *term) copyFor(m *move) {
 	for _, x := range c.Copies {
 		at, s := p.of(x)
 		source := x.Server == m.from.server && x.Disk == m.from.disk
-		there = there || source
-		if !source && s != nil && s.Machine == to.Machine {
+		if source {
+			there, m.old = true, x.Stamp
+		}
+		if !source && s != nil && s.Machine == to.Machine && (!need.shares() || x.Disk == m.to.disk) {
 			return // one has come to that machine meanwhile
 		}
 		if at == up {
@@ -610,6 +689,7 @@ func (t *term) keepers(l []*move) (out []meta.CondemnItem) {
 		if c == nil {
 			continue
 		}
+		var stays []meta.Copy
 		x := &stay{drop: meta.CondemnItem{Hash: m.h, Extra: true}}
 		machines, found := map[string]bool{}, false
 		var looks []look
@@ -619,16 +699,17 @@ func (t *term) keepers(l []*move) (out []meta.CondemnItem) {
 				continue
 			}
 			at, s := p.of(cp)
-			if at != up || s.Draining || machines[s.Machine] || len(machines) >= need {
+			if at != up || s.Draining || need.wants == nil && (machines[s.Machine] || len(machines) >= need.n) {
 				continue
 			}
 			machines[s.Machine] = true
+			stays = append(stays, cp)
 			x.drop.Keep = append(x.drop.Keep, cp.Stamp)
 			if cp.Stamp != m.cp.Stamp { // the new one was read just now
 				looks = append(looks, look{x, wire.Item{Hash: m.h, Copy: cp}})
 			}
 		}
-		if !found || len(machines) < need {
+		if !found || need.wants == nil && len(machines) < need.n || need.wants != nil && !t.enough(stays, c) {
 			continue
 		}
 		all = append(all, x)
@@ -663,6 +744,12 @@ func (t *term) keepers(l []*move) (out []meta.CondemnItem) {
 		}
 	}
 	return out
+}
+
+// enough says whether copies are enough for all that use a chunk.
+func (t *term) enough(l []meta.Copy, c *meta.Chunk) (ok bool) {
+	t.view(func(v *meta.View) error { ok = v.Enough(l, c); return nil })
+	return ok
 }
 
 // forgive takes a server's disks into use again that a copy couldn't be made on.

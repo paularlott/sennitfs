@@ -292,7 +292,10 @@ func (c *Cluster) allocate(q *meta.QAllocate) ([]byte, error) {
 			a.Servers = append(a.Servers, meta.Taker{Address: meta.Address{ID: s.ID, Addr: s.Addr}, Machine: s.Machine, Free: 1e9})
 		}
 		for _, w := range q.Chunks {
-			have := slices.Clone(w.Have)
+			var have []string
+			for _, x := range w.Have {
+				have = append(have, x.Server)
+			}
 			if ch, ok := v.Chunk(w.Hash); ok && !w.Force {
 				for _, x := range ch.Copies {
 					if !slices.Contains(have, x.Server) {

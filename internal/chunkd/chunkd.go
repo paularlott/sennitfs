@@ -73,6 +73,8 @@ type Server struct {
 	started                                         time.Time
 	read, reads, written, writes, copied, copiesHad atomic.Uint64
 
+	idle *reads // when chunks were read, if that matters
+
 	mu    sync.Mutex
 	epoch uint64
 	// draining are the disks that the master says are to get nothing new.
@@ -102,6 +104,7 @@ func New(cfg Config) (*Server, error) {
 	if err := os.MkdirAll(cfg.State, 0700); err != nil {
 		return nil, err
 	}
+	s.idle = newReads(readsFile(cfg.State))
 	if b, err := os.ReadFile(s.epochFile()); err == nil {
 		s.epoch, err = strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
 		if err != nil {
@@ -187,6 +190,7 @@ func (s *Server) knownDisk(path string) (id string, err error) {
 
 func (s *Server) Start() {
 	s.wg.Go(s.hello)
+	s.wg.Go(s.savingReads)
 	for _, d := range s.disks {
 		s.wg.Go(func() { s.watch(d) })
 		if s.cfg.Scrub > 0 {
@@ -348,7 +352,7 @@ func (s *Server) traffic() meta.Traffic {
 // hello keeps the active master told that this server is here.
 func (s *Server) hello() {
 	for {
-		h := &wire.Hello{Instance: s.instance, Server: meta.Server{ID: s.cfg.Name, Machine: s.cfg.Machine, Addr: s.cfg.Addr}, Second: s.cfg.Second, Traffic: s.traffic()}
+		h := &wire.Hello{Instance: s.instance, Server: meta.Server{ID: s.cfg.Name, Machine: s.cfg.Machine, Addr: s.cfg.Addr}, Second: s.cfg.Second, Traffic: s.traffic(), Read: s.idle.telling()}
 		h.Disks, h.Server.Disks = s.status()
 		ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
 		var w wire.Welcome
@@ -366,6 +370,7 @@ func (s *Server) hello() {
 			s.mu.Lock()
 			s.draining = w.Draining
 			s.mu.Unlock()
+			s.idle.welcome(w.Keep, w.Watch)
 		}
 		if !s.sleep(wait) {
 			return
@@ -432,19 +437,20 @@ func score(h meta.Hash, disk string, free uint64) float64 {
 	return float64(free) / -math.Log(u)
 }
 
-// get returns a chunk as it is stored, which can be compressed.
-func (s *Server) get(h meta.Hash) (b []byte, packed bool, err error) {
+// get returns a chunk as it is stored, which can be compressed, and the disk it
+// is on.
+func (s *Server) get(h meta.Hash) (b []byte, packed bool, disk string, err error) {
 	err = chunkstore.ErrNotFound
 	for _, d := range s.disks {
-		e := d.use(func(st chunkstore.Store) (e error) { b, packed, e = st.GetPacked(h); return e })
+		e := d.use(func(st chunkstore.Store) (e error) { b, packed, e = st.GetPacked(h); disk = st.ID(); return e })
 		if e == nil {
-			return b, packed, nil
+			return b, packed, disk, nil
 		}
 		if !errors.Is(e, chunkstore.ErrNotFound) {
 			err = e
 		}
 	}
-	return nil, false, err
+	return nil, false, "", err
 }
 
 // Register adds this server's requests to mux.
@@ -463,7 +469,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 				wire.Fail(w, err)
 				return
 			}
-			cp, err := s.put(h, b, packed, "")
+			cp, err := s.put(h, b, packed, r.URL.Query().Get("disk"))
 			if err != nil {
 				wire.Fail(w, err)
 				return
@@ -483,7 +489,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 			wire.Fail(w, err)
 			return
 		}
-		b, packed, err := s.get(h)
+		b, packed, disk, err := s.get(h)
 		if err != nil {
 			wire.Fail(w, err)
 			return
@@ -491,6 +497,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 		if r.Header.Get(wire.Copying) == "" {
 			s.read.Add(uint64(len(b)))
 			s.reads.Add(1)
+			s.idle.note(h, disk)
 		}
 		wire.AnswerChunk(w, b, packed)
 	})
@@ -501,7 +508,9 @@ func (s *Server) Register(mux *http.ServeMux) {
 			return nil, errNoDisk
 		}
 		l := &wire.ChunkList{}
-		return l, d.use(func(st chunkstore.Store) (err error) { l.Items, err = st.List(r.After, min(r.Max, 5000)); return err })
+		err := d.use(func(st chunkstore.Store) (err error) { l.Items, err = st.List(r.After, min(r.Max, 5000)); return err })
+		l.Read, l.Since = s.idle.of(l.Items)
+		return l, err
 	})
 	wire.Handle(mux, "/chunks/verify", func(_ context.Context, r *wire.Verify) (any, error) {
 		v := &wire.Verified{}
@@ -565,7 +574,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 			var packed bool
 			if from.ID == s.cfg.Name {
 				// From one of its disks to another.
-				b, packed, err = s.get(r.Hash)
+				b, packed, _, err = s.get(r.Hash)
 			} else {
 				b, packed, err = s.fetch(ctx, r.Hash, from, r.Second[from.ID])
 			}

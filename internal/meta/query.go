@@ -312,7 +312,12 @@ func (v *View) Pieces(ino, first uint64, count int) (*Inode, []Place, error) {
 }
 
 func (v *View) Chunk(h Hash) (*Chunk, bool) { return v.t.chunk(h) }
-func (v *View) Need(c *Chunk) int           { return v.t.need(c, func(b *Bucket) int { return b.Copies }) }
+func (v *View) Need(c *Chunk) int {
+	return v.t.need(c, func(b *Bucket) int { return Total(b.Rule(c.Idle && v.t.idles(c) != nil)) })
+}
+
+// Idles says when a chunk is idle, nil if never.
+func (v *View) Idles(c *Chunk) *Idling { return v.t.idles(c) }
 
 // NeedNow is Need for the copies that a write waits for.
 func (v *View) NeedNow(c *Chunk) int { return v.t.need(c, (*Bucket).Writes) }

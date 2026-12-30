@@ -77,7 +77,7 @@ type (
 		Hash Hash
 		Size uint32
 		// Have are copies just uploaded for it that a receipt is held for.
-		Have []string
+		Have []Copy
 		// Avoid are servers that just failed.
 		Avoid []string
 		// Force asks for all copies anew: what is stored turned out not to count.
@@ -90,15 +90,22 @@ type (
 		// write to the bucket has to be, for choosing places without asking for a while.
 		Servers []Taker
 		Copies  int
+		// Demand is set if copies belong on certain disks, or share machines.
+		// Then Servers has each of them once for each disk.
+		Demand *Demand
 	}
 	Taker struct {
 		Address
 		Machine string
 		Free    uint64
+		Tags    []string
 	}
 	// Placing: upload the chunk to all of Servers, none when enough have it.
 	Placing struct{ Servers []Address }
-	Address struct{ ID, Addr string }
+	Address struct {
+		ID, Addr string
+		Disk     string // the one to store it on, "" for any
+	}
 
 	// QSigningKey asks for the key to check an S3 signature with. (master)
 	// "signing-key" -> SigningKey
@@ -172,17 +179,21 @@ type (
 		Up                        bool
 	}
 	RepairStatus struct {
-		Scanned      uint64 // chunks looked at in the last full round
-		LastRound    int64  // when it ended, Unix ns
-		Under        uint64 // chunks with too few copies on servers that are up
-		Over         uint64
-		Lost         uint64 // chunks in use with no copy recorded
-		Unused       uint64
-		Waiting      uint64 // chunks just written that get their other copies now
-		Repairing    int
-		CopiesMade   uint64 // since this master became active
-		CopiesCut    uint64
-		LostExamples []string
+		Scanned   uint64 // chunks looked at in the last full round
+		LastRound int64  // when it ended, Unix ns
+		Under     uint64 // chunks with too few copies on servers that are up
+		Over      uint64
+		Lost      uint64 // chunks in use with no copy recorded
+		Unused    uint64
+		// Misplaced have copies elsewhere than their buckets ask for, Sharing
+		// several on one machine as there are too few, and Idle weren't read for
+		// long. Placed counts moves to where copies belong.
+		Misplaced, Sharing, Idle, Placed uint64
+		Waiting                          uint64 // chunks just written that get their other copies now
+		Repairing                        int
+		CopiesMade                       uint64 // since this master became active
+		CopiesCut                        uint64
+		LostExamples                     []string
 		// Unknown are chunks from before the cluster was rescued from a copy of
 		// its metadata, which that doesn't have.
 		Unknown, UnknownBytes uint64
