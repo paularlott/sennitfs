@@ -418,7 +418,7 @@ func (s *State) MayHold(a *Asker, l []Held) (out []Held, err error) {
 	if !a.Limited() || len(l) == 0 {
 		return l, nil
 	}
-	return out, s.View(func(v *View) error {
+	err = s.View(func(v *View) error {
 		x := &scope{a, v, nil}
 		for _, h := range l {
 			if x.file(h.Dir, true) == nil {
@@ -427,6 +427,7 @@ func (s *State) MayHold(a *Asker, l []Held) (out []Held, err error) {
 		}
 		return nil
 	})
+	return out, err
 }
 
 // ReadOnly lists the buckets that the key may only read.
@@ -434,7 +435,7 @@ func (s *State) ReadOnly(a *Asker) (out []uint32, err error) {
 	if !a.Limited() || !slices.ContainsFunc(a.Key.Grants, func(g Grant) bool { return !g.Write }) {
 		return nil, nil
 	}
-	return out, s.View(func(v *View) error {
+	err = s.View(func(v *View) error {
 		for _, g := range a.Key.Grants {
 			if b, ok := v.t.bucket(g.Bucket); ok && !g.Write {
 				out = append(out, b.ID)
@@ -442,6 +443,7 @@ func (s *State) ReadOnly(a *Asker) (out []uint32, err error) {
 		}
 		return nil
 	})
+	return out, err
 }
 
 // Trim takes out of an answer what isn't about the key's buckets.
