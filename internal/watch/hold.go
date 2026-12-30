@@ -2,6 +2,7 @@ package watch
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/paularlott/sennit/internal/meta"
@@ -181,8 +182,33 @@ func (h *Hub) recall(ctx context.Context, dirs map[uint64]bool, who uint64) (had
 }
 
 // Command makes a change for a client, by do, after calling back what is held
-// by others of what it looks at.
+// by others of what it looks at, and filling folders that are in the way.
 func (h *Hub) Command(ctx context.Context, who uint64, c *meta.Command, s *meta.State, do func() (*meta.Reply, error)) (*meta.Reply, error) {
+	for tag := c.Hold; ; {
+		c.Hold = tag
+		r, err := h.command(ctx, who, c, s, do)
+		dir := inTheWay(err)
+		if err == nil && r.Err != nil {
+			dir = inTheWay(r.Err)
+		}
+		if dir == 0 {
+			return r, err
+		}
+		if err := h.filler.Fill(ctx, dir); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func inTheWay(err error) uint64 {
+	var e *meta.Error
+	if errors.As(err, &e) && e.Code == meta.Unfilled {
+		return e.Ino
+	}
+	return 0
+}
+
+func (h *Hub) command(ctx context.Context, who uint64, c *meta.Command, s *meta.State, do func() (*meta.Reply, error)) (*meta.Reply, error) {
 	tag := c.Hold
 	c.Hold = 0
 	if tag != 0 {
@@ -206,9 +232,19 @@ func (h *Hub) Command(ctx context.Context, who uint64, c *meta.Command, s *meta.
 		}
 	}
 	defer h.Enter(who)()
-	_, err := h.Free(ctx, who, func(saw func(uint64)) error { return s.Reads(c, saw) })
+	_, err := h.Free(ctx, who, func(saw func(uint64)) error {
+		if c.Op == "clone" { // what others made in there and have not told is to be copied as well
+			if err := h.within(c, s, saw); err != nil {
+				return err
+			}
+		}
+		return s.Reads(c, saw)
+	})
 	if err != nil {
 		h.Release(who, tag)
+		if inTheWay(err) != 0 {
+			return nil, err
+		}
 		return nil, &meta.Error{Code: meta.Unavailable, Text: err.Error()}
 	}
 	r, err := do()
@@ -231,10 +267,38 @@ func (h *Hub) Query(ctx context.Context, who uint64, run func(saw func(dir uint6
 		if a, err = run(func(dir uint64) { dirs[dir] = true }); err != nil {
 			return nil, err
 		}
+		if a != nil && a.Err != nil {
+			if dir := inTheWay(a.Err); dir != 0 {
+				if err := h.filler.Fill(ctx, dir); err != nil {
+					return nil, err
+				}
+				continue
+			}
+		}
 		if had, err := h.recall(ctx, dirs, who); err != nil {
 			return nil, &meta.Error{Code: meta.Unavailable, Text: err.Error()}
 		} else if !had {
 			return a, nil
 		}
 	}
+}
+
+// within tells of the folders held in the one that is to be cloned.
+func (h *Hub) within(c *meta.Command, s *meta.State, saw func(uint64)) error {
+	var r meta.Clone
+	if err := meta.Decode(c.Body, &r); err != nil {
+		return &meta.Error{Code: meta.Invalid, Text: err.Error()}
+	}
+	h.mu.Lock()
+	var held []uint64
+	for dir := range h.holds {
+		held = append(held, dir)
+	}
+	h.mu.Unlock()
+	return s.View(func(v *meta.View) error {
+		for _, dir := range v.Within(r.From, held) {
+			saw(dir)
+		}
+		return nil
+	})
 }

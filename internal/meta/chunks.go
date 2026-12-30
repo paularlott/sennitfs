@@ -34,6 +34,7 @@ type uses struct {
 	sizes    map[Hash]uint32 // as receipts say
 	bad      *Error
 	machines map[string]string
+	shared   bool // with files of the same bucket, so chunks are stored as well as for those
 }
 
 func (t *tx) newUses(bucket uint32, receipts []Receipt, ticket int64) *uses {
@@ -87,7 +88,7 @@ func (u *uses) add(h Hash, size uint32) {
 		// Only what is recorded counts, and enough of it for this bucket,
 		// whatever others that use the chunk ask for.
 		switch {
-		case !u.enough(c.Copies, u.writes):
+		case !u.shared && !u.enough(c.Copies, u.writes):
 			u.missing = append(u.missing, h)
 		case !u.enough(c.Copies, u.copies):
 			u.short = append(u.short, h)

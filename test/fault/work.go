@@ -55,8 +55,8 @@ type work struct {
 	bucket *meta.Bucket
 	who    []*worker
 
-	acked, unknown, refused, reads, checked, races atomic.Int64
-	bad                                            atomic.Int64
+	acked, unknown, refused, reads, checked, races, cloned atomic.Int64
+	bad                                                    atomic.Int64
 
 	mu   sync.Mutex
 	acks []time.Time
@@ -75,6 +75,9 @@ type worker struct {
 	// outcome was never learnt.
 	known map[string][]*value
 	next  int
+	// clones of the folder have what was in it, or in the clone that is written
+	// to since, when they were made. Nothing changes them.
+	clones []*worker
 }
 
 func newWork(c *cluster) *work {
@@ -191,7 +194,7 @@ func (k *worker) run() {
 		}
 		slices.Sort(all)
 		slices.Sort(names)
-		op := k.r.IntN(12)
+		op := k.r.IntN(13)
 		name := ""
 		if len(names) == 0 {
 			op = 0
@@ -292,12 +295,49 @@ func (k *worker) run() {
 			k.did(nil, "writing", name, &v)
 		case op == 8:
 			k.race(ctx, n)
+		case op == 9:
+			if len(k.clones) < 25 && k.r.IntN(3) == 0 {
+				k.clone(ctx)
+			} else if len(k.clones) > 0 {
+				c := k.clones[k.r.IntN(len(k.clones))]
+				for x := range c.known { // any of them
+					c.check(ctx, x, false)
+					break
+				}
+			}
 		default:
 			// Read one, through another client, and expect the newest.
 			k.check(ctx, all[k.r.IntN(len(all))], false)
 		}
 		time.Sleep(time.Duration(k.r.IntN(15)) * time.Millisecond)
 	}
+}
+
+// clone copies the folder as a whole, and goes on in one or the other.
+func (k *worker) clone(ctx context.Context) {
+	c := *k
+	c.path, c.known, c.clones = fmt.Sprintf("w%d-clone%d", k.id, len(k.clones)), map[string][]*value{}, nil
+	d, err := k.cl.Make(ctx, &meta.Make{Parent: k.w.bucket.Root, Name: c.path, Kind: meta.Dir, Mode: 0755})
+	if err != nil {
+		return // the name isn't used again: see below
+	}
+	c.dir = d.Ino
+	for x, v := range k.known {
+		c.known[x] = slices.Clone(v)
+	}
+	if err = k.cl.Do(ctx, "clone", &meta.Clone{From: k.dir, Ino: c.dir}, nil); err == nil {
+		k.w.ack()
+		k.w.cloned.Add(1)
+		if k.r.IntN(2) == 0 {
+			k.dir, c.dir, k.path, c.path = c.dir, k.dir, c.path, k.path
+		}
+	} else {
+		c.known = map[string][]*value{}
+		if c := meta.CodeOf(err); c != meta.Unavailable && !errors.As(err, new(*client.Unknown)) {
+			k.w.fail("cloning %s: %v", k.path, err)
+		}
+	}
+	k.clones = append(k.clones, &c)
 }
 
 // race tries to make a name that all workers try to make. One may succeed.
@@ -368,7 +408,11 @@ func (k *worker) check(ctx context.Context, name string, final bool) {
 // verify checks everything at the end.
 func (w *work) verify() {
 	var wg sync.WaitGroup
+	all := slices.Clone(w.who)
 	for _, k := range w.who {
+		all = append(all, k.clones...)
+	}
+	for _, k := range all {
 		wg.Go(func() {
 			for name := range k.known {
 				k.check(context.Background(), name, true)
@@ -397,7 +441,7 @@ func (w *work) verify() {
 
 func (w *work) count() map[string]int64 {
 	return map[string]int64{"acknowledged": w.acked.Load(), "unknown": w.unknown.Load(), "refused": w.refused.Load(),
-		"reads_checked": w.reads.Load(), "names_checked_at_end": w.checked.Load(), "races": w.races.Load(), "failures": w.bad.Load()}
+		"reads_checked": w.reads.Load(), "names_checked_at_end": w.checked.Load(), "races": w.races.Load(), "clones": w.cloned.Load(), "failures": w.bad.Load()}
 }
 
 // deleted checks that, once nothing changes any more, surplus and unused chunks

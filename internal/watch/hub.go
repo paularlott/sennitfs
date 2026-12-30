@@ -47,7 +47,8 @@ type Hub struct {
 	moved chan struct{} // closed when a watcher got further, or went
 
 	began   time.Duration
-	holds   map[uint64]*hold  // by folder
+	holds   map[uint64]*hold // by folder
+	filler  *Filler
 	tickets map[uint64]uint64 // changes being made: number, by whom
 	ticket  uint64
 }
@@ -62,8 +63,10 @@ type watcher struct {
 	by      string           // the key it came with. With another nobody is this watcher
 }
 
-func NewHub() *Hub {
-	return &Hub{m: map[uint64]*watcher{}, moved: make(chan struct{}), began: Now(), holds: map[uint64]*hold{}, tickets: map[uint64]uint64{}}
+// NewHub makes one that has unfilled folders filled by f, when they are in the
+// way of somebody.
+func NewHub(f *Filler) *Hub {
+	return &Hub{filler: f, m: map[uint64]*watcher{}, moved: make(chan struct{}), began: Now(), holds: map[uint64]*hold{}, tickets: map[uint64]uint64{}}
 }
 
 // gone drops a watcher and what it holds. h.mu is held.

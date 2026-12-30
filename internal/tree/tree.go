@@ -39,6 +39,9 @@ type Result struct {
 	Deleted               int
 	Gone                  int // from the source meanwhile
 	Failed                int
+	// Whole is set when the folder was copied as one, and what is in it wasn't
+	// counted.
+	Whole bool
 }
 
 const (
@@ -155,6 +158,13 @@ func (k *copier) run(ctx context.Context, src, dst *meta.Inode, rest []string, f
 			return nil, fmt.Errorf("%s: %w", strings.Join(rest[:n+1], "/"), err)
 		}
 		dst, first.ino = i, i.Ino
+	}
+	if o.As == nil && !o.DryRun && o.Say == nil && len(o.Exclude) == 0 && src.Bucket == dst.Bucket {
+		err := c.Do(ctx, "clone", &meta.Clone{From: src.Ino, Ino: dst.Ino, UID: o.UID, GID: o.GID}, nil)
+		if meta.CodeOf(err) != meta.NotEmpty {
+			k.r.Whole = err == nil
+			return &k.r, err
+		}
 	}
 	// The last ones found come first, so that not all are kept in memory.
 	todo := []*folder{first}

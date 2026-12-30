@@ -40,6 +40,7 @@ const (
 	TooMany     Code = "too-many"    // names of one file
 	Internal    Code = "internal"    //
 	NoWatcher   Code = "no-watcher"  // begin anew, knowing nothing
+	Unfilled    Code = "unfilled"    // Error.Ino is in the way, see like.go. Clients never get this
 )
 
 // Error is the failure of a request. It is part of the state's answer, so the
@@ -49,6 +50,7 @@ type Error struct {
 	Text   string `msgpack:"t,omitempty"`
 	Chunks []Hash `msgpack:"h,omitempty"`
 	Lock   *Lock  `msgpack:"l,omitempty"`
+	Ino    uint64 `msgpack:"i,omitempty"`
 }
 
 func (e *Error) Error() string {
@@ -338,6 +340,8 @@ type Info struct {
 	// that was made. Uploads allowed before Rescued don't count.
 	Rescued int64 `msgpack:"r,omitempty"`
 	CopyAt  int64 `msgpack:"ra,omitempty"`
+	// Unfilled is how many folders are still to get what they are like: like.go.
+	Unfilled uint64 `msgpack:"uf,omitempty"`
 }
 
 // Timing is how long things take to be given up. It is kept in the state, so all

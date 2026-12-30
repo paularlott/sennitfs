@@ -53,6 +53,8 @@ const (
 	kPart      = 'P' // upload id 0 n8 -> Part
 	kCount     = 'n' // bucket id8 -> files8 bytes8
 	kLink      = 'N' // ino8 parent8 name -> nothing: a file's names but the one its inode has
+	kLike      = 'y' // ino8 -> like: folders that are still to be filled
+	kLiked     = 'Y' // from8 ino8 -> nothing: the same by what they are like
 	kHeld      = 'h' // ino8: never stored, only told to gateways
 )
 
@@ -74,6 +76,8 @@ type tx struct {
 	short   []Hash             // chunks used now that are to have more copies
 	where   uint32             // the bucket that all it changed is in
 	wide    bool               // it is more than one
+	filling bool               // what it makes was never seen by anybody
+	filled  map[uint64]bool    // folders, by this entry
 	saw     func(uint64)       // if set, is told of each folder that is looked at, or into
 }
 
@@ -269,6 +273,7 @@ func (t *tx) lookup(parent uint64, name string) (*Inode, bool) {
 	if t.saw != nil {
 		t.saw(parent)
 	}
+	t.open(parent)
 	for _, dir := range []bool{false, true} {
 		if v, ok := t.get(entryKey(parent, name, dir)); ok {
 			i, found := t.inode(binary.BigEndian.Uint64(v))
@@ -285,6 +290,7 @@ func (t *tx) emptyDir(ino uint64) bool {
 	if t.saw != nil {
 		t.saw(ino)
 	}
+	t.open(ino)
 	empty := true
 	prefix := key(kEntry, be8(ino))
 	t.scan(prefix, nil, false, func(k, _ []byte) bool {

@@ -166,6 +166,7 @@ var commands = map[string]access{
 		}
 		return nil
 	})},
+	"clone": {forFiles, in(func(s *scope, r *Clone) *Error { return firstOf(s.file(r.From, false), s.file(r.Ino, true)) })},
 
 	"upload-start": {forFiles, in(func(s *scope, r *StartUpload) *Error { return s.bucket(r.Bucket, true) })},
 	"upload-part": {forFiles, in(func(s *scope, r *PutPart) *Error {
@@ -207,6 +208,7 @@ var commands = map[string]access{
 	"condemn-leftovers": {forMaster, nil},
 	"deleted":           {forMaster, nil},
 	"purge":             {forMaster, nil},
+	"fill":              {forMaster, nil},
 }
 
 // asking has every query, those too that the active master answers itself.

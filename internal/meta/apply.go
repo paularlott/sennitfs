@@ -47,6 +47,8 @@ var ops = map[string]struct {
 	"rename":            {op(rename), false},
 	"copy-pieces":       {op(copyPieces), false},
 	"copy":              {op(copyItems), false},
+	"clone":             {op(clone), false},
+	"fill":              {op(fill), true},
 	"upload-start":      {op(startUpload), false},
 	"upload-part":       {op(putPart), false},
 	"upload-end":        {op(endUpload), false},
@@ -112,7 +114,15 @@ func (t *tx) run(c *Command) *Reply {
 	var rep Reply
 	if !ok {
 		rep.Err = errf(Invalid, "unknown operation %q", c.Op)
-	} else if v, err := o.run(t, c.Body); err != nil {
+	} else if v, err := t.carryOut(o.run, c.Body); err != nil {
+		if err.Code == Unfilled { // it is to be done again
+			t.dirty, t.order = map[string][]byte{}, nil
+			if i, ok := load[Info](t, key(kInfo)); ok {
+				i.Now, t.info = t.now, *i
+			}
+			t.held = nil
+			return t.refuse(err)
+		}
 		// Nothing it had begun to write stays.
 		now := t.now
 		t.dirty, t.order = map[string][]byte{}, nil
@@ -139,6 +149,26 @@ func (t *tx) run(c *Command) *Reply {
 	}
 	t.save(key(kInfo), &t.info)
 	return &rep
+}
+
+// carryOut runs an operation, unless unfilled folders are in its way.
+func (t *tx) carryOut(run handler, body []byte) (v any, err *Error) {
+	defer func() {
+		if p := recover(); p != nil {
+			u, ok := p.(unfilled)
+			if !ok {
+				panic(p)
+			}
+			v, err = nil, u.refusal()
+		}
+	}()
+	some := t.info.Unfilled > 0
+	if v, err = run(t, body); err == nil && some && !t.filling {
+		if dir := t.inTheWay(); dir != 0 {
+			return nil, unfilled{dir}.refusal()
+		}
+	}
+	return v, err
 }
 
 func (t *tx) refuse(e *Error) *Reply {

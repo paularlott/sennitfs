@@ -60,6 +60,9 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 	}
 	fmt.Fprintf(w, "just written\t%d get their other copies now\n", r.Waiting)
 	fmt.Fprintf(w, "being repaired\t%d (%d copies made, %d removed since this master became active)\n", r.Repairing, r.CopiesMade, r.CopiesCut)
+	if n := s.Info.Unfilled; n > 0 {
+		fmt.Fprintf(w, "clones being filled\t%d folders or more to go. All in them can be used\n", n)
+	}
 	b := s.Balance
 	switch {
 	case b.Off && !b.Moving:

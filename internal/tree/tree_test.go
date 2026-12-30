@@ -147,6 +147,9 @@ func (r *rig) same(got, want map[string]string) {
 	}
 }
 
+// byEach has all looked at and copied one by one, and counted.
+var byEach = tree.Options{Say: func(string, string) {}}
+
 func (r *rig) cp(from, to string, o tree.Options) *tree.Result {
 	r.Helper()
 	res, err := tree.Copy(r.Context(), r.s, from, to, o)
@@ -199,7 +202,7 @@ func TestCopy(t *testing.T) {
 		}
 		return nil
 	}
-	res := r.cp("demo/src/", "/demo/a/b/", tree.Options{})
+	res := r.cp("demo/src/", "/demo/a/b/", byEach)
 	r.c.Fail = nil
 	if stored > 0 {
 		t.Error("content was moved, times:", stored)
@@ -410,7 +413,7 @@ func TestInterrupted(t *testing.T) {
 			}
 			return nil
 		}
-		_, err := tree.Copy(ctx, r.s, "demo/src", "demo/dst", tree.Options{})
+		_, err := tree.Copy(ctx, r.s, "demo/src", "demo/dst", byEach)
 		cancel()
 		r.c.Fail = nil
 		if err == nil {
@@ -448,6 +451,11 @@ func TestOtherBucket(t *testing.T) {
 
 // Others change and delete files meanwhile: each copy is one that was whole.
 func TestChangingSource(t *testing.T) {
+	t.Run("each", func(t *testing.T) { testChangingSource(t, byEach) })
+	t.Run("whole", func(t *testing.T) { testChangingSource(t, tree.Options{}) })
+}
+
+func testChangingSource(t *testing.T, o tree.Options) {
 	r := setup(t, 1, 1)
 	r.make("demo/src", meta.Dir, "")
 	for n := range 300 {
@@ -481,7 +489,7 @@ func TestChangingSource(t *testing.T) {
 		}
 	})
 	for n := range 10 {
-		r.cp("demo/src", fmt.Sprint("demo/dst", n), tree.Options{})
+		r.cp("demo/src", fmt.Sprint("demo/dst", n), o)
 	}
 	close(stop)
 	wg.Wait()
@@ -501,6 +509,11 @@ func TestChangingSource(t *testing.T) {
 // Whatever is done to a copy or to its source afterwards, the other stays as it
 // is, also once what only the changed one used has been cleared away.
 func TestCopyStaysApart(t *testing.T) {
+	t.Run("each", func(t *testing.T) { testCopyStaysApart(t, byEach) })
+	t.Run("whole", func(t *testing.T) { testCopyStaysApart(t, tree.Options{}) })
+}
+
+func testCopyStaysApart(t *testing.T, o tree.Options) {
 	r := setup(t, 2, 2)
 	now := time.Now()
 	r.c.Now = func() time.Time { return now }
@@ -580,7 +593,7 @@ func TestCopyStaysApart(t *testing.T) {
 	for _, changed := range []string{"copy", "source"} {
 		src, dst := "demo/s-"+changed, "demo/d-"+changed
 		fill(src)
-		r.cp(src, dst, tree.Options{})
+		r.cp(src, dst, o)
 		want := r.all(src)
 		r.same(r.all(dst), want)
 		one, other := dst, src
@@ -609,7 +622,7 @@ func TestLinkedAndSpecial(t *testing.T) {
 	r.make("demo/s/sock", meta.Socket, "")
 	_, err = r.s.Make(t.Context(), &meta.Make{Parent: r.at("demo/s").Ino, Name: "null", Kind: meta.CharDev, Rdev: 1<<32 | 3})
 	r.must(err)
-	res := r.cp("demo/s", "demo/d", tree.Options{})
+	res := r.cp("demo/s", "demo/d", byEach)
 	if res.Files != 2 || res.Links != 3 {
 		t.Errorf("%+v", res)
 	}

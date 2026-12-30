@@ -279,7 +279,7 @@ func (s *State) Apply(entries []mlog.Entry) (res []any, err error) {
 			}
 			for _, k := range t.order {
 				newKeys = newKeys || k[0] == kKey
-				if watched(k) {
+				if watched(k) && !t.filling {
 					rep.Changes = append(rep.Changes, Change{[]byte(k), t.dirty[k]})
 					x.Keys = append(x.Keys, []byte(k))
 				}

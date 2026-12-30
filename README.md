@@ -85,6 +85,7 @@ sennit clone --chown 33:33 --exclude .git --exclude '*.log' /mnt/latest /mnt/3.2
 - `--exclude` can be given several times and takes rsync's patterns: `.git` anywhere, `cache/` for folders only, `/tmp` for one directly in the source, `*`, `**`, `?` and `[a-z]`. `--exclude-from FILE` has one on each line. A comma separates patterns, so one with a comma in it has to be in a file. There is no `--include`.
 - Files with the same size and time are left as they are, or copied as well with `--all`. `--delete` deletes what isn't in the source, but not what is excluded. `--dry-run` only shows what would be done.
 - Mode, times and symbolic links are kept. A file with several names becomes a file for each, as with `rsync -a`. Device nodes are only copied for root. Each file is there whole or not at all, but the copy as a whole isn't one moment of the source. If it is interrupted, run it again.
+- **For root, into a new or empty folder in the same bucket and without `--exclude`, it takes well under a second** whatever the size, and the copy is one moment of the source. It can be used at once. The masters go on filling it for some seconds, which `sennit status` shows.
 
 **Who may do it:**
 
@@ -368,6 +369,8 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/rescue.sh` | All masters lost for good, and the cluster started again from a copy of the metadata |
 | `test/mutate-rescue.sh` | Breaks each rule of that in turn, to see that a test notices |
 | `test/clone.sh` | Who may do what with `sennit clone` |
+| `test/whole.sh` | How long `sennit clone` of a whole folder takes, and using the copy at once |
+| `test/mutate-clone.sh` | Breaks each rule of that in turn, to see that a test notices |
 | `test/posix.sh` | pjdfstest and fsx with mmap on a mount. What is expected to fail is listed in `test/suites/` |
 | `test/nfs-suites.sh 4` | The Connectathon tests, pjdfstest and pynfs on the NFS server, over NFSv4.0 (or `3`, without pynfs) |
 | `test/nfs.sh 4` | A whole cluster in a container, mounted over NFSv4.0 (or `3`) and used over S3 as well, also during a failover |

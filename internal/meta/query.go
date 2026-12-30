@@ -16,11 +16,14 @@ func (s *State) View(fn func(*View) error) (err error) {
 	defer s.use.RUnlock()
 	defer func() {
 		if p := recover(); p != nil {
-			se, ok := p.(storeError)
-			if !ok {
+			switch p := p.(type) {
+			case storeError:
+				err = p.err
+			case unfilled:
+				err = p.refusal()
+			default:
 				panic(p)
 			}
-			err = se.err
 		}
 	}()
 	b := s.db.NewSnapshot()
@@ -128,6 +131,7 @@ func (i *Inode) EntryKey() string {
 
 // entries walks a folder's entries whose key is after a given one.
 func (v *View) entries(ino uint64, after string, fn func(key string, child uint64) bool) {
+	v.t.open(ino)
 	prefix := key(kEntry, be8(ino))
 	start := prefix
 	if after != "" {
@@ -205,6 +209,7 @@ func (v *View) List(bucket, prefix, delimiter, after string, max int) (*Listing,
 			key string
 			ino uint64
 		}
+		v.t.open(dir)
 		inclusive := from != "" // the entry after lies in is looked into again
 		for {
 			var page []entry
@@ -554,6 +559,31 @@ func (v *View) Check() (problems []string) {
 	})
 	for r, n := range uses {
 		bad(errf(Internal, "chunk %s has %d uses in bucket %d and no record", r.h, n, r.b))
+	}
+	n := uint64(0)
+	v.t.scan(key(kLike), nil, true, func(k, val []byte) bool {
+		n++
+		var l like
+		if err := Decode(val, &l); err != nil {
+			panic(storeError{err})
+		}
+		ino := be8u(k[1:])
+		if _, ok := bucketOf[ino]; !ok {
+			bad(errf(Internal, "missing folder %d is to be filled", ino))
+		}
+		if _, ok := bucketOf[l.From]; !ok {
+			bad(errf(Internal, "folder %d is like %d, which is missing", ino, l.From))
+		}
+		if _, ok := v.t.get(likedKey(l.From, ino)); !ok {
+			bad(errf(Internal, "folder %d is like %d, which isn't noted there", ino, l.From))
+		}
+		return true
+	})
+	if v.t.scan(key(kLiked), nil, false, func([]byte, []byte) bool { n--; return true }); n != 0 {
+		bad(errf(Internal, "folders to be filled are noted %d times more than what they are like", int64(n)))
+	}
+	if v.t.scan(key(kLike), nil, false, func([]byte, []byte) bool { n++; return true }); n != v.t.info.Unfilled {
+		bad(errf(Internal, "%d folders are to be filled, and %d are recorded", n, v.t.info.Unfilled))
 	}
 	slices.Sort(problems)
 	return problems

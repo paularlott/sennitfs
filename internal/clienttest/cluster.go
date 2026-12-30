@@ -54,7 +54,7 @@ func New(dir string, servers int, chunkSize uint32) (*Cluster, error) {
 		return nil, err
 	}
 	c := &Cluster{State: s, chunks: map[string]map[meta.Hash][]byte{}, secrets: map[string]string{}, Now: time.Now}
-	c.hub.Store(watch.NewHub())
+	c.hub.Store(c.newHub())
 	ctx, cancel := context.WithCancel(context.Background())
 	c.term.Store(&term{ctx, cancel})
 	s.OnChange = func(l []meta.Touched) { c.hub.Load().Publish(l) }
@@ -71,6 +71,37 @@ func New(dir string, servers int, chunkSize uint32) (*Cluster, error) {
 		}
 	}
 	return c, nil
+}
+
+func (c *Cluster) newHub() *watch.Hub { return watch.NewHub(c.filler()) }
+
+// filler is only used on demand, unless FillAll is called: so tests see what
+// that alone does.
+func (c *Cluster) filler() *watch.Filler {
+	return &watch.Filler{State: c.State, Do: func(ctx context.Context, op string, body any) error {
+		if err := c.check("own:" + op); err != nil {
+			return err
+		}
+		r, err := c.Apply(meta.NewCommand(op, body))
+		return errors.Join(err, fail(r))
+	}}
+}
+
+// FillAll goes on with cloned folders, up to a number of steps, and says whether
+// there is more to do.
+func (c *Cluster) FillAll(steps int) (more bool, err error) {
+	for ; ; steps-- {
+		var l []uint64
+		if err := c.State.View(func(v *meta.View) error { l = v.Unfilled(0, 0); return nil }); err != nil || len(l) == 0 {
+			return false, err
+		}
+		if steps == 0 {
+			return true, nil
+		}
+		if err := c.filler().Do(context.Background(), "fill", &meta.Fill{Inos: l}); err != nil {
+			return true, err
+		}
+	}
 }
 
 func fail(r *meta.Reply) error {
@@ -276,7 +307,7 @@ func (c *Cluster) NewMaster() {
 	(*c.term.Swap(&term{ctx, cancel})).end()
 	c.over.Lock()
 	defer c.over.Unlock()
-	c.hub.Store(watch.NewHub())
+	c.hub.Store(c.newHub())
 	time.Sleep(watch.Over)
 }
 

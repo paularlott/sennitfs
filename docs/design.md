@@ -209,7 +209,17 @@ Changing a larger part of a chunk reads it, changes it, and stores the result as
 - If the client dies before that, the layers stay until the piece is next written. That costs some speed in reading it, and no more.
 - A chunk that several layers share is kept until the last of them is gone, so files changed at random take somewhat more room than their size.
 
-**`sennit clone` copies a folder with entries for metadata only.** One entry makes up to 200 files that name the same chunks, and up to eight such changes are asked for at a time. The master counts how many files use a chunk, so the original can be changed or deleted without harm to the copy. Each file is copied as it is when the entry is applied, never half changed. Before that, a mount that holds one of the folders hands over what it made there. Files of more than 1,000 chunks are built like other large ones. If the other bucket asks for more copies than a chunk has, or cuts its files in another size, the content is read and stored again.
+**`sennit clone` of a whole folder is one entry in the log**, however much is in it, when root or a key asks, the destination is empty and in the same bucket, and nothing is excluded or shown one by one (`--exclude`, `--dry-run`, `-v`). The masters only note that the new folder is like the other. What is in it is made after that:
+
+- **To everybody it is as if all was copied at that moment.** Whoever looks into such a folder first has it filled, a folder at a time, which the active master does before it answers. Whoever changes something in the source, or anywhere below it, first has the copies of that folder filled, so later changes never get into the copy.
+- **The active master fills the rest by itself**, up to 200 files an entry, going on where it was after a failover. `sennit status` shows how many folders are left.
+- Mounts that hold folders in the source hand over what they made there before it is noted.
+- A copy of a folder that is still being filled works too, and so does deleting either of them.
+- Until it is filled, the counts of files and bytes in the bucket are too low.
+
+Mistakes in this would mix up versions silently, so it is tested against a model: see [testing.md](testing.md).
+
+**In all other cases it goes through the folders, with entries for metadata only.** One entry makes up to 200 files that name the same chunks, and up to eight such changes are asked for at a time. The master counts how many files use a chunk, so the original can be changed or deleted without harm to the copy. Each file is copied as it is when the entry is applied, never half changed. Before that, a mount that holds one of the folders hands over what it made there. Files of more than 1,000 chunks are built like other large ones. If the other bucket asks for more copies than a chunk has, or cuts its files in another size, the content is read and stored again.
 
 **Through a mount, the mount does it, for whoever asks**, as an ordinary user has no cluster key. They ask by `ioctl` on folders they have open, so the kernel says who they are and has checked that they can get there, also from a container. To show that a folder isn't mounted read-only for them, they first make a file in it. The mount then checks the mode of every file and folder as the kernel would, by the user, groups and capabilities of the process. It first saves all that was written through it, as some of that isn't in the cluster yet.
 

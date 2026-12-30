@@ -103,6 +103,10 @@ func clone(ctx context.Context, cmd *cli.Command) error {
 	if o.DryRun {
 		would = "would have "
 	}
+	if r.Whole && err == nil && r.Failed == 0 {
+		fmt.Printf("copied the folder as a whole in %.2f s\n", time.Since(began).Seconds())
+		return nil
+	}
 	fmt.Printf("%scopied %s files (%s), %s folders and %s links in %.1f s\n", would, humanize.Comma(int64(r.Files)),
 		humanize.IBytes(r.Bytes), humanize.Comma(int64(r.Folders)), humanize.Comma(int64(r.Links)), time.Since(began).Seconds())
 	for _, x := range []struct {

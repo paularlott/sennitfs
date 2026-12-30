@@ -405,7 +405,9 @@ func (s *State) ReadQuery(name string, body []byte, saw func(dir uint64)) (*Answ
 func (s *State) Reads(c *Command, saw func(dir uint64)) error {
 	return s.View(func(v *View) error {
 		v.t.dirty, v.t.saw = map[string][]byte{}, saw
-		v.t.run(c)
+		if r := v.t.run(c); r.Err != nil && r.Err.Code == Unfilled {
+			return r.Err // it can't be told yet
+		}
 		return nil
 	})
 }
