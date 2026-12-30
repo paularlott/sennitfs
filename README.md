@@ -200,6 +200,8 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/balance.sh` | Chunks moving: a server and a disk added, a limit shrunk, a disk drained, with the active master and a chunk server killed meanwhile |
 | `test/copies.sh` | Copies made after the write, with a chunk server down and the active master killed |
 | `test/clone.sh` | Who may do what with `sennit clone` |
+| `test/posix.sh` | pjdfstest and fsx with mmap on a mount. What is expected to fail is listed in `test/suites/` |
+| `test/nfs-suites.sh 4` | The Connectathon tests, pjdfstest and pynfs on the NFS server, over NFSv4.0 (or `3`, without pynfs) |
 | `test/nfs.sh 4` | A whole cluster in a container, mounted over NFSv4.0 (or `3`) and used over S3 as well, also during a failover |
 | `internal/nfs/linuxtest/run.sh` | The NFS server and the mount in detail, with Linux's kernel |
 | `test/mount.sh` | Two mounts of a whole cluster: one killed, one stopped in use, and a failover |
