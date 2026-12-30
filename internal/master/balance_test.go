@@ -29,7 +29,9 @@ type rig struct {
 
 	mu      sync.Mutex
 	stored  map[diskKey]map[meta.Stamp]meta.Hash
-	syncs   []bool                                   // of each pull
+	pulls   int
+	noSync  bool                                     // the chunk servers don't know of it
+	synced  map[meta.Stamp]bool                      // copies flushed since they were made
 	fail    func(what, server string) error          // "pull", "condemn" (of the master, with no server)
 	state4  func(server, disk string) wire.CopyState // what a verify finds, 0 for what is there
 	ordered []string                                 // what was done, in order
@@ -44,7 +46,7 @@ const (
 // newRig has servers, each on its own machine and with as many disks of one size
 // as given, and a bucket with copies.
 func newRig(t *testing.T, copies int, disks ...int) *rig {
-	r := &rig{t: t, stored: map[diskKey]map[meta.Stamp]meta.Hash{}}
+	r := &rig{t: t, stored: map[diskKey]map[meta.Stamp]meta.Hash{}, synced: map[meta.Stamp]bool{}}
 	var err error
 	if r.state, err = meta.Open(t.TempDir(), 0, nil); err != nil {
 		t.Fatal(err)
@@ -100,7 +102,7 @@ func (r *rig) serve(mux *http.ServeMux, id string) {
 	wire.Handle(mux, "/chunks/pull", func(_ context.Context, p *wire.Pull) (any, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		r.syncs = append(r.syncs, p.Sync)
+		r.pulls++
 		r.ordered = append(r.ordered, "pull "+id)
 		if r.fail != nil {
 			if err := r.fail("pull", id); err != nil {
@@ -118,7 +120,12 @@ func (r *rig) serve(mux *http.ServeMux, id string) {
 	wire.Handle(mux, "/chunks/verify", func(_ context.Context, v *wire.Verify) (any, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		var out wire.Verified
+		out := wire.Verified{Synced: v.Sync && !r.noSync}
+		for _, i := range v.Items {
+			if v.Sync {
+				r.synced[i.Copy.Stamp] = true
+			}
+		}
 		for _, i := range v.Items {
 			state := wire.Missing
 			if r.stored[diskKey{id, i.Copy.Disk}][i.Copy.Stamp] == i.Hash {
@@ -266,8 +273,8 @@ func TestBalanceMoves(t *testing.T) {
 	if got := r.condemned(); got != moved {
 		t.Error("condemned", got, "of", moved)
 	}
-	if slices.Contains(r.syncs, false) || len(r.syncs) != moved {
-		t.Error("copies that weren't made to be on the disk before the old ones go", r.syncs)
+	if len(r.synced) != moved || r.pulls != moved {
+		t.Error("not all copies were on the disk before the old ones went:", len(r.synced), r.pulls, moved)
 	}
 	// Copy, read back, record, read the one that stays, condemn.
 	var order []string
@@ -342,7 +349,8 @@ func TestBalanceLeavesAlone(t *testing.T) {
 				return 0
 			}
 		},
-		"switched off": func(r *rig) { r.term.m.cfg.Timing.NoBalance = true },
+		"a chunk server doesn't flush first": func(r *rig) { r.noSync = true },
+		"switched off":                       func(r *rig) { r.term.m.cfg.Timing.NoBalance = true },
 		"a server is restarting": func(r *rig) {
 			r.term.live["s2"].seen = time.Now().Add(-time.Minute)
 		},
@@ -441,9 +449,9 @@ func TestBalanceTargetFails(t *testing.T) {
 		t.Error("left out altogether", k.takes, k.shut)
 	}
 	// It is left alone for a while.
-	pulls := len(r.syncs)
+	pulls := r.pulls
 	r.term.even(&evening)
-	for _, x := range r.ordered[len(r.ordered)-(len(r.syncs)-pulls):] {
+	for _, x := range r.ordered[len(r.ordered)-(r.pulls-pulls):] {
 		if x == "pull s2" {
 			t.Error("tried again at once")
 		}

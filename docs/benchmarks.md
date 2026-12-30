@@ -400,3 +400,14 @@ At 10 million, finding a file by its path takes 0.16 ms, going through all chunk
 **For 100 million files** that means about 23 GB on each master, with the same memory. That is worked out from the above and wasn't tried. The bytes written per file go on rising slowly, and random look-ups will need the disk more often.
 
 Badger, as it was before, flushing before each answer, at 500,000 files: 10,500 files per second, 6,650 bytes written, 72 flushes per 1,000 files and 1,145 bytes kept for each.
+
+## Moving chunks
+
+In one container on the Mac, 3 chunk servers of which one is new, `balance_mbps = 500`, and each flush of a disk made 5 ms longer, as a consumer SSD may take. One run each, except for the last row, with 2:
+
+| Chunks of | A flush for each chunk | One for up to 256 |
+| --- | --- | --- |
+| 16 KB, 30,000 files | 551 a second, 8.8 MB/s | **5,299 a second, 84.8 MB/s** |
+| 1 MB, 1,200 files | 188 and 190 MB/s | 95 and 286 MB/s |
+
+The time has up to 3 s in it until a round begins, and with 95 MB/s it took two rounds. On the three servers, with a flush for each, a balancing took 16 minutes at some 21 MB/s, at times 5 MB/s.
