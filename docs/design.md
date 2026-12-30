@@ -162,7 +162,7 @@ Large files are built out of sight in batches and then given their name in one e
 
 Byte-range locks, of NFSv4 and mounts, are kept by the masters, in the log, by file number and session. All NFS servers and mounts see the same ones and they survive a failover. Who waits for one asks again after 2 ms, then less often, up to every 0.1 s, so it isn't first come, first served. When an NFS server dies its session ends within a minute and its locks go. Writes from it are refused afterwards, so it can't write on under a lock it has lost. NFSv3 locks (NLM) aren't supported: mount with v4.0, or `nolock`.
 
-NFSv4 clients can also open a file and deny others to read or write it (share reservations). **That holds only among the clients of one NFS server**, not between machines. It is there for clients that can't open a file without it. The clients of Linux and macOS don't use it.
+In NFSv4 a client can also open a file and deny others to read or write it (share reservations). **Such an open is refused** (`NFS4ERR_NOTSUPP`): one NFS server can't keep the others to it, and there is no way to give the file and say so. The clients of Linux and macOS don't ask for it, Windows' would.
 
 ## Keeping metadata in memory
 

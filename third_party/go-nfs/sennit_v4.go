@@ -141,7 +141,7 @@ func nfs4bClose(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4S
 	if st != nfs4OK {
 		return st
 	}
-	id, st := c.w.Server.nfs4State().close(req.StateID)
+	id, st := c.w.Server.nfs4State().closeFile(req.StateID, req.Seqid, nfs4bPath(ino))
 	if st == nfs4ErrBadStateID && c.gone(b, ino) {
 		st = nfs4ErrNoEnt // see nfs4OnClose
 	}
@@ -294,7 +294,7 @@ func nfs4bLock(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4St
 	var denied *nfs4LockDenied
 	if req.Locker.NewLockOwner {
 		o := req.Locker.OpenOwner
-		id, denied, st = sm.lock(o.OpenStateID, o.LockOwner, nfs4bPath(ino), r)
+		id, denied, st = sm.lockFor(o.OpenStateID, o.LockOwner, nfs4bPath(ino), r)
 	} else {
 		id, denied, st = sm.lockByStateID(req.Locker.LockOwner.LockStateID, nfs4bPath(ino), r)
 	}
@@ -461,7 +461,12 @@ func nfs4bOpen(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4St
 	if st != nfs4OK {
 		return st
 	}
-	if req.ShareAccess == 0 || (req.ShareAccess|req.ShareDeny)&^nfs4ShareBoth != 0 || req.OpenType > nfs4OpenCreate {
+	if req.ShareDeny != nfs4ShareDenyNone {
+		// Other servers have the same files, and this one can't keep their
+		// clients out. There is no way to say so but to refuse.
+		return nfs4ErrNotSupp
+	}
+	if req.ShareAccess == 0 || req.ShareAccess&^nfs4ShareBoth != 0 || req.OpenType > nfs4OpenCreate {
 		return nfs4ErrInval
 	}
 	sm := c.w.Server.nfs4State()
@@ -517,13 +522,6 @@ func nfs4bOpen(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4St
 				return st
 			}
 			r.Set = set.attrs
-			if s := r.Set.SetSize; r.How == Unchecked && s != nil && *s == 0 {
-				if a, err := b.Lookup(c.ctx, c.callerCred(), ino, req.File); err == nil {
-					if st := sm.mayShare(req.Owner, nfs4bPath(a.Ino), req.ShareAccess|nfs4ShareAccessWrite, req.ShareDeny); st != nfs4OK {
-						return st
-					}
-				}
-			}
 			if m, err = b.Create(c.ctx, c.callerCred(), ino, req.File, r); err != nil {
 				return nfs4bStatus(err)
 			}
@@ -558,7 +556,7 @@ func nfs4bOpen(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4St
 	default:
 		return nfs4ErrSymlink
 	}
-	if out.StateID, st = sm.openFor(req.Owner, nfs4bPath(a.Ino), req.ShareAccess, req.ShareDeny); st != nfs4OK {
+	if out.StateID, st = sm.openFor(req.Owner, nfs4bPath(a.Ino), req.ShareAccess); st != nfs4OK {
 		return st
 	}
 	c.setFile(a.Ino)
@@ -579,10 +577,14 @@ func nfs4bOpenConfirm(c *nfs4Compound, _ Backend, args io.Reader, res io.Writer)
 
 func nfs4bOpenDowngrade(c *nfs4Compound, _ Backend, args io.Reader, res io.Writer) nfs4Status {
 	var req nfs4OpenDowngradeArgs
-	if _, st := c.file(args, &req); st != nfs4OK {
+	ino, st := c.file(args, &req)
+	if st != nfs4OK {
 		return st
 	}
-	id, st := c.w.Server.nfs4State().downgrade(req.StateID, req.ShareAccess, req.ShareDeny)
+	if req.ShareDeny != nfs4ShareDenyNone {
+		return nfs4ErrInval
+	}
+	id, st := c.w.Server.nfs4State().downgrade(req.StateID, nfs4bPath(ino), req.ShareAccess)
 	if st != nfs4OK {
 		return st
 	}

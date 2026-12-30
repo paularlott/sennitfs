@@ -351,6 +351,9 @@ func nfs4DecodeSetAttrs(fattr nfs4FAttr) (nfs4SetAttrs, nfs4Status) {
 			if err := xdrReadLimited(vals, &who, nfs4ArgLimit); err != nil {
 				return nfs4SetAttrs{}, nfs4ErrBadXDR
 			}
+			if who == "" { // sennit: added
+				return nfs4SetAttrs{}, nfs4ErrInval
+			}
 			if n, err := strconv.ParseUint(who, 10, 32); err == nil {
 				id32 := uint32(n)
 				if id == nfs4AttrOwner {

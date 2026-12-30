@@ -75,6 +75,11 @@ func TestCutWithoutPermission(t *testing.T) {
 	must(t, p.owner.set(h, sattr(0444)), ok, "chmod")
 	must(t, p.owner.cut4(h, o.id, 3), ok, "ftruncate")
 	// An open that is narrowed to reading.
+	st, _ = p.owner.v4(o.put(), op(21, o.id, uint32(9), uint32(1), uint32(0)))
+	must(t, st, 22, "narrowed to what it wasn't opened for")
+	must(t, p.owner.set(h, sattr(0644)), ok, "chmod")
+	o, st = p.owner.open4for(p.top, "f", "w", 1, nil)
+	must(t, st, ok, "open to read as well")
 	st, r := p.owner.v4(o.put(), op(21, o.id, uint32(9), uint32(1), uint32(0)))
 	must(t, st, ok, "downgrade")
 	p.owner.next(r)
@@ -91,38 +96,86 @@ func TestCutWithoutPermission(t *testing.T) {
 	}
 }
 
-// What an open denies, others of the same server aren't given, until it ends.
-func TestShares(t *testing.T) {
+// An open that denies others something is refused: another server couldn't be kept
+// to it. The file isn't made or emptied either.
+func TestShareDeny(t *testing.T) {
 	p := folks(t)
 	p.root.set(p.top, sattr(0777))
-	const shareDenied, locked = 10015, 10012
-	o, st := p.owner.open4deny(p.top, "f", "o", 3, 2, unchecked4())
+	h := p.file(t, p.top, "f", 0644)
+	p.owner.write(h, 0, []byte("content"), 2)
+	for deny := uint32(1); deny <= 3; deny++ {
+		_, st := p.owner.open4deny(p.top, "f", "o", 3, deny, sized4(0))
+		must(t, st, 10004, "of a file that is there")
+		_, st = p.owner.open4deny(p.top, "new", "o", 3, deny, unchecked4())
+		must(t, st, 10004, "of a new one")
+	}
+	if a, _ := p.root.attr(h); a.Size != 7 {
+		t.Errorf("it has %d bytes", a.Size)
+	}
+	_, st := p.owner.lookup(p.top, "new")
+	must(t, st, noent, "the new one")
+}
+
+// Closing a file lets go of the locks had with that open, for all servers, and
+// saves what was written under them. The close can be asked again.
+func TestCloseReleasesLocks(t *testing.T) {
+	p := folks(t)
+	p.root.set(p.top, sattr(0777))
+	o, st := p.owner.open4(p.top, "f", "o", unchecked4())
 	must(t, st, ok, "open")
 	must(t, p.owner.set(o.h, sattr(0666)), ok, "chmod")
-	_, st = p.owner.write4(o, o.id, 0, []byte("content"), 2)
+	other, st := p.owner.open4(p.top, "g", "o", unchecked4())
+	must(t, st, ok, "open another")
+	lock, st := p.owner.lock4(o, "l", true, 0, 10)
+	must(t, st, ok, "lock")
+	_, st = p.owner.lock4(other, "l", true, 0, 10)
+	must(t, st, ok, "lock the other file")
+	_, st = p.owner.write4(o, lock, 0, []byte("content"), 0)
 	must(t, st, ok, "write")
-	try := func(what string, access, deny uint32, how raw, want uint32) *opened {
-		t.Helper()
-		x, st := p.root.open4deny(p.top, "f", "other", access, deny, how)
-		must(t, st, want, what)
-		return x
+	_, st = p.owner.write4(other, lock, 0, []byte("x"), 0)
+	must(t, st, badState, "write with a stateid of another file")
+	must(t, p.owner.cut4(other.h, o.id, 0), badState, "cut with one")
+	b, st := p.group.open4(p.top, "f", "o", nil) // through the other server
+	must(t, st, ok, "open")
+	_, st = p.group.lock4(b, "l", true, 5, 10)
+	must(t, st, denied, "lock what is locked")
+	closing := func(seq uint32) uint32 {
+		st, _ := p.owner.v4(o.put(), op(4, seq, o.id))
+		return st
 	}
-	x := try("to read", 1, 0, nil, ok)
-	try("to write", 2, 0, nil, shareDenied)
-	try("denying reads, as one has it to read", 1, 1, nil, shareDenied)
-	try("emptying it", 1, 0, sized4(0), shareDenied)
-	if a, _ := p.root.attr(o.h); a.Size != 7 {
-		t.Fatalf("refused, and yet it has %d bytes", a.Size)
+	must(t, closing(7), ok, "close")
+	must(t, closing(7), ok, "close, asked again")
+	must(t, closing(8), badState, "another close")
+	_, st = p.group.lock4(b, "l", true, 5, 10)
+	must(t, st, ok, "lock after the close")
+	if got := p.group.all(o.h); string(got) != "content" {
+		t.Errorf("read %q", got)
 	}
-	_, st = p.root.write4(x, stateID{}, 0, []byte("x"), 0)
-	must(t, st, locked, "write without an open")
-	o2, st := p.owner.open4deny(p.top, "f", "o", 1, 0, nil)
-	must(t, st, ok, "the same owner again")
-	st, _ = p.owner.v4(o.put(), op(4, uint32(1), o2.id))
-	must(t, st, ok, "close")
-	try("to write, now that it is closed", 2, 0, nil, ok)
-	_, st = p.owner.open4deny(p.top, "f", "o", 1, 2, nil)
-	must(t, st, shareDenied, "denying what another does")
+	g, st := p.group.open4for(p.top, "g", "o", 1, nil)
+	must(t, st, ok, "open")
+	_, st = p.group.lock4(g, "l", false, 0, 1)
+	must(t, st, denied, "the lock on the other file")
+}
+
+// A lock made piece by piece is one.
+func TestLockPieces(t *testing.T) {
+	p := folks(t)
+	p.root.set(p.top, sattr(0777))
+	o, _ := p.owner.open4(p.top, "f", "o", unchecked4())
+	must(t, p.owner.set(o.h, sattr(0666)), ok, "chmod")
+	for _, r := range [][2]uint64{{50, 25}, {25, 25}, {60, 65}} {
+		_, st := p.owner.lock4(o, "l", true, r[0], r[1])
+		must(t, st, ok, "lock")
+	}
+	st, r := p.group.v4(o.put(), op(13, uint32(1), uint64(0), ^uint64(0), p.group.who, "l"))
+	must(t, st, denied, "lockt")
+	p.group.next(r)
+	var h [2]uint32
+	var off, n uint64
+	p.group.get(r, &h, &off, &n)
+	if off != 25 || n != 100 {
+		t.Errorf("locked from %d, %d bytes", off, n)
+	}
 }
 
 func TestVerify(t *testing.T) {
