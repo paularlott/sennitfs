@@ -56,7 +56,7 @@ Since then 80 more runs after changes to the mount, for `sennit clone` and for w
 
 ## Adding and removing masters
 
-- **`test/masters.sh`** passed, with real processes in a container and files written all along, each checked afterwards. One process with data grows to three masters and three chunk servers, copies are raised, the first machine is destroyed and replaced, and the cluster shrinks to one master again. None of 2,400 files was missing or wrong, and the longest wait was 2.3 s.
+- **`test/masters.sh`** passed, with real processes in a container and files written all along, each checked afterwards. One process with data grows to three masters and three chunk servers, copies are raised, the first machine is destroyed and replaced, and the cluster shrinks to one master again. None of 1,951 files was missing or wrong, and the longest wait was 2.2 s.
 - **`test/upgrade.sh`** passed: data made by 0.1.0 is opened with the same masters, and one is added and one removed.
 - **Not tested:** five masters with real processes, on real networks, and two changes of address at once.
 
