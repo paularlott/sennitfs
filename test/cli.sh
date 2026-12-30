@@ -116,6 +116,8 @@ disk=$("$s" server list | grep -Eo "/[^ ]*/c3/[^ ]*" | head -1)
 if out=$(echo y | "$s" server drain c3 "$disk" 2>&1); then ok "server drain, one disk, confirmed"; else fail "server drain, one disk, confirmed"; fi
 has "  is draining" "draining c3 $disk" status
 has "  undrain" "" server undrain c3 "$disk"
+has "server balance" "" server balance
+has "server balance --stop" "" server balance --stop
 has "server drain --yes" "" server drain c3 --yes
 has "  is draining" "^c3 .*draining" server list
 has "server undrain" "" server undrain c3

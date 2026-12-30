@@ -66,6 +66,8 @@ type (
 	LockReply struct{ Lock *Lock }
 	QInfo     struct{} // "info" -> Info
 
+	// QBalance evens out the disks now, or stops that. (master) "balance" -> nothing
+	QBalance struct{ On bool }
 	// QAllocate asks where to put chunks. (master) "allocate" -> Allocation
 	QAllocate struct {
 		Bucket uint32
@@ -121,6 +123,7 @@ type (
 	// BalanceStatus is about chunks moving between disks.
 	BalanceStatus struct {
 		Off    bool // evening out is switched off
+		Asked  bool // it goes on because it was asked for
 		Moving bool
 		Left   uint64 // bytes above the average: about what is left to move
 		Moved  uint64 // chunks, since this master became active

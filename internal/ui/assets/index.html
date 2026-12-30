@@ -119,7 +119,8 @@
         </section>
 
         <section class="card">
-          <div class="head"><h2>Chunk servers</h2><span class="dim" x-text="serversText()"></span></div>
+          <div class="head"><h2>Chunk servers</h2><span class="dim" x-text="serversText()"></span>
+            <button class="btn push" type="button" x-show="status.servers.length" :disabled="busy || stale()" @click="askBalance()" x-text="status.balance.asked ? 'Stop balancing' : 'Balance now'"></button></div>
           <p class="empty" x-show="!status.servers.length">No chunk server has joined. Start one and it appears here.</p>
           <ul class="servers">
             <template x-for="s in status.servers" :key="s.id">

@@ -41,6 +41,7 @@ type balance struct {
 	mu         sync.Mutex
 	came, went []change
 	refused    map[diskKey]time.Time
+	asked      bool // to even out now, however little there is to gain
 	moving     bool
 	left       uint64 // bytes above the average
 	moved      uint64 // chunks, since this master became active
@@ -55,7 +56,7 @@ func (t *term) balancing() {
 	var until time.Time
 	for sleep(t.ctx, balanceTick) {
 		sig := t.signature()
-		if sig == idle && time.Now().Before(until) {
+		if sig == idle && time.Now().Before(until) && !t.askedFor() {
 			continue
 		}
 		moved, again, walked := t.even(&evening)
@@ -75,6 +76,22 @@ func (t *term) balancing() {
 		}
 		idle, until = sig, time.Now().Add(wait)
 	}
+}
+
+// evenNow starts evening out because a person asked for it, or stops that. It isn't in the log: a new master
+// doesn't go on with it.
+func (t *term) evenNow(on bool) {
+	t.log.Info("asked to even out the disks", "on", on)
+	t.bal.mu.Lock()
+	defer t.bal.mu.Unlock()
+	t.bal.asked = on
+	t.bal.moving = t.bal.moving || on // as it will be in a moment
+}
+
+func (t *term) askedFor() bool {
+	t.bal.mu.Lock()
+	defer t.bal.mu.Unlock()
+	return t.bal.asked
 }
 
 // settled returns the chunk servers, if this is a time to move chunks: one that
@@ -140,7 +157,11 @@ func (t *term) planFrom(p *place) *plan {
 				takes: s.mayTake(id), shut: now.Before(t.bal.refused[k])})
 		}
 	}
-	return newPlan(l, float64(t.m.cfg.Timing.BalancePercent)/100)
+	start := float64(t.m.cfg.Timing.BalancePercent) / 100
+	if t.bal.asked {
+		start /= 10
+	}
+	return newPlan(l, start)
 }
 
 type move struct {
@@ -170,14 +191,23 @@ func (t *term) even(evening *bool) (moved int, again, walked bool) {
 			drains[diskKey{s.ID, d}] = 0
 		}
 	}
+	asked, off := t.askedFor(), t.m.cfg.Timing.NoBalance
 	pl := t.planFrom(p)
-	off := t.m.cfg.Timing.NoBalance
 	switch {
-	case off || !pl.uneven(pl.stop):
+	case off && !asked || !pl.uneven(pl.stop):
 		*evening = false
-	case pl.uneven(pl.start):
+	case asked || pl.uneven(pl.start):
 		*evening = true
 	}
+	defer func() {
+		// Done, or no chunk can be moved any more.
+		if asked && (!*evening || walked && moved == 0) {
+			t.bal.mu.Lock()
+			t.bal.asked = false
+			t.bal.mu.Unlock()
+			t.log.Info("evened out the disks as asked", "disks", pl.describe())
+		}
+	}()
 	t.note(pl, *evening)
 	defer func() {
 		if moved > 0 {
@@ -203,6 +233,9 @@ func (t *term) even(evening *bool) (moved int, again, walked bool) {
 			return false
 		}
 		pl, built = t.planFrom(p), time.Now()
+		if asked && !t.askedFor() { // stopped
+			*evening = !off && pl.uneven(pl.start)
+		}
 		t.note(pl, *evening)
 		return true
 	}
@@ -273,7 +306,7 @@ func (t *term) even(evening *bool) (moved int, again, walked bool) {
 				return moved, false, false
 			}
 		}
-		if *evening && len(drains) == 0 && !pl.uneven(pl.stop) {
+		if len(drains) == 0 && (!*evening || !pl.uneven(pl.stop)) {
 			break
 		}
 	}
@@ -561,7 +594,7 @@ func (t *term) balanced(s *meta.Status) {
 	t.bal.mu.Lock()
 	defer t.bal.mu.Unlock()
 	b := &s.Balance
-	b.Off, b.Moving, b.Left, b.Moved = t.m.cfg.Timing.NoBalance, t.bal.moving, t.bal.left, t.bal.moved
+	b.Off, b.Asked, b.Moving, b.Left, b.Moved = t.m.cfg.Timing.NoBalance, t.bal.asked, t.bal.moving, t.bal.left, t.bal.moved
 	for _, x := range s.Servers {
 		add := func(disk, path string) {
 			n, known := t.bal.drains[diskKey{x.ID, disk}]

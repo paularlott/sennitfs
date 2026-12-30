@@ -14,7 +14,7 @@ import (
 
 // Version is raised in its second number, or the first, when anything changes in
 // what is stored or in what the parts say to each other, and else in the third.
-const Version = "0.2.0"
+const Version = "0.2.1"
 
 func parse(v string) (n [3]int, ok bool) {
 	l := strings.Split(v, ".")

@@ -58,6 +58,13 @@ var serverCommand = &cli.Command{
 			}),
 		},
 		{
+			Name: "balance", Usage: "Move chunks now until all disks are equally full for their size, also when they are nearly so: status shows how far it is",
+			Flags: []cli.Flag{&cli.BoolFlag{Name: "stop", Usage: "stop what was started with this"}},
+			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
+				return c.Balance(ctx, !cmd.GetBool("stop"))
+			}),
+		},
+		{
 			Name: "forget", Usage: "Remove a chunk server that is gone for good",
 			Arguments: []cli.Argument{arg("name", "the chunk server")},
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {

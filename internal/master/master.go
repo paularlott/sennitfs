@@ -499,6 +499,14 @@ func (m *Master) query(ctx context.Context, q *meta.Query) (*meta.Answer, error)
 	if q.Name != "status" {
 		m.queries.Add(1)
 	}
+	if q.Name == "balance" {
+		var b meta.QBalance
+		if err := meta.Decode(q.Body, &b); err != nil {
+			return nil, &meta.Error{Code: meta.Invalid, Text: err.Error()}
+		}
+		t.evenNow(b.On)
+		return &meta.Answer{Body: meta.Encode(struct{}{})}, nil
+	}
 	if q.Name == "allocate" {
 		// Only advice: the change that uses the copies is checked by itself.
 		var a meta.QAllocate

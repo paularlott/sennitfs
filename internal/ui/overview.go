@@ -79,6 +79,7 @@ type (
 	}
 	balance struct {
 		Off    bool    `json:"off"`
+		Asked  bool    `json:"asked"`
 		Moving bool    `json:"moving"`
 		Left   uint64  `json:"left"` // bytes
 		Drains []drain `json:"drains"`
@@ -127,7 +128,7 @@ func summarise(st *meta.Status) *overview {
 		Unused: rp.Unused, Waiting: rp.Waiting, Repairing: rp.Repairing, CopiesMade: rp.CopiesMade, CopiesCut: rp.CopiesCut,
 		LostExamples: append([]string{}, rp.LostExamples...)}
 	b := st.Balance
-	o.Balance = balance{Off: b.Off, Moving: b.Moving, Left: b.Left, Drains: []drain{}}
+	o.Balance = balance{Off: b.Off, Asked: b.Asked, Moving: b.Moving, Left: b.Left, Drains: []drain{}}
 	for _, d := range b.Drains {
 		o.Balance.Drains = append(o.Balance.Drains, drain{d.Server, d.Disk, d.Left, d.Known})
 	}
@@ -198,6 +199,26 @@ func summarise(st *meta.Status) *overview {
 		o.Alerts = append(o.Alerts, alert{"warn", t})
 	}
 	return o
+}
+
+func (s *server) balance(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		On *bool `json:"on"`
+	}
+	if err := input(r, &in); err != nil {
+		return err
+	}
+	if in.On == nil {
+		return bad("on is missing.")
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
+	if err := s.c.Balance(ctx, *in.On); err != nil {
+		return err
+	}
+	s.log.Info("ui: evening out disks", "on", *in.On)
+	reply(w, http.StatusOK, struct{}{})
+	return nil
 }
 
 func (s *server) drain(w http.ResponseWriter, r *http.Request) error {

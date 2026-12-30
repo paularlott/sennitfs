@@ -334,6 +334,13 @@ func (c *Client) DeleteUser(ctx context.Context, key string) error {
 	return c.Do(ctx, "user-delete", &meta.DeleteUser{Key: key}, nil)
 }
 
+// Balance has the active master even out how full the disks are now, or stop
+// what was asked for.
+func (c *Client) Balance(ctx context.Context, on bool) error {
+	_, err := ask[struct{}](c, ctx, "balance", &meta.QBalance{On: on})
+	return err
+}
+
 // DrainDisk empties one disk, by its folder or id, or takes it into use again.
 func (c *Client) DrainDisk(ctx context.Context, server, disk string, drain bool) error {
 	return c.Do(ctx, "server-drain", &meta.DrainServer{ID: server, Disk: disk, Drain: drain}, nil)

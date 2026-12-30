@@ -291,6 +291,47 @@ func TestBalanceMoves(t *testing.T) {
 	}
 }
 
+// What is asked for is done where it wouldn't begin by itself, more exactly, and
+// then it is over.
+func TestBalanceAsked(t *testing.T) {
+	r := newRig(t, 1, 1, 1, 1)
+	h := append(r.write(4, d1), r.write(1, d2)...)
+	r.write(1, d3)
+	r.term.m.cfg.Timing.NoBalance = true
+	evening := false
+	if moved, _, walked := r.term.even(&evening); moved != 0 || walked {
+		t.Fatal("moved by itself", moved)
+	}
+	status := func() meta.BalanceStatus {
+		var s meta.Status
+		r.term.balanced(&s)
+		return s.Balance
+	}
+	r.term.evenNow(true)
+	if b := status(); !b.Asked || !b.Moving {
+		t.Fatalf("%+v", b)
+	}
+	// A server that restarts is waited for, and the request isn't forgotten.
+	r.term.live["s2"].checked = false
+	if moved, _, _ := r.term.even(&evening); moved != 0 || !status().Asked {
+		t.Fatal("moved", moved, status())
+	}
+	r.term.live["s2"].checked = true
+	moved, _, _ := r.term.even(&evening)
+	if n := r.count(h); moved != 2 || n[d1] != 2 {
+		t.Fatal("moved", moved, n)
+	}
+	if again, _, _ := r.term.even(&evening); again != 0 || evening || status().Asked || status().Moving {
+		t.Fatalf("again %d, %+v", again, status())
+	}
+	r.write(3, d1)
+	r.term.evenNow(true)
+	r.term.evenNow(false)
+	if moved, _, _ := r.term.even(&evening); moved != 0 || status().Asked || status().Moving {
+		t.Fatalf("stopped, but moved %d, %+v", moved, status())
+	}
+}
+
 func TestBalanceLeavesAlone(t *testing.T) {
 	for name, do := range map[string]func(r *rig){
 		"the new copy can't be read": func(r *rig) {

@@ -40,6 +40,7 @@ type cluster struct {
 	*clienttest.Cluster
 	trouble bool
 	silent  atomic.Bool
+	asked   atomic.Bool // to even out the disks
 
 	mu    sync.Mutex
 	begun time.Time
@@ -73,6 +74,12 @@ func (c *cluster) move() {
 }
 
 func (c *cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error) {
+	if q.Name == "balance" {
+		var b meta.QBalance
+		err := meta.Decode(q.Body, &b)
+		c.asked.Store(b.On)
+		return &meta.Answer{Body: meta.Encode(struct{}{})}, err
+	}
 	if q.Name != "status" {
 		return c.Cluster.Query(ctx, q)
 	}
@@ -94,7 +101,7 @@ func (c *cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 		{ID: "m2", Addr: "10.0.0.12:7000", Mode: "following", Epoch: 195, LastIndex: 48213, Applied: 48210, Reachable: true, SecondsSinceSeen: 0.2},
 		{ID: "m3", Addr: "10.0.0.13:7000", Mode: "following", Epoch: 195, LastIndex: 48209, Applied: 48209, Reachable: true, SecondsSinceSeen: 0.3},
 	}
-	st.Balance = meta.BalanceStatus{Moving: true, Left: 184e9}
+	st.Balance = meta.BalanceStatus{Asked: c.asked.Load(), Moving: true, Left: 184e9}
 	st.Repair = meta.RepairStatus{Scanned: 812345, LastRound: time.Now().Add(-40 * time.Second).UnixNano(), Unused: 214, CopiesMade: 1302, CopiesCut: 96}
 	for n := range st.Servers {
 		s := &st.Servers[n]

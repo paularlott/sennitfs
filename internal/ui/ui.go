@@ -141,6 +141,7 @@ func (s *server) handler() http.Handler {
 	api("PATCH /api/users/{key}", s.updateUser)
 	api("DELETE /api/users/{key}", s.deleteUser)
 	api("POST /api/servers/{id}/drain", s.drain)
+	api("POST /api/balance", s.balance)
 
 	return secured(csrf(mux))
 }

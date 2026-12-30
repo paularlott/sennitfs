@@ -338,6 +338,8 @@ A new disk or server is empty, and one whose limit was made smaller is too full.
 
 **When.** It begins once a disk is more than `balance_percent` (5) points from the average fill, and goes on until none is further than 2 fifths of that, 2 points. A copy moves only if the disk it goes to is not fuller after than the one it left, so every move evens out and moving ends, however old the numbers are. Where the machines don't allow more, as with 3 machines and 3 copies, it stops there.
 
+**When asked.** `sennit server balance` has the active master begin at once, with a tenth of those limits: until all are within 0.2 points, or no chunk is left that a move would help. It works with `no_balance` too. The master only remembers it, so if it fails, ask again. `--stop` ends it.
+
 **A move** is: a chunk server fetches the copy, flushes it to the disk, and reads it back. The master records it. Only then is the old copy condemned, after the other copies that stay were read, as for any copy too many. So a chunk has one copy more than it needs for a moment, never one fewer. Between disks of one machine a record has one copy for both, so the entry that records the new one condemns the old. Many moves are noted in one entry.
 
 **What is on its way counts.** A condemned copy takes its room until `delete_wait` is over, so it is counted as gone already, and a copy just made as arrived before its server says so. Without this the same data would be moved again and again while the source still looked full.

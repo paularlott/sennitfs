@@ -134,6 +134,12 @@ sleep 8; is "nothing is on it once what was condemned is deleted" "$(s status | 
 disks c1 '"/data/dev/c1/disk2=2GB"'; stop c1; run c1
 evened "without it" c1/disk2=2 c2/disk1=1 c3/disk1=1 c4/disk1=1
 
+# Even enough to be left alone, until it is asked for.
+before=$(moved); s server balance
+for i in $(seq 60); do s status | grep -q "nothing to move" && break; sleep 1; done
+python3 fill.py c1/disk2=2 c2/disk1=1 c3/disk1=1 c4/disk1=1 | sed "s/^/note asked for, $(($(moved) - before)) moved: /"
+is "evened out when asked" "$(s status | grep -c "nothing to move")" 1
+
 touch stop; wait $work
 read -r written errors <work.out
 echo "note $written files written and read back meanwhile"

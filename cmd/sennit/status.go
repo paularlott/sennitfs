@@ -53,7 +53,7 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 	fmt.Fprintf(w, "being repaired\t%d (%d copies made, %d removed since this master became active)\n", r.Repairing, r.CopiesMade, r.CopiesCut)
 	b := s.Balance
 	switch {
-	case b.Off:
+	case b.Off && !b.Moving:
 		fmt.Fprintln(w, "evening out disks\tswitched off")
 	case b.Moving:
 		fmt.Fprintf(w, "evening out disks\tmoving chunks, about %s left (%d moved since this master became active)\n", humanize.IBytes(b.Left), b.Moved)

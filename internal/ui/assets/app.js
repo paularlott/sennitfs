@@ -564,6 +564,17 @@ document.addEventListener('alpine:init', () => {
       });
     },
 
+    askBalance() {
+      const on = !this.status.balance.asked;
+      this.open({
+        kind: 'balance', target: on, danger: false,
+        title: on ? 'Balance the disks now?' : 'Stop balancing?',
+        text: on ? 'Chunks move until all disks are equally full for their size, also when they nearly are. This moves data over the network.'
+          : 'What has moved stays where it is. Larger differences are still evened out by themselves.',
+        ok: on ? 'Balance now' : 'Stop',
+      });
+    },
+
     askDrainDisk(s, d) {
       const drain = !d.draining, name = d.path || d.id;
       this.open({
@@ -793,6 +804,9 @@ document.addEventListener('alpine:init', () => {
         if (kind === 'drain') {
           await this.api('POST', 'api/servers/' + encodeURIComponent(target.id) + '/drain', { drain: target.drain, disk: target.disk || '' });
           this.notice = (target.name || target.id) + (target.drain ? ' is being drained.' : ' is no longer draining.');
+        } else if (kind === 'balance') {
+          await this.api('POST', 'api/balance', { on: target });
+          this.notice = target ? 'The disks are being balanced.' : 'Balancing is stopped.';
         } else if (kind === 'copies') {
           await this.api('PATCH', 'api/buckets/' + encodeURIComponent(target), { copies: Number(value), writeCopies: Math.min(writes, value) });
           this.notice = 'Copies of ' + target + ' set to ' + value + '.';
@@ -807,7 +821,7 @@ document.addEventListener('alpine:init', () => {
           this.notice = 'User deleted.';
         }
       });
-      if (kind === 'drain') this.poll();
+      if (kind === 'drain' || kind === 'balance') this.poll();
       else if (kind === 'file') this.loadFiles();
       else if (kind === 'user') this.loadUsers();
       else this.loadBuckets();
