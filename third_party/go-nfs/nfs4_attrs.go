@@ -304,6 +304,9 @@ func nfs4DecodeSetAttrs(fattr nfs4FAttr) (nfs4SetAttrs, nfs4Status) {
 	vals := bytes.NewReader(fattr.Vals)
 	for _, id := range fattr.Mask.attrs() {
 		if !nfs4WritableAttrs.has(id) {
+			if nfs4SupportedAttrs.has(id) { // sennit: one that can only be read
+				return nfs4SetAttrs{}, nfs4ErrInval
+			}
 			return nfs4SetAttrs{}, nfs4ErrAttrNotSupp
 		}
 		switch id {
@@ -329,6 +332,9 @@ func nfs4DecodeSetAttrs(fattr nfs4FAttr) (nfs4SetAttrs, nfs4Status) {
 			case 0: // SET_TO_SERVER_TIME4
 				tm = time.Now()
 			case 1:
+				if st.Time.Nseconds >= 1e9 { // sennit: added
+					return nfs4SetAttrs{}, nfs4ErrInval
+				}
 				tm = time.Unix(st.Time.Seconds, int64(st.Time.Nseconds))
 			default:
 				return nfs4SetAttrs{}, nfs4ErrInval
@@ -360,6 +366,9 @@ func nfs4DecodeSetAttrs(fattr nfs4FAttr) (nfs4SetAttrs, nfs4Status) {
 				return nfs4SetAttrs{}, nfs4ErrBadXDR
 			}
 		}
+	}
+	if vals.Len() > 0 { // sennit: added
+		return nfs4SetAttrs{}, nfs4ErrBadXDR
 	}
 	return attrs, nfs4OK
 }

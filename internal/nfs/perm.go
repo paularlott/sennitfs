@@ -159,15 +159,13 @@ func maySet(c *gonfs.Cred, a *gonfs.Attr, r *gonfs.SetFileAttributes) (meta.Attr
 		explicit := r.SetMtime != nil && !r.MtimeNow || r.SetAtime != nil && !r.AtimeNow
 		now := r.SetMtime != nil && r.MtimeNow || r.SetAtime != nil && r.AtimeNow
 		switch {
-		case r.SetMode != nil && !owner,
+		case (r.SetMode != nil || explicit) && !owner,
 			r.SetUID != nil && !(owner && *r.SetUID == a.UID),
 			r.SetGID != nil && !(owner && (gid == a.GID || c.In(gid))):
 			return set, errPerm
 		case r.SetSize != nil && !a.MayIO(c, gonfs.MayWrite),
-			(explicit || now) && !owner && !a.May(c, gonfs.MayWrite):
+			now && !owner && !a.May(c, gonfs.MayWrite):
 			return set, errAccess
-		case explicit && !owner:
-			return set, errPerm
 		}
 		if r.SetSize != nil {
 			if m := meta.WithoutSetID(mode); m != mode && !setMode {

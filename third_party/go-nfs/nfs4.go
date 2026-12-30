@@ -72,6 +72,7 @@ const (
 	nfs4ErrServerFault       nfs4Status = 10006
 	nfs4ErrBadType           nfs4Status = 10007
 	nfs4ErrDelay             nfs4Status = 10008 // sennit: added
+	nfs4ErrSame              nfs4Status = 10009 // sennit: added
 	nfs4ErrDenied            nfs4Status = 10010
 	nfs4ErrExpired           nfs4Status = 10011
 	nfs4ErrResource          nfs4Status = 10018
@@ -81,11 +82,14 @@ const (
 	nfs4ErrStaleStateID      nfs4Status = 10023
 	nfs4ErrOldStateID        nfs4Status = 10024
 	nfs4ErrBadStateID        nfs4Status = 10025
+	nfs4ErrNotSame           nfs4Status = 10027 // sennit: added
 	nfs4ErrSymlink           nfs4Status = 10029 // sennit: added
+	nfs4ErrRestoreFH         nfs4Status = 10030 // sennit: added
 	nfs4ErrAttrNotSupp       nfs4Status = 10032
 	nfs4ErrNoGrace           nfs4Status = 10033
 	nfs4ErrReclaimBad        nfs4Status = 10034
 	nfs4ErrBadXDR            nfs4Status = 10036
+	nfs4ErrOpenMode          nfs4Status = 10038 // sennit: added
 	nfs4ErrBadName           nfs4Status = 10041
 	nfs4ErrOpIllegal         nfs4Status = 10044
 )
@@ -121,6 +125,8 @@ const (
 	nfs4OpRestoreFH          nfs4Op = 31
 	nfs4OpSaveFH             nfs4Op = 32
 	nfs4OpSecInfo            nfs4Op = 33
+	nfs4OpNVerify            nfs4Op = 17 // sennit: added, with nfs4OpVerify
+	nfs4OpVerify             nfs4Op = 37
 	nfs4OpSetAttr            nfs4Op = 34
 	nfs4OpSetClientID        nfs4Op = 35
 	nfs4OpSetClientIDConfirm nfs4Op = 36

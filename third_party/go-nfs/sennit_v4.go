@@ -35,6 +35,7 @@ var nfs4BackendOps = map[nfs4Op]nfs4BackendOp{
 	nfs4OpLockU:         nfs4bLockU,
 	nfs4OpLookup:        nfs4bLookup,
 	nfs4OpLookupP:       nfs4bLookupP,
+	nfs4OpNVerify:       nfs4bNVerify,
 	nfs4OpOpen:          nfs4bOpen,
 	nfs4OpOpenConfirm:   nfs4bOpenConfirm,
 	nfs4OpOpenDowngrade: nfs4bOpenDowngrade,
@@ -48,7 +49,9 @@ var nfs4BackendOps = map[nfs4Op]nfs4BackendOp{
 	nfs4OpRename:        nfs4bRename,
 	nfs4OpRestoreFH:     nfs4bRestoreFH,
 	nfs4OpSaveFH:        nfs4bSaveFH,
+	nfs4OpSecInfo:       nfs4bSecInfo,
 	nfs4OpSetAttr:       nfs4bSetAttr,
+	nfs4OpVerify:        nfs4bVerify,
 	nfs4OpWrite:         nfs4bWrite,
 }
 
@@ -123,8 +126,12 @@ func nfs4bAccess(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4
 	if err != nil {
 		return nfs4bStatus(err)
 	}
-	const all = nfs4AccessRead | nfs4AccessLookup | nfs4AccessModify | nfs4AccessExtend | nfs4AccessDelete | nfs4AccessExecute
-	return nfs4Encode(res, nfs4AccessRes{Supported: req.Access & all, Access: req.Access & a.Access(c.callerCred())})
+	known := uint32(nfs4AccessRead | nfs4AccessModify | nfs4AccessExtend | nfs4AccessExecute)
+	if a.Type == FileTypeDirectory {
+		known = nfs4AccessRead | nfs4AccessModify | nfs4AccessExtend | nfs4AccessLookup | nfs4AccessDelete
+	}
+	known &= req.Access
+	return nfs4Encode(res, nfs4AccessRes{Supported: known, Access: known & a.Access(c.callerCred())})
 }
 
 func nfs4bClose(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4Status {
@@ -154,10 +161,25 @@ func nfs4bCommit(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4
 	if err != nil {
 		return nfs4bStatus(err)
 	}
-	if c.gone(b, ino) {
-		return nfs4ErrStale
+	if st := nfs4bRegular(c, b, ino); st != nfs4OK {
+		return st
 	}
 	return nfs4Encode(res, verf)
+}
+
+// nfs4bRegular says what is wrong with a file that has to be a regular one, and
+// there.
+func nfs4bRegular(c *nfs4Compound, b Backend, ino uint64) nfs4Status {
+	a, err := b.GetAttr(c.ctx, ino)
+	switch {
+	case err != nil:
+		return nfs4bStatus(err)
+	case a.Type == FileTypeDirectory:
+		return nfs4ErrIsDir
+	case a.Type != FileTypeRegular:
+		return nfs4ErrInval
+	}
+	return nfs4OK
 }
 
 // nfs4bChange says how a folder changed. It is never called atomic: another
@@ -296,6 +318,9 @@ func nfs4bLockT(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4S
 	if st != nfs4OK {
 		return st
 	}
+	if st := nfs4bRegular(c, b, ino); st != nfs4OK {
+		return st
+	}
 	denied, st := c.w.Server.nfs4State().test(req.Owner, nfs4bPath(ino), r)
 	if st == nfs4ErrDenied {
 		if e := nfs4Encode(res, denied); e != nfs4OK {
@@ -336,9 +361,80 @@ func nfs4bLookup(c *nfs4Compound, b Backend, args io.Reader, _ io.Writer) nfs4St
 	}
 	a, err := b.Lookup(c.ctx, c.callerCred(), dir, req.Name)
 	if err != nil {
-		return nfs4bStatus(err)
+		return nfs4bNotDir(c, b, dir, err)
 	}
 	c.setFile(a.Ino)
+	return nfs4OK
+}
+
+// nfs4bNotDir is the status when what a name was looked up in isn't a folder: a
+// client is told of a symbolic link, to follow it.
+func nfs4bNotDir(c *nfs4Compound, b Backend, dir uint64, err error) nfs4Status {
+	st := nfs4bStatus(err)
+	if st == nfs4ErrNotDir {
+		if a, err := b.GetAttr(c.ctx, dir); err == nil && a.Type == FileTypeLink {
+			return nfs4ErrSymlink
+		}
+	}
+	return st
+}
+
+// nfs4bSecInfo is nfs4OnSecInfo for a name that is looked for.
+func nfs4bSecInfo(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4Status {
+	var req nfs4SecInfoArgs
+	dir, st := c.file(args, &req)
+	if st != nfs4OK {
+		return st
+	}
+	if st := nfs4bName(req.Name); st != nfs4OK {
+		return st
+	}
+	if _, err := b.Lookup(c.ctx, c.callerCred(), dir, req.Name); err != nil {
+		return nfs4bStatus(err)
+	}
+	return nfs4Encode(res, []AuthFlavor{AuthFlavorUnix, AuthFlavorNull})
+}
+
+// nfs4bSame compares attributes with those a client gives.
+func nfs4bSame(c *nfs4Compound, b Backend, args io.Reader) nfs4Status {
+	var req nfs4FAttr
+	ino, st := c.file(args, &req)
+	if st != nfs4OK {
+		return st
+	}
+	for _, id := range req.Mask.attrs() {
+		if !nfs4SupportedAttrs.has(id) {
+			return nfs4ErrAttrNotSupp
+		}
+		if id == nfs4AttrRDAttrError {
+			return nfs4ErrInval
+		}
+	}
+	a, err := b.GetAttr(c.ctx, ino)
+	if err != nil {
+		return nfs4bStatus(err)
+	}
+	is, st := nfs4bAttrs(c, b, a, req.Mask)
+	if st != nfs4OK {
+		return st
+	}
+	if bytes.Equal(is.Vals, req.Vals) {
+		return nfs4ErrSame
+	}
+	return nfs4ErrNotSame
+}
+
+func nfs4bVerify(c *nfs4Compound, b Backend, args io.Reader, _ io.Writer) nfs4Status {
+	if st := nfs4bSame(c, b, args); st != nfs4ErrSame {
+		return st
+	}
+	return nfs4OK
+}
+
+func nfs4bNVerify(c *nfs4Compound, b Backend, args io.Reader, _ io.Writer) nfs4Status {
+	if st := nfs4bSame(c, b, args); st != nfs4ErrNotSame {
+		return st
+	}
 	return nfs4OK
 }
 
@@ -429,7 +525,7 @@ func nfs4bOpen(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4St
 			a, out.AttrSet = m.Attr, set.mask
 			if !m.New && r.How == Unchecked {
 				out.AttrSet = nil
-				if set.attrs.SetSize != nil {
+				if set.attrs.SetSize != nil && *set.attrs.SetSize == 0 {
 					out.AttrSet = nfs4BitmapOf(nfs4AttrSize)
 				}
 			}
@@ -457,7 +553,7 @@ func nfs4bOpen(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4St
 	default:
 		return nfs4ErrSymlink
 	}
-	if out.StateID, st = sm.open(req.Owner, nfs4bPath(a.Ino)); st != nfs4OK {
+	if out.StateID, st = sm.openFor(req.Owner, nfs4bPath(a.Ino), req.ShareAccess); st != nfs4OK {
 		return st
 	}
 	c.setFile(a.Ino)
@@ -481,7 +577,7 @@ func nfs4bOpenDowngrade(c *nfs4Compound, _ Backend, args io.Reader, res io.Write
 	if _, st := c.file(args, &req); st != nfs4OK {
 		return st
 	}
-	id, st := c.w.Server.nfs4State().updateOpen(req.StateID)
+	id, st := c.w.Server.nfs4State().downgrade(req.StateID, req.ShareAccess)
 	if st != nfs4OK {
 		return st
 	}
@@ -532,6 +628,12 @@ func nfs4bReadDir(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs
 	}
 	if req.Cookie == 1 || req.Cookie == 2 {
 		return nfs4ErrBadCookie // reserved
+	}
+	if nfs4bSetOnly(req.AttrRequest) {
+		return nfs4ErrInval
+	}
+	if req.MaxCount < 16 {
+		return nfs4ErrTooSmall // for an empty folder
 	}
 	limit := int(min(req.MaxCount, maxTransfer))
 	// An entry is at least 24 bytes, and about 150 with what clients ask for.
@@ -620,12 +722,15 @@ func nfs4bRename(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4
 		return nfs4bStatus(err)
 	}
 	i := nfs4bChange(&Made{DirChange: change})
+	if c.b.saved == to && req.OldName == req.NewName {
+		i.Before = i.After
+	}
 	return nfs4Encode(res, nfs4RenameRes{Source: i, Target: i})
 }
 
 func nfs4bRestoreFH(c *nfs4Compound, _ Backend, _ io.Reader, _ io.Writer) nfs4Status {
 	if !c.b.hasSaved {
-		return nfs4ErrNoFileHandle
+		return nfs4ErrRestoreFH
 	}
 	c.setFile(c.b.saved)
 	return nfs4OK
@@ -653,7 +758,7 @@ func nfs4bSetAttr(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs
 			return st
 		}
 		if set.attrs.SetSize != nil { // the stateid is only for that
-			if st := c.w.Server.nfs4State().checkIO(req.StateID); st != nfs4OK {
+			if st := c.w.Server.nfs4State().checkWrite(req.StateID); st != nfs4OK {
 				return st
 			}
 		}
@@ -682,7 +787,7 @@ func nfs4bWrite(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4S
 		return nfs4ErrInval
 	}
 	epoch := b.Epoch()
-	if st := c.w.Server.nfs4State().checkIO(req.StateID); st != nfs4OK {
+	if st := c.w.Server.nfs4State().checkWrite(req.StateID); st != nfs4OK {
 		return st
 	}
 	how := unstable
@@ -696,8 +801,16 @@ func nfs4bWrite(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4S
 	return nfs4Encode(res, nfs4WriteRes{Count: uint32(len(req.Data)), Committed: uint32(how), Verf: verf})
 }
 
+// nfs4bSetOnly says whether attributes that can only be set are asked for.
+func nfs4bSetOnly(request nfs4Bitmap) bool {
+	return request.has(nfs4AttrTimeAccessSet) || request.has(nfs4AttrTimeModifySet)
+}
+
 // nfs4bAttrs encodes the attributes asked for, as nfs4BuildAttrs does.
 func nfs4bAttrs(c *nfs4Compound, b Backend, a *Attr, request nfs4Bitmap) (nfs4FAttr, nfs4Status) {
+	if nfs4bSetOnly(request) {
+		return nfs4FAttr{}, nfs4ErrInval
+	}
 	var space *FSStat
 	var out nfs4FAttr
 	var vals bytes.Buffer
@@ -781,7 +894,7 @@ func nfs4bAttrs(c *nfs4Compound, b Backend, a *Attr, request nfs4Bitmap) (nfs4FA
 			v = nfs4Time{a.Ctime.Unix(), uint32(a.Ctime.Nanosecond())}
 		case nfs4AttrTimeDelta:
 			v = nfs4Time{0, 1}
-		default: // those that can only be set
+		default:
 			continue
 		}
 		if err := xdr.Write(&vals, v); err != nil {

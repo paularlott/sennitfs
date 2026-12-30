@@ -80,6 +80,8 @@ type nfs4State struct {
 	owner nfs4Owner
 	path  string
 	id    nfs4StateID
+	// access is what an open is for, 0 if that isn't known. sennit: added.
+	access uint32
 }
 
 // nfs4OwnerKey keeps open owners and lock owners apart: a client may use the
@@ -579,6 +581,50 @@ func (sm *nfs4StateManager) open(owner nfs4Owner, path string) (nfs4StateID, nfs
 		return nfs4StateID{}, status
 	}
 	return sm.ownerStateLocked(nfs4OpenState, owner, path).advance(), nfs4OK
+}
+
+// openFor is open that remembers what for. An owner that opens a file again may
+// do what either allows.
+//
+// sennit: added, with checkWrite and downgrade.
+func (sm *nfs4StateManager) openFor(owner nfs4Owner, path string, access uint32) (nfs4StateID, nfs4Status) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if status := sm.checkClientLocked(owner.ClientID); status != nfs4OK {
+		return nfs4StateID{}, status
+	}
+	st := sm.ownerStateLocked(nfs4OpenState, owner, path)
+	st.access |= access & (nfs4ShareAccessRead | nfs4ShareAccessWrite)
+	return st.advance(), nfs4OK
+}
+
+// checkWrite is checkIO for what changes the content: not with an open that is
+// for reading. Linux's client leaves it to this to refuse O_TRUNC to somebody who
+// may not write.
+func (sm *nfs4StateManager) checkWrite(id nfs4StateID) nfs4Status {
+	if status := sm.checkIO(id); status != nfs4OK {
+		return status
+	}
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if st := sm.states[id.Other]; st != nil && st.kind == nfs4OpenState && st.access == nfs4ShareAccessRead {
+		return nfs4ErrOpenMode
+	}
+	return nfs4OK
+}
+
+func (sm *nfs4StateManager) downgrade(id nfs4StateID, access uint32) (nfs4StateID, nfs4Status) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	st, status := sm.findCurrentLocked(nfs4OpenState, id)
+	if status != nfs4OK {
+		return nfs4StateID{}, status
+	}
+	if access == 0 || access&^st.access != 0 {
+		return nfs4StateID{}, nfs4ErrInval
+	}
+	st.access = access
+	return st.advance(), nfs4OK
 }
 
 // updateOpen advances an open state for OPEN_CONFIRM or OPEN_DOWNGRADE.
