@@ -58,7 +58,6 @@ One trip over the network for a small synced write, instead of two: [journals.md
 
 ## Smaller things that came up
 
-- **A mount killed by `kill -9` (or for want of memory) can leave programs hanging.** Seen once in some ten kills under load, on Linux 7.0: the mount was just telling the kernel that a name had changed, which waits for the folder. A program that made a file there held the folder and waited for the mount. The kernel then never ends the mount's process, nor the program. `umount -f` on the mount point frees both. A small guard process beside the mount could do that when the mount dies. It has nothing to do with what is stored: other mounts go on.
 
 - Fair waiting for locks.
 - Right after a bucket's rules by tags change, "at the wrong place" still shows what the last full check found, so 0 can look like

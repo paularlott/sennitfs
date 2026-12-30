@@ -239,6 +239,7 @@ func (t *tx) by(ino uint64, by *ByJournal) *Error {
 		t.free(ino)
 		return nil
 	}
+	t.taking = by.Taker
 	j, ok := t.journal(ino)
 	if !ok || j.ID != by.ID || j.Sealed != by.Taker || by.Taker && j.Upto != by.After {
 		return &Error{Code: JournalGone, Text: fmt.Sprintf("file %d", ino), Ino: ino}

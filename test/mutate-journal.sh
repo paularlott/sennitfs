@@ -44,6 +44,7 @@ one upto-forgotten meta/journals.go '		j.Upto = by.Upto
 one old-taker meta/journals.go '|| by.Taker && j.Upto != by.After' '' &
 wait
 # Taking one in.
+one holders-waited-for meta/queries.go '				if !v.t.taking {' '				if true {' &
 one one-is-as-good journal/keeper.go '	if missing != "" {' '	if false {' &
 one shortest journal/keeper.go 'f.st.Last > best.Last' 'f.st.Last < best.Last' &
 one not-sealed-first journal/keeper.go '	j = sealed' '	j = sealed; j.Upto = 0' &

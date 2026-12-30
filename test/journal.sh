@@ -35,9 +35,7 @@ on() { # a or b
 	for i in $(seq 200); do grep -q " /m/$1 fuse" /proc/mounts && return; sleep 0.1; done
 	echo "FAIL no mount"; tail -5 mount-$1.log; exit 1
 }
-# Without -f, a mount that is killed as it tells the kernel of a name, while a program
-# makes a file in that folder, leaves both waiting for each other: see docs/next.md.
-off() { eval "kill -9 \$p$1"; umount -f /m/$1 2>/dev/null || true; umount -l /m/$1 2>/dev/null || true; }
+off() { eval "kill -9 \$p$1"; umount -l /m/$1 2>/dev/null || true; }
 daemon() { pgrep -f "run --config /data/dev/$1.toml"; }
 start() { /t/sennit run --config /data/dev/$1.toml >>/data/dev/$1.log 2>&1 & }
 journals() { find /data/dev -path '*/journals/*' -name boot | wc -l; } # on any chunk server

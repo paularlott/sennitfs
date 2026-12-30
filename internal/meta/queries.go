@@ -399,6 +399,9 @@ func (s *State) ReadQuery(q *Query, saw func(dir uint64)) (*Answer, error) {
 	a := &Answer{}
 	err := s.View(func(v *View) error {
 		v.t.saw, v.t.asker = saw, &asker{q.Session, q.Taking}
+		if q.Taking != (JournalID{}) {
+			v.t.saw = nil // see Reads
+		}
 		at, err := readApplied(v.t.b)
 		if err != nil {
 			return err
@@ -420,9 +423,22 @@ func (s *State) ReadQuery(q *Query, saw func(dir uint64)) (*Answer, error) {
 
 // Reads tells which folders a command would look at, or into, if it was
 // carried out now.
+//
+// It tells of none when the master takes a journal in. That changes what is in a
+// file, and no names, and who holds the folder hears of it like all others. It
+// mustn't be waited for: it may itself be waiting for a change that this is in the
+// way of.
 func (s *State) Reads(c *Command, saw func(dir uint64)) error {
 	return s.View(func(v *View) error {
-		v.t.dirty, v.t.saw = map[string][]byte{}, saw
+		var dirs []uint64
+		v.t.dirty, v.t.saw = map[string][]byte{}, func(dir uint64) { dirs = append(dirs, dir) }
+		defer func() {
+			for _, dir := range dirs {
+				if !v.t.taking {
+					saw(dir)
+				}
+			}
+		}()
 		if r := v.t.run(c); r.Err != nil && (r.Err.Code == Unfilled || r.Err.Code == Journaled) {
 			return r.Err // it can't be told yet
 		}

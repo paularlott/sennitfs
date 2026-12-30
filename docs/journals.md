@@ -27,6 +27,8 @@ There is no asking the mount to give a journal back. **Whoever wants the file, a
 3. It puts what isn't in the file yet there, in order.
 4. It notes that the file has no journal, and has the chunk servers delete it.
 
+While it does that it waits for no mount. One may hold the folder of the file, to make and remove files there by itself, and is usually asked to give that back before others change anything there. But it may just be removing this very file, and waiting for the master. It isn't asked here, as only what is in the file changes, which it hears of.
+
 If the master dies in between, the next one does it again. Nobody else can change the file meanwhile, and an older master's late change is refused, as each says which number it follows.
 
 **The state itself refuses** all that would show or change a file that has a journal: reading, listing, writing, cutting, renaming, removing, cloning a folder above it. The master then takes the journal in and tries again. So nothing can go around it. Only the mount that has it may read the file, and save by it. A lock takes no journal away: who gets one has to ask before reading or writing.

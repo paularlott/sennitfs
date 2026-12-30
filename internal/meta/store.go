@@ -83,6 +83,7 @@ type tx struct {
 	recent  *recent            // of the state, nil to have all read from b
 	before  map[string][]byte  // with recent: what entries before this one in b changed
 	asker   *asker             // set for queries: see shows
+	taking  bool               // this is of a journal that is taken in
 	saw     func(uint64)       // if set, is told of each folder that is looked at, or into
 }
 

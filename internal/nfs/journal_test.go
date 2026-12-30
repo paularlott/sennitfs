@@ -88,6 +88,7 @@ func newMachine(c *clienttest.Cluster, name string, log *slog.Logger) *machine {
 		OnSessionLost: func() {
 			with(func(m *machine) { m.lost.Add(1); m.s.lost(m.l.reset()) })
 		},
+		Settle:     func(ctx context.Context, ino uint64) error { return m.s.saveDraft(ctx, ino) },
 		BeforeGive: func(_ context.Context, ino uint64) error { return m.s.safe(ino) }})
 	m.l = newLocks(m.ctx, m.c, log)
 	m.s = newStore(m.ctx, m.c, log, 64<<20, m.l.held)
@@ -386,6 +387,37 @@ func TestJournalLongest(t *testing.T) {
 			}
 			x.has(b, want)
 		})
+	}
+}
+
+// Whoever holds the folder may remove a file in it that has a journal. The master
+// takes that in first, and mustn't want the folder back for it: that waits for the
+// removal.
+func TestJournalInHeld(t *testing.T) {
+	x := newJournalTest(t, 3, 2)
+	a, b := x.machine("a"), x.machine("b")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	i, err := a.c.Inode(ctx, x.ino)
+	x.ok(err)
+	for n := 0; ctx.Err() == nil; n++ { // once many are made in a folder it is held
+		name := fmt.Sprint("other", n)
+		_, err := a.c.Make(ctx, &meta.Make{Parent: i.Parent, Name: name, Kind: meta.File, Mode: 0644})
+		x.ok(err)
+		time.Sleep(20 * time.Millisecond)
+		if _, err := a.c.Lookup(ctx, i.Parent, name); err == nil && a.c.RemoveSoon(ctx, i.Parent, name, false) {
+			break
+		}
+	}
+	x.steps(a)
+	_, err = a.c.Lookup(ctx, i.Parent, i.Name)
+	x.ok(err)
+	if len(x.journals()) == 0 || !a.c.RemoveSoon(ctx, i.Parent, i.Name, false) {
+		t.Fatal("this tests nothing")
+	}
+	x.ok(a.c.SettleGone(ctx, i.Parent, i.Name))
+	if _, err := b.c.Lookup(ctx, i.Parent, i.Name); meta.CodeOf(err) != meta.NoEntry {
+		t.Fatal(err)
 	}
 }
 
