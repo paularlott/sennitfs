@@ -209,3 +209,24 @@ func TestOlderHistoryEnds(t *testing.T) {
 		t.Fatalf("answered an old master, or stopped for one: %q %v", ours, err)
 	}
 }
+
+// The first master of a history says that it only has the beginning until it has
+// more, whether that was committed or not.
+func TestRescuedClaimEnds(t *testing.T) {
+	at := Position{Epoch: 64 << 32, Index: 5000}
+	d := newMemStorage()
+	d.SaveHard(HardState{Promised: at.Epoch})
+	d.Reset(at)
+	n, err := New(Config{ID: "m1", Members: []string{"m1", "m2", "m3"}, Storage: d, History: "b", Founded: at,
+		State: &memState{at: at, ids: map[string]bool{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := n.HandleAsk(&AskReq{From: "m2"}); !r.Founded || r.New || r.History != "b" {
+		t.Fatalf("%+v", r)
+	}
+	d.Append([]Entry{{Index: at.Index + 1, Epoch: at.Epoch + 64}})
+	if r, _ := n.HandleAsk(&AskReq{From: "m2"}); r.Founded {
+		t.Fatal("still says so after it was active")
+	}
+}

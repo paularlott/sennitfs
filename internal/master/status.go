@@ -22,9 +22,12 @@ type peerSeen struct {
 
 func (m *Master) watchPeers() {
 	for sleep(m.ctx, time.Second) {
-		if m.term.Load() == nil {
+		waits := m.term.Load() == nil
+		if waits && (!m.node.Ready() || m.elect.Leader() != "") {
+			m.alone.Store(false)
 			continue
 		}
+		asked := time.Now()
 		var wg sync.WaitGroup
 		for _, p := range m.cfg.Masters {
 			if p.ID == m.cfg.ID {
@@ -45,7 +48,38 @@ func (m *Master) watchPeers() {
 			})
 		}
 		wg.Wait()
+		m.alone.Store(waits && m.nobodyElse(asked))
 	}
+}
+
+// nobodyElse says whether this master, which is ready, has to go on without an
+// election: gossip needs a majority that is ready, and the others only get there
+// by copying from an active one. So it is after a rescue, and when most masters
+// lost the end of their logs. Of several that are ready the first goes on. It
+// still needs a majority's promise, so nothing depends on this being right.
+func (m *Master) nobodyElse(since time.Time) bool {
+	m.peers.mu.Lock()
+	defer m.peers.mu.Unlock()
+	behind, before := 0, true
+	for _, p := range m.cfg.Masters {
+		if p.ID == m.cfg.ID {
+			before = false
+			continue
+		}
+		s := m.peers.last[p.ID]
+		if s.at.Before(since) {
+			continue
+		}
+		switch s.st.Mode {
+		case "recovering":
+			behind++
+		case "following", "taking over", "active":
+			if before {
+				return false
+			}
+		}
+	}
+	return len(m.cfg.Masters)-behind <= len(m.cfg.Masters)/2
 }
 
 func (t *term) status() (*meta.Status, error) {

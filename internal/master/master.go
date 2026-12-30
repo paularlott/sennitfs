@@ -111,6 +111,7 @@ type Master struct {
 
 	term  atomic.Pointer[term] // while active
 	peers peers
+	alone atomic.Bool // see nobodyElse
 
 	instance         string
 	started          time.Time
@@ -279,7 +280,7 @@ func (m *Master) lead() {
 			if m.term.Load() == nil {
 				m.startTerm(epoch)
 			}
-		case !m.elect.Chosen():
+		case !m.elect.Chosen() && !m.alone.Load():
 			chosen = time.Time{}
 		default:
 			if chosen.IsZero() {
