@@ -17,49 +17,49 @@ Middle of the runs, with the lowest and highest in brackets. The best is in bold
 | Test | Unit | Better | Sennit | MooseFS | CubeFS |
 | --- | --- | --- | --- | --- | --- |
 | **The PHP project** | | | | | |
-| Copied in from a local SSD, `rsync` ² | seconds | lower | **90**, one run | 709 (696 to 712) | 1,910, one run |
+| Copied in from a local SSD, `rsync` ² | seconds | lower | **92, 95**, two runs | 709 (696 to 712) | 1,910, one run |
 | From one folder to another, just mounted | seconds | lower | **107** (105 to 107) | 718 (711 to 725) | 1,944, one run |
 | The same, warm | seconds | lower | **104** (103 to 108) | 724, one run | stopped after 1,500 |
 | `rsync` with nothing to copy, just mounted | seconds | lower | **37.6** (36.9 to 37.7) | 46 (46 to 47) | 134 (134 to 135) |
 | The same, warm | seconds | lower | **9.5** (9.3 to 9.8) | 46 (46 to 49) | 133 (133 to 134) |
-| Clone of the folder ² | seconds | lower | **0.03** (0.03 to 2.2) | 0.14 | has none that can be written to |
-| `rm -rf` of a copy, one run each, just mounted and warm | seconds | lower | **30.9**, **30.1** | 46.6, 49.8 | 298, 299 |
+| Clone of the folder ² | seconds | lower | **0.03** (0.03 to 0.04) | 0.14 | has none that can be written to |
+| `rm -rf` of a copy, one run each, just mounted and warm | seconds | lower | **30.9**, **29.5** ² | 46.6, 49.8 | 298, 299 |
 | **One file of 4 GB** | | | | | |
-| Written, content that doesn't compress ³ | seconds | lower | 19.1 (18.9 to 19.1) | **17.7** (16.7 to 19.7) | 18.0 (16.7 to 18.2) |
-| Read, nothing cached ³ | seconds | lower | **7.5** (7.3 to 10.6) | 11.9 (11.8 to 12.2) | 18.5 (17.7 to 18.6) |
+| Written, content that doesn't compress ³ | seconds | lower | 19.0 (18.9 to 19.8) | **17.7** (16.7 to 19.7) | 18.0 (16.7 to 18.2) |
+| Read, nothing cached ³ | seconds | lower | **7.4** (7.3 to 10.6) | 11.9 (11.8 to 12.2) | 18.5 (17.7 to 18.6) |
 | **20,000 files of 0.3 to 16 KB, 1 process** ² | | | | | |
-| Made | seconds | lower | **8.9** (8.7 to 9.0) | 47.7 (47.3 to 47.8) | 114.8 (114.3 to 118.9) |
-| Read, nothing cached | seconds | lower | **20.0** (19.7 to 20.8) | 25.0 (24.9 to 25.6) | 37.6 (37.1 to 37.8) |
-| Deleted | seconds | lower | **6.7** (6.7 to 6.8) | 13.5 (13.4 to 13.7) | 59.6 (57.5 to 59.9) |
+| Made | seconds | lower | **8.9** (8.6 to 9.2) | 47.7 (47.3 to 47.8) | 114.8 (114.3 to 118.9) |
+| Read, nothing cached | seconds | lower | **19.7** (19.4 to 20.4) | 25.0 (24.9 to 25.6) | 37.6 (37.1 to 37.8) |
+| Deleted | seconds | lower | **6.9** (6.8 to 6.9) | 13.5 (13.4 to 13.7) | 59.6 (57.5 to 59.9) |
 | **The same, 8 processes** ² | | | | | |
-| Made | seconds | lower | **6.1** (6.1 to 6.3) | 9.2 (8.8 to 9.6) | 36.6 (36.5 to 37.5) |
-| Read, nothing cached | seconds | lower | **4.1** (4.1 to 4.2) | 4.6 (4.2 to 4.7) | 9.5 (9.4 to 9.5) |
-| Deleted | seconds | lower | **2.2** (2.2 to 2.3) | 2.3 (2.2 to 2.4) | 17.2 (17.1 to 17.2) |
-| **Small changes and databases, two runs** | | | | | |
-| 4 KB written, each synced ³ | writes a second | higher | **2,072, 2,351** | 995, 1,001 | 520, 1,144 |
-| The same, 8 at once in one file ³ | writes a second | higher | **1,618, 1,825** | 1,337, 1,286 | 624, 1,021 |
+| Made | seconds | lower | **6.1** (6.0 to 6.1) | 9.2 (8.8 to 9.6) | 36.6 (36.5 to 37.5) |
+| Read, nothing cached | seconds | lower | **4.0** (3.9 to 4.2) | 4.6 (4.2 to 4.7) | 9.5 (9.4 to 9.5) |
+| Deleted | seconds | lower | 2.5 (2.2 to 2.7) | **2.3** (2.2 to 2.4) | 17.2 (17.1 to 17.2) |
+| **Small changes and databases, two runs, or four** | | | | | |
+| 4 KB written, each synced ³ | writes a second | higher | **2,072, 2,351, 2,302, 1,224** | 995, 1,001 | 520, 1,144 |
+| The same, 8 at once in one file ³ | writes a second | higher | **1,618, 1,825, 2,518, 2,148** | 1,337, 1,286 | 624, 1,021 |
 | 4 KB read here and there, 4 at once ³ | reads a second | higher | 9,219, 7,918 | **14,379, 12,429** | 13,337, 6,808 |
 | SQLite in WAL mode ³ | inserts a second | higher | **1,280, 1,165** | 411, 416 | 450, 390 |
 | SQLite with a journal file, its default ³ | inserts a second | higher | **130, 127** | 110, 108 | 77, 71 |
 | SQLite in WAL mode, alone ³ | inserts a second | higher | **1,774, 1,536** | 884, 904 | 501, 417 |
-| MariaDB, 1 client ³ | inserts a second | higher | **1,904, 1,746** | 966, 894 | 923, 1,056 |
-| MariaDB, 16 clients ³ | inserts a second | higher | **7,398, 7,403** | 4,402, 4,058 | 3,344, 3,462 |
+| MariaDB, 1 client ³ | inserts a second | higher | **1,904, 1,746, 1,669, 1,754** | 966, 894 | 923, 1,056 |
+| MariaDB, 16 clients ³ | inserts a second | higher | **7,398, 7,403, 7,552, 7,624** | 4,402, 4,058 | 3,344, 3,462 |
 
-² With `2d39c27`, before files had journals ([journals.md](journals.md)). ³ With `eddbe0c`, which has them, on 31 December. The others with `54b4b6b`.
+² and ³: with `eddbe0c`, in which files have journals ([journals.md](journals.md)), on 31 December. The others with `54b4b6b`, before that. For ² the version just before journals gave the same within the spread, with 2.2 s for deleting with 8 processes. Why one of the four runs of 4 KB, each synced, gave only 1,224 isn't known.
 
-**Where Sennit is ahead:** many small files, copies within the storage, clones, reading a large file, and small synced changes, so databases. **Where it is behind:** reading here and there, and by a little writing a large file.
+**Where Sennit is ahead:** many small files, copies within the storage, clones, reading a large file, and small synced changes, so databases. **Where it is behind:** reading here and there, and by a little writing a large file. Deleting small files with 8 processes is about even.
 
 **What to know about these:**
 
 - **A file closed through Sennit's mount is still on its way** for some 10 ms, unless a program syncs it or the mount has `--sync`. MooseFS and CubeFS wait at each close. That is a large part of the lead with small files, and a mount that dies loses what was on its way. Without that wait MooseFS took 6.0 ms a file instead of 6.9, and CubeFS 15.4 instead of 17.3. Sennit with `--sync` took 6.2 ms a file on these servers with an earlier version.
-- **A 4 GB file that compresses to half** Sennit writes in 13.5 s and reads in 6.0 s. With compression off that is 23.1 and 7.5 s. For content that doesn't compress, turning it off gains nothing for writing (22.5, 22.8 and 26.4 s). The other two weren't tried with such a file.
+- **A 4 GB file that compresses to half** Sennit writes in 11.5 s and reads in 6.0 s. With compression off that is 18.7 and 7.4 s. For content that doesn't compress, turning it off gains next to nothing (18.5, 19.0 and 19.0 s to write, and 18.9, 18.9 and 19.8 s with it on). The other two weren't tried with such a file.
 - **Sennit stores the same content once.** So its files had new content for each run, but where a copy within the storage is measured, as that is known content by nature. With known content 4 GB are written in 6 s.
 - **MooseFS moves deleted files to a trash**, for 24 hours by default.
 - **Reading here and there** is mostly a question of how much of the 256 MB file fits in the memory of the mount. With `--content-cache-mb 512` instead of 128 Sennit read 44,600 and 24,200 times a second in the same test. The other two weren't given more memory.
 - **Synced means on two machines, for Sennit, but not on their disks at that moment.** How long that takes, and what it means if all lose power at once, is in [journals.md](journals.md).
 - **The network** carried 295 MB/s from the client to the other two in a bare test, so 4 GB can't be written there in under 14.6 s.
 - **With chunks of 64 KiB**, before files had journals, Sennit read 13,224 times a second here and there, and did 558 and 3,403 inserts in MariaDB, one run.
-- **A clone can be used at once.** The masters make the records of its files in the background, which took 15 s, and do those that are asked for first.
+- **A clone can be used at once.** The masters make the records of its files in the background, which took 9 s, and do those that are asked for first.
 - CubeFS's two runs of small changes differ a lot, and why wasn't looked into. Neither it nor MooseFS was tuned beyond what is said here.
 
 ### How safe the data is
