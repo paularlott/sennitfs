@@ -36,6 +36,7 @@ type Config struct {
 	Limits     []uint64      // for each of Disks, or none: see chunkstore.Options
 	FlushEvery time.Duration // see chunkstore.Options
 	MinFree    uint64
+	CacheBytes int64 // memory for the index of chunks, for each disk (128 MiB)
 	SumsBytes  int64 // memory for checksums of blocks, for each disk (64 MiB)
 	Remote     *wire.Remote
 	Logger     *slog.Logger
@@ -165,7 +166,7 @@ func (s *Server) open(d *disk) {
 		d.id, d.err = was, err
 		return
 	}
-	st, err := chunkstore.Open(d.path, chunkstore.Options{FlushEvery: s.cfg.FlushEvery, Logger: s.log, MinFree: s.cfg.MinFree, Limit: d.limit, SumsBytes: s.cfg.SumsBytes})
+	st, err := chunkstore.Open(d.path, chunkstore.Options{FlushEvery: s.cfg.FlushEvery, Logger: s.log, MinFree: s.cfg.MinFree, Limit: d.limit, CacheBytes: s.cfg.CacheBytes, SumsBytes: s.cfg.SumsBytes})
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.st, d.err = st, err; err != nil {

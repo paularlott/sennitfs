@@ -79,10 +79,13 @@ func decodeEntry(b []byte) (*entry, error) {
 	return e, nil
 }
 
-func openIndex(dir string, log *slog.Logger) (*pebble.DB, error) {
+// indexCache is the default of Options.CacheBytes.
+const indexCache = 128 << 20
+
+func openIndex(dir string, cache int64, log *slog.Logger) (*pebble.DB, error) {
 	o := &pebble.Options{
 		DisableWAL: true, FormatMajorVersion: pebble.FormatNewest, Logger: pebbleLog{log},
-		CacheSize: 128 << 20, MemTableSize: 32 << 20, MemTableStopWritesThreshold: 4,
+		CacheSize: cache, MemTableSize: 32 << 20, MemTableStopWritesThreshold: 4,
 		L0CompactionThreshold: 4, LBaseMaxBytes: 128 << 20, BytesPerSync: 1 << 20,
 		CompactionConcurrencyRange: func() (int, int) { return 1, 2 },
 	}

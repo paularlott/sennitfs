@@ -196,7 +196,7 @@ func (s *store) open() (err error) {
 	index := filepath.Join(s.dir, indexName)
 	_, err = os.Stat(index)
 	anew := errors.Is(err, fs.ErrNotExist)
-	if s.db, err = openIndex(index, s.log); err != nil {
+	if s.db, err = openIndex(index, cmp.Or(s.o.CacheBytes, indexCache), s.log); err != nil {
 		if !pebble.IsCorruptionError(err) && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("chunkstore: opening the index: %w", err)
 		}
@@ -205,7 +205,7 @@ func (s *store) open() (err error) {
 			return err
 		}
 		anew = true
-		if s.db, err = openIndex(index, s.log); err != nil {
+		if s.db, err = openIndex(index, cmp.Or(s.o.CacheBytes, indexCache), s.log); err != nil {
 			return err
 		}
 	}

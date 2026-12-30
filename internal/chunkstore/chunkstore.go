@@ -110,6 +110,9 @@ type Options struct {
 	// SumsBytes is how much memory to use for the checksums of blocks, for reading
 	// parts of chunks (64 MiB). That is about 1.3 KB for a chunk of 1 MiB.
 	SumsBytes int64
+	// CacheBytes is how much memory to use for what is read of the index, which
+	// says where each chunk is (128 MiB).
+	CacheBytes int64
 	// PackSize is about how large each pack gets (512 MiB).
 	PackSize int64
 }

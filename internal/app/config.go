@@ -141,6 +141,7 @@ type ChunksConfig struct {
 	// FlushEvery is as for masters.
 	FlushEvery *Duration `toml:"flush_every,omitempty" usage:"how often chunks are flushed to the disks, 0s for before each answer" default:"1s"`
 	MinFreeMB  int       `toml:"min_free_mb,omitempty" usage:"MB to leave free on each disk" default:"2% of it, at most 1024"`
+	CacheMB    int       `toml:"cache_mb,omitempty" usage:"MB of memory for each disk to keep what is read of the list of chunks in" default:"128"`
 	SumsMB     int       `toml:"sums_mb,omitempty" usage:"MB of memory for each disk to keep checksums of parts of chunks in, 1 for about 800 MB that are read here and there" default:"64"`
 	ScrubMBps  int       `toml:"scrub_mbps,omitempty" usage:"megabytes a second to check chunks with, -1 for none" default:"20"`
 	ScrubEvery Duration  `toml:"scrub_every,omitempty" usage:"how often all chunks are checked" default:"168h"`

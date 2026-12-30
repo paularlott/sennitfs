@@ -191,6 +191,8 @@ listen = "10.0.0.1:7700"             # TCP for Sennit. UDP and TCP one port furt
 
 [master]                             # on those that are masters
 
+# cache_mb = 1024                    # see "Memory" below
+
 [chunks]
 disks = ["/mnt/ssd1=30GB", "/mnt/ssd2=100GB"]  # how much to use of each, or without =: all but a little
 # flush_every = "0s"                 # flush to disk before each answer, not once a second.
@@ -211,6 +213,24 @@ allow = ["10.0.0.0/24"]              # these are believed about who their users 
 listen = "10.0.0.1:8080"
 password_file = "/etc/sennit/ui-password"
 ```
+
+#### Memory
+
+Each part has settings of its own, also when several run in one process:
+
+| Part | Setting | For what | If not set |
+| --- | --- | --- | --- |
+| Master, `[master]` | `cache_mb` | what is read of the metadata | 256 MB |
+| | `carry_mb` | small synced writes, until chunk servers have them | 64 MB at most |
+| Chunk server, `[chunks]`, **for each disk** | `cache_mb` | what is read of the list of chunks | 128 MB |
+| | `sums_mb` | checksums, for reading parts of chunks | 64 MB at most |
+| Mount, flags of `sennit mount` | `--content-cache-mb` | content of files | 128 MB, or 32 with a disk cache |
+| | `--meta-cache-min-mb`, `--meta-cache-max-mb` | names and attributes of files | 256 and 512 MB |
+| | `--disk-cache` | more content, on a disk | none |
+| S3 and NFS, `[s3]` and `[nfs]` | `content_cache_mb`, `disk_cache` | content of files | as for a mount |
+| NFS, `[nfs]` | `meta_cache_min_mb`, `meta_cache_max_mb` | names and attributes of files | 256 and 512 MB |
+
+A process takes more than these add up to, as each part needs some for its work.
 
 ```bash
 sennit run --config /etc/sennit/node1.toml

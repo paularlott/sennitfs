@@ -142,7 +142,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 			return err
 		}
 		cs, err = chunkd.New(chunkd.Config{Name: c.Name, Machine: or(cc.Machine, c.Name), Addr: advertise, Second: or(cc.ReplicationAdvertise, cc.ReplicationListen), State: filepath.Join(c.Data, "chunks"),
-			Disks: disks, Limits: limits, FlushEvery: flushEvery(cc.FlushEvery), MinFree: uint64(cc.MinFreeMB) << 20, SumsBytes: int64(cc.SumsMB) << 20, Remote: remote, Logger: log,
+			Disks: disks, Limits: limits, FlushEvery: flushEvery(cc.FlushEvery), MinFree: uint64(cc.MinFreeMB) << 20, CacheBytes: int64(cc.CacheMB) << 20, SumsBytes: int64(cc.SumsMB) << 20, Remote: remote, Logger: log,
 			Scrub: int64(cc.ScrubMBps) * 1e6, ScrubEvery: time.Duration(cc.ScrubEvery), NewDisks: f.NewDisks})
 		if err != nil {
 			return fmt.Errorf("chunk server: %w", err)
