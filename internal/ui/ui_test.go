@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"math"
@@ -632,6 +633,15 @@ func TestOverviewAndDrain(t *testing.T) {
 	r.ok("GET", "/api/overview", "", &o)
 	if o.Servers[1].Draining {
 		t.Error("still draining")
+	}
+	// One disk alone.
+	r.refused(404, "POST", "/api/servers/s2/drain", `{"drain":true,"disk":"other"}`)
+	for _, on := range []bool{true, false} {
+		r.ok("POST", "/api/servers/s2/drain", fmt.Sprintf(`{"drain":%v,"disk":"disk-s2"}`, on), nil)
+		r.ok("GET", "/api/overview", "", &o)
+		if o.Servers[1].Draining || o.Servers[1].Disks[0].Draining != on || o.Servers[0].Disks[0].Draining {
+			t.Errorf("draining a disk %v: %+v", on, o.Servers[1])
+		}
 	}
 }
 

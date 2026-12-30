@@ -172,6 +172,7 @@ input:not([type=checkbox]), select { width: 100%; min-height: 34px; padding: 5px
 .flows dd { font-weight: 600; white-space: nowrap; }
 .disk { padding-top: 10px; margin-top: 10px; border-top: 1px solid var(--line); font-size: 12.5px; }
 .disk .meter { margin: 6px 0 5px; }
+.disk-drain { margin-top: 6px; }
 
 /* Old numbers look old. */
 .is-stale { opacity: .5; filter: grayscale(1); }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/paularlott/sennit/internal/meta"
 )
@@ -33,6 +34,8 @@ type (
 		Used   uint64 `json:"used"`
 		Chunks uint64 `json:"chunks"`
 		Up     bool   `json:"up"`
+		// Draining: it alone is being emptied.
+		Draining bool `json:"draining"`
 	}
 	chunkServer struct {
 		ID       string  `json:"id"`
@@ -165,7 +168,10 @@ func summarise(st *meta.Status) *overview {
 		}
 		for _, d := range v.DiskStats {
 			c.Disks = append(c.Disks, disk{ID: d.ID, Path: d.Path, Error: d.Error, Total: d.Total, Free: d.Free,
-				Used: d.Used, Chunks: d.Chunks, Up: d.Up && v.Up})
+				Used: d.Used, Chunks: d.Chunks, Up: d.Up && v.Up, Draining: slices.Contains(v.DrainDisks, d.ID)})
+			if slices.Contains(v.DrainDisks, d.ID) {
+				say(&warns, "Disk %s on %s is draining.", d.Path, v.ID)
+			}
 			switch {
 			case d.Error != "":
 				say(&bads, "Disk %s on %s: %s", d.Path, v.ID, d.Error)
@@ -194,7 +200,8 @@ func summarise(st *meta.Status) *overview {
 
 func (s *server) drain(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
-		Drain *bool `json:"drain"`
+		Drain *bool  `json:"drain"`
+		Disk  string `json:"disk"` // its id, "" for the whole server
 	}
 	if err := input(r, &in); err != nil {
 		return err
@@ -205,10 +212,10 @@ func (s *server) drain(w http.ResponseWriter, r *http.Request) error {
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
 	id := r.PathValue("id")
-	if err := s.c.DrainServer(ctx, id, *in.Drain); err != nil {
+	if err := s.c.DrainDisk(ctx, id, in.Disk, *in.Drain); err != nil {
 		return err
 	}
-	s.log.Info("ui: chunk server drain", "server", id, "drain", *in.Drain)
+	s.log.Info("ui: chunk server drain", "server", id, "disk", in.Disk, "drain", *in.Drain)
 	reply(w, http.StatusOK, struct{}{})
 	return nil
 }
