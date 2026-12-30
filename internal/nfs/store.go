@@ -270,6 +270,9 @@ func (s *store) write(ctx context.Context, r *gonfs.WriteRequest) (*meta.Inode, 
 		if len(f.spans) == 0 {
 			f.since = now
 		}
+		if f.allIn() {
+			f.jn.loose = now
+		}
 		f.locked = f.locked || s.locked(f.ino)
 		f.spans = append(f.spans, client.Span{Off: int64(r.Off), Data: r.Data})
 		f.bytes += n
@@ -689,7 +692,7 @@ func (s *store) run(ctx context.Context) {
 				}
 				continue
 			}
-			due := now.Sub(f.since) >= saveAfter || f.jn.doubt > 0 || f.bytes >= saveSize || s.total > s.max/2
+			due := s.due(f, now)
 			if f.draft {
 				due = due && len(f.spans) > 0 || now.Sub(f.made) >= saveAfter
 			} else if len(f.spans) == 0 {

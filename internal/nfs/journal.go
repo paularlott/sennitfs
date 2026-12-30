@@ -27,6 +27,15 @@ const (
 // twice as long each time, up to journalMost.
 var journalWait = 2 * time.Second
 
+// journalHold is how long what is in a journal waits to be saved. It is safe
+// already, and each save writes whole pieces anew: the more changes one has, the
+// less is written to the disks. All of it is in memory here, and at the chunk
+// servers up to their limit for a journal, which is journalSize and what comes
+// while that is saved.
+var journalHold = 15 * time.Second
+
+const journalSize = 48 << 20
+
 // journaled is what a file has for that. All but adding is under store.mu.
 type journaled struct {
 	adding chan struct{}   // held to add
@@ -39,8 +48,9 @@ type journaled struct {
 	// doesn't count before the next save, which finds out. Adding goes on: that is
 	// refused if it was.
 	doubt uint64
-	base  uint64 // how much of what was ever written, in spans, is no longer here
-	upto  uint64 // what is in the journal, counted the same way
+	base  uint64    // how much of what was ever written, in spans, is no longer here
+	upto  uint64    // what is in the journal, counted the same way
+	loose time.Time // when the first came that isn't in the journal, if there is any
 
 	steps  int // since first
 	first  time.Time
@@ -168,7 +178,8 @@ func (s *store) journal(ctx context.Context, f *file) bool {
 	}
 	// From here on every save has this change, and says so.
 	num, mtime := j.Next(), f.mtime.UnixNano()
-	f.jn.step = time.Now()
+	began := time.Now()
+	f.jn.step = began
 	s.mu.Unlock()
 
 	err := j.Add(ctx, num, mtime, l)
@@ -187,6 +198,7 @@ func (s *store) journal(ctx context.Context, f *file) bool {
 	// be on its way there once more, without a journal. That has to be over before
 	// others may change the file, so the caller has to wait for it.
 	f.jn.upto = max(f.jn.upto, upto)
+	f.jn.loose = began // what is not came later
 	if f.jn.j != j {
 		s.trim(f, upto)
 		return false
@@ -254,8 +266,22 @@ func (s *store) openJournal(ctx context.Context, f *file) bool {
 		go j.Close(s.ctx)
 		return false
 	}
-	f.jn.j, f.jn.over, f.jn.doubt, f.jn.upto, f.jn.step = j, false, 0, f.jn.base, time.Now()
+	f.jn.j, f.jn.over, f.jn.doubt, f.jn.upto, f.jn.step, f.jn.loose = j, false, 0, f.jn.base, time.Now(), f.since
 	return true
+}
+
+// allIn says whether all that is held of a file is in its journal.
+func (f *file) allIn() bool { return f.jn.upto >= f.jn.base+uint64(len(f.saving)+len(f.spans)) }
+
+// due says whether what is held of a file is to be saved now. s.mu is held.
+func (s *store) due(f *file, now time.Time) bool {
+	if f.jn.doubt > 0 || s.total > s.max/2 {
+		return true
+	}
+	if f.jn.j == nil || f.jn.over {
+		return now.Sub(f.since) >= saveAfter || f.bytes >= saveSize
+	}
+	return now.Sub(f.since) >= journalHold || f.bytes >= journalSize || now.Sub(f.jn.step) >= journalIdle || !f.allIn() && now.Sub(f.jn.loose) >= saveAfter
 }
 
 // endJournal has the next save of a file be the last by its journal. s.mu is held.

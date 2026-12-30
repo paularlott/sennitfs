@@ -70,7 +70,7 @@ func (c cutCluster) Watch(ctx context.Context, x *meta.Watch) (*meta.Watched, er
 	return c.Cluster.Watch(ctx, x)
 }
 
-func init() { journalWait = 50 * time.Millisecond } // so that there are many
+func init() { journalWait, journalHold = 50*time.Millisecond, time.Second } // so that there are many
 
 func newMachine(c *clienttest.Cluster, name string, log *slog.Logger) *machine {
 	m := &machine{name: name}
