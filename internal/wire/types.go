@@ -133,8 +133,6 @@ type (
 		Second map[string]string
 		// Disk to store it on, "" for any.
 		Disk string
-		// Data is the chunk, if the masters have it: then it isn't fetched.
-		Data []byte
 	}
 	// Journals is about one file's journal: Do is "create", "seal", "read" what
 	// comes after a change, or "drop". /journals -> JournalAnswer

@@ -55,8 +55,6 @@ const (
 	kLink      = 'N' // ino8 parent8 name -> nothing: a file's names but the one its inode has
 	kLike      = 'y' // ino8 -> like: folders that are still to be filled
 	kLiked     = 'Y' // from8 ino8 -> nothing: the same by what they are like
-	kCarried   = 'D' // hash -> content of a chunk that the masters have themselves
-	kCarriedAt = 'o' // time8 hash -> nothing: since when
 	kJournal   = 'j' // ino8 -> Journal
 	kHeld      = 'h' // ino8: never stored, only told to gateways
 )
@@ -82,8 +80,6 @@ type tx struct {
 	wide    bool               // it is more than one
 	filling bool               // what it makes was never seen by anybody
 	filled  map[uint64]bool    // folders, by this entry
-	carry   map[Hash][]byte    // content that came with it
-	carryOn int                // how many machines have that
 	recent  *recent            // of the state, nil to have all read from b
 	before  map[string][]byte  // with recent: what entries before this one in b changed
 	asker   *asker             // set for queries: see shows

@@ -48,10 +48,6 @@ type Config struct {
 	// TrustData is the opposite: see mlog.Config.
 	TrustData bool
 
-	// Carry is how many bytes of small changes the masters keep before they are
-	// on chunk servers: see carried.go. 0 for none.
-	Carry int64
-
 	Init   meta.Init // for a new cluster. Its times are for any
 	Timing Timing
 }
@@ -501,9 +497,6 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (rep *meta.Reply,
 		if err := t.relied(y); err != nil {
 			return nil, err
 		}
-	}
-	if err := m.carry(c); err != nil {
-		return nil, err
 	}
 	t.wrote(c.Session, wire.Host(ctx))
 	r, err := t.hub.Command(ctx, who, c, m.state, func() (*meta.Reply, error) {

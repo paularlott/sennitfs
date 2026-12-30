@@ -38,12 +38,7 @@ type (
 		// have become large or are gone are left out of the answer.
 		Also []uint64
 	}
-	QCarried struct { // "carried" -> CarriedReply, of a chunk whose Copy has a Carrier
-		Ino  uint64
-		Hash Hash
-	}
-	CarriedReply struct{ Data []byte }
-	PiecesReply  struct {
+	PiecesReply struct {
 		Inode     *Inode
 		ChunkSize uint32
 		Places    []Place
@@ -346,7 +341,6 @@ var queries = map[string]func(v *View, body []byte) (any, error){
 		}
 		return r, nil
 	}),
-	"carried": query(func(v *View, q *QCarried) (any, error) { return v.Carried(q.Ino, q.Hash) }),
 	"bucket":  query(func(v *View, q *QBucket) (any, error) { return v.Bucket(q.Name) }),
 	"buckets": query(func(v *View, q *QBuckets) (any, error) { return v.Buckets(), nil }),
 	"users": query(func(v *View, q *QUsers) (any, error) {

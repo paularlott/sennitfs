@@ -56,12 +56,10 @@ A mount whose journal was taken away waits 2 seconds before it asks for the next
 
 ## The masters keep metadata only
 
-Today the masters hold the content of small synced changes for some seconds, as that saves a trip over the network ("carried", `carry_mb`, `no_carry`). With journals nothing needs that any more. **Once journals are complete, all of it goes: the content in the masters' log and state, its code, and both settings.**
+Before there were journals the masters held the content of small synced changes for some seconds, as that saved a trip over the network. All of that is gone, with the settings `carry_mb` and `no_carry`.
 
 - One machine changing a file: its journal.
-- Several machines changing the same file: each small change is stored on chunk servers first, and then the masters are told. That is one trip more than today.
-
-It goes only after journals have passed their crash tests. Without either, each small synced write would be slower than now.
+- Several machines changing the same file: each small change is stored on chunk servers first, and then the masters are told. That is one trip more than before.
 
 ## What it costs
 

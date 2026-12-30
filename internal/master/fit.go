@@ -238,7 +238,7 @@ func (t *term) lacksPlaced(p *place, c *meta.Chunk, need needs) (from []meta.Add
 		}
 	}
 	missing := need.fit(have).missing
-	if len(from) == 0 && c.Carried == 0 || missing == 0 {
+	if len(from) == 0 || missing == 0 {
 		return nil, nil
 	}
 	// Only those that are missing. One on a machine that has a copy would go for

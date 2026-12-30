@@ -23,11 +23,8 @@ func TestRecent(t *testing.T) {
 		return s
 	}
 	now := time.Now().UnixNano()
-	entry := func(index uint64, op string, body any, carry ...[]byte) mlog.Entry {
+	entry := func(index uint64, op string, body any) mlog.Entry {
 		c := NewCommand(op, body)
-		if carry != nil {
-			c.Carry, c.CarryOn = carry, 2
-		}
 		c.Now = now + int64(index)
 		return mlog.Entry{Index: index, Epoch: 1, Data: Encode(c)}
 	}
@@ -37,10 +34,14 @@ func TestRecent(t *testing.T) {
 		return entry(index, "server-put", &PutServer{Server: Server{ID: id, Machine: id, Addr: fmt.Sprint(id, "-", index), Disks: []Disk{{ID: disk(n)}}}})
 	}
 	// Each of these needs to know the servers and the bucket.
-	write := func(index uint64) mlog.Entry {
+	write := func(index uint64, on ...int) mlog.Entry {
 		data := []byte(fmt.Sprint("content ", index))
 		h := Hash(sha256.Sum256(data))
-		return entry(index, "put-object", &PutObject{Bucket: "files", Path: fmt.Sprint("f", index), Pieces: []Piece{{Hash: h, Size: uint32(len(data))}}, Size: uint64(len(data))}, data)
+		var l []Receipt
+		for _, n := range on {
+			l = append(l, Receipt{Hash: h, Copy: Copy{Server: fmt.Sprint("node", n), Disk: disk(n)}})
+		}
+		return entry(index, "put-object", &PutObject{Receipts: l, Ticket: now, Bucket: "files", Path: fmt.Sprint("f", index), Pieces: []Piece{{Hash: h, Size: uint32(len(data))}}, Size: uint64(len(data))})
 	}
 	apply := func(s *State, es ...mlog.Entry) {
 		t.Helper()
@@ -59,10 +60,10 @@ func TestRecent(t *testing.T) {
 	a := open()
 	apply(a, entry(1, "init", setup), server(2, 0), entry(3, "bucket-create", &CreateBucket{Name: "files", Copies: 2}))
 	apply(a, server(4, 1))
-	apply(a, write(5))
-	apply(a, write(6), server(7, 2), write(8)) // in the same batch
+	apply(a, write(5, 0, 1))
+	apply(a, write(6, 0, 1), server(7, 2), write(8, 1, 2)) // in the same batch
 	apply(a, server(9, 1))
-	apply(a, write(10)) // in a later one
+	apply(a, write(10, 0, 2)) // in a later one
 	if len(a.recent.servers) != 3 {
 		t.Fatalf("the servers aren't kept, so this tests nothing: %d", len(a.recent.servers))
 	}
@@ -71,7 +72,7 @@ func TestRecent(t *testing.T) {
 	b := open()
 	apply(b, entry(1, "init", setup), server(2, 5), entry(3, "bucket-create", &CreateBucket{Name: "files", Copies: 1}))
 	for n := uint64(4); n < 30; n++ {
-		apply(b, write(n))
+		apply(b, write(n, 5))
 	}
 	var copied bytes.Buffer
 	if err := b.Snapshot(&copied); err != nil {
@@ -80,8 +81,8 @@ func TestRecent(t *testing.T) {
 	if err := a.Restore(&copied); err != nil {
 		t.Fatal(err)
 	}
-	apply(a, write(30))
-	apply(b, write(30))
+	apply(a, write(30, 5))
+	apply(b, write(30, 5))
 	_, x, err := a.Digest()
 	if err != nil {
 		t.Fatal(err)

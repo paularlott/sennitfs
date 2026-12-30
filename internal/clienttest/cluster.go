@@ -14,9 +14,7 @@ import (
 	"io"
 	"log/slog"
 	mrand "math/rand/v2"
-	"os"
 	"slices"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -50,9 +48,6 @@ type Cluster struct {
 	Parts int         // how often part of a chunk was read
 	// Spoil, when set, changes a part of a chunk on its way.
 	Spoil func(from string, p *chunkstore.Part)
-	// CarryOn is on how many machines small changes are at the masters, 0 if
-	// they don't take any.
-	CarryOn atomic.Int64
 	// Lost, when set, says which chunk servers aren't waited for any more.
 	Lost func(server string) bool
 	Log  *slog.Logger
@@ -79,9 +74,6 @@ func New(dir string, servers int, chunkSize uint32) (*Cluster, error) {
 	c := &Cluster{State: s, chunks: map[string]map[meta.Hash][]byte{}, secrets: map[string]string{}, Now: time.Now,
 		dir: dir, journals: map[string]*journal.Store{}}
 	c.hub.Store(c.newHub())
-	if n, err := strconv.Atoi(os.Getenv("CARRY")); err == nil {
-		c.CarryOn.Store(int64(n)) // to run all tests that way
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c.term.Store(&term{ctx, cancel})
 	c.takes.Store(c.newKeeper(ctx))
@@ -253,17 +245,6 @@ func (c *Cluster) command(ctx context.Context, cmd *meta.Command) (*meta.Reply, 
 		}
 		if len(missing) > 0 {
 			return nil, &meta.Error{Code: meta.NeedChunks, Chunks: missing}
-		}
-	}
-	if len(cmd.Carry) > 0 {
-		x := *cmd // the client may send it again
-		cmd = &x
-		if cmd.CarryOn = int(c.CarryOn.Load()); cmd.CarryOn == 0 {
-			e := &meta.Error{Code: meta.NeedChunks}
-			for _, d := range cmd.Carry {
-				e.Chunks = append(e.Chunks, chunkstore.Sum(d))
-			}
-			return nil, e
 		}
 	}
 	r, err := c.hub.Load().Command(ctx, who, cmd, c.State, func() (*meta.Reply, error) {

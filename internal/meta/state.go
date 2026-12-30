@@ -100,12 +100,24 @@ func Open(dir string, cache int64, log *slog.Logger) (*State, error) {
 	if s.at, err = readApplied(s.db); err == nil {
 		err = s.readKeys(s.db)
 	}
+	if err == nil {
+		err = s.View(func(v *View) error {
+			if v.t.info.Carried > 0 {
+				return errCarried
+			}
+			return nil
+		})
+	}
 	if err != nil {
 		s.db.Close()
 		return nil, err
 	}
 	return s, nil
 }
+
+// errCarried is for a state or a log with files' content in it. Going on would
+// lose that.
+var errCarried = errors.New("this master was stopped while it still had small changes of files that weren't on chunk servers yet: start the version of before once more, let nobody write for 10 seconds, and stop it then")
 
 func (s *State) setCurrent(name string) error {
 	tmp := filepath.Join(s.dir, "CURRENT.new")

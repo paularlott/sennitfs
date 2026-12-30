@@ -1,13 +1,12 @@
 #!/bin/sh
-# Breaks one rule at a time of the locks that a mount keeps, and of the small
-# changes that the masters have themselves, in a copy, and
+# Breaks one rule at a time of the locks that a mount keeps, in a copy, and
 # expects the tests of packages clienttest and meta to notice. A line saying MISSED means
-# they are blind to it. Takes about three minutes.
+# they are blind to it. Takes about two minutes.
 #   test/mutate-sync.sh [NAME]
 cd "$(dirname "$0")/.." || exit 1
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 want=${1:-}
-run() { go test "$@" -count=1 -timeout 100s -run 'Kept|GiveLocks|Carried' ./internal/clienttest ./internal/meta; }
+run() { go test "$@" -count=1 -timeout 100s -run 'Kept|GiveLocks' ./internal/clienttest ./internal/meta; }
 run >"$tmp/as-is.out" 2>&1 || { echo "BROKEN  the tests fail as they are"; grep -m5 -- '--- FAIL\|_test.go' "$tmp/as-is.out"; exit 1; }
 one() { # name file old new
   [ -z "$want" ] || [ "$want" = "$1" ] || return 0
@@ -41,13 +40,4 @@ one unknown-answer-ignored $K '|| errors.As(err, &u)' '&& errors.As(err, &u)' &
 one kept-from-ended-session $K 'if x.sess <= m.keep.ended {' 'if false {' &
 one idle-with-locks $K 'f.session != 0 && len(f.locks) == 0 && now' 'f.session != 0 && now' &
 one any-kept-given meta/sessions.go 'since != r.Kept || since == 0' 'r.Kept == 0 || since == 0' &
-wait
-M=meta/carried.go
-one carried-on-too-few $M 'c.Carried >= u.writes && ' '' &
-one carried-unchecked-record $M '		u.missing = append(u.missing, c.Hash)
-' '' &
-one carried-any-size $M ' || len(d) != int(c.Size)' '' &
-one carried-dropped-early $M 'return ok && !t.enough(' 'return ok && false && !t.enough(' &
-wait
-one carried-left-behind meta/chunks.go 'if c.Carried > 0 && !c.Used() {' 'if false {' &
 wait

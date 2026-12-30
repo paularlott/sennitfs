@@ -305,7 +305,6 @@ func TestLimitedKey(t *testing.T) {
 		{"readdir", func(b *Bucket, _ *Inode, _ string) any { return &QReadDir{Ino: b.Root} }},
 		{"list", func(b *Bucket, _ *Inode, _ string) any { return &QList{Bucket: b.Name} }},
 		{"pieces", func(_ *Bucket, i *Inode, _ string) any { return &QPieces{Ino: i.Ino} }},
-		{"carried", func(_ *Bucket, i *Inode, _ string) any { return &QCarried{Ino: i.Ino} }},
 		{"bucket", func(b *Bucket, _ *Inode, _ string) any { return &QBucket{b.Name} }},
 		{"uploads", func(b *Bucket, _ *Inode, _ string) any { return &QUploads{b.Name} }},
 		{"test-lock", func(_ *Bucket, i *Inode, _ string) any { return &QTestLock{Ino: i.Ino} }},

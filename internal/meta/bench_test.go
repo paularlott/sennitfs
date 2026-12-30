@@ -37,16 +37,13 @@ func BenchmarkSmallWrite(b *testing.B) {
 	}
 	defer func() { s.Close() }()
 	var index, session, seq uint64
-	entry := func(op string, body any, carry ...[]byte) mlog.Entry {
+	entry := func(op string, body any) mlog.Entry {
 		index++
 		c := NewCommand(op, body)
 		c.Now = time.Now().UnixNano()
 		if session != 0 {
 			seq++
 			c.Session, c.Seq, c.Done = session, seq, seq-min(seq, 4)
-		}
-		if carry != nil {
-			c.Carry, c.CarryOn = carry, 2
 		}
 		return mlog.Entry{Index: index, Epoch: 1, Data: Encode(c)}
 	}
@@ -122,7 +119,6 @@ func BenchmarkSmallWrite(b *testing.B) {
 			for p := range pieces {
 				fold(p)
 			}
-			data := make([]byte, 4096)
 			var all, last time.Duration
 			b.ResetTimer()
 			for n := range b.N {
@@ -132,9 +128,8 @@ func BenchmarkSmallWrite(b *testing.B) {
 					fold(p)
 					b.StartTimer()
 				}
-				rand.Read(data)
-				h := Hash(sha256.Sum256(data))
-				e := entry("patch", &Patch{Ino: f.Ino, Adds: []Add{{Idx: uint64(p), Layer: Layer{Off: uint32(has[p]) * 4096, Len: 4096, Size: 4096, Hash: h}}}}, data)
+				h, l := stored(1<<41 + index)
+				e := entry("patch", &Patch{Ino: f.Ino, Adds: []Add{{Idx: uint64(p), Layer: Layer{Off: uint32(has[p]) * 4096, Len: 4096, Size: 4096, Hash: h}}}, Receipts: l, Ticket: time.Now().UnixNano()})
 				has[p]++
 				time.Sleep(pause)
 				begun := time.Now()

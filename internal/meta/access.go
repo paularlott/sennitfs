@@ -210,7 +210,6 @@ var commands = map[string]access{
 	"timing":            {forMaster, nil},
 	"server-put":        {forMaster, nil},
 	"copies-add":        {forMaster, nil},
-	"carried-drop":      {forMaster, nil},
 	"copies-lose":       {forMaster, nil},
 	"chunks-idle":       {forMaster, nil},
 	"condemn":           {forMaster, nil},
@@ -231,7 +230,6 @@ var asking = map[string]access{
 	"readdir": {forFiles, in(func(s *scope, q *QReadDir) *Error { return s.file(q.Ino, false) })},
 	"list":    {forFiles, in(func(s *scope, q *QList) *Error { return s.bucket(q.Bucket, false) })},
 	// Also is answered only for files in the same folder.
-	"carried":   {forFiles, in(func(s *scope, q *QCarried) *Error { return s.file(q.Ino, false) })},
 	"pieces":    {forFiles, in(func(s *scope, q *QPieces) *Error { return s.file(q.Ino, false) })},
 	"bucket":    {forFiles, in(func(s *scope, q *QBucket) *Error { return s.bucket(q.Name, false) })},
 	"buckets":   {forFiles, allowed}, // see Trim

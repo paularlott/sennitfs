@@ -197,8 +197,6 @@ listen = "10.0.0.1:7700"             # TCP for Sennit. UDP and TCP one port furt
 disks = ["/mnt/ssd1=30GB", "/mnt/ssd2=100GB"]  # how much to use of each, or without =: all but a little
 # flush_every = "0s"                 # flush to disk before each answer, not once a second.
                                      # Also in [master]. See "Writing to disk" in docs/design.md
-# [master] also has carry_mb = 64, the most the masters keep of small synced writes until
-# chunk servers have them, and no_carry = true to have those go to chunk servers first.
 
 [s3]
 listen = "10.0.0.1:9000"
@@ -221,7 +219,6 @@ Each part has settings of its own, also when several run in one process:
 | Part | Setting | For what | If not set |
 | --- | --- | --- | --- |
 | Master, `[master]` | `cache_mb` | what is read of the metadata | 256 MB |
-| | `carry_mb` | small synced writes, until chunk servers have them | 64 MB at most |
 | Chunk server, `[chunks]`, **for each disk** | `cache_mb` | what is read of the list of chunks | 128 MB |
 | | `sums_mb` | checksums, for reading parts of chunks | 64 MB at most |
 | Mount, flags of `sennit mount` | `--content-cache-mb` | content of files | 128 MB, or 32 with a disk cache |
@@ -377,6 +374,8 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/cli.sh` | Every command but `mount`, on a small cluster of its own |
 | `test/keys.sh` | A key for each part: what mounts and S3 servers held to some buckets can't do, also with requests made by hand, and what is left of a revoked key |
 | `test/mutate-mlog.sh` | Breaks each safety rule of the log in turn, to see that a test notices |
+| `test/journal.sh` | Kills the mount that SQLite and MariaDB write on, alone and with a chunk server or master, and has them checked on another |
+| `test/mutate-journal.sh` | Breaks each rule of files' journals, to see that the tests notice |
 | `test/mutate-ahead.sh` | The same for working on changes ahead, and for the records that masters keep in memory |
 | `test/mutate-holds.sh` | The same for the rules by which a mount makes files in its own memory |
 | `test/mutate-sync.sh` | The same for the locks that a mount gives out by itself, and for small changes that the masters have |

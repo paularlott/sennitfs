@@ -349,15 +349,7 @@ Mounts and gateways compress each chunk with **S2**, a faster successor of Snapp
 3. If one fails it asks for another. With fewer machines than the bucket's **write copies** the write **fails**.
 4. It sends the metadata change with the receipts. In the log, in order with everything else, it is checked: enough copies on different machines, none being deleted, ticket not expired. Otherwise, also when a chunk said to be stored isn't, it is refused, and the chunk is uploaded again.
 
-**A change of up to 16 KB of a file that is there goes with the metadata, in the log.** Storing it on chunk servers first is one more round trip, for which a database waits each time. The rule stays: what is acknowledged is on enough machines. Here those are the masters'.
-
-- The active master takes it if any majority of the masters is on as many machines as the bucket's write copies, going by their addresses. With three masters on three machines that is so for two copies. It isn't for three, nor for buckets with rules by tags. Otherwise it answers that the chunk is missing, before anything is in the log, and the client stores it as above. It asks again after 10 s.
-- The masters compute the hash of what came themselves. That a chunk has a record isn't enough here, as nobody looked whether its copies are still there.
-- Such a chunk is **carried**: it has a record, and its content is in the state of each master, also of one added later and in a copy of the metadata. Readers get it from the active master.
-- Mostly it is folded with others soon, and then deleted at once, as is any that nothing uses. Who was about to read it is told that the file is made of something else now, and asks again.
-- What is still used after 5 seconds the active master has chunk servers store. It takes it out of the state only once enough of them have it for a write to count.
-- There can be `carry_mb` (64) of it. Beyond that, and with `no_carry`, changes go to chunk servers first. So each master writes these changes to its disk as well: a few MB a second for a busy database.
-- If masters are removed within those seconds, the content is on as many machines as are left.
+**A file that a mount keeps changing in small synced steps gets a journal** on the chunk servers. A step is then safe after one round trip, without the masters: see [journals.md](journals.md). The masters have metadata only, never the content of files.
 
 **Copies beyond the write copies** are made after that. As the active master applies the change it notes each chunk that is on enough machines for the write, and on too few for the bucket. It has other chunk servers fetch those from the ones that have them, 32 at once, and from the machine that wrote them last, as that one's link is busy sending already. The master knows it by the address the change came from, which isn't kept. Many are recorded in one entry. Fetching them goes before the chunk servers' other work in the background, and isn't held to `repair_mbps`, as the time with fewer copies should be short. One that fails is tried again for some 15 seconds.
 

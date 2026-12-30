@@ -33,7 +33,7 @@ func (c *Client) part(ctx context.Context, pl meta.Place, servers map[string]str
 // few, others near it aren't expected to be read next.
 func (c *Client) some(ctx context.Context, h meta.Hash, at []meta.Copy, servers map[string]string, from, to, size int, few bool) ([]byte, int, error) {
 	first, end := chunkstore.Blocks(from, to-from, size)
-	if !few || inMasters(at) != 0 || size <= partFrom || 2*(end-first) > size || c.cache.soon(h) || c.disk != nil && c.disk.has(h) {
+	if !few || size <= partFrom || 2*(end-first) > size || c.cache.soon(h) || c.disk != nil && c.disk.has(h) {
 		b, err := c.chunk(ctx, h, at, servers)
 		return b, 0, err
 	}

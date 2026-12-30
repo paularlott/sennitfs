@@ -198,10 +198,6 @@ type Chunk struct {
 	Copies []Copy `msgpack:"c"`
 	Unused int64  `msgpack:"z,omitempty"` // since when nothing uses it, 0 while something does
 	Idle   bool   `msgpack:"l,omitempty"` // it hasn't been read for long
-	// Carried is on how many machines the masters have its content, 0 if they
-	// don't, and CarriedAt since when: see carried.go.
-	Carried   int   `msgpack:"a,omitempty"`
-	CarriedAt int64 `msgpack:"at,omitempty"`
 }
 
 func (c *Chunk) Used() bool { return len(c.Uses) > 0 }
@@ -352,7 +348,9 @@ type Info struct {
 	CopyAt  int64 `msgpack:"ra,omitempty"`
 	// Unfilled is how many folders are still to get what they are like: like.go.
 	Unfilled uint64 `msgpack:"uf,omitempty"`
-	// Carried is how many bytes of chunks the masters have themselves.
+	// Carried is how much content of files the masters have: masters of before
+	// journals did for some seconds. It has to be 0 to go on from their state.
+	// To be removed after the next deployment, with all that uses it.
 	Carried uint64 `msgpack:"a,omitempty"`
 	// Journals is how many files have one.
 	Journals uint64 `msgpack:"j,omitempty"`

@@ -107,10 +107,9 @@ type Client struct {
 	sess    *session
 	opening chan struct{}
 	info    *meta.Info
-	advice  map[uint32]*advice   // by bucket
-	noCarry map[uint32]time.Time // by bucket: until when changes aren't sent along
-	cuts    map[uint64]uint32    // chunk sizes by file, for those not remembered
-	parts   map[meta.Hash]uint8  // how many were read, for the disk cache
+	advice  map[uint32]*advice  // by bucket
+	cuts    map[uint64]uint32   // chunk sizes by file, for those not remembered
+	parts   map[meta.Hash]uint8 // how many were read, for the disk cache
 
 	readOnly atomic.Pointer[[]uint32]
 }
@@ -301,7 +300,7 @@ func (c *Client) do(ctx context.Context, op string, body, out any, x *extra) (to
 			return token{}, 0, err
 		}
 		cmd := meta.NewCommand(op, body)
-		cmd.Rely, cmd.Hold, cmd.Carry = x.rely, x.hold, x.carry
+		cmd.Rely, cmd.Hold = x.rely, x.hold
 		_, cmd.Watcher, _ = c.mem.begin()
 		x.who, x.sess = cmd.Watcher, s.id
 		c.mu.Lock()

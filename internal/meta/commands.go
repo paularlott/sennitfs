@@ -19,11 +19,8 @@ type Command struct {
 	// the log.
 	Hold uint64             `msgpack:"h,omitempty"`
 	Body msgpack.RawMessage `msgpack:"b"`
-	// Carry is the content of small chunks that the change uses: see carried.go.
-	// CarryOn is on how many machines a majority of the masters is at least, and
-	// set by the active one, which answers NeedChunks if that isn't enough.
-	Carry   [][]byte `msgpack:"a,omitempty"`
-	CarryOn int      `msgpack:"n,omitempty"`
+	// Carry is only in logs of before journals: see Info.Carried.
+	Carry msgpack.RawMessage `msgpack:"a,omitempty"`
 }
 
 type Rely struct {
@@ -454,9 +451,6 @@ type (
 		Hashes []Hash `msgpack:"h"`
 	}
 	// CondemnLeftovers marks copies no chunk's record has.
-	DropCarried struct { // "carried-drop"
-		Hashes []Hash
-	}
 	CondemnLeftovers struct {
 		Copies []Receipt `msgpack:"c"`
 	}

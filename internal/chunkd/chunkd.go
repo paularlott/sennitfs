@@ -637,16 +637,6 @@ func (s *Server) Register(mux *http.ServeMux) {
 		if !r.Soon {
 			s.yield()
 		}
-		if len(r.Data) > 0 {
-			if chunkstore.Sum(r.Data) != r.Hash {
-				return nil, &meta.Error{Code: meta.Invalid, Text: "content doesn't match its hash"}
-			}
-			cp, err := s.put(r.Hash, r.Data, false, r.Disk)
-			if err != nil {
-				return nil, err
-			}
-			return &cp, nil
-		}
 		err := errors.New("nowhere to fetch it from")
 		for _, from := range r.From {
 			var b []byte

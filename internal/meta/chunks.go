@@ -57,7 +57,7 @@ func (u *uses) chunk(h Hash) *Chunk {
 		return c
 	}
 	c := &Chunk{Hash: h}
-	if _, came := u.t.carry[h]; came || len(u.receipts[h]) > 0 {
+	if len(u.receipts[h]) > 0 {
 		// It was stored for this, as nobody had it, or mostly so.
 		if b, ok := u.t.getNew(chunkKey(h)); ok {
 			c = unpack[Chunk](b)
@@ -91,11 +91,9 @@ func (u *uses) add(h Hash, size uint32) {
 				u.t.addCopy(c, cp, u.b, nil)
 			}
 		}
-		u.carry(c)
 		// Only what is recorded counts, and enough of it for this bucket,
 		// whatever others that use the chunk ask for.
 		switch {
-		case u.carried(c), slices.Contains(u.missing, h):
 		case !u.shared && !u.enough(c.Copies, u.writes):
 			u.missing = append(u.missing, h)
 		case !u.enough(c.Copies, u.copies):
@@ -139,13 +137,6 @@ func (u *uses) finish() *Error {
 	}
 	for _, h := range u.order {
 		c := u.chunks[h]
-		if c.Carried > 0 && !c.Used() {
-			// Who still reads it gets Changed, and looks where the content is now.
-			if u.t.putDown(c); len(c.Copies) == 0 {
-				u.t.del(chunkKey(h))
-				continue
-			}
-		}
 		u.t.save(chunkKey(h), c)
 	}
 	u.t.short = append(u.t.short, u.short...)
