@@ -55,3 +55,9 @@ From Quisora's documentation, it has all that is needed: sign-in with OpenID Con
 ## Smaller things that came up
 
 - Fair waiting for locks.
+- Right after a bucket's rules by tags change, "at the wrong place" still shows what the last full check found, so 0 can look like
+  finished. It should say that the check isn't through yet, until one that began after the change has ended.
+- The disk cache leaves out what comes faster than it is written (32 MB may wait), so that no reader waits. Reading 2 GB at about
+  260 MB/s left out a quarter. Find out what holds the writing up: compressing, the disk, or tidying.
+- The web UI asks for its overview every 3 seconds while its tab is seen. Events from the server would show drains and
+  rebalancing at once, and one look at the state could serve all pages.
