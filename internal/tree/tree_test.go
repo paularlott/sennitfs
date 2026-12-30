@@ -596,3 +596,36 @@ func TestCopyStaysApart(t *testing.T) {
 		r.same(r.all(other), want)
 	}
 }
+
+// Each name of a file becomes a file of its own, as with rsync -a. What isn't a
+// file is copied as what it is, but devices only for root.
+func TestLinkedAndSpecial(t *testing.T) {
+	r := setup(t, 1, 1)
+	r.make("demo/s", meta.Dir, "")
+	f := r.make("demo/s/a", meta.File, "content")
+	_, err := r.s.Link(t.Context(), f.Ino, r.at("demo/s").Ino, "b")
+	r.must(err)
+	r.make("demo/s/fifo", meta.Fifo, "")
+	r.make("demo/s/sock", meta.Socket, "")
+	_, err = r.s.Make(t.Context(), &meta.Make{Parent: r.at("demo/s").Ino, Name: "null", Kind: meta.CharDev, Rdev: 1<<32 | 3})
+	r.must(err)
+	res := r.cp("demo/s", "demo/d", tree.Options{})
+	if res.Files != 2 || res.Links != 3 {
+		t.Errorf("%+v", res)
+	}
+	r.same(r.all("demo/d"), r.all("demo/s"))
+	if a, b := r.at("demo/d/a"), r.at("demo/d/b"); a.Ino == b.Ino || a.Nlink() != 1 || b.Nlink() != 1 || r.at("demo/d/null").Rdev != 1<<32|3 {
+		t.Errorf("%+v, %+v", a, b)
+	}
+	if res = r.cp("demo/s", "demo/d", tree.Options{}); res.Files+res.Links+res.Changed != 0 {
+		t.Errorf("again: %+v", res)
+	}
+	r.own("demo", 5, 5, 0777)
+	r.own("demo/s", 5, 5, 0755)
+	r.own("demo/s/a", 5, 5, 0644)
+	failed := ""
+	_, err = tree.Copy(t.Context(), r.s, "demo/s", "demo/u", tree.Options{As: &tree.Who{UID: 5, GID: 5}, Failed: func(p, why string) { failed += p + " " }})
+	if failed != "null " {
+		t.Errorf("a user couldn't copy %q (%v)", failed, err)
+	}
+}

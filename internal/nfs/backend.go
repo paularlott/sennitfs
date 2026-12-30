@@ -116,7 +116,7 @@ func (b *backend) root(ctx context.Context) (*gonfs.Attr, error) {
 	}
 	sum := h.Sum64()
 	t := time.Unix(0, newest/1e6*1e6+int64(sum%1e6)) // tells v3 clients of a bucket removed
-	return &gonfs.Attr{Ino: rootIno, Parent: rootIno, Type: gonfs.FileTypeDirectory, Mode: 0755, Mtime: t, Ctime: t, Change: sum}, nil
+	return &gonfs.Attr{Ino: rootIno, Parent: rootIno, Type: gonfs.FileTypeDirectory, Mode: 0755, Nlink: 1, Atime: t, Mtime: t, Ctime: t, Change: sum}, nil
 }
 
 func (b *backend) Lookup(ctx context.Context, c *gonfs.Cred, dir uint64, name string) (*gonfs.Attr, error) {
@@ -171,8 +171,8 @@ func (b *backend) SetAttr(ctx context.Context, c *gonfs.Cred, ino uint64, r *gon
 		a = b.data.attr(i, true)
 		set.Mtime, rest.SetMtime = nil, nil
 	}
-	if set.Mode == nil && set.UID == nil && set.GID == nil && set.Mtime == nil {
-		return a, nil // the time of the last access isn't kept
+	if set.Mode == nil && set.UID == nil && set.GID == nil && set.Mtime == nil && set.Atime == nil {
+		return a, nil
 	}
 	do := func() (*meta.Inode, error) {
 		for range 20 {
@@ -215,7 +215,7 @@ func sameAttrs(i *meta.Inode, s *meta.Attrs) bool {
 		return false // it loses those bits
 	}
 	return (s.Mode == nil || *s.Mode == i.Mode) && (s.UID == nil || *s.UID == i.UID) &&
-		(s.GID == nil || *s.GID == i.GID) && (s.Mtime == nil || *s.Mtime == i.Mtime)
+		(s.GID == nil || *s.GID == i.GID) && (s.Mtime == nil || *s.Mtime == i.Mtime) && (s.Atime == nil || *s.Atime == i.AccessTime())
 }
 
 func (b *backend) truncate(ctx context.Context, a *gonfs.Attr, size uint64, mtime *int64) (*meta.Inode, error) {
@@ -300,7 +300,7 @@ func (b *backend) Create(ctx context.Context, c *gonfs.Cred, dir uint64, name st
 		if err != nil {
 			return nil, status(err, r.How != gonfs.Guarded)
 		}
-		more := gonfs.SetFileAttributes{SetMtime: r.Set.SetMtime}
+		more := gonfs.SetFileAttributes{SetMtime: r.Set.SetMtime, SetAtime: r.Set.SetAtime}
 		if r.Set.SetSize != nil && *r.Set.SetSize > 0 {
 			more.SetSize = r.Set.SetSize
 		}
@@ -356,7 +356,64 @@ func (b *backend) Symlink(ctx context.Context, c *gonfs.Cred, dir uint64, name, 
 	return b.other(ctx, c, set, &meta.Make{Parent: dir, Name: name, Kind: meta.Symlink, Target: target})
 }
 
-// other makes a folder or a link.
+// Mknod makes a file that only the client's kernel gives a meaning. Devices are
+// for root alone, as a device's number is a way around what files allow.
+func (b *backend) Mknod(ctx context.Context, c *gonfs.Cred, dir uint64, name string, t gonfs.FileType, rdev [2]uint32, set *gonfs.SetFileAttributes) (*gonfs.Made, error) {
+	r := &meta.Make{Parent: dir, Name: name, Mode: 0644}
+	switch t {
+	case gonfs.FileTypeFIFO:
+		r.Kind = meta.Fifo
+	case gonfs.FileTypeSocket:
+		r.Kind = meta.Socket
+	case gonfs.FileTypeCharacter:
+		r.Kind = meta.CharDev
+	case gonfs.FileTypeBlock:
+		r.Kind = meta.BlockDev
+	default:
+		return nil, fail(gonfs.NFSStatusBadType, nil)
+	}
+	if r.Kind.Device() {
+		if !c.Root() {
+			return nil, errPerm
+		}
+		r.Rdev = uint64(rdev[0])<<32 | uint64(rdev[1])
+	}
+	return b.other(ctx, c, set, r)
+}
+
+func (b *backend) Link(ctx context.Context, c *gonfs.Cred, ino, dir uint64, name string) (*gonfs.Made, error) {
+	if ino == rootIno {
+		return nil, fail(gonfs.NFSStatusIsDir, nil)
+	}
+	if dir == rootIno {
+		return nil, b.inRoot(ctx, name)
+	}
+	if _, err := b.mayAdd(ctx, c, dir, name); err != nil {
+		return nil, err
+	}
+	i, err := b.link(ctx, ino, dir, name)
+	if err != nil {
+		return nil, status(err, false)
+	}
+	b.data.changed(i)
+	return &gonfs.Made{Attr: b.data.attr(i, true), New: true, DirChange: i.Version * changeStep}, nil
+}
+
+func (b *backend) link(ctx context.Context, ino, dir uint64, name string) (*meta.Inode, error) {
+	i, err := b.c.Link(ctx, ino, dir, name)
+	var u *client.Unknown
+	if errors.As(err, &u) && ctx.Err() == nil {
+		if i, err = b.c.Link(ctx, ino, dir, name); meta.CodeOf(err) == meta.Exists {
+			// The first may have been made.
+			if x, e := b.c.Lookup(ctx, dir, name); e == nil && x.Ino == ino {
+				return x, nil
+			}
+		}
+	}
+	return i, err
+}
+
+// other makes a folder, a symbolic link or a special file.
 func (b *backend) other(ctx context.Context, c *gonfs.Cred, set *gonfs.SetFileAttributes, r *meta.Make) (*gonfs.Made, error) {
 	if r.Parent == rootIno {
 		return nil, b.inRoot(ctx, r.Name)

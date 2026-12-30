@@ -139,11 +139,15 @@ func maySet(c *gonfs.Cred, a *gonfs.Attr, r *gonfs.SetFileAttributes) (meta.Attr
 		t := r.SetMtime.UnixNano()
 		set.Mtime = &t
 	}
+	if r.SetAtime != nil {
+		t := r.SetAtime.UnixNano()
+		set.Atime = &t
+	}
 	mode, setMode := a.Mode, r.SetMode != nil
 	if setMode {
 		mode = *r.SetMode & 07777
 		if (r.SetUID != nil || r.SetGID != nil) && a.Type != gonfs.FileTypeDirectory {
-			mode &^= 06000
+			mode = meta.WithoutSetID(mode)
 		}
 	}
 	if !c.Root() {
@@ -166,7 +170,7 @@ func maySet(c *gonfs.Cred, a *gonfs.Attr, r *gonfs.SetFileAttributes) (meta.Attr
 			return set, errPerm
 		}
 		if r.SetSize != nil {
-			if m := withoutSetID(mode); m != mode && !setMode {
+			if m := meta.WithoutSetID(mode); m != mode && !setMode {
 				mode, setMode = m, true
 			}
 		}
@@ -178,14 +182,6 @@ func maySet(c *gonfs.Cred, a *gonfs.Attr, r *gonfs.SetFileAttributes) (meta.Attr
 		set.Mode = &mode
 	}
 	return set, nil
-}
-
-// withoutSetID is a file's mode after somebody who isn't root changed it.
-func withoutSetID(mode uint32) uint32 {
-	if mode&0010 != 0 {
-		mode &^= 02000
-	}
-	return mode &^ 04000
 }
 
 // permsOf is what the checks need of a file.
