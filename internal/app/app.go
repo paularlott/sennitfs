@@ -32,7 +32,7 @@ type Flags struct {
 
 // Remote returns the network side of a client, for the command line too.
 func (c *Config) Remote() (*wire.Remote, error) {
-	_, cl, err := c.key.TLS()
+	_, cl, err := c.part.TLS()
 	if err != nil {
 		return nil, err
 	}
@@ -59,6 +59,9 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 	if c.Name == "" || c.Data == "" || c.Listen == "" {
 		return errors.New("name, data and listen have to be set")
 	}
+	if err := c.mayRun(); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(c.Data, 0700); err != nil {
 		return err
 	}
@@ -70,7 +73,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 	if err := version.Keep(c.Data); err != nil {
 		return err
 	}
-	serverTLS, clientTLS, err := c.key.TLS()
+	serverTLS, clientTLS, err := c.part.TLS()
 	if err != nil {
 		return err
 	}
@@ -94,6 +97,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 	}
 
 	mux := http.NewServeMux()
+	door := &wire.Door{}
 	var roles []string
 	var closers []func()
 	defer func() {
@@ -113,7 +117,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 			log.Info("this master isn't in the configured list. If it isn't in the cluster yet, add it", "command", "sennit master add "+c.Name+"="+addr)
 		}
 		ms, err = master.New(master.Config{ID: c.Name, Addr: addr, Masters: peers, Directory: dir, Dir: filepath.Join(c.Data, "master"),
-			FlushEvery: flushEvery(mc.FlushEvery), Cache: int64(mc.CacheMB) << 20, Key: c.key, Caller: caller, Logger: log, Recover: f.RecoverMaster, TrustData: f.TrustData,
+			FlushEvery: flushEvery(mc.FlushEvery), Cache: int64(mc.CacheMB) << 20, Key: *c.key, Caller: caller, Logger: log, Recover: f.RecoverMaster, TrustData: f.TrustData,
 			Init: meta.Init{ChunkSize: uint32(or(mc.ChunkSize, 1<<20)), Timing: meta.Timing{
 				Ticket: int64(or(mc.TicketTime, Duration(time.Hour))), Unused: int64(or(mc.UnusedTime, Duration(10*time.Minute))),
 				Session: int64(or(mc.SessionTime, Duration(time.Minute))), Removed: int64(or(mc.RemovedTime, Duration(time.Hour))),
@@ -127,6 +131,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		}
 		closers = append(closers, ms.Close)
 		ms.Register(mux)
+		door.Masters = ms.Admit
 	}
 	var cs *chunkd.Server
 	if cc := c.Chunks; cc != nil {
@@ -143,6 +148,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		}
 		closers = append(closers, cs.Close)
 		cs.Register(mux)
+		door.Chunks = cs.Admit
 		if cc.ReplicationListen != "" {
 			l, err := net.Listen("tcp", cc.ReplicationListen)
 			if err != nil {
@@ -150,7 +156,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 			}
 			own := http.NewServeMux()
 			cs.Register(own)
-			srv := wire.Serve(l, own, serverTLS, nil, log)
+			srv := wire.Serve(l, own, serverTLS, &wire.Door{Chunks: cs.Admit}, log)
 			closers = append(closers, func() { srv.Close() })
 		}
 	}
@@ -159,7 +165,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 	if err != nil {
 		return err
 	}
-	srv := wire.Serve(l, mux, serverTLS, nil, log)
+	srv := wire.Serve(l, mux, serverTLS, door, log)
 	closers = append(closers, func() { srv.Close() })
 
 	for _, r := range []struct {
@@ -170,22 +176,26 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 			roles = append(roles, r.name)
 		}
 	}
-	join := c.Join
-	if len(join) == 0 {
-		known, _ := dir.Masters()
-		for _, p := range append(known, peers...) {
-			join = append(join, next(p.Addr))
+	// Gossip is encrypted with the cluster key. Of a part without it the masters
+	// know by what it asks them.
+	if c.key != nil {
+		join := c.Join
+		if len(join) == 0 {
+			known, _ := dir.Masters()
+			for _, p := range append(known, peers...) {
+				join = append(join, next(p.Addr))
+			}
 		}
-	}
-	mc := members.Config{Name: c.Name, Roles: roles, Addr: advertise, Listen: gossip, Advertise: gossipAdv, Join: join, Key: c.key, Logger: log}
-	mc.Master = ms != nil
-	mem, err := members.Start(mc)
-	if err != nil {
-		return fmt.Errorf("gossip: %w", err)
-	}
-	closers = append(closers, mem.Stop)
-	if ms != nil {
-		ms.Start(mem)
+		mc := members.Config{Name: c.Name, Roles: roles, Addr: advertise, Listen: gossip, Advertise: gossipAdv, Join: join, Key: *c.key, Logger: log}
+		mc.Master = ms != nil
+		mem, err := members.Start(mc)
+		if err != nil {
+			return fmt.Errorf("gossip: %w", err)
+		}
+		closers = append(closers, mem.Stop)
+		if ms != nil {
+			ms.Start(mem)
+		}
 	}
 	if cs != nil {
 		cs.Start()
@@ -232,12 +242,21 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		if err != nil {
 			return err
 		}
-		if err := serve("ui", u.Listen, u.TLSCert, u.TLSKey, ui.New(gateway("ui", nil), ui.Options{Context: ctx, Logger: log, Password: pw, SessionKey: c.key.Derive("ui")})); err != nil {
+		// Those who are logged in stay so when it starts again, and with the cluster
+		// key at any other UI.
+		session := c.part.Derive("ui")
+		if c.key != nil {
+			session = c.key.Derive("ui")
+		}
+		if err := serve("ui", u.Listen, u.TLSCert, u.TLSKey, ui.New(gateway("ui", nil), ui.Options{Context: ctx, Logger: log, Password: pw, SessionKey: session})); err != nil {
 			return err
 		}
 	}
 	if err := gateways(c, log, gateway, serve, &closers); err != nil {
 		return err
+	}
+	if c.key == nil {
+		log = log.With("key", c.part.Name)
 	}
 	log.Info("running", "roles", roles, "addr", advertise)
 	<-ctx.Done()

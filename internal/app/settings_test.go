@@ -146,7 +146,7 @@ func TestSettingsKeyFile(t *testing.T) {
 	if err := os.WriteFile(k, []byte(key.String()), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := load(t, f, "--cluster-key-file", k); err != nil || c.Key() != key {
+	if c, err := load(t, f, "--cluster-key-file", k); err != nil || *c.key != key {
 		t.Error("another key", err)
 	}
 	if _, err := load(t, "", "--masters", "n=h:1", "--cluster-key-file", k); err != nil {

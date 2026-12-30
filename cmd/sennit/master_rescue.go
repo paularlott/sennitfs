@@ -33,6 +33,10 @@ func rescue(ctx context.Context, cmd *cli.Command) error {
 	if err := conf.CanRescue(); err != nil {
 		return err
 	}
+	key, err := conf.Key()
+	if err != nil {
+		return err
+	}
 	remote, err := conf.Remote()
 	if err != nil {
 		return err
@@ -53,19 +57,20 @@ func rescue(ctx context.Context, cmd *cli.Command) error {
 			return err
 		}
 	} else {
-		if f, file, err = fetchCopy(ctx, remote.Caller, strings.Split(servers, ","), conf.Data, conf.Key()); err != nil {
+		if f, file, err = fetchCopy(ctx, remote.Caller, strings.Split(servers, ","), conf.Data, key); err != nil {
 			return err
 		}
 		defer os.Remove(f.Name())
 	}
 	defer f.Close()
-	info, err := master.CheckCopy(f, conf.Key())
+	info, err := master.CheckCopy(f, key)
 	if err != nil {
 		return err
 	}
 	made, unused := time.Unix(0, info.At), time.Duration(info.Unused)
 	fmt.Printf("%s: made %s (%s) from master %s, with %d files of %s in all.\n", file, made.Format(time.DateTime), humanize.Time(made), info.Master, info.Files, humanize.IBytes(uint64(info.Bytes)))
 	fmt.Println("All that was done after that is lost: files made since are gone, and files deleted since are back.")
+	fmt.Println("So are keys: those made since aren't known, and those revoked since are good again. See \"sennit key list\".")
 	if time.Since(made) > unused {
 		fmt.Printf("If the old masters went on for more than %s after it, files changed or deleted in that time can be without their content.\n", unused)
 	}

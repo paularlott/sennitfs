@@ -23,7 +23,7 @@ import (
 var mountCommand = &cli.Command{
 	Name:        "mount",
 	Usage:       "Mount the storage on this machine, on Linux as root",
-	Description: "It runs until it is stopped or the folder is unmounted. Of the configuration only the masters and the cluster key are used.",
+	Description: "It runs until it is stopped or the folder is unmounted. Of the configuration only the masters and the key are used, which has to be one for the role mount.",
 	Arguments:   []cli.Argument{arg("folder", "where to mount")},
 	Flags: []cli.Flag{
 		&cli.StringFlag{Name: "path", Usage: "a bucket, or a folder in one; all buckets unless given"},

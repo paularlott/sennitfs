@@ -26,10 +26,14 @@ import (
 type Config struct {
 	// Name of this process, unique in the cluster.
 	Name string `toml:"name" usage:"name of this process, unique in the cluster"`
-	// ClusterKey is the secret all parts share, from "sennit key", or the file
-	// that has it.
+	// KeyFile is this part's own key, from "sennit key create". It is all that a
+	// part without a master needs.
+	KeyFile string `toml:"key_file,omitempty" usage:"file with the key of this part. A master needs the cluster key instead" path:"yes"`
+	// ClusterKey is the root of all keys, from "sennit key", or the file that has
+	// it. Masters need it. Another part works with it too, and may then do
+	// anything.
 	ClusterKey     string `toml:"cluster_key,omitempty"`
-	ClusterKeyFile string `toml:"cluster_key_file,omitempty" usage:"file with the cluster key" path:"yes"`
+	ClusterKeyFile string `toml:"cluster_key_file,omitempty" usage:"file with the cluster key, for masters" path:"yes"`
 	// Masters lists masters as "name=host:port". Those of a new cluster begin it
 	// with this list, which has to be the same for each. After that it is only
 	// whom to ask: the cluster itself knows who its masters are.
@@ -59,7 +63,8 @@ type Config struct {
 	UI     *UIConfig     `toml:"ui,omitempty"`
 
 	path string
-	key  wire.ClusterKey
+	key  *wire.ClusterKey // nil without
+	part *wire.PartKey
 }
 
 type Duration time.Duration
@@ -281,11 +286,7 @@ func (c *Config) secret(value, file string) (string, error) {
 }
 
 func (c *Config) check() error {
-	s, err := c.secret(c.ClusterKey, c.ClusterKeyFile)
-	if err != nil {
-		return err
-	}
-	if c.key, err = wire.ParseClusterKey(s); err != nil {
+	if err := c.readKey(); err != nil {
 		return err
 	}
 	if _, err := c.Peers(); err != nil {
@@ -345,7 +346,68 @@ func (c *Config) Peers() (out []wire.Peer, err error) {
 	return out, nil
 }
 
-func (c *Config) Key() wire.ClusterKey { return c.key }
+// readKey reads the cluster key or that of this part.
+func (c *Config) readKey() error {
+	own := c.ClusterKey != "" || c.ClusterKeyFile != ""
+	switch {
+	case own && c.KeyFile != "":
+		return errors.New("key_file and cluster_key_file are both given. A master needs only the cluster key, another part only its own")
+	case c.KeyFile != "":
+		b, err := os.ReadFile(c.file(c.KeyFile))
+		if err != nil {
+			return err
+		}
+		if c.part, err = wire.ParsePartKey(b); err != nil {
+			return fmt.Errorf("%s: %w", c.file(c.KeyFile), err)
+		}
+	case own:
+		s, err := c.secret(c.ClusterKey, c.ClusterKeyFile)
+		if err != nil {
+			return err
+		}
+		k, err := wire.ParseClusterKey(s)
+		if err != nil {
+			return err
+		}
+		c.key = &k
+		if c.part, err = k.Part(); err != nil {
+			return err
+		}
+	default:
+		return errors.New("no key is given: set key_file, or for a master cluster_key_file")
+	}
+	return nil
+}
+
+// Key returns the cluster key, if this configuration has it.
+func (c *Config) Key() (wire.ClusterKey, error) {
+	if c.key == nil {
+		return wire.ClusterKey{}, errors.New("this needs the cluster key: the configuration has only the key " + c.part.Name)
+	}
+	return *c.key, nil
+}
+
+// mayRun says why the key isn't one for what this process is to run.
+func (c *Config) mayRun() error {
+	if c.key != nil {
+		return nil
+	}
+	if c.Master != nil {
+		return errors.New("a master needs the cluster key, which it makes the other keys with: set cluster_key_file instead of key_file")
+	}
+	for _, x := range []struct {
+		role wire.Role
+		on   bool
+	}{{wire.RoleChunks, c.Chunks != nil}, {wire.RoleS3, c.S3 != nil}, {wire.RoleNFS, c.NFS != nil}, {wire.RoleUI, c.UI != nil}} {
+		if x.on && !c.part.Is(x.role) {
+			return fmt.Errorf("the key %s is for %s, not for %s", c.part.Name, wire.JoinRoles(c.part.Roles), x.role)
+		}
+	}
+	if c.Chunks != nil && c.part.Name != c.Name {
+		return fmt.Errorf("the key is that of %s, and this is %s: a chunk server's key has to have its name", c.part.Name, c.Name)
+	}
+	return nil
+}
 
 // next is an address one port further.
 func next(addr string) string {
