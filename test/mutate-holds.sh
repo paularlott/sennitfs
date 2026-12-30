@@ -87,5 +87,6 @@ one attempt-goes-on client/remember.go 'stop := context.AfterFunc(all, cancel)' 
 wait
 # (That late answers aren't kept, and that a repeated request holds nothing, is
 # checked twice in the code, so breaking one check shows nothing.)
+one linked-replaced client/holding.go ' && k.i.Links == 0' '' &
 one held-files-kept client/remember.go 'return k.at < max(' 'return false && k.at < max(' &
 wait

@@ -1,1 +1,6 @@
 # Tests expected to fail, one a line: name  # why. See test/suites/run.py.
+pjdfstest/rename/24.t:4  # a folder's link count is 1, as in btrfs: the folders in it aren't counted
+pjdfstest/rename/24.t:5  # a folder's link count is 1, as in btrfs: the folders in it aren't counted
+pjdfstest/rename/24.t:8  # a folder's link count is 1, as in btrfs: the folders in it aren't counted
+pjdfstest/rename/24.t:9  # a folder's link count is 1, as in btrfs: the folders in it aren't counted
+pjdfstest/unlink/14.t:4  # the client renames an open file (.nfs...) rather than remove it, so it still has a name
