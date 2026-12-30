@@ -41,10 +41,28 @@ For comparison, one rsync of either tree takes about 4 s within the memory of th
 - The container's own disk did 1,349 and 2,344 of the first in the two runs, so take these as rough.
 - **Over a real network it will be less**, as each synced change then waits for a few round trips. That wasn't measured.
 - **Eight at once in one file aren't faster than one**: the kernel lets one `fsync` of a file go on at a time.
-- **SQLite asks for several file locks for each change**, and each goes through the masters. `PRAGMA locking_mode=exclusive`, for one program alone, does without.
+- **SQLite asks for several file locks for each change**, and each went through the masters then. `PRAGMA locking_mode=exclusive`, for one program alone, does without.
 - 0.2.0 again as it was finished, with nothing else running, so not to be compared with the table: 3,041 synced writes a second, MariaDB 2,577 with 1 client and 18,692 with 16, SQLite 423, and 1,918 with `locking_mode=exclusive`.
 - Small files cost the same as before: 40,000 files copied in with 8 `cp` at once took 2.26 s with 0.1.0 and with 0.2.0, and `rsync -a` of them to another folder 6.76 and 6.78 s (means of three runs each, in turn, on the Mac).
 - MariaDB and SQLite were killed while writing. All they had said was saved was there, and their own checks found nothing wrong.
+
+### With a delay on the network
+
+`test/sync.sh`: a whole cluster in one container on the Mac, two copies, 1 MiB chunks, one mount, and 0.2 ms added each way, so a round trip takes 0.43 ms. Means of three runs of 3 s each, in turn with the build before (`9bda679`).
+
+| A second | Before | Locks kept by the mount, small changes in the log | Round trips each, before and now |
+| --- | --- | --- | --- |
+| 4 KB, each synced | 624 | **902** | 3, 2 |
+| The same by 8 at once in one file | 888 | 1,217 | |
+| SQLite in WAL mode, inserts | 93 | **736** | about 21, 2 |
+| SQLite with a journal, inserts | 71 | 188 | about 29, not counted since |
+| SQLite in WAL mode, alone (`locking_mode=exclusive`) | 566 | 825 | 3, 2 |
+| MariaDB, inserts, 1 client | 591 | 878 | |
+| MariaDB, inserts, 16 clients | 4,484 | 6,245 | |
+
+- A lock and an unlock were two round trips each: one to the active master, and one from there to another. SQLite in WAL mode asks for six for each insert.
+- Two round trips are the least for a change that a majority of the masters has to have, as long as clients talk to the active one.
+- Disks of real servers aren't in this. It has to be measured there.
 
 ## On three small servers
 
