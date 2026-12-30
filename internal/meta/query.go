@@ -21,7 +21,7 @@ func (s *State) View(fn func(*View) error) (err error) {
 			switch p := p.(type) {
 			case storeError:
 				err = p.err
-			case unfilled:
+			case interface{ refusal() *Error }:
 				err = p.refusal()
 			default:
 				panic(p)
@@ -55,6 +55,7 @@ func (v *View) Inode(ino uint64) (*Inode, error) {
 	if !ok || i.Unlinked > Removed {
 		return nil, errf(Stale, "%d", ino)
 	}
+	v.t.shows(ino)
 	return i, nil
 }
 
@@ -73,6 +74,7 @@ func (v *View) Lookup(parent uint64, name string) (*Inode, error) {
 	if !ok {
 		return nil, errf(NoEntry, "%s", name)
 	}
+	v.t.shows(i.Ino)
 	return i.as(parent, name), nil
 }
 
@@ -101,6 +103,7 @@ func (v *View) Path(bucket, path string) (*Inode, error) {
 	if isDir != (i.Kind == Dir) || i.Kind != Dir && i.Kind != File || isDir && i.Implicit {
 		return nil, errf(NoEntry, "%s", path)
 	}
+	v.t.shows(i.Ino)
 	return i.as(parent, names[len(names)-1]), nil
 }
 
@@ -116,6 +119,7 @@ func (v *View) ReadDir(ino uint64, after string, max int) (list []*Inode, more b
 			return false
 		}
 		if i, ok := v.t.inode(child); ok {
+			v.t.shows(child)
 			list = append(list, i.as(ino, strings.TrimSuffix(name, "/")))
 		}
 		return true
@@ -251,6 +255,7 @@ func (v *View) List(bucket, prefix, delimiter, after string, max int) (*Listing,
 				if !ok || i.Kind != Dir && i.Kind != File {
 					continue
 				}
+				v.t.shows(e.ino)
 				if path > after && !(isDir && i.Implicit) {
 					if len(l.Objects)+len(l.Prefixes) == max {
 						l.Next = last
@@ -286,6 +291,7 @@ func (v *View) Pieces(ino, first uint64, count int) (*Inode, []Place, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	v.t.shows(ino)
 	var out []Place
 	prefix := key(kPiece, be8(ino))
 	v.t.scan(prefix, pieceKey(ino, first), true, func(k, val []byte) bool {
@@ -625,6 +631,19 @@ func (v *View) Check() (problems []string) {
 	}
 	if v.t.scan(key(kLike), nil, false, func([]byte, []byte) bool { n++; return true }); n != v.t.info.Unfilled {
 		bad(errf(Internal, "%d folders are to be filled, and %d are recorded", n, v.t.info.Unfilled))
+	}
+	n = 0
+	for _, j := range all[Journal](v, kJournal) {
+		n++
+		if i, ok := v.t.inode(j.Ino); !ok || i.Kind != File || i.Unlinked != 0 {
+			bad(errf(Internal, "file %d has a journal and isn't there", j.Ino))
+		}
+		if _, ok := v.Session(j.Session); !ok && !j.Sealed {
+			bad(errf(Internal, "the journal of file %d is of a session that ended, and not sealed", j.Ino))
+		}
+	}
+	if n != v.t.info.Journals {
+		bad(errf(Internal, "%d files have a journal, and %d are recorded", n, v.t.info.Journals))
 	}
 	slices.Sort(problems)
 	return problems

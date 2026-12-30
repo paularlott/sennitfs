@@ -282,6 +282,11 @@ func AnswerChunk(w http.ResponseWriter, b []byte, packed bool) {
 	Answer(w, append(b, last))
 }
 
+func (r *Remote) AddJournal(ctx context.Context, to meta.Address, id meta.JournalID, n, upto uint64, body []byte) error {
+	_, err := r.Caller.Bytes(ctx, http.MethodPut, to.Addr, fmt.Sprintf("/chunk/journal/%s/%d/%d", id, n, upto), body)
+	return err
+}
+
 func (r *Remote) ReportBad(h meta.Hash, c meta.Copy) {
 	select {
 	case r.bad <- Bad{h, c}:

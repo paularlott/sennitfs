@@ -739,6 +739,10 @@ func (c *Client) WriteAttrs(ctx context.Context, ino uint64, spans []Span, mtime
 			a = attrs
 		}
 		for try := 0; ; try++ {
+			ctx := ctx
+			if by := byOf(ctx); by != nil && part[len(part)-1] != idxs[len(idxs)-1] {
+				ctx = ByJournal(ctx, &meta.ByJournal{ID: by.ID, Taker: by.Taker, After: by.After}) // not all is there yet
+			}
 			last, err = c.writePieces(ctx, now, cs, part, byPiece, mtime, a, try > 0)
 			if (meta.CodeOf(err) == meta.Changed || errors.Is(err, errRemembered)) && try < 200 {
 				continue // another changed a piece first: make ours on top of it
@@ -863,7 +867,7 @@ func (c *Client) writePieces(ctx context.Context, now *meta.Inode, cs int, idxs 
 	}
 	err = commit(ctx, now.Bucket, append(slices.Clone(blocks), l.blocks...), func(s *stored) error {
 		done = meta.Patched{}
-		t, at, err := c.do(ctx, "patch", &meta.Patch{Ino: ino, Swaps: swaps, Adds: adds, Receipts: s.receipts, Ticket: s.ticket, Mtime: mtime, Attrs: attrs}, &done, &extra{rely: s.rely, carry: s.carry})
+		t, at, err := c.do(ctx, "patch", &meta.Patch{Ino: ino, Swaps: swaps, Adds: adds, Receipts: s.receipts, Ticket: s.ticket, Mtime: mtime, Attrs: attrs, By: byOf(ctx)}, &done, &extra{rely: s.rely, carry: s.carry})
 		if err != nil {
 			return err
 		}

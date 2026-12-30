@@ -51,6 +51,7 @@ var rules = map[string]rule{
 	"GET /master/copy":      {masters, []Role{RoleAdmin}},
 	"POST /master/damaged":  {masters, []Role{RoleAdmin}},
 	"POST /master/hello":    {masters, []Role{RoleChunks}},
+	"POST /master/journals": {masters, []Role{RoleChunks}},
 	"POST /master/bad":      {masters, append([]Role{RoleChunks}, gateways...)},
 
 	// Knowing a chunk's hash is the right to read it: see docs/design.md.
@@ -61,6 +62,7 @@ var rules = map[string]rule{
 	"POST /chunks/verify": {chunkServers, onlyThey},
 	"POST /chunks/delete": {chunkServers, onlyThey},
 	"POST /chunks/pull":   {chunkServers, onlyThey},
+	"POST /journals":      {chunkServers, onlyThey},
 
 	// Copies of the metadata. Reading one is for a rescue, which needs the
 	// cluster key anyway.

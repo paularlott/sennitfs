@@ -22,4 +22,5 @@ func (m *Mount) SessionLost()                                       {}
 func (m *Mount) Touched(kind meta.KeyKind, ino uint64, name string) {}
 func (m *Mount) Settle(ctx context.Context, ino uint64) error       { return nil }
 func (m *Mount) BeforeGive(ctx context.Context, ino uint64) error   { return nil }
+func (m *Mount) Sealed(ino, at uint64)                              {}
 func (m *Mount) Forgot()                                            {}

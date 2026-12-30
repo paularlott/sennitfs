@@ -27,20 +27,22 @@ const (
 	NotEmpty    Code = "not-empty"
 	Invalid     Code = "invalid"
 	CrossBucket Code = "cross-bucket"
-	Stale       Code = "stale"       // the file is gone
-	Changed     Code = "changed"     // a condition on its version, tag or content isn't met
-	NeedChunks  Code = "need-chunks" // Error.Chunks have to be uploaded (again)
-	NoSession   Code = "no-session"  // ended; whether earlier requests were made is unknown
-	Locked      Code = "locked"      // Error.Lock is in the way
-	NoBucket    Code = "no-bucket"   //
-	Denied      Code = "denied"      //
-	NotActive   Code = "not-active"  // ask another master
-	Unavailable Code = "unavailable" // not enough masters or chunk servers now
-	TooBig      Code = "too-big"     //
-	TooMany     Code = "too-many"    // names of one file
-	Internal    Code = "internal"    //
-	NoWatcher   Code = "no-watcher"  // begin anew, knowing nothing
-	Unfilled    Code = "unfilled"    // Error.Ino is in the way, see like.go. Clients never get this
+	Stale       Code = "stale"        // the file is gone
+	Changed     Code = "changed"      // a condition on its version, tag or content isn't met
+	NeedChunks  Code = "need-chunks"  // Error.Chunks have to be uploaded (again)
+	NoSession   Code = "no-session"   // ended; whether earlier requests were made is unknown
+	Locked      Code = "locked"       // Error.Lock is in the way
+	NoBucket    Code = "no-bucket"    //
+	Denied      Code = "denied"       //
+	NotActive   Code = "not-active"   // ask another master
+	Unavailable Code = "unavailable"  // not enough masters or chunk servers now
+	TooBig      Code = "too-big"      //
+	TooMany     Code = "too-many"     // names of one file
+	Internal    Code = "internal"     //
+	NoWatcher   Code = "no-watcher"   // begin anew, knowing nothing
+	Unfilled    Code = "unfilled"     // Error.Ino is in the way, see like.go. Clients never get this
+	Journaled   Code = "journaled"    // the same for a file: see journals.go
+	JournalGone Code = "journal-gone" // it was taken in by the active master
 )
 
 // Error is the failure of a request. It is part of the state's answer, so the
@@ -352,6 +354,8 @@ type Info struct {
 	Unfilled uint64 `msgpack:"uf,omitempty"`
 	// Carried is how many bytes of chunks the masters have themselves.
 	Carried uint64 `msgpack:"a,omitempty"`
+	// Journals is how many files have one.
+	Journals uint64 `msgpack:"j,omitempty"`
 }
 
 // Timing is how long things take to be given up. It is kept in the state, so all

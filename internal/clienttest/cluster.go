@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	mrand "math/rand/v2"
 	"os"
 	"slices"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/paularlott/sennit/internal/chunkstore"
 	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennit/internal/journal"
 	"github.com/paularlott/sennit/internal/meta"
 	"github.com/paularlott/sennit/internal/mlog"
 	"github.com/paularlott/sennit/internal/watch"
@@ -51,6 +53,15 @@ type Cluster struct {
 	// CarryOn is on how many machines small changes are at the masters, 0 if
 	// they don't take any.
 	CarryOn atomic.Int64
+	// Lost, when set, says which chunk servers aren't waited for any more.
+	Lost func(server string) bool
+	Log  *slog.Logger
+
+	dir      string
+	journals map[string]*journal.Store // of the chunk servers that are up
+	takes    atomic.Pointer[journal.Keeper]
+	own      *client.Client // the active master's
+	ownCtx   context.Context
 }
 
 // Timing used unless Init is given another.
@@ -65,18 +76,23 @@ func New(dir string, servers int, chunkSize uint32) (*Cluster, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Cluster{State: s, chunks: map[string]map[meta.Hash][]byte{}, secrets: map[string]string{}, Now: time.Now}
+	c := &Cluster{State: s, chunks: map[string]map[meta.Hash][]byte{}, secrets: map[string]string{}, Now: time.Now,
+		dir: dir, journals: map[string]*journal.Store{}}
 	c.hub.Store(c.newHub())
 	if n, err := strconv.Atoi(os.Getenv("CARRY")); err == nil {
 		c.CarryOn.Store(int64(n)) // to run all tests that way
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c.term.Store(&term{ctx, cancel})
+	c.takes.Store(c.newKeeper(ctx))
 	s.OnChange = func(l []meta.Touched) { c.hub.Load().Publish(l) }
 	cmds := []*meta.Command{meta.NewCommand("init", &meta.Init{ChunkSize: chunkSize, Timing: Timing})}
 	for n := range servers {
 		id := fmt.Sprintf("s%d", n+1)
 		c.chunks[id] = map[meta.Hash][]byte{}
+		if err := c.openJournals(id); err != nil {
+			return nil, err
+		}
 		cmds = append(cmds, meta.NewCommand("server-put", &meta.PutServer{Server: meta.Server{ID: id, Machine: "machine-" + id, Addr: id,
 			Disks: []meta.Disk{{ID: "disk-" + id}}}}))
 	}
@@ -88,7 +104,14 @@ func New(dir string, servers int, chunkSize uint32) (*Cluster, error) {
 	return c, nil
 }
 
-func (c *Cluster) newHub() *watch.Hub { return watch.NewHub(c.filler()) }
+func (c *Cluster) newHub() *watch.Hub {
+	h := watch.NewHub(c.filler())
+	h.TakeIn = func(ctx context.Context, ino uint64) error { return c.takes.Load().TakeIn(ctx, ino) }
+	return h
+}
+
+// Keeper takes in journals.
+func (c *Cluster) Keeper() *journal.Keeper { return c.takes.Load() }
 
 // filler is only used on demand, unless FillAll is called: so tests see what
 // that alone does.
@@ -175,6 +198,10 @@ func (c *Cluster) Command(ctx context.Context, cmd *meta.Command) (*meta.Reply, 
 	}
 	c.over.RLock()
 	defer c.over.RUnlock()
+	return c.command(ctx, cmd)
+}
+
+func (c *Cluster) command(ctx context.Context, cmd *meta.Command) (*meta.Reply, error) {
 	ctx, end := c.during(ctx)
 	defer end()
 	who := cmd.Watcher
@@ -199,6 +226,14 @@ func (c *Cluster) Command(ctx context.Context, cmd *meta.Command) (*meta.Reply, 
 		cmd = &x
 	} else if !meta.FromClients(cmd.Op) {
 		return nil, &meta.Error{Code: meta.Denied, Text: cmd.Op}
+	}
+	done := func(*meta.Reply) {}
+	if cmd.Op == "journal-open" {
+		x, fn, err := c.takes.Load().Prepare(ctx, cmd)
+		if err != nil {
+			return nil, err
+		}
+		cmd, done = x, fn
 	}
 	if y := cmd.Rely; y != nil {
 		var missing []meta.Hash
@@ -237,6 +272,7 @@ func (c *Cluster) Command(ctx context.Context, cmd *meta.Command) (*meta.Reply, 
 		}
 		return c.Apply(cmd)
 	})
+	done(r)
 	if err != nil {
 		return nil, err
 	}
@@ -250,9 +286,13 @@ func (c *Cluster) Command(ctx context.Context, cmd *meta.Command) (*meta.Reply, 
 }
 
 func (c *Cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error) {
-	name, body := q.Name, q.Body
 	c.over.RLock()
 	defer c.over.RUnlock()
+	return c.query(ctx, q)
+}
+
+func (c *Cluster) query(ctx context.Context, q *meta.Query) (*meta.Answer, error) {
+	name, body := q.Name, q.Body
 	ctx, end := c.during(ctx)
 	defer end()
 	if err := c.check("query:" + name); err != nil {
@@ -304,7 +344,7 @@ func (c *Cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 	if err := c.hub.Load().Tested(ctx, q, c.State); err != nil {
 		return nil, err
 	}
-	a, err := c.hub.Load().Query(ctx, q.Watcher, func(saw func(uint64)) (*meta.Answer, error) { return c.State.ReadQuery(name, body, saw) })
+	a, err := c.hub.Load().Query(ctx, q.Watcher, func(saw func(uint64)) (*meta.Answer, error) { return c.State.ReadQuery(q, saw) })
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +367,11 @@ func (c *Cluster) Watch(ctx context.Context, w *meta.Watch) (*meta.Watched, erro
 // Close ends the cluster once no request is being answered. Later ones wait
 // for ever.
 func (c *Cluster) Close() {
+	c.term.Load().end()
 	c.over.Lock()
+	for s := range c.chunks {
+		c.Stop(s)
+	}
 	c.State.Close()
 }
 
@@ -352,6 +396,7 @@ func (c *Cluster) NewMaster() {
 	(*c.term.Swap(&term{ctx, cancel})).end()
 	c.over.Lock()
 	defer c.over.Unlock()
+	c.takes.Store(c.newKeeper(ctx))
 	c.hub.Store(c.newHub())
 	time.Sleep(watch.Over)
 }

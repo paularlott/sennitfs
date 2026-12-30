@@ -203,6 +203,8 @@ type (
 		GrowTo uint64 `msgpack:"g,omitempty"`
 		Mtime  int64  `msgpack:"t,omitempty"`
 		Attrs  *Attrs `msgpack:"a,omitempty"` // to set with it
+		// By is for what is in the file's journal.
+		By *ByJournal `msgpack:"j,omitempty"`
 	} // Inode
 	// Truncate sets a file's size. Pieces wholly beyond it go. When there are
 	// more than fit in one entry the size becomes something in between and

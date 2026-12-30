@@ -136,6 +136,18 @@ type (
 		// Data is the chunk, if the masters have it: then it isn't fetched.
 		Data []byte
 	}
+	// Journals is about one file's journal: Do is "create", "seal", "read" what
+	// comes after a change, or "drop". /journals -> JournalAnswer
+	Journals struct {
+		Epoch uint64
+		Do    string
+		ID    meta.JournalID
+		After uint64
+	}
+	JournalAnswer struct {
+		State   JournalState
+		Changes []JournalChange
+	}
 )
 
 type CopyState uint8
@@ -146,3 +158,18 @@ const (
 	Missing                  // the disk works and doesn't have it
 	Corrupt                  //
 )
+
+// JournalState is what a chunk server has of a journal.
+type JournalState struct {
+	First, Last uint64 // Last is 0 when there is nothing
+	// Whole says that it has all that was ever acknowledged. Not so if the
+	// machine went down since, as the end may not have been on the disk, or if
+	// some of it can't be read.
+	Whole bool
+}
+
+// JournalChange is one that was added to a journal.
+type JournalChange struct {
+	N    uint64
+	Body []byte
+}

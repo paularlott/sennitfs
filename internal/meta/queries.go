@@ -221,6 +221,10 @@ type Query struct {
 	// sure that it is still active: nobody else can have changed anything.
 	Watcher uint64 `msgpack:"w,omitempty"`
 	Leased  bool   `msgpack:"l,omitempty"`
+	// Session is the asker's, which can read a file that it has the journal of.
+	// Taking is that journal for the active master itself, once it is sealed.
+	Session uint64    `msgpack:"s,omitempty"`
+	Taking  JournalID `msgpack:"j,omitempty"`
 }
 
 // Answer is what a query gives, and the entry up to which the state was read.
@@ -267,11 +271,12 @@ type (
 type KeyKind int
 
 const (
-	KeyBucket KeyKind = iota
-	KeyInode          // ino
-	KeyEntry          // ino of the folder, and the name
-	KeyHeld           // ino of a folder: all that is in it
-	KeyLock           // ino of a file whose locks a session kept that has ended
+	KeyBucket  KeyKind = iota
+	KeyInode           // ino
+	KeyEntry           // ino of the folder, and the name
+	KeyHeld            // ino of a folder: all that is in it
+	KeyLock            // ino of a file whose locks a session kept that has ended
+	KeyJournal         // ino of a file whose journal was sealed
 )
 
 // watched says whether gateways may have what is at a key in memory.
@@ -295,6 +300,8 @@ func ParseKey(k []byte) (kind KeyKind, ino uint64, name string) {
 		return KeyHeld, be8u(k[1:]), ""
 	case kLock:
 		return KeyLock, be8u(k[1:]), ""
+	case kJournal:
+		return KeyJournal, be8u(k[1:]), ""
 	case kEntry:
 		return KeyEntry, be8u(k[1:]), strings.TrimSuffix(string(k[9:]), "/")
 	}
@@ -328,6 +335,9 @@ var queries = map[string]func(v *View, body []byte) (any, error){
 			r.Servers[s.ID] = s.Addr
 		}
 		for _, ino := range q.Also[:min(len(q.Also), MaxAlso)] {
+			if _, ok := v.t.journal(ino); ok {
+				continue
+			}
 			i, places, err := v.Pieces(ino, 0, 1)
 			if err == nil && i.Parent == r.Inode.Parent && i.Size <= uint64(r.ChunkSize) {
 				r.Also = append(r.Also, FilePlaces{i, places})
@@ -381,24 +391,25 @@ func query[Q any](fn func(*View, *Q) (any, error)) func(*View, []byte) (any, err
 // RunQuery answers a query from the state, or returns nil for one that isn't
 // answered from it.
 func (s *State) RunQuery(name string, body []byte) (*Answer, error) {
-	return s.ReadQuery(name, body, nil)
+	return s.ReadQuery(&Query{Name: name, Body: body}, nil)
 }
 
-// ReadQuery is RunQuery and tells saw, if it isn't nil, which folders it looked at.
-func (s *State) ReadQuery(name string, body []byte, saw func(dir uint64)) (*Answer, error) {
-	fn, known := queries[name]
+// ReadQuery is RunQuery for somebody, and tells saw, if it isn't nil, which folders
+// it looked at.
+func (s *State) ReadQuery(q *Query, saw func(dir uint64)) (*Answer, error) {
+	fn, known := queries[q.Name]
 	if !known {
 		return nil, nil
 	}
 	a := &Answer{}
 	err := s.View(func(v *View) error {
-		v.t.saw = saw
+		v.t.saw, v.t.asker = saw, &asker{q.Session, q.Taking}
 		at, err := readApplied(v.t.b)
 		if err != nil {
 			return err
 		}
 		a.Index = at.Index
-		x, err := fn(v, body)
+		x, err := fn(v, q.Body)
 		if err != nil {
 			return err
 		}
@@ -417,7 +428,7 @@ func (s *State) ReadQuery(name string, body []byte, saw func(dir uint64)) (*Answ
 func (s *State) Reads(c *Command, saw func(dir uint64)) error {
 	return s.View(func(v *View) error {
 		v.t.dirty, v.t.saw = map[string][]byte{}, saw
-		if r := v.t.run(c); r.Err != nil && r.Err.Code == Unfilled {
+		if r := v.t.run(c); r.Err != nil && (r.Err.Code == Unfilled || r.Err.Code == Journaled) {
 			return r.Err // it can't be told yet
 		}
 		return nil

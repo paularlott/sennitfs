@@ -1,0 +1,255 @@
+package nfs
+
+import (
+	"context"
+	"time"
+
+	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennit/internal/meta"
+)
+
+// A program that keeps changing a file in small steps, and has each made safe, is
+// told so once the step is in the file's journal: see docs/journals.md. What it
+// wrote stays here as well, and is saved in the background as if nobody had asked.
+//
+// Of a file's data the first is in the journal, up to some place, and the rest
+// isn't: each change that is added has all that was written before it.
+
+const (
+	journalStep  = 64 << 10        // more at once is saved the usual way
+	journalAfter = 3               // steps within journalSpan before a file gets one
+	journalSpan  = 2 * time.Second //
+	journalIdle  = 5 * time.Second // without a step it is given up
+	journalMost  = time.Minute     // see journalWait
+)
+
+// journalWait is how long a file waits for its next one, once it was taken away:
+// twice as long each time, up to journalMost.
+var journalWait = 2 * time.Second
+
+// journaled is what a file has for that. All but adding is under store.mu.
+type journaled struct {
+	adding chan struct{}   // held to add
+	j      *client.Journal // nil for none
+	opened time.Time
+	// over is set when nothing more may be added. The next save, which still is by
+	// the journal, is then its end.
+	over bool
+	base uint64 // how much of what was ever written, in spans, is no longer here
+	upto uint64 // what is in the journal, counted the same way
+
+	steps  int // since first
+	first  time.Time
+	step   time.Time // the last
+	wait   time.Duration
+	not    time.Time // no journal before
+	sealed uint64    // what is known to be taken away: any that was made before this entry of the log
+}
+
+// Sealed is to be called when a journal was taken away, and Doubt when any may have
+// been. What was in it isn't this server's to save any more: others may have
+// changed the file since. They can't wait for store.mu, so it is noted for who has
+// that next.
+func (s *store) Sealed(ino, at uint64) {
+	s.sealMu.Lock()
+	defer s.sealMu.Unlock()
+	if s.seals == nil {
+		s.seals = map[uint64]uint64{}
+	}
+	s.seals[ino] = max(at, s.seals[ino])
+	s.news.Store(true)
+}
+
+func (s *store) Doubt() {
+	s.sealMu.Lock()
+	defer s.sealMu.Unlock()
+	s.doubts++
+	s.news.Store(true)
+}
+
+// lock takes s.mu, and does what Sealed and Doubt noted.
+func (s *store) lock() {
+	s.mu.Lock()
+	if !s.news.Load() {
+		return
+	}
+	s.sealMu.Lock()
+	seals, doubt := s.seals, s.doubts != s.doubted
+	s.seals, s.doubted = nil, s.doubts
+	s.news.Store(false)
+	s.sealMu.Unlock()
+	for ino, at := range seals {
+		if f := s.files[ino]; f != nil {
+			if f.jn.sealed = max(f.jn.sealed, at); f.jn.j != nil && f.jn.j.At < at {
+				s.taken(f)
+			}
+		}
+	}
+	if doubt {
+		for _, f := range s.files {
+			if f.jn.j != nil {
+				f.jn.over, f.retry = true, time.Time{} // the next save finds out
+			}
+		}
+	}
+}
+
+// taken forgets a file's journal, which was taken into the file, with what was in
+// it. s.mu is held.
+func (s *store) taken(f *file) {
+	s.trim(f, f.jn.upto)
+	f.jn.j, f.jn.over = nil, false
+	s.later(f)
+}
+
+// later has a file wait before it gets the next journal. s.mu is held.
+func (s *store) later(f *file) {
+	if f.jn.wait = min(2*f.jn.wait, journalMost); f.jn.wait == 0 || time.Since(f.jn.opened) > journalMost {
+		f.jn.wait = journalWait
+	}
+	f.jn.not, f.jn.steps = time.Now().Add(f.jn.wait), 0
+}
+
+// trim forgets a file's data up to a place. s.mu is held.
+func (s *store) trim(f *file, upto uint64) {
+	n := int64(0)
+	for ; f.jn.base < upto && len(f.saving) > 0; f.jn.base++ {
+		n += int64(len(f.saving[0].Data))
+		f.saveN -= int64(len(f.saving[0].Data))
+		f.saving = f.saving[1:]
+	}
+	for ; f.jn.base < upto && len(f.spans) > 0; f.jn.base++ {
+		n += int64(len(f.spans[0].Data))
+		f.bytes -= int64(len(f.spans[0].Data))
+		f.spans = f.spans[1:]
+	}
+	s.freed(n)
+}
+
+// journal has all that was written to a file before the call in its journal when
+// it returns true. If not, it is to be saved.
+func (s *store) journal(ctx context.Context, f *file) bool {
+	if !s.journals || !s.c.CanJournal() {
+		return false
+	}
+	select {
+	case f.jn.adding <- struct{}{}:
+		defer func() { <-f.jn.adding }()
+	case <-ctx.Done():
+		return false
+	}
+	s.lock()
+	if f.jn.j == nil && !s.openJournal(ctx, f) || f.jn.over || f.lost || f.draft || f.attrs != nil || f.savingAttrs != nil {
+		s.mu.Unlock()
+		return false
+	}
+	j := f.jn.j
+	from := max(f.jn.upto, f.jn.base) - f.jn.base
+	upto := f.jn.base + uint64(len(f.saving)+len(f.spans))
+	var l []client.Span
+	n := 0
+	for k, x := range f.saving {
+		if uint64(k) >= from {
+			l, n = append(l, x), n+len(x.Data)
+		}
+	}
+	for k, x := range f.spans {
+		if uint64(k+len(f.saving)) >= from {
+			l, n = append(l, x), n+len(x.Data)
+		}
+	}
+	if len(l) == 0 || n > journalStep {
+		s.mu.Unlock()
+		return len(l) == 0
+	}
+	// From here on every save has this change, and says so.
+	num, mtime := j.Next(), f.mtime.UnixNano()
+	f.jn.step = time.Now()
+	s.mu.Unlock()
+
+	err := j.Add(ctx, num, mtime, l)
+	s.lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		s.log.Info("a file's journal is given up", "file", f.ino, "error", err)
+		if f.jn.j == j {
+			f.jn.over = true
+			s.later(f)
+		}
+		return false
+	}
+	// It is in the journal. If that was taken away meanwhile, or ended with a save,
+	// it is in the file, or will be before anybody sees that.
+	f.jn.upto = max(f.jn.upto, upto)
+	if f.jn.j != j {
+		s.trim(f, upto)
+	}
+	return true
+}
+
+// openJournal gets a file one, if it is time for that. s.mu is held, but not
+// while it waits.
+func (s *store) openJournal(ctx context.Context, f *file) bool {
+	now := time.Now()
+	if !f.dirty() || f.bytes+f.saveN > journalStep || f.draft {
+		return false
+	}
+	if now.Sub(f.jn.first) > journalSpan {
+		f.jn.first, f.jn.steps = now, 0
+	}
+	if f.jn.steps++; f.jn.steps < journalAfter || now.Before(f.jn.not) {
+		return false
+	}
+	// A save that began without a journal must not come after what is in one.
+	select {
+	case f.busy <- struct{}{}:
+	default:
+		return false
+	}
+	defer func() { <-f.busy }()
+	s.sealMu.Lock()
+	doubts := s.doubts
+	s.sealMu.Unlock()
+	s.mu.Unlock()
+	j, err := s.c.OpenJournal(ctx, f.ino)
+	s.lock()
+	f.jn.opened = time.Now()
+	if err != nil {
+		s.log.Debug("no journal for a file", "file", f.ino, "error", err)
+		s.later(f)
+		if meta.CodeOf(err) == meta.Invalid {
+			f.jn.not = time.Now().Add(journalMost)
+		}
+		return false
+	}
+	s.sealMu.Lock()
+	doubts = s.doubts - doubts
+	s.sealMu.Unlock()
+	if f.jn.sealed > j.At || doubts > 0 {
+		s.later(f)
+		go j.Close(s.ctx)
+		return false
+	}
+	f.jn.j, f.jn.over, f.jn.upto, f.jn.step = j, false, f.jn.base, time.Now()
+	return true
+}
+
+// endJournal has the next save of a file be the last by its journal. s.mu is held.
+func (f *file) endJournal() { f.jn.over = f.jn.j != nil }
+
+// sure returns once what is held of a file still counts. Without a lease it may
+// be that its journal was taken away, and others changed the file since.
+func (s *store) sure(ino uint64) error {
+	s.lock()
+	f := s.files[ino]
+	doubt := f != nil && f.jn.j != nil && (f.jn.over || !s.c.Leased())
+	if doubt {
+		f.jn.over = true
+	}
+	s.mu.Unlock()
+	if !doubt {
+		return nil
+	}
+	_, err := s.commit(s.ctx, ino)
+	return err
+}

@@ -798,6 +798,20 @@ func (t *term) forget(ctx context.Context, id string) error {
 		}
 		after = &l[len(l)-1].Hash
 	}
+	only := 0 // what is nowhere else
+	if err := t.view(func(v *meta.View) error {
+		for _, j := range v.Journals() {
+			if slices.Contains(j.Servers, id) && !slices.ContainsFunc(j.Servers, func(x string) bool { return x != id && p.servers[x] != nil && p.servers[x].where == up }) {
+				only++
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if only > 0 {
+		return &meta.Error{Code: meta.NotEmpty, Text: fmt.Sprintf("the last changes of %d files are on %s and on no server that is up", only, id)}
+	}
 	if short > 0 {
 		return &meta.Error{Code: meta.NotEmpty, Text: fmt.Sprintf("%d chunks on %s don't have enough copies elsewhere yet", short, id)}
 	}

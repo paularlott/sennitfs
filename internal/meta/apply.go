@@ -34,6 +34,10 @@ var ops = map[string]struct {
 	"link":              {op(linkFile), false},
 	"inos":              {op(inos), false},
 	"hold":              {op(hold), false},
+	"journal-open":      {op(openJournal), false},
+	"journal-close":     {op(closeJournal), false},
+	"journal-seal":      {op(sealJournal), true},
+	"journal-taken":     {op(journalTaken), true},
 	"setattr":           {op(setAttr), false},
 	"patch":             {op(patch), false},
 	"truncate":          {op(truncate), false},
@@ -118,7 +122,7 @@ func (t *tx) run(c *Command) *Reply {
 	if !ok {
 		rep.Err = errf(Invalid, "unknown operation %q", c.Op)
 	} else if v, err := t.carryOut(o.run, c.Body); err != nil {
-		if err.Code == Unfilled { // it is to be done again
+		if err.Code == Unfilled || err.Code == Journaled { // it is to be done again
 			t.dirty, t.order = map[string][]byte{}, nil
 			if i, ok := load[Info](t, key(kInfo)); ok {
 				i.Now, t.info = t.now, *i
@@ -154,11 +158,11 @@ func (t *tx) run(c *Command) *Reply {
 	return &rep
 }
 
-// carryOut runs an operation, unless unfilled folders are in its way.
+// carryOut runs an operation, unless unfilled folders or journals are in its way.
 func (t *tx) carryOut(run handler, body []byte) (v any, err *Error) {
 	defer func() {
 		if p := recover(); p != nil {
-			u, ok := p.(unfilled)
+			u, ok := p.(interface{ refusal() *Error })
 			if !ok {
 				panic(p)
 			}
@@ -379,6 +383,7 @@ func (t *tx) touch(dir *Inode) {
 // unlink takes an entry out of its folder. A file whose last one that was can be
 // used a while longer, by who has it open.
 func (t *tx) unlink(parent *Inode, name string, i *Inode) {
+	t.free(i.Ino)
 	t.del(entryKey(parent.Ino, name, i.Kind == Dir))
 	t.touch(parent)
 	if i.Links > 0 {
@@ -420,6 +425,7 @@ func makeEntry(t *tx, r *Make) (any, *Error) {
 	}
 	if r.Ino != 0 {
 		if old, ok := t.inode(r.Ino); ok && old.Unlinked == 0 && old.Bucket == p.Bucket {
+			t.free(old.Ino)
 			return old, nil // the same request again
 		} else if ok || r.Ino > t.info.NextIno {
 			return nil, errf(Stale, "%d", r.Ino)
@@ -427,6 +433,7 @@ func makeEntry(t *tx, r *Make) (any, *Error) {
 	}
 	if old, ok := t.lookup(p.Ino, r.Name); ok {
 		if r.Verf != "" && old.Verf == r.Verf && old.Kind == r.Kind {
+			t.free(old.Ino)
 			return old.as(p.Ino, r.Name), nil // the same request again
 		}
 		if r.Replace == 0 || old.Ino != r.Replace || old.Kind != File || r.Kind != File {
@@ -536,6 +543,7 @@ func setAttr(t *tx, r *SetAttr) (any, *Error) {
 	if !ok || i.Unlinked > Removed {
 		return nil, errf(Stale, "%d", r.Ino)
 	}
+	t.free(r.Ino)
 	if r.IfVersion != 0 && r.IfVersion != i.Version {
 		return nil, errf(Changed, "%d", r.Ino)
 	}
@@ -601,6 +609,7 @@ func rename(t *tx, r *Rename) (any, *Error) {
 	if !ok {
 		return nil, errf(NoEntry, "%s", r.FromName)
 	}
+	t.free(i.Ino)
 	if from.Bucket != to.Bucket {
 		return nil, errf(CrossBucket, "%s", r.FromName)
 	}
@@ -679,6 +688,9 @@ func patch(t *tx, r *Patch) (any, *Error) {
 	}
 	if n := len(r.Swaps) + len(r.Adds); n > MaxPieces {
 		return nil, errf(TooBig, "%d pieces", n)
+	}
+	if err := t.by(r.Ino, r.By); err != nil {
+		return nil, err
 	}
 	was := i.Data
 	size := max(i.Size, r.GrowTo)
@@ -763,6 +775,7 @@ func truncate(t *tx, r *Truncate) (any, *Error) {
 	if err != nil {
 		return nil, err
 	}
+	t.free(r.Ino)
 	if r.Size > 1<<60 {
 		return nil, errf(TooBig, "%d bytes", r.Size)
 	}
@@ -816,6 +829,8 @@ func copyPieces(t *tx, r *CopyPieces) (any, *Error) {
 	if err != nil {
 		return nil, err
 	}
+	t.free(r.From)
+	t.free(r.To)
 	if from.Version != r.FromVersion {
 		return nil, errf(Changed, "%d", r.From)
 	}
@@ -883,6 +898,7 @@ func (c *copying) item(r *CopyItem) *Error {
 		if !ok || i.Unlinked != 0 {
 			return errf(Stale, "%d", r.Ino)
 		}
+		t.free(r.Ino)
 		if !r.If.is(i) {
 			return errf(Denied, "%d", r.Ino)
 		}
@@ -916,6 +932,7 @@ func (c *copying) item(r *CopyItem) *Error {
 	if !ok || from.Unlinked == Building || from.Unlinked > Removed {
 		return errf(Stale, "%d", r.From)
 	}
+	t.free(r.From)
 	if r.Version != 0 && from.Version != r.Version {
 		return errf(Changed, "%d", r.From)
 	}

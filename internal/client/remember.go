@@ -597,6 +597,10 @@ func (m *memory) heard(x *meta.Touched) {
 			m.forgetFolder(ino, x.Index)
 		case meta.KeyLock:
 			m.lockEnded(ino)
+		case meta.KeyJournal:
+			if f := m.c.cfg.OnSealed; f != nil {
+				f(ino, x.Index)
+			}
 		case meta.KeyInode:
 			if k := m.inodes[ino]; k != nil && k.at < x.Index {
 				m.dropInode(ino)

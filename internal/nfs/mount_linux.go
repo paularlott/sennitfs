@@ -148,6 +148,7 @@ func newMount(c *client.Client, o MountOptions, ready func(*Mount)) (*Mount, err
 	m.locks = newLocks(ctx, c, o.Logger)
 	m.data = newStore(ctx, c, o.Logger, o.MaxDirty, m.locks.held)
 	m.data.saved = m.saved
+	m.data.journals = o.Journals
 	m.locks.flush = m.data.flushFile
 	m.b = &backend{c: c, log: o.Logger, data: m.data, mount: true}
 	var err error
@@ -243,7 +244,7 @@ func (m *Mount) Wait() { <-m.gone }
 // Close unmounts, and saves what is still held.
 func (m *Mount) Close() error {
 	m.once.Do(func() {
-		m.data.mu.Lock()
+		m.data.lock()
 		m.data.noDrafts = true
 		m.data.mu.Unlock()
 		var err error
@@ -296,10 +297,14 @@ func (m *Mount) Touched(kind meta.KeyKind, ino uint64, name string) {
 
 // Forgot is to be called when it isn't known what others changed.
 func (m *Mount) Forgot() {
+	m.data.Doubt()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	clear(m.pages)
 }
+
+// Sealed is to be called when the journal of a file was taken away.
+func (m *Mount) Sealed(ino, at uint64) { m.data.Sealed(ino, at) }
 
 // notify tells the kernel. It can have to wait there for requests that are
 // being answered here, so nothing may wait for it, but see reread.
@@ -652,6 +657,9 @@ func (m *Mount) GetAttr(cancel <-chan struct{}, in *fuse.GetAttrIn, out *fuse.At
 		return fuse.OK
 	}
 	return m.do(cancel, func() error {
+		if err := m.data.sure(m.ino(in.NodeId)); err != nil {
+			return err
+		}
 		a, err := m.b.GetAttr(m.ctx, m.ino(in.NodeId))
 		if err == nil {
 			out.SetTimeout(kernelKeeps)
@@ -737,7 +745,7 @@ func (m *Mount) StatFs(cancel <-chan struct{}, in *fuse.InHeader, out *fuse.Stat
 
 func (m *Mount) open(ino uint64, out *fuse.OpenOut) {
 	h := &handle{ino: ino, f: m.data.use(ino)}
-	m.data.mu.Lock()
+	m.data.lock()
 	h.f.opens++
 	m.data.mu.Unlock()
 	out.Fh = m.next.Add(1)
@@ -767,6 +775,9 @@ func (m *Mount) fresh(i *meta.Inode) bool {
 func (m *Mount) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut) fuse.Status {
 	defer tOpen.Since(time.Now())
 	return m.do(cancel, func() error {
+		if err := m.data.sure(m.ino(in.NodeId)); err != nil {
+			return err
+		}
 		i, err := m.b.inode(m.ctx, m.ino(in.NodeId))
 		if err != nil {
 			return err
@@ -809,7 +820,7 @@ func (m *Mount) Create(cancel <-chan struct{}, in *fuse.CreateIn, name string, o
 			if i := m.c.Remembered(f.ino); i != nil {
 				m.fresh(i)
 			}
-			m.data.mu.Lock()
+			m.data.lock()
 			f.made = time.Now()
 			m.data.mu.Unlock()
 			return st
@@ -885,7 +896,7 @@ func (m *Mount) Settle(ctx context.Context, ino uint64) error {
 // save saves a file and says if anything written to it was lost before.
 func (m *Mount) save(cancel <-chan struct{}, f *file) fuse.Status {
 	st := m.do(cancel, func() error { return m.data.save(m.ctx, f) })
-	m.data.mu.Lock()
+	m.data.lock()
 	defer m.data.mu.Unlock()
 	if f.lost {
 		f.lost = false
@@ -901,7 +912,7 @@ func (m *Mount) Flush(cancel <-chan struct{}, in *fuse.FlushIn) fuse.Status {
 	if h == nil {
 		return fuse.OK
 	}
-	m.data.mu.Lock()
+	m.data.lock()
 	// A draft is saved soon, unless some of it is being saved already: the rest
 	// would come after it is one.
 	todo := h.f.dirty() && (!h.f.draft || len(h.f.busy) > 0) || h.f.lost
@@ -922,12 +933,15 @@ func (m *Mount) Fsync(cancel <-chan struct{}, in *fuse.FsyncIn) fuse.Status {
 	}
 	const onlyData = 1 // as for fdatasync
 	if in.FsyncFlags&onlyData != 0 {
-		m.data.mu.Lock()
+		m.data.lock()
 		none := !h.f.dirty() && !h.f.draft && !h.f.lost
 		m.data.mu.Unlock()
 		if none {
 			return fuse.OK // times, a mode or an owner may wait, which it isn't about
 		}
+	}
+	if m.data.journal(m.ctx, h.f) {
+		return fuse.OK
 	}
 	return m.save(cancel, h.f)
 }
@@ -947,7 +961,7 @@ func (m *Mount) Release(_ <-chan struct{}, in *fuse.ReleaseIn) {
 	for o := range l {
 		m.drop(h.ino, o)
 	}
-	m.data.mu.Lock()
+	m.data.lock()
 	h.f.opens--
 	m.data.mu.Unlock()
 	m.data.closing(h.f)
@@ -1053,6 +1067,9 @@ func (m *Mount) lock(cancel <-chan struct{}, in *fuse.LkIn, wait bool) fuse.Stat
 			return st
 		}
 		if c == nil {
+			if st := m.do(cancel, func() error { return m.data.sure(h.ino) }); st != fuse.OK {
+				return st
+			}
 			m.reread(h.ino, here) // what is read under the lock is to be what the last one wrote
 			return fuse.OK
 		}

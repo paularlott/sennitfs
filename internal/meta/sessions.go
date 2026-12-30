@@ -41,6 +41,7 @@ func (t *tx) endSession(id uint64) {
 	if !ok {
 		return
 	}
+	t.sealAll(id)
 	var keys [][]byte
 	var inos []uint64
 	t.scan(key(kAnswer, be8(id)), nil, false, func(k, _ []byte) bool { keys = append(keys, k); return true })
@@ -175,6 +176,11 @@ func takeLock(t *tx, r *TakeLock) (any, *Error) {
 	}
 	if c := Conflict(locks, &r.Lock); c != nil {
 		return nil, &Error{Code: Locked, Lock: c}
+	}
+	// Who gets the lock sees all that was written under the one before. Who only
+	// tries doesn't take the journal away.
+	if j, ok := t.journal(r.Ino); ok && j.Session != t.sess {
+		t.free(r.Ino)
 	}
 	if len(locks) >= MaxLocks {
 		return nil, errf(TooBig, "locks on one file")

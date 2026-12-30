@@ -57,6 +57,7 @@ const (
 	kLiked     = 'Y' // from8 ino8 -> nothing: the same by what they are like
 	kCarried   = 'D' // hash -> content of a chunk that the masters have themselves
 	kCarriedAt = 'o' // time8 hash -> nothing: since when
+	kJournal   = 'j' // ino8 -> Journal
 	kHeld      = 'h' // ino8: never stored, only told to gateways
 )
 
@@ -85,6 +86,7 @@ type tx struct {
 	carryOn int                // how many machines have that
 	recent  *recent            // of the state, nil to have all read from b
 	before  map[string][]byte  // with recent: what entries before this one in b changed
+	asker   *asker             // set for queries: see shows
 	saw     func(uint64)       // if set, is told of each folder that is looked at, or into
 }
 

@@ -1,0 +1,152 @@
+package chunkd
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/paularlott/sennit/internal/chunkstore"
+	"github.com/paularlott/sennit/internal/journal"
+	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/wire"
+)
+
+const (
+	journalStep = 1 << 20   // the most that one change can have
+	journalKept = time.Hour // before the masters are asked whether they know it
+)
+
+func journalsIn(disk string) string { return filepath.Join(disk, "journals") }
+
+func (s *Server) registerJournals(mux *http.ServeMux) {
+	mux.HandleFunc("PUT /chunk/journal/{id}/{n}/{upto}", func(w http.ResponseWriter, r *http.Request) {
+		s.busy.Add(1)
+		defer s.busy.Add(-1)
+		id, ok := meta.ParseJournalID(r.PathValue("id"))
+		n, err1 := strconv.ParseUint(r.PathValue("n"), 10, 64)
+		upto, err2 := strconv.ParseUint(r.PathValue("upto"), 10, 64)
+		if !ok || err1 != nil || err2 != nil {
+			wire.Fail(w, &meta.Error{Code: meta.Invalid, Text: "journal"})
+			return
+		}
+		b, err := wire.ReadBody(w, r, journalStep)
+		if err == nil {
+			err = s.inJournals(func(j *journal.Store) error { return j.Add(id, n, upto, b) })
+		}
+		if err != nil {
+			wire.Fail(w, err)
+			return
+		}
+		s.written.Add(uint64(len(b)))
+		s.writes.Add(1)
+		wire.Answer(w, nil)
+	})
+	wire.Handle(mux, "/journals", func(_ context.Context, r *wire.Journals) (any, error) {
+		if err := s.fence(r.Epoch); err != nil {
+			return nil, err
+		}
+		a := &wire.JournalAnswer{}
+		var err error
+		switch r.Do {
+		case "create":
+			err = s.newJournal(r.ID)
+		case "seal":
+			err = s.inJournals(func(j *journal.Store) (err error) { a.State, err = j.Seal(r.ID); return err })
+		case "read":
+			err = s.inJournals(func(j *journal.Store) (err error) {
+				a.Changes, err = j.Read(r.ID, r.After, journal.ReadSize)
+				return err
+			})
+		case "drop":
+			err = s.inJournals(func(j *journal.Store) error { return j.Drop(r.ID) })
+		default:
+			err = &meta.Error{Code: meta.Invalid, Text: r.Do}
+		}
+		return a, err
+	})
+}
+
+// inJournals calls fn with each disk's journals until it is one that has the
+// journal. NoEntry says that no disk has it: with one that can't be used that
+// isn't known.
+func (s *Server) inJournals(fn func(*journal.Store) error) error {
+	var unsure error
+	for _, d := range s.disks {
+		d.mu.RLock()
+		if d.st == nil {
+			unsure = errNoDisk
+			d.mu.RUnlock()
+			continue
+		}
+		err := fn(d.journals)
+		d.mu.RUnlock()
+		if !errors.Is(err, journal.ErrUnknown) {
+			return err
+		}
+	}
+	if unsure != nil {
+		return unsure
+	}
+	return &meta.Error{Code: meta.NoEntry, Text: journal.ErrUnknown.Error()}
+}
+
+// newJournal makes one on a disk as a chunk would be put on one.
+func (s *Server) newJournal(id meta.JournalID) error {
+	s.mu.Lock()
+	draining := s.draining
+	s.mu.Unlock()
+	var best *disk
+	most := 0.0
+	for _, d := range s.disks {
+		d.use(func(st chunkstore.Store) error {
+			u, err := st.Usage()
+			if x := score(chunkstore.Sum(id[:]), st.ID(), u.Free); err == nil && x > most && !slices.Contains(draining, st.ID()) {
+				best, most = d, x
+			}
+			return err
+		})
+	}
+	if best == nil {
+		return errNoDisk
+	}
+	best.mu.RLock()
+	defer best.mu.RUnlock()
+	if best.st == nil {
+		return errNoDisk
+	}
+	return best.journals.Create(id)
+}
+
+// oldJournals deletes those that the masters don't know, or no more: a master can
+// have gone down between making one and noting it, or before it was deleted here.
+func (s *Server) oldJournals() {
+	for s.sleep(time.Minute) {
+		for _, d := range s.disks {
+			d.mu.RLock()
+			var l []meta.JournalID
+			if d.st != nil {
+				l = d.journals.Old(time.Now().Add(-journalKept))
+			}
+			d.mu.RUnlock()
+			if len(l) == 0 {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+			var none []meta.JournalID
+			err := s.cfg.Remote.Ask(ctx, "/master/journals", &l, &none)
+			cancel()
+			if err != nil {
+				continue
+			}
+			for _, id := range none {
+				if err := s.inJournals(func(j *journal.Store) error { return j.Drop(id) }); err != nil {
+					s.log.Warn("deleting a journal that is over", "error", err)
+				}
+			}
+		}
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	gonfs "github.com/willscott/go-nfs"
@@ -46,6 +47,14 @@ type store struct {
 	drafts   int
 	noDrafts bool    // no new ones, as this ends
 	closed   []*file // drafts, in the order they were closed
+
+	journals bool           // see journal.go
+	ending   sync.WaitGroup // journals that are given up
+	news     atomic.Bool    // there is something in the next ones
+	sealMu   sync.Mutex     // for them, held only shortly
+	seals    map[uint64]uint64
+	doubts   uint64
+	doubted  uint64
 }
 
 const (
@@ -90,6 +99,7 @@ type file struct {
 	savingAttrs *meta.Attrs // being saved, older than attrs
 	attrsAt     time.Time   // when they were set
 	lost        bool        // data was dropped: to be told
+	jn          journaled   // see journal.go
 }
 
 func newStore(ctx context.Context, c *client.Client, log *slog.Logger, max int64, locked func(uint64) bool) *store {
@@ -100,13 +110,13 @@ func newStore(ctx context.Context, c *client.Client, log *slog.Logger, max int64
 }
 
 func (s *store) use(ino uint64) *file {
-	s.mu.Lock()
+	s.lock()
 	defer s.mu.Unlock()
 	f := s.files[ino]
 	if f == nil {
 		// The start of writes is another after data was dropped, so the
 		// change attribute doesn't come back to a value it had.
-		f = &file{ino: ino, busy: make(chan struct{}, 1), writes: s.epoch % 1024 << 10}
+		f = &file{ino: ino, busy: make(chan struct{}, 1), jn: journaled{adding: make(chan struct{}, 1)}, writes: s.epoch % 1024 << 10}
 		s.files[ino] = f
 	}
 	f.users++
@@ -115,7 +125,7 @@ func (s *store) use(ino uint64) *file {
 }
 
 func (s *store) unuse(f *file) {
-	s.mu.Lock()
+	s.lock()
 	f.users--
 	s.mu.Unlock()
 }
@@ -148,13 +158,13 @@ func (f *file) end() uint64 {
 }
 
 func (s *store) currentEpoch() uint64 {
-	s.mu.Lock()
+	s.lock()
 	defer s.mu.Unlock()
 	return s.epoch
 }
 
 func (s *store) verifier() [8]byte {
-	s.mu.Lock()
+	s.lock()
 	defer s.mu.Unlock()
 	return s.verf
 }
@@ -194,7 +204,7 @@ func (s *store) write(ctx context.Context, r *gonfs.WriteRequest) (*meta.Inode, 
 	// While writes go on the file isn't looked at for each of them, but every
 	// 2 s. If it is removed meanwhile, COMMIT says so. If another server took
 	// the right to write away, that counts from then on.
-	s.mu.Lock()
+	s.lock()
 	known := f.known
 	if !f.dirty() || time.Since(f.seen) >= saveAfter || known != nil && (!permsOf(known).MayIO(r.Cred, gonfs.MayWrite) || s.c.ReadOnly(known.Bucket)) {
 		known = nil
@@ -227,7 +237,7 @@ func (s *store) write(ctx context.Context, r *gonfs.WriteRequest) (*meta.Inode, 
 	n := int64(len(r.Data))
 	var timeout <-chan time.Time
 	for {
-		s.mu.Lock()
+		s.lock()
 		if r.Epoch != s.epoch {
 			s.mu.Unlock()
 			return nil, [8]byte{}, fail(gonfs.NFSStatusJukebox, errAgain)
@@ -330,7 +340,7 @@ func (s *store) holdSaved(ctx context.Context, f *file) error {
 	if err := s.hold(ctx, f); err != nil {
 		return err
 	}
-	s.mu.Lock()
+	s.lock()
 	todo := f.draft || f.dirty()
 	s.mu.Unlock()
 	if todo || s.c.IsDraft(f.ino) {
@@ -355,19 +365,28 @@ func (s *store) save(ctx context.Context, f *file) error {
 // saveHeld is save for one who holds f.busy. A client that goes away doesn't
 // stop it.
 func (s *store) saveHeld(f *file) error {
-	s.mu.Lock()
+	s.lock()
 	// Anything in saving is there because the last time ended in a panic.
 	f.saving, f.saveN = append(f.saving, f.spans...), f.saveN+f.bytes
 	f.spans, f.bytes = nil, 0
 	f.savingAttrs, f.attrs = over(f.savingAttrs, f.attrs), nil
 	attrs := f.savingAttrs
 	draft := f.draft
+	j, last := f.jn.j, f.jn.over
 	if len(f.saving) == 0 && attrs == nil && !draft {
+		if last {
+			s.closeJournal(f)
+		}
 		s.mu.Unlock()
 		return nil
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
+	saved := uint64(0)
+	if j != nil {
+		saved = j.Last() // all of it is in saving
+		ctx = j.By(ctx, saved)
+	}
 	f.cancel, f.void = cancel, false
 	spans, mtime, since, setID := f.saving, f.mtime, f.since, f.setID
 	f.setID = false
@@ -395,7 +414,7 @@ func (s *store) saveHeld(f *file) error {
 		}
 	}
 
-	s.mu.Lock()
+	s.lock()
 	defer s.mu.Unlock()
 	f.cancel = nil
 	if err != nil {
@@ -410,10 +429,29 @@ func (s *store) saveHeld(f *file) error {
 		return fail(gonfs.NFSStatusJukebox, errAgain)
 	}
 	if err == nil {
+		if j != nil {
+			if j.Saved(saved); last && f.jn.j == j {
+				s.closeJournal(f)
+			}
+		}
 		s.freed(f.saveN)
+		f.jn.base += uint64(len(f.saving))
 		f.saving, f.saveN, f.retry = nil, 0, time.Time{}
 		f.saw(i)
 		return nil
+	}
+	if j != nil && meta.CodeOf(err) == meta.JournalGone {
+		// What was in it is in the file, and maybe others' changes after it. The
+		// rest is still to be saved.
+		f.spans, f.bytes = append(f.saving, f.spans...), f.saveN+f.bytes
+		f.saving, f.saveN = nil, 0
+		f.setID, f.since = f.setID || setID, since
+		if f.jn.j == j {
+			s.taken(f)
+		}
+		s.mu.Unlock()
+		defer s.lock() // for the deferred unlock
+		return s.saveHeld(f)
 	}
 	switch meta.CodeOf(err) {
 	case meta.Stale, meta.NoBucket, meta.Invalid, meta.IsDir, meta.TooBig:
@@ -442,7 +480,7 @@ func (f *file) saw(i *meta.Inode) {
 
 // changed is saw for a change made elsewhere in this server.
 func (s *store) changed(i *meta.Inode) {
-	s.mu.Lock()
+	s.lock()
 	defer s.mu.Unlock()
 	if f := s.files[i.Ino]; f != nil {
 		f.saw(i)
@@ -452,9 +490,21 @@ func (s *store) changed(i *meta.Inode) {
 // drop forgets a file's data. s.mu is held.
 func (s *store) drop(f *file) {
 	n := f.bytes + f.saveN
+	f.jn.base += uint64(len(f.saving) + len(f.spans))
 	f.lost = f.lost || n > 0
 	f.spans, f.bytes, f.saving, f.saveN = nil, 0, nil, 0
 	s.freed(n)
+}
+
+// closeJournal gives a file's journal up, once all is saved. s.mu is held.
+func (s *store) closeJournal(f *file) {
+	j := f.jn.j
+	f.jn.j, f.jn.over = nil, false
+	s.ending.Go(func() {
+		if err := j.Close(s.ctx); err != nil {
+			s.log.Debug("giving up a journal", "file", f.ino, "error", err)
+		}
+	})
 }
 
 // commit saves a file, and returns the verifier that goes with it.
@@ -469,7 +519,7 @@ func (s *store) commit(ctx context.Context, ino uint64) ([8]byte, error) {
 }
 
 func (s *store) flushFile(ino uint64) error {
-	s.mu.Lock()
+	s.lock()
 	f := s.files[ino]
 	dirty := f != nil && f.waiting()
 	s.mu.Unlock()
@@ -484,6 +534,9 @@ func (s *store) flushFile(ino uint64) error {
 func (s *store) change(ctx context.Context, ino uint64, fn func() (*meta.Inode, error)) (*meta.Inode, error) {
 	f := s.use(ino)
 	defer s.unuse(f)
+	s.lock()
+	f.endJournal() // it would be taken away
+	s.mu.Unlock()
 	if err := s.holdSaved(ctx, f); err != nil {
 		return nil, err
 	}
@@ -495,7 +548,7 @@ func (s *store) change(ctx context.Context, ino uint64, fn func() (*meta.Inode, 
 	if err != nil {
 		return nil, status(err, true)
 	}
-	s.mu.Lock()
+	s.lock()
 	f.saw(i)
 	s.mu.Unlock()
 	return i, nil
@@ -503,7 +556,7 @@ func (s *store) change(ctx context.Context, ino uint64, fn func() (*meta.Inode, 
 
 // overlaps says whether data held is in a part of a file, and where all of it ends.
 func (s *store) overlaps(ino, off, n uint64) (bool, uint64) {
-	s.mu.Lock()
+	s.lock()
 	defer s.mu.Unlock()
 	f := s.files[ino]
 	if f == nil {
@@ -526,7 +579,7 @@ const changeStep = 1 << 20
 // attr is a file's attributes, with what isn't saved yet. newest allows for
 // the inode being from before the last change made here.
 func (s *store) attr(i *meta.Inode, newest bool) *gonfs.Attr {
-	s.mu.Lock()
+	s.lock()
 	defer s.mu.Unlock()
 	f := s.files[i.Ino]
 	if f != nil && newest && f.last != nil && f.last.Version > i.Version {
@@ -584,9 +637,12 @@ func (s *store) attr(i *meta.Inode, newest bool) *gonfs.Attr {
 
 // lost drops the data of files that were locked.
 func (s *store) lost(was func(ino uint64) bool) {
-	s.mu.Lock()
+	s.lock()
 	defer s.mu.Unlock()
 	for _, f := range s.files {
+		if f.jn.j != nil {
+			s.taken(f) // which was the first thing done when the session ended
+		}
 		if !f.dirty() || !f.locked && !was(f.ino) && !s.locked(f.ino) {
 			continue
 		}
@@ -612,10 +668,13 @@ func (s *store) run(ctx context.Context) {
 			return
 		}
 		now := time.Now()
-		s.mu.Lock()
+		s.lock()
 		for ino, f := range s.files {
-			if !f.waiting() {
-				if f.users == 0 && now.Sub(f.touched) > remember {
+			if f.jn.j != nil && !f.dirty() && now.Sub(f.jn.step) > journalIdle {
+				f.endJournal()
+			}
+			if !f.waiting() && !f.jn.over {
+				if f.jn.j == nil && f.users == 0 && now.Sub(f.touched) > remember {
 					delete(s.files, ino)
 				}
 				continue
@@ -624,7 +683,7 @@ func (s *store) run(ctx context.Context) {
 			if f.draft {
 				due = due && len(f.spans) > 0 || now.Sub(f.made) >= saveAfter
 			} else if len(f.spans) == 0 {
-				due = f.attrs != nil && now.Sub(f.attrsAt) >= attrsAfter
+				due = f.attrs != nil && now.Sub(f.attrsAt) >= attrsAfter || f.jn.over
 			}
 			if f.queued || !due || now.Before(f.retry) {
 				continue
@@ -642,7 +701,7 @@ func (s *store) background(f *file) {
 		if p := recover(); p != nil {
 			s.log.Error("saving a file failed badly", "file", f.ino, "panic", p, "stack", string(debug.Stack()))
 		}
-		s.mu.Lock()
+		s.lock()
 		f.queued = false
 		f.users--
 		s.mu.Unlock()
@@ -654,10 +713,10 @@ func (s *store) background(f *file) {
 
 // flushAll saves everything.
 func (s *store) flushAll() error {
-	s.mu.Lock()
+	s.lock()
 	var todo []*file
 	for _, f := range s.files {
-		if f.waiting() {
+		if f.endJournal(); f.waiting() || f.jn.over {
 			todo = append(todo, f)
 		}
 	}
@@ -674,6 +733,7 @@ func (s *store) flushAll() error {
 		})
 	}
 	wg.Wait()
+	s.ending.Wait()
 	return errors.Join(errs...)
 }
 
@@ -682,7 +742,7 @@ func (s *store) flushAll() error {
 // with its data, or by themselves in a moment. It says no when they have to be
 // set at once: for another file, and when that takes a permission away.
 func (s *store) setSoon(i *meta.Inode, set *meta.Attrs) bool {
-	s.mu.Lock()
+	s.lock()
 	defer s.mu.Unlock()
 	f := s.files[i.Ino]
 	if f == nil || i.Kind != meta.File || i.Unlinked != 0 || !f.draft && time.Since(f.made) > 10*time.Second {
@@ -707,7 +767,7 @@ func (s *store) setSoon(i *meta.Inode, set *meta.Attrs) bool {
 
 // rename moves a file, with the attributes that wait to be saved.
 func (s *store) rename(ctx context.Context, r *meta.Rename, ino uint64) (*meta.Inode, error) {
-	s.mu.Lock()
+	s.lock()
 	f := s.files[ino]
 	wait := f != nil && f.waiting()
 	s.mu.Unlock()
@@ -721,13 +781,13 @@ func (s *store) rename(ctx context.Context, r *meta.Rename, ino uint64) (*meta.I
 		return nil, err
 	}
 	defer func() { <-f.busy }()
-	s.mu.Lock()
+	s.lock()
 	f.savingAttrs, f.attrs = over(f.savingAttrs, f.attrs), nil
 	a := f.savingAttrs
 	s.mu.Unlock()
 	r.Attrs, r.Ino = a, ino
 	i, err := s.c.Rename(ctx, r)
-	s.mu.Lock()
+	s.lock()
 	if err != nil {
 		f.attrs = over(f.savingAttrs, f.attrs)
 	} else {
@@ -751,7 +811,7 @@ const (
 // it. The client can want one saved before the one who made it got to note that.
 func (s *store) draft(ino uint64) *file {
 	f := s.use(ino)
-	s.mu.Lock()
+	s.lock()
 	defer s.mu.Unlock()
 	if !f.draft && s.c.IsDraft(ino) {
 		f.draft, f.made = true, time.Now()
@@ -783,14 +843,14 @@ func (s *store) saveDraft(ctx context.Context, ino uint64) error {
 
 // full says whether there is too much here for more drafts.
 func (s *store) full() bool {
-	s.mu.Lock()
+	s.lock()
 	defer s.mu.Unlock()
 	return s.noDrafts || s.drafts >= draftMost || s.total > s.max*3/4
 }
 
 // closing is to be called when a file was closed. Drafts are saved soon then.
 func (s *store) closing(f *file) {
-	s.mu.Lock()
+	s.lock()
 	f.touched = time.Now()
 	if f.draft {
 		if s.closed = append(s.closed, f); len(s.closed) == 1 {
@@ -807,7 +867,7 @@ func (s *store) closing(f *file) {
 func (s *store) saveDrafts(ctx context.Context) {
 	slots := make(chan struct{}, 64)
 	for {
-		s.mu.Lock()
+		s.lock()
 		var f *file
 		wait := time.Duration(0)
 		if len(s.closed) > 0 {
@@ -855,7 +915,7 @@ func (s *store) removeDraft(ctx context.Context, ino uint64) bool {
 		return false
 	}
 	defer func() { <-f.busy }()
-	s.mu.Lock()
+	s.lock()
 	defer s.mu.Unlock()
 	if !f.draft || f.opens > 0 {
 		return false
@@ -881,7 +941,7 @@ func (s *store) renameDraft(ctx context.Context, ino, dir uint64, name string) b
 		return false
 	}
 	defer func() { <-f.busy }()
-	s.mu.Lock()
+	s.lock()
 	draft := f.draft
 	f.touched = time.Now()
 	s.mu.Unlock()

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/paularlott/sennit/internal/journal"
 	"github.com/paularlott/sennit/internal/meta"
 	"github.com/paularlott/sennit/internal/watch"
 	"github.com/paularlott/sennit/internal/wire"
@@ -27,6 +28,7 @@ type term struct {
 
 	hub    *watch.Hub // those told of changes
 	owners owners
+	keeper *journal.Keeper
 	// own makes a change as the active master: m.own, but for tests.
 	own func(ctx context.Context, op string, body, out any) error
 
@@ -72,6 +74,8 @@ func (m *Master) startTerm(epoch uint64) {
 	t.own = m.own
 	fill := &watch.Filler{State: m.state, Do: func(ctx context.Context, op string, body any) error { return m.own(ctx, op, body, nil) }}
 	t.hub = watch.NewHub(fill)
+	t.keeper = t.newKeeper()
+	t.hub.TakeIn = t.keeper.TakeIn
 	m.term.Store(t)
 	t.wg.Go(t.setup)
 	t.wg.Go(t.sessions)
@@ -85,6 +89,7 @@ func (m *Master) startTerm(epoch uint64) {
 	t.wg.Go(t.balancing)
 	t.wg.Go(t.placing)
 	t.wg.Go(t.waking)
+	t.wg.Go(func() { t.keeper.Run(t.ctx) })
 	t.wg.Go(func() { fill.Run(t.ctx, func(err error) { t.log.Warn("filling a cloned folder", "error", err) }) })
 }
 

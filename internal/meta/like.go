@@ -246,6 +246,7 @@ func clone(t *tx, r *Clone) (any, *Error) {
 	if !t.emptyDir(to.Ino) {
 		return nil, errf(NotEmpty, "%d", r.Ino)
 	}
+	t.freeWithin(from.Ino)
 	to.Mode, to.UID, to.GID, to.Mtime, to.Atime, to.Type, to.Meta, to.Implicit = from.Mode, from.UID, from.GID, from.Mtime, from.Atime, from.Type, from.Meta, false
 	(&Attrs{UID: r.UID, GID: r.GID}).applyTo(to)
 	t.changed(to)

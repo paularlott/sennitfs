@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/paularlott/sennit/internal/chunkstore"
+	"github.com/paularlott/sennit/internal/journal"
 	"github.com/paularlott/sennit/internal/meta"
 	"github.com/paularlott/sennit/internal/wire"
 )
@@ -56,9 +57,11 @@ type disk struct {
 	limit uint64
 	mu    sync.RWMutex
 	st    chunkstore.Store // nil when it can't be used
-	id    string
-	err   error
-	bad   atomic.Int32 // failures in a row
+	// journals is there when st is.
+	journals *journal.Store
+	id       string
+	err      error
+	bad      atomic.Int32 // failures in a row
 }
 
 type Server struct {
@@ -167,8 +170,15 @@ func (s *Server) open(d *disk) {
 		return
 	}
 	st, err := chunkstore.Open(d.path, chunkstore.Options{FlushEvery: s.cfg.FlushEvery, Logger: s.log, MinFree: s.cfg.MinFree, Limit: d.limit, CacheBytes: s.cfg.CacheBytes, SumsBytes: s.cfg.SumsBytes})
+	var journals *journal.Store
+	if err == nil {
+		if journals, err = journal.Open(journalsIn(d.path), s.cfg.FlushEvery); err != nil {
+			st.Close()
+		}
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.journals = journals
 	if d.st, d.err = st, err; err != nil {
 		s.log.Error("a disk can't be used", "disk", d.path, "error", err)
 		d.st, d.id = nil, was
@@ -199,6 +209,7 @@ func (s *Server) knownDisk(path string) (id string, err error) {
 func (s *Server) Start() {
 	s.wg.Go(s.hello)
 	s.wg.Go(s.savingReads)
+	s.wg.Go(s.oldJournals)
 	for _, d := range s.disks {
 		s.wg.Go(func() { s.watch(d) })
 		if s.cfg.Scrub > 0 {
@@ -214,6 +225,7 @@ func (s *Server) Close() {
 	for _, d := range s.disks {
 		d.mu.Lock()
 		if d.st != nil {
+			d.journals.Close()
 			d.st.Close()
 			d.st = nil
 		}
@@ -300,6 +312,7 @@ func (s *Server) watch(d *disk) {
 			d.mu.Lock()
 			if d.st != nil {
 				s.log.Error("a disk keeps failing and is no longer used", "disk", d.path)
+				d.journals.Close()
 				d.st.Close()
 				d.st, d.err = nil, errors.New("it kept failing")
 			}
@@ -557,6 +570,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 		wire.AnswerPart(w, p)
 	})
 	s.registerCopies(mux)
+	s.registerJournals(mux)
 	wire.Handle(mux, "/chunks/list", func(_ context.Context, r *wire.ListChunks) (any, error) {
 		d := s.disk(r.Disk)
 		if d == nil {

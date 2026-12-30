@@ -36,6 +36,9 @@ type Cluster interface {
 	// GetPart returns the blocks of a chunk that n bytes from off on are in, checked
 	// against their checksums.
 	GetPart(ctx context.Context, from meta.Address, h meta.Hash, off, n int) (*chunkstore.Part, error)
+	// AddJournal adds change n to a journal on a chunk server, which has to have
+	// all before it. Those up to upto aren't needed there any more.
+	AddJournal(ctx context.Context, to meta.Address, id meta.JournalID, n, upto uint64, body []byte) error
 	// ReportBad tells the active master that a copy couldn't be read.
 	ReportBad(h meta.Hash, c meta.Copy)
 }
@@ -70,6 +73,10 @@ type Config struct {
 	// Remember. They must not wait for anything.
 	OnTouched func(kind meta.KeyKind, ino uint64, name string)
 	OnForgot  func()
+	// OnSealed is called when the journal that a file had was taken away, by the
+	// log's entry at. That is before anybody else sees the file. As with
+	// OnTouched, nothing may be asked of the client in it.
+	OnSealed func(ino, at uint64)
 	// Settle, if set, lets files be made here first in folders this client
 	// holds: see Draft. It has to save a draft, by SaveDraft.
 	Settle func(ctx context.Context, ino uint64) error
@@ -421,10 +428,14 @@ func (c *Client) query(ctx context.Context, name string, q, out any) (token, uin
 	ctx, cancel := c.patience(ctx)
 	defer cancel()
 	r := &meta.Query{Name: name, Body: meta.Encode(q)}
+	if by := byOf(ctx); by != nil && by.Taker {
+		r.Taking = by.ID
+	}
 	for try := 0; ; try++ {
 		one, stop := c.mem.attempt(ctx)
 		var t token
 		t, r.Watcher, r.Leased = c.mem.begin()
+		r.Session = c.sessionNow()
 		a, err := c.cfg.Cluster.Query(one, r)
 		if err == nil && r.Leased && !c.mem.still(t) {
 			// The master may not have been the active one any more.

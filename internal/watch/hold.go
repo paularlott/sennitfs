@@ -182,30 +182,46 @@ func (h *Hub) recall(ctx context.Context, dirs map[uint64]bool, who uint64) (had
 }
 
 // Command makes a change for a client, by do, after calling back what is held
-// by others of what it looks at, and filling folders that are in the way.
+// by others of what it looks at, filling folders that are in the way and taking
+// in files' journals.
 func (h *Hub) Command(ctx context.Context, who uint64, c *meta.Command, s *meta.State, do func() (*meta.Reply, error)) (*meta.Reply, error) {
 	for tag := c.Hold; ; {
 		c.Hold = tag
 		r, err := h.command(ctx, who, c, s, do)
-		dir := inTheWay(err)
+		way := err
 		if err == nil && r.Err != nil {
-			dir = inTheWay(r.Err)
+			way = r.Err
 		}
-		if dir == 0 {
+		if !inTheWay(way) {
 			return r, err
 		}
-		if err := h.filler.Fill(ctx, dir); err != nil {
+		if err := h.clear(ctx, way); err != nil {
 			return nil, err
 		}
 	}
 }
 
-func inTheWay(err error) uint64 {
+// inTheWay says whether an error is about something that clear can do away with.
+func inTheWay(err error) bool {
+	c := meta.CodeOf(err)
+	return c == meta.Unfilled || c == meta.Journaled
+}
+
+func (h *Hub) clear(ctx context.Context, err error) error {
 	var e *meta.Error
-	if errors.As(err, &e) && e.Code == meta.Unfilled {
-		return e.Ino
+	errors.As(err, &e)
+	if e.Code == meta.Unfilled {
+		return h.filler.Fill(ctx, e.Ino)
 	}
-	return 0
+	if h.TakeIn == nil {
+		return &meta.Error{Code: meta.Unavailable, Text: err.Error()}
+	}
+	if err := h.TakeIn(ctx, e.Ino); err != nil {
+		return err
+	}
+	// Who asks isn't waited for before its own request is answered. But this was
+	// a change by the master, which it has to know of like everybody else.
+	return h.Wait(ctx, h.Last(), 0)
 }
 
 func (h *Hub) command(ctx context.Context, who uint64, c *meta.Command, s *meta.State, do func() (*meta.Reply, error)) (*meta.Reply, error) {
@@ -251,7 +267,7 @@ func (h *Hub) command(ctx context.Context, who uint64, c *meta.Command, s *meta.
 	})
 	if err != nil {
 		h.Release(who, tag)
-		if inTheWay(err) != 0 {
+		if inTheWay(err) {
 			return nil, err
 		}
 		return nil, &meta.Error{Code: meta.Unavailable, Text: err.Error()}
@@ -282,13 +298,11 @@ func (h *Hub) Query(ctx context.Context, who uint64, run func(saw func(dir uint6
 		if a, err = run(func(dir uint64) { dirs[dir] = true }); err != nil {
 			return nil, err
 		}
-		if a != nil && a.Err != nil {
-			if dir := inTheWay(a.Err); dir != 0 {
-				if err := h.filler.Fill(ctx, dir); err != nil {
-					return nil, err
-				}
-				continue
+		if a != nil && a.Err != nil && inTheWay(a.Err) {
+			if err := h.clear(ctx, a.Err); err != nil {
+				return nil, err
 			}
+			continue
 		}
 		if had, err := h.recall(ctx, dirs, who); err != nil {
 			return nil, &meta.Error{Code: meta.Unavailable, Text: err.Error()}

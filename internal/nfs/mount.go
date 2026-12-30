@@ -20,6 +20,9 @@ type MountOptions struct {
 	MaxDirty int64 // as in Options
 	// Sync has making and closing a new file always wait for the cluster.
 	Sync bool
+	// Journals has files that are changed in small steps, each made safe, have a
+	// journal for that: see docs/journals.md.
+	Journals bool
 	// other makes a client of its own for Clone, for which what this mount holds
 	// is another's.
 	other func() *client.Client
@@ -43,6 +46,7 @@ func StartMount(c client.Config, o MountOptions) (*Mount, *client.Client, error)
 	c.OnSessionLost = func() { with((*Mount).SessionLost) }
 	c.OnTouched = func(k meta.KeyKind, ino uint64, name string) { with(func(m *Mount) { m.Touched(k, ino, name) }) }
 	c.OnForgot = func() { with((*Mount).Forgot) }
+	c.OnSealed = func(ino, at uint64) { with(func(m *Mount) { m.Sealed(ino, at) }) }
 	c.BeforeGive = func(ctx context.Context, ino uint64) error {
 		if m := p.Load(); m != nil {
 			return m.BeforeGive(ctx, ino)

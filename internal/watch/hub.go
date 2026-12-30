@@ -46,9 +46,11 @@ type Hub struct {
 	last  uint64        // the newest change
 	moved chan struct{} // closed when a watcher got further, or went
 
-	began   time.Duration
-	holds   map[uint64]*hold // by folder
-	filler  *Filler
+	began  time.Duration
+	holds  map[uint64]*hold // by folder
+	filler *Filler
+	// TakeIn, if set, returns once a file has no journal: see package journal.
+	TakeIn  func(ctx context.Context, ino uint64) error
 	tickets map[uint64]uint64 // changes being made: number, by whom
 	ticket  uint64
 }

@@ -34,6 +34,7 @@ var mountCommand = &cli.Command{
 		&cli.StringFlag{Name: "disk-cache", EnvVars: []string{"SENNIT_MOUNT_DISK_CACHE"}, Usage: "folder on this machine to keep more of it in, and how much: /var/cache/sennit=10GB. Several mounts can share it"},
 		&cli.StringFlag{Name: "compression", DefaultValue: "s2", EnvVars: []string{"SENNIT_MOUNT_COMPRESSION"}, Usage: "compress what is stored, where that helps: s2 or off"},
 		&cli.DurationFlag{Name: "keep-locks", DefaultValue: 10 * time.Second, EnvVars: []string{"SENNIT_MOUNT_KEEP_LOCKS"}, Usage: "a file whose locks are used often, as SQLite does, has them looked after here until another machine wants one or none was used for this long; 0 has the masters give each"},
+		&cli.BoolFlag{Name: "no-journals", EnvVars: []string{"SENNIT_MOUNT_NO_JOURNALS"}, Usage: "don't keep a journal of a file that is changed in small synced steps, as databases do: each step is then a change in the masters"},
 		&cli.BoolFlag{Name: "sync", Usage: "making and closing a new file always waits until the cluster has it"},
 	},
 	Run: mount,
@@ -93,7 +94,7 @@ func mount(ctx context.Context, cmd *cli.Command) error {
 	}
 	x, cl, err := nfs.StartMount(client.Config{Cluster: remote, Gateway: host + ":" + at, Kind: "mount", Logger: log,
 		Remember: most << 20, RememberMin: least << 20, RememberAge: cmd.GetDuration("meta-cache-age"), CacheBytes: int64(content) << 20, DiskCache: disk, Plain: plain, KeepLocks: cmd.GetDuration("keep-locks")},
-		nfs.MountOptions{At: at, Path: what, Logger: log, Sync: cmd.GetBool("sync")})
+		nfs.MountOptions{At: at, Path: what, Logger: log, Sync: cmd.GetBool("sync"), Journals: !cmd.GetBool("no-journals")})
 	if err != nil {
 		return fmt.Errorf("%s can't be mounted: %w", at, err)
 	}

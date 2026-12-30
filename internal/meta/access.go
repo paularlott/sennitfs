@@ -93,9 +93,16 @@ var commands = map[string]access{
 		}
 		return nil
 	}},
-	"hold":    {forFiles, in(func(s *scope, r *Hold) *Error { return s.file(r.Dir, true) })},
-	"setattr": {forFiles, in(func(s *scope, r *SetAttr) *Error { return s.file(r.Ino, true) })},
-	"patch":   {forFiles, in(func(s *scope, r *Patch) *Error { return firstOf(s.file(r.Ino, true), s.receipts(r.Receipts)) })},
+	"hold":          {forFiles, in(func(s *scope, r *Hold) *Error { return s.file(r.Dir, true) })},
+	"setattr":       {forFiles, in(func(s *scope, r *SetAttr) *Error { return s.file(r.Ino, true) })},
+	"journal-open":  {forFiles, in(func(s *scope, r *OpenJournal) *Error { return s.file(r.Ino, true) })},
+	"journal-close": {forFiles, in(func(s *scope, r *CloseJournal) *Error { return s.file(r.Ino, true) })},
+	"patch": {forFiles, in(func(s *scope, r *Patch) *Error {
+		if r.By != nil && r.By.Taker {
+			return errf(Denied, "only the active master takes a journal in")
+		}
+		return firstOf(s.file(r.Ino, true), s.receipts(r.Receipts))
+	})},
 	"truncate": {forFiles, in(func(s *scope, r *Truncate) *Error {
 		return firstOf(s.file(r.Ino, true), s.receipts(r.Receipts))
 	})},
@@ -211,6 +218,8 @@ var commands = map[string]access{
 	"deleted":           {forMaster, nil},
 	"purge":             {forMaster, nil},
 	"fill":              {forMaster, nil},
+	"journal-seal":      {forMaster, nil},
+	"journal-taken":     {forMaster, nil},
 }
 
 // asking has every query, those too that the active master answers itself.

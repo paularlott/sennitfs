@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/paularlott/sennit/internal/client"
 	"github.com/paularlott/sennit/internal/logstore"
 	"github.com/paularlott/sennit/internal/meta"
 	"github.com/paularlott/sennit/internal/mlog"
@@ -137,6 +138,9 @@ type Master struct {
 	instance         string
 	started          time.Time
 	queries, changes atomic.Uint64
+
+	clientMu sync.Mutex
+	own1     *client.Client // see client
 }
 
 // New opens the data. The master takes part once Start is called, and answers
@@ -213,6 +217,11 @@ func (m *Master) Start(e Election) {
 func (m *Master) Close() {
 	m.cancel()
 	m.wg.Wait()
+	m.clientMu.Lock()
+	if m.own1 != nil {
+		m.own1.Close()
+	}
+	m.clientMu.Unlock()
 	m.node.Stop()
 	m.state.Close()
 	m.store.Close()
@@ -389,6 +398,12 @@ func (m *Master) Register(mux *http.ServeMux) {
 		}
 		return w, nil
 	})
+	wire.Handle(mux, "/master/journals", func(ctx context.Context, l *[]meta.JournalID) (any, error) {
+		if _, err := m.willing(ctx); err != nil {
+			return nil, err
+		}
+		return m.unknownJournals(ctx, *l)
+	})
 	wire.Handle(mux, "/master/bad", func(ctx context.Context, b *wire.Bad) (any, error) {
 		t := m.term.Load()
 		if t == nil {
@@ -413,7 +428,7 @@ func (m *Master) willing(ctx context.Context) (*term, error) {
 	return t, nil
 }
 
-func (m *Master) command(ctx context.Context, c *meta.Command) (*meta.Reply, error) {
+func (m *Master) command(ctx context.Context, c *meta.Command) (rep *meta.Reply, _ error) {
 	who := c.Watcher
 	c.Watcher = 0
 	t, err := m.willing(ctx)
@@ -452,6 +467,13 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (*meta.Reply, err
 		}
 	case "user-put":
 		return nil, &meta.Error{Code: meta.Denied, Text: "use user-new"}
+	case "journal-open":
+		x, done, err := t.keeper.Prepare(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		c = x
+		defer func() { done(rep) }()
 	case "server-forget":
 		var f meta.ForgetServer
 		if err := meta.Decode(c.Body, &f); err != nil {
@@ -602,7 +624,7 @@ func (m *Master) query(ctx context.Context, q *meta.Query) (*meta.Answer, error)
 	if err := t.hub.Tested(ctx, q, m.state); err != nil {
 		return nil, err
 	}
-	r, err := t.hub.Query(ctx, q.Watcher, func(saw func(uint64)) (*meta.Answer, error) { return m.state.ReadQuery(q.Name, q.Body, saw) })
+	r, err := t.hub.Query(ctx, q.Watcher, func(saw func(uint64)) (*meta.Answer, error) { return m.state.ReadQuery(q, saw) })
 	if err != nil {
 		return nil, err
 	}
