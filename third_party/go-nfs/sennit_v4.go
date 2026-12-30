@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"strconv"
-	"time"
 
 	"github.com/willscott/go-nfs-client/nfs/xdr"
 )
@@ -855,9 +854,6 @@ func nfs4bAttrs(c *nfs4Compound, b Backend, a *Attr, request nfs4Bitmap) (nfs4FA
 			v = true
 		case nfs4AttrLeaseTime:
 			v = uint32(nfs4LeaseTimeSecs)
-			if l := c.w.Server.NFSv4Lease; l > 0 {
-				v = uint32(l / time.Second)
-			}
 		case nfs4AttrRDAttrError:
 			v = nfs4OK
 		case nfs4AttrFileHandle:
