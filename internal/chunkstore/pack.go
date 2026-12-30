@@ -45,6 +45,15 @@ func Unpack(b []byte) ([]byte, error) {
 	return data, nil
 }
 
+// UnpackedLen is how long what Unpack returns is.
+func UnpackedLen(b []byte) (int, error) {
+	n, err := s2.DecodedLen(b)
+	if err != nil {
+		return 0, ErrCorrupt
+	}
+	return n, nil
+}
+
 // content returns what a stored chunk is.
 func content(b []byte, packed bool) ([]byte, error) {
 	if packed {

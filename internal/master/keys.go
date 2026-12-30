@@ -1,0 +1,167 @@
+package master
+
+import (
+	"context"
+	"crypto/ed25519"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/wire"
+)
+
+// asker is who a request came from, with what the records say of the key now.
+func (m *Master) asker(ctx context.Context) (*meta.Asker, error) {
+	who := wire.Who(ctx)
+	if who == nil {
+		return nil, &meta.Error{Code: meta.Denied, Text: "nobody may ask that"}
+	}
+	if who.Cluster {
+		return &meta.Asker{Cluster: true}, nil
+	}
+	k := m.state.Keys().Get(who.ID)
+	if k == nil {
+		if m.term.Load() == nil {
+			return nil, m.notActive() // which may not have heard of it yet
+		}
+		return nil, &meta.Error{Code: meta.Denied, Text: "the key " + who.Name + " was revoked, or this cluster never had it"}
+	}
+	return &meta.Asker{Key: k, Proved: m.proved}, nil
+}
+
+// Admit says whether a key is good: see wire.Door.
+func (m *Master) Admit(who *wire.Identity) error {
+	_, err := m.asker(wire.As(m.ctx, who))
+	return err
+}
+
+// proved checks a receipt. A copy that is given up is condemned first, and the
+// record of that stays for at least DeleteWait. So of a younger receipt it is
+// certain that a copy which is gone would be found out. An eighth is for clocks.
+func (m *Master) proved(r *meta.Receipt) bool {
+	if !r.Proved(m.cfg.Key.Derive(meta.ReceiptPurpose(r.Copy.Server))) {
+		return false
+	}
+	now, wait := time.Now().UnixNano(), int64(m.cfg.Timing.DeleteWait)
+	age := now - r.At
+	return age < wait-wait/8 && age > -wait/8
+}
+
+// newKey signs a part's certificate. Only the public key was sent.
+func (m *Master) newKey(c *meta.Command) (*meta.Command, error) {
+	bad := func(err error) error { return &meta.Error{Code: meta.Invalid, Text: err.Error()} }
+	var n meta.NewKey
+	if err := meta.Decode(c.Body, &n); err != nil {
+		return nil, bad(err)
+	}
+	var roles []wire.Role
+	for _, r := range n.Roles {
+		roles = append(roles, wire.Role(r))
+	}
+	p := &meta.PutKey{Key: meta.Key{Name: n.Name, Roles: n.Roles, Limited: n.Limited, Grants: n.Grants}}
+	var err error
+	if p.Made.Cert, p.Made.Authority, err = m.cfg.Key.Sign(ed25519.PublicKey(n.Public), n.Name, roles); err != nil {
+		return nil, bad(err)
+	}
+	p.Key.ID = wire.KeyID(ed25519.PublicKey(n.Public))
+	x := *c
+	x.Op, x.Body = "key-put", meta.Encode(p)
+	return &x, nil
+}
+
+// owners has the keys that sessions were opened with, of those that asked since
+// this master took over.
+type owners struct {
+	mu sync.RWMutex
+	m  map[uint64]string
+}
+
+func (o *owners) Get(id uint64) (string, bool) {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	k, ok := o.m[id]
+	return k, ok
+}
+
+func (o *owners) Set(id uint64, k string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.m == nil || len(o.m) >= 10_000 { // nearly all have ended
+		o.m = map[uint64]string{}
+	}
+	o.m[id] = k
+}
+
+// watch answers a watcher.
+func (m *Master) watch(ctx context.Context, w *meta.Watch) (*meta.Watched, error) {
+	t := m.term.Load()
+	if t == nil {
+		return nil, m.notActive()
+	}
+	a, err := m.asker(ctx)
+	if err != nil {
+		return nil, err
+	}
+	w.By = a.ID()
+	if w.Holds, err = m.state.MayHold(a, w.Holds); err != nil {
+		return nil, err
+	}
+	r, err := t.hub.Poll(ctx, w, func(ctx context.Context) error {
+		if err := m.node.ReadBarrier(ctx); err != nil {
+			return m.fails(err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	// It waited, and what the key may do can have changed.
+	if a, err = m.asker(ctx); err != nil {
+		return nil, err
+	}
+	x := *r
+	x.Touched, err = m.state.TrimTouched(a, r.Touched)
+	return &x, err
+}
+
+// keyed lists the parts that have keys of their own. They aren't in gossip, which
+// takes the cluster key.
+func (t *term) keyed() (out []meta.MemberStatus, err error) {
+	add := func(x meta.MemberStatus) {
+		if at := slices.IndexFunc(out, func(o meta.MemberStatus) bool { return o.ID == x.ID }); at < 0 {
+			out = append(out, x)
+		} else if !slices.Contains(strings.Split(out[at].Role, ","), x.Role) {
+			out[at].Role += "," + x.Role
+		}
+	}
+	state := func(silent, most time.Duration) string {
+		if silent > most {
+			return "Suspect"
+		}
+		return "Alive"
+	}
+	t.mu.Lock()
+	for id, l := range t.live {
+		if l.keyed {
+			add(meta.MemberStatus{ID: id, Role: "chunks", Addr: l.hello.Server.Addr, State: state(time.Since(l.seen), t.m.cfg.Timing.Up)})
+		}
+	}
+	t.mu.Unlock()
+	var list []*meta.Session
+	var now int64
+	if err := t.view(func(v *meta.View) error { list, now = v.Sessions(), logNow(v); return nil }); err != nil {
+		return nil, err
+	}
+	t.jobsMu.Lock()
+	defer t.jobsMu.Unlock()
+	for _, s := range list {
+		if s.Key == "" || s.Kind == "cli" {
+			continue
+		}
+		name := strings.TrimSuffix(s.Gateway, "/"+s.Kind) // a mount has no such end
+		add(meta.MemberStatus{ID: name, Role: s.Kind, Addr: t.hosts[s.ID], State: state(time.Duration(now-s.Renewed), 40*time.Second)})
+	}
+	return out, nil
+}

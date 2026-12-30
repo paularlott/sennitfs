@@ -2,6 +2,7 @@ package master
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -51,6 +52,13 @@ func (m *Master) watchPeers() {
 func (t *term) status() (*meta.Status, error) {
 	s := &meta.Status{Members: t.m.elect.List(), Work: meta.Work{Instance: t.m.instance, Uptime: int64(time.Since(t.m.started)),
 		Queries: t.m.queries.Load(), Changes: t.m.changes.Load()}}
+	keyed, err := t.keyed()
+	if err != nil {
+		return nil, err
+	}
+	s.Members = append(s.Members, slices.DeleteFunc(keyed, func(x meta.MemberStatus) bool {
+		return slices.ContainsFunc(s.Members, func(o meta.MemberStatus) bool { return o.ID == x.ID && o.State == "Alive" })
+	})...)
 	own, masters := t.m.node.Status(), t.m.masters().Masters
 	t.m.peers.mu.Lock()
 	for _, p := range masters {

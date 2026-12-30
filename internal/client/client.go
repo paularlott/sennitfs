@@ -27,7 +27,7 @@ type Cluster interface {
 	// looks for another master.
 	Elsewhere()
 	// PutChunk stores data. packed is the same compressed, or nil.
-	PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data, packed []byte) (meta.Copy, error)
+	PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data, packed []byte) (meta.Receipt, error)
 	// GetChunk returns a chunk that has been checked against its hash.
 	GetChunk(ctx context.Context, from meta.Address, h meta.Hash) ([]byte, error)
 	// ReportBad tells the active master that a copy couldn't be read.

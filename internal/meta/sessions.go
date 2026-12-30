@@ -8,12 +8,13 @@ func openSession(t *tx, r *OpenSession) (any, *Error) {
 	if r.Gateway == "" {
 		return nil, errf(Invalid, "session")
 	}
-	if old, ok := t.get(key(kGateway, []byte(r.Gateway))); ok {
+	s := &Session{Gateway: r.Gateway, Kind: r.Kind, Renewed: t.now, Key: r.Key}
+	if old, ok := t.get(s.name()); ok {
 		t.endSession(be8u(old))
 	}
-	s := &Session{ID: t.newID(), Gateway: r.Gateway, Kind: r.Kind, Renewed: t.now}
+	s.ID = t.newID()
 	t.save(key(kSession, be8(s.ID)), s)
-	t.put(key(kGateway, []byte(r.Gateway)), be8(s.ID))
+	t.put(s.name(), be8(s.ID))
 	return s, nil
 }
 
@@ -51,8 +52,8 @@ func (t *tx) endSession(id uint64) {
 		t.del(k)
 	}
 	t.del(key(kSession, be8(id)))
-	if v, ok := t.get(key(kGateway, []byte(s.Gateway))); ok && be8u(v) == id {
-		t.del(key(kGateway, []byte(s.Gateway)))
+	if v, ok := t.get(s.name()); ok && be8u(v) == id {
+		t.del(s.name())
 	}
 }
 

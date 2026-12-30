@@ -180,22 +180,22 @@ func (r *Remote) Watch(ctx context.Context, w *meta.Watch) (*meta.Watched, error
 }
 
 // PutChunk stores data, which can come with what chunkstore.Pack made of it.
-func (r *Remote) PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data, packed []byte) (cp meta.Copy, err error) {
+func (r *Remote) PutChunk(ctx context.Context, to meta.Address, h meta.Hash, data, packed []byte) (rc meta.Receipt, err error) {
 	path := "/chunk/" + h.String()
 	if packed != nil {
 		path, data = path+"/packed", packed
 	}
 	b, err := r.Caller.Bytes(ctx, http.MethodPut, to.Addr, path, data)
 	if err != nil {
-		return cp, err
+		return rc, err
 	}
-	if err := meta.Decode(b, &cp); err != nil {
-		return cp, err
+	if err := meta.Decode(b, &rc); err != nil {
+		return rc, err
 	}
-	if cp.Server != to.ID {
-		return cp, fmt.Errorf("%s is chunk server %q, not %q", to.Addr, cp.Server, to.ID)
+	if rc.Copy.Server != to.ID || rc.Hash != h {
+		return rc, fmt.Errorf("%s is chunk server %q, not %q", to.Addr, rc.Copy.Server, to.ID)
 	}
-	return cp, nil
+	return rc, nil
 }
 
 func (r *Remote) GetChunk(ctx context.Context, from meta.Address, h meta.Hash) ([]byte, error) {

@@ -70,6 +70,8 @@ type tx struct {
 	again bool         // it was answered before
 	held  [][]byte     // keys to tell of although nothing changed
 	short []Hash       // chunks used now that are to have more copies
+	where uint32       // the bucket that all it changed is in
+	wide  bool         // it is more than one
 	saw   func(uint64) // if set, is told of each folder that is looked at, or into
 }
 
@@ -216,7 +218,14 @@ func (t *tx) saveInode(i *Inode) { t.save(key(kInode, be8(i.Ino)), i) }
 // changed notes that the inode is changed by this entry.
 func (t *tx) changed(i *Inode) {
 	i.Version, i.Ctime = t.index, t.now
+	t.in(i.Bucket)
 	t.saveInode(i)
+}
+
+// in notes the bucket that something is changed in, of what gateways are told of.
+func (t *tx) in(bucket uint32) {
+	t.wide = t.wide || t.where != 0 && t.where != bucket
+	t.where = bucket
 }
 
 func (t *tx) bucket(name string) (*Bucket, bool) { return load[Bucket](t, key(kBucket, []byte(name))) }

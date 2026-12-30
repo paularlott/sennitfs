@@ -225,6 +225,8 @@ type (
 		Quick   bool     `msgpack:"q,omitempty"`
 		// Holds are what a new one had at the master before.
 		Holds []Held `msgpack:"h,omitempty"`
+		// By is the key it was asked with, set by the active master.
+		By string `msgpack:"-"`
 	}
 	Held struct {
 		Dir uint64 `msgpack:"d"`
@@ -317,6 +319,7 @@ var queries = map[string]func(v *View, body []byte) (any, error){
 		}
 		return l, nil
 	}),
+	"keys": query(func(v *View, q *QKeys) (any, error) { return v.Keys(), nil }),
 	"upload": query(func(v *View, q *QUpload) (any, error) {
 		u, parts, err := v.Upload(q.ID)
 		if err != nil {

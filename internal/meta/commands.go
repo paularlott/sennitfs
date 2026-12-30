@@ -45,15 +45,24 @@ type Change struct {
 
 // Touched are the keys changed by one entry. All stands for any.
 type Touched struct {
-	Index uint64   `msgpack:"i"`
-	Keys  [][]byte `msgpack:"k,omitempty"`
-	All   bool     `msgpack:"a,omitempty"`
+	Index  uint64   `msgpack:"i"`
+	Keys   [][]byte `msgpack:"k,omitempty"`
+	All    bool     `msgpack:"a,omitempty"`
+	Keyed  bool     `msgpack:"-"` // only for watchers that have a key of their own
+	bucket uint32   // they are all in, 0 if it isn't one
 }
 
 // Receipt proves that a chunk server stored a copy.
 type Receipt struct {
 	Hash Hash `msgpack:"h"`
 	Copy Copy `msgpack:"c"`
+	// Size is that of the chunk, and At when it was stored, by the log's time as
+	// far as the chunk server knows it. Proof is made from all of this with a key
+	// that only the masters and that chunk server have. It is asked for only of
+	// those who are held to some buckets: anybody else could do worse.
+	Size  uint32 `msgpack:"s,omitempty"`
+	At    int64  `msgpack:"a,omitempty"`
+	Proof []byte `msgpack:"p,omitempty"`
 }
 
 // Attrs are changes to a file's attributes; nil leaves one as it is.
@@ -326,6 +335,7 @@ type (
 	OpenSession struct { // ends an earlier one of the same Gateway
 		Gateway string `msgpack:"g"`
 		Kind    string `msgpack:"k"`
+		Key     string `msgpack:"y,omitempty"` // set by the active master: see Session
 	} // Session
 	RenewSession struct {
 		ID uint64 `msgpack:"i"`

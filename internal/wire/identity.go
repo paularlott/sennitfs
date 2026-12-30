@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/paularlott/sennit/internal/meta"
 	"github.com/paularlott/sennit/internal/version"
 )
 
@@ -87,13 +88,6 @@ func JoinRoles(l []Role) string {
 func KeyID(pub ed25519.PublicKey) string {
 	h := sha256.Sum256(pub)
 	return hex.EncodeToString(h[:16])
-}
-
-// Limitable says whether keys with these roles can be held to some buckets. A
-// chunk server has chunks of all of them, and the UI and the command line are for
-// looking after the whole cluster.
-func Limitable(l []Role) bool {
-	return len(l) > 0 && !slices.ContainsFunc(l, func(r Role) bool { return r != RoleS3 && r != RoleNFS && r != RoleMount })
 }
 
 // CheckKey says whether a key can have this name and these roles.
@@ -362,4 +356,19 @@ func peerOf(cs *tls.ConnectionState) *Identity {
 		return nil
 	}
 	return identity(cs.PeerCertificates[1])
+}
+
+// NewKey makes a key for a part. The private key is made here and goes nowhere: do
+// makes the command "key-new" of what the masters are to know.
+func NewKey(ctx context.Context, n *meta.NewKey, do func(ctx context.Context, op string, body, out any) error) (*PartKey, error) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	n.Public = pub
+	var made meta.KeyMade
+	if err := do(ctx, "key-new", n, &made); err != nil {
+		return nil, err
+	}
+	return NewPartKey(priv, made.Cert, made.Authority)
 }
