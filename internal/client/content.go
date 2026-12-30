@@ -115,6 +115,14 @@ func (c *chunkCache) put(h meta.Hash, b []byte) {
 	}
 }
 
+// keep puts a chunk that is in the cluster into the caches.
+func (c *Client) keep(h meta.Hash, b []byte) {
+	c.cache.put(h, b)
+	if c.disk != nil {
+		c.disk.put(h, b)
+	}
+}
+
 // chunk returns a chunk's content. It must not be changed.
 func (c *Client) chunk(ctx context.Context, h meta.Hash, at []meta.Copy, servers map[string]string) ([]byte, error) {
 	b, done := c.cache.want(ctx, h)
@@ -122,6 +130,14 @@ func (c *Client) chunk(ctx context.Context, h meta.Hash, at []meta.Copy, servers
 		return b, nil
 	}
 	defer done()
+	if c.disk != nil {
+		began := time.Now()
+		if b := c.disk.get(h); b != nil {
+			timing.Of("chunk from disk cache").Since(began)
+			c.cache.put(h, b)
+			return b, nil
+		}
+	}
 	copies := slices.Clone(at)
 	rand.Shuffle(len(copies), func(i, j int) { copies[i], copies[j] = copies[j], copies[i] })
 	var errs []error
@@ -134,7 +150,7 @@ func (c *Client) chunk(ctx context.Context, h meta.Hash, at []meta.Copy, servers
 		b, err := c.cfg.Cluster.GetChunk(ctx, meta.Address{ID: cp.Server, Addr: addr}, h)
 		timing.Of("chunk get").Since(began)
 		if err == nil && chunkstore.Sum(b) == h {
-			c.cache.put(h, b)
+			c.keep(h, b)
 			return b, nil
 		}
 		if err == nil {
@@ -514,7 +530,7 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 	}
 	for _, b := range blocks {
 		if len(b.data) > 0 {
-			c.cache.put(b.hash, b.data)
+			c.keep(b.hash, b.data)
 		}
 	}
 	return out, nil

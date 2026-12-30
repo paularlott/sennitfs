@@ -30,7 +30,8 @@ var mountCommand = &cli.Command{
 		&cli.IntFlag{Name: "meta-cache-min-mb", DefaultValue: 256, EnvVars: []string{"SENNIT_MOUNT_META_CACHE_MIN_MB"}, Usage: "MB of files' and folders' metadata to keep in memory however old"},
 		&cli.IntFlag{Name: "meta-cache-max-mb", DefaultValue: 512, EnvVars: []string{"SENNIT_MOUNT_META_CACHE_MAX_MB"}, Usage: "MB of it at most, 0 for none"},
 		&cli.DurationFlag{Name: "meta-cache-age", DefaultValue: 30 * time.Minute, EnvVars: []string{"SENNIT_MOUNT_META_CACHE_AGE"}, Usage: "between the two, what wasn't used for this long is dropped"},
-		&cli.IntFlag{Name: "content-cache-mb", DefaultValue: 128, EnvVars: []string{"SENNIT_MOUNT_CONTENT_CACHE_MB"}, Usage: "MB of files' content to keep in memory, besides what the kernel keeps"},
+		&cli.IntFlag{Name: "content-cache-mb", EnvVars: []string{"SENNIT_MOUNT_CONTENT_CACHE_MB"}, Usage: "MB of files' content to keep in memory, besides what the kernel keeps (default: 128, or 32 with --disk-cache)"},
+		&cli.StringFlag{Name: "disk-cache", EnvVars: []string{"SENNIT_MOUNT_DISK_CACHE"}, Usage: "folder on this machine to keep more of it in, and how much: /var/cache/sennit=10GB. Several mounts can share it"},
 		&cli.StringFlag{Name: "compression", DefaultValue: "s2", EnvVars: []string{"SENNIT_MOUNT_COMPRESSION"}, Usage: "compress what is stored, where that helps: s2 or off"},
 		&cli.BoolFlag{Name: "sync", Usage: "making and closing a new file always waits until the cluster has it"},
 	},
@@ -52,8 +53,22 @@ func mount(ctx context.Context, cmd *cli.Command) error {
 		return errors.New("--meta-cache-max-mb can't be less than --meta-cache-min-mb")
 	}
 	content := cmd.GetInt("content-cache-mb")
-	if content < 16 {
+	if content != 0 && content < 16 {
 		return errors.New("--content-cache-mb can't be less than 16")
+	}
+	disk := cmd.GetString("disk-cache")
+	if disk != "" {
+		folder, _, err := client.ParseCache(disk)
+		if err != nil {
+			return err
+		}
+		if folder, err = filepath.Abs(folder); err != nil {
+			return err
+		}
+		if x, err := filepath.Rel(at, folder); err == nil && x != ".." && !strings.HasPrefix(x, "../") {
+			return errors.New("the folder of --disk-cache can't be in the mount")
+		}
+		disk = folder + disk[strings.LastIndexByte(disk, '='):]
 	}
 	plain, err := app.Plain(cmd.GetString("compression"))
 	if err != nil {
@@ -76,7 +91,7 @@ func mount(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	x, cl, err := nfs.StartMount(client.Config{Cluster: remote, Gateway: host + ":" + at, Kind: "mount", Logger: log,
-		Remember: most << 20, RememberMin: least << 20, RememberAge: cmd.GetDuration("meta-cache-age"), CacheBytes: int64(content) << 20, Plain: plain},
+		Remember: most << 20, RememberMin: least << 20, RememberAge: cmd.GetDuration("meta-cache-age"), CacheBytes: int64(content) << 20, DiskCache: disk, Plain: plain},
 		nfs.MountOptions{At: at, Path: what, Logger: log, Sync: cmd.GetBool("sync")})
 	if err != nil {
 		return fmt.Errorf("%s can't be mounted: %w", at, err)

@@ -62,6 +62,19 @@ bin/sennit mount --config .dev/m1.toml --path demo /mnt
 
 Metadata of files and folders is kept in memory, some 600 bytes for each. Up to 256 MB stays (`--meta-cache-min-mb`), there is never more than 512 MB (`--meta-cache-max-mb`), and between the two, what wasn't used for 30 minutes is dropped (`--meta-cache-age`). With 900,000 files the whole process then took about 770 MB. It runs until it is stopped or `/mnt` is unmounted. The configuration only has to have the masters and the cluster key. If the machine itself dies, new files closed in the last 10 ms or so may be missing; `--sync` prevents that, and is slower.
 
+**Content in memory, or on a disk of this machine.** What was read or written last stays in memory, 128 MB of it (`--content-cache-mb`), besides what the kernel keeps. For more, give it a folder on a local disk and a size:
+
+```bash
+bin/sennit mount --config .dev/m1.toml --disk-cache /var/cache/sennit=10GB /mnt
+```
+
+- **Several mounts and gateways can share the folder.** What one read or wrote, the others find there. For gateways it is `disk_cache` in `[s3]` and `[nfs]`.
+- **It is never out of date**, as chunks never change: a changed file has others. It is still there after a restart.
+- **It prunes itself.** What wasn't used for longest goes as it fills up. Its size is for all who share it, so give all the same.
+- Writes go to the cluster first, as without it, and to the cache after. If that disk is slow, full or broken, only the cache suffers.
+- Memory is then 32 MB unless you set it, which is for reading ahead.
+- Content is on that disk as it is in the files, readable by root only.
+
 **Copying a folder within the storage**, about 10 times as fast as rsync, as no content is read or sent:
 
 ```bash
@@ -147,6 +160,7 @@ Chunks not read for 7 days move to HDD. One that is read twice within 15 minutes
 - **It goes by chunk, not by file.** Of a large file only the parts that are read come back.
 - **Anything that reads all content keeps all of it in use**, such as a daily backup of the files. So does `rsync --checksum`; without that option it reads only what changed.
 - Reads that a client answers from its own memory aren't seen. A file read all the time but never fetched again can go to HDD, and is still read from memory.
+- A disk cache (`--disk-cache`) answers more of them, so it makes that more likely.
 - After it is switched on nothing moves until the time has passed once, as nobody knows what was read before.
 
 ## Disks and servers that come and go
@@ -312,6 +326,7 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/network.sh` | Three machines on two networks: what goes over which, with the second one down, and after a lost disk |
 | `test/balance.sh` | Chunks moving: a server and a disk added, a limit shrunk, a disk drained, with the active master and a chunk server killed meanwhile |
 | `test/place.sh` | Copies by tags: rules change, idle chunks move and come back, copies share a server and part, with the active master and a chunk server killed meanwhile |
+| `test/cache.sh` | A disk cache that two mounts share: read with all chunk servers stopped, pruned, damaged, and its disk full |
 | `test/db.sh` | How fast MariaDB, SQLite and small synced writes are on a mount, and that nothing is lost when they are killed |
 | `test/db-one.sh` | The same in one folder, also on the mount of a real cluster |
 | `test/copies.sh` | Copies made after the write, with a chunk server down and the active master killed |

@@ -274,6 +274,14 @@ What that means for files and folders not saved yet:
 - With `--sync`, closing a file always waits until the cluster has it. That is slower.
 - If the machine is cut off for over a second, it can't be asked. Others then go on without it. If somebody makes a file of the same name in that time, both are kept, one as `NAME.conflict-NUMBER`, and it is logged.
 
+### Content kept on a disk
+
+With `--disk-cache FOLDER=SIZE` a mount or gateway keeps chunks on a disk of its own machine too, each one a file named by the hash of its content. Three things follow from that name. It is never out of date. What is read is checked, so nothing has to be flushed, and one that a power failure damaged is removed when it is found. And any number of processes can use one folder without knowing of each other: they rename files into place, and never change them.
+
+Nobody knows how full it is in all. The files are spread over 64 folders by their hashes, so evenly, and each folder may have a 64th of the size. Whoever wrote a while into one looks through it, and once it is 15/16 full removes what wasn't used for longest until it is 7/8 full. The time of a file is that of its last use, to 5 minutes, so that reading writes little.
+
+Reading looks in memory, then on the disk, then asks a chunk server. Writing puts a chunk there after the cluster has it. Nobody waits for that: if more than 32 MB is waiting to be written, chunks are left out.
+
 A machine with a mount has the cluster key, and so can do anything. Give others NFS or S3.
 
 ## Chunks: placing, keeping, deleting

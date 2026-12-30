@@ -171,7 +171,7 @@ func (l *large) read(ino uint64, off int64, n, cs int, r *meta.PiecesReply) {
 		return
 	}
 	f.at, f.inOrder = max(f.at, end), f.inOrder+int64(n)
-	far := min(f.inOrder*largeStart/int64(cs), largeAhead, l.c.cfg.CacheBytes/8/int64(cs))
+	far := min(f.inOrder*largeStart/int64(cs), largeAhead, l.c.cfg.CacheBytes/4/int64(cs))
 	now := uint64(f.at-1) / uint64(cs)
 	for _, p := range r.Places {
 		idx := p.Piece.Idx

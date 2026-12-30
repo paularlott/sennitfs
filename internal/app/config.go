@@ -14,6 +14,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/dustin/go-humanize"
+	"github.com/paularlott/sennit/internal/client"
 
 	"github.com/paularlott/sennit/internal/wire"
 )
@@ -167,7 +168,9 @@ type S3Config struct {
 	TLSCert string `toml:"tls_cert,omitempty" usage:"certificate file for S3" path:"yes"`
 	TLSKey  string `toml:"tls_key,omitempty" usage:"its key file" path:"yes"`
 	// ContentCacheMB is the memory for files' content.
-	ContentCacheMB int `toml:"content_cache_mb,omitempty" usage:"MB of files' content to keep in memory" default:"128"`
+	ContentCacheMB int `toml:"content_cache_mb,omitempty" usage:"MB of files' content to keep in memory" default:"128, or 32 with a disk cache"`
+	// DiskCache is a folder on this machine that keeps more of it, and how much.
+	DiskCache string `toml:"disk_cache,omitempty" usage:"folder on this machine to keep more of files' content in, and how much: /var/cache/sennit=10GB. Others can share it" default:"none" path:"yes"`
 	// Compression is "s2" or "off". What is stored can be read either way.
 	Compression string `toml:"compression,omitempty" usage:"compress what is stored, where that helps: s2 or off" default:"s2"`
 }
@@ -191,7 +194,9 @@ type NFSConfig struct {
 	MetaCacheMaxMB int      `toml:"meta_cache_max_mb,omitempty" usage:"MB of it at most, -1 for none" default:"512"`
 	MetaCacheAge   Duration `toml:"meta_cache_age,omitempty" usage:"between the two, what wasn't used for this long is dropped" default:"30m"`
 	// ContentCacheMB is the memory for files' content.
-	ContentCacheMB int `toml:"content_cache_mb,omitempty" usage:"MB of files' content to keep in memory" default:"128"`
+	ContentCacheMB int `toml:"content_cache_mb,omitempty" usage:"MB of files' content to keep in memory" default:"128, or 32 with a disk cache"`
+	// DiskCache is a folder on this machine that keeps more of it, and how much.
+	DiskCache string `toml:"disk_cache,omitempty" usage:"folder on this machine to keep more of files' content in, and how much: /var/cache/sennit=10GB. Others can share it" default:"none" path:"yes"`
 	// Compression is "s2" or "off". What is stored can be read either way.
 	Compression string `toml:"compression,omitempty" usage:"compress what is stored, where that helps: s2 or off" default:"s2"`
 }
@@ -216,6 +221,20 @@ func (c *NFSConfig) cache() int {
 		return 0
 	}
 	return c.ContentCacheMB
+}
+
+func (c *S3Config) diskCache() *string {
+	if c == nil {
+		return nil
+	}
+	return &c.DiskCache
+}
+
+func (c *NFSConfig) diskCache() *string {
+	if c == nil {
+		return nil
+	}
+	return &c.DiskCache
 }
 
 func (c *S3Config) compression() string {
@@ -308,6 +327,15 @@ func (c *Config) check() error {
 	for _, n := range []int{c.S3.cache(), c.NFS.cache()} {
 		if n != 0 && n < 16 {
 			return errors.New("content_cache_mb can't be less than 16")
+		}
+	}
+	for _, x := range []*string{c.S3.diskCache(), c.NFS.diskCache()} {
+		if x != nil && *x != "" {
+			folder, _, err := client.ParseCache(*x)
+			if err != nil {
+				return err
+			}
+			*x = c.file(folder) + (*x)[len(folder):]
 		}
 	}
 	for _, v := range []string{c.S3.compression(), c.NFS.compression()} {

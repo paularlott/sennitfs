@@ -197,11 +197,11 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		if kind == "nfs" {
 			cc.Remember, cc.RememberMin = int64(or(c.NFS.MetaCacheMaxMB, metaCacheMax))<<20, int64(or(c.NFS.MetaCacheMinMB, metaCacheMin))<<20
 			cc.RememberAge = time.Duration(c.NFS.MetaCacheAge)
-			cc.CacheBytes = int64(c.NFS.ContentCacheMB) << 20
+			cc.CacheBytes, cc.DiskCache = int64(c.NFS.ContentCacheMB)<<20, c.NFS.DiskCache
 			cc.Plain, _ = Plain(c.NFS.Compression) // checked by Load
 		}
 		if kind == "s3" {
-			cc.CacheBytes = int64(c.S3.ContentCacheMB) << 20
+			cc.CacheBytes, cc.DiskCache = int64(c.S3.ContentCacheMB)<<20, c.S3.DiskCache
 			cc.Plain, _ = Plain(c.S3.Compression)
 		}
 		cl := client.New(cc)

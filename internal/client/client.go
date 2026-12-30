@@ -42,7 +42,10 @@ type Config struct {
 	// Patience is how long a request is repeated while no master or not enough
 	// chunk servers answer (30s). A context can end it sooner.
 	Patience   time.Duration
-	CacheBytes int64 // chunks kept in memory (128 MiB)
+	CacheBytes int64 // chunks kept in memory (128 MiB, 32 with a DiskCache)
+	// DiskCache is a folder on this machine for chunks, and how much to keep there,
+	// as folder=size. Others can use the same one.
+	DiskCache string
 	Uploads    int   // chunks uploaded at once (16)
 	Plain      bool  // chunks are not to be compressed
 	// Remember is how many bytes of metadata to keep in memory at most, 0 for
@@ -70,6 +73,7 @@ type Client struct {
 	cfg   Config
 	log   *slog.Logger
 	cache *chunkCache
+	disk  *diskCache // nil without one
 	mem   *memory // nil when nothing is to be remembered
 	ahead *ahead  // the same
 	large *large
@@ -101,6 +105,9 @@ func New(cfg Config) *Client {
 	}
 	if cfg.CacheBytes <= 0 {
 		cfg.CacheBytes = 128 << 20
+		if cfg.DiskCache != "" {
+			cfg.CacheBytes = 32 << 20 // for reading ahead
+		}
 	}
 	if cfg.RememberAge <= 0 {
 		cfg.RememberAge = 30 * time.Minute
@@ -113,6 +120,15 @@ func New(cfg Config) *Client {
 	}
 	c := &Client{cfg: cfg, log: cfg.Logger, cache: newChunkCache(cfg.CacheBytes), slots: make(chan struct{}, cfg.Uploads)}
 	c.ctx, c.cancel = context.WithCancel(context.Background())
+	if cfg.DiskCache != "" {
+		folder, size, err := ParseCache(cfg.DiskCache)
+		if err == nil {
+			c.disk, err = newDiskCache(folder, size, cfg.Plain, c.log)
+		}
+		if err != nil { // it works without
+			c.log.Error("there is no disk cache", "error", err)
+		}
+	}
 	c.large, c.folds = newLarge(c), newFolds(c)
 	if cfg.Remember > 0 {
 		c.ahead = newAhead(c) // before the memory, which tidies it
@@ -128,6 +144,9 @@ func (c *Client) Close() error {
 	c.sess = nil
 	c.mu.Unlock()
 	defer c.cancel()
+	if c.disk != nil {
+		defer c.disk.close()
+	}
 	if s == nil {
 		return nil
 	}
