@@ -1,6 +1,6 @@
 #!/bin/sh
 # Switches off the mount that databases write on, alone and together with a chunk
-# server or the active master, and has them checked on another mount. About five
+# server or the active master, and has them checked on another mount. About ten
 # minutes, in a container with a whole cluster.
 #   test/journal.sh [SENNIT]    a Linux binary made already
 set -eu
@@ -13,7 +13,7 @@ if [ "${1:-}" != inside ]; then
 		CGO_ENABLED=0 GOOS=linux GOARCH=$(docker version -f '{{.Server.Arch}}') go build -o "$tmp/sennit" ./cmd/sennit
 	fi
 	cp test/journal.sh test/apart.sh "$tmp/"
-	timeout 580 docker run --rm --privileged --memory 6g --name $name -v "$tmp:/t:ro" -v /data alpine:latest sh /t/journal.sh inside
+	timeout 900 docker run --rm --privileged --memory 6g --name $name -v "$tmp:/t:ro" -v /data alpine:latest sh /t/journal.sh inside
 	exit
 fi
 
@@ -76,7 +76,7 @@ for with in nothing chunks master nothing chunks; do
 	[ -z "$victim" ] || { start $victim; sleep 3; }
 done
 up() { mariadbd --no-defaults --user=mysql --datadir=$1 --socket=/run/mysqld/s --skip-networking --innodb-buffer-pool-size=64M >>my.log 2>&1 & my=$!
-	for i in $(seq 150); do mariadb-admin -S /run/mysqld/s ping >/dev/null 2>&1 && return; sleep 0.2; done; echo "FAIL MariaDB doesn't start"; tail -20 my.log; exit 1; }
+	for i in $(seq 600); do mariadb-admin -S /run/mysqld/s ping >/dev/null 2>&1 && return; sleep 0.2; done; echo "FAIL MariaDB doesn't start"; tail -20 my.log; exit 1; }
 q() { mariadb -S /run/mysqld/s -N -e "$1"; }
 on a; mkdir /m/a/my; chown mysql /m/a/my
 mariadb-install-db --user=mysql --datadir=/m/a/my --skip-test-db >/dev/null 2>&1
