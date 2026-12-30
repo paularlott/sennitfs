@@ -2,6 +2,7 @@ package clienttest
 
 import (
 	"bytes"
+	"sync/atomic"
 	"testing"
 
 	"github.com/paularlott/sennit/internal/client"
@@ -86,4 +87,48 @@ func TestCarriedClone(t *testing.T) {
 	if p := c.Check(); len(p) > 0 {
 		t.Fatal(p)
 	}
+}
+
+// What a reader was about to get from the masters can be folded, or replaced,
+// before it asks for it. It then looks again where the content is.
+func TestCarriedGoneMeanwhile(t *testing.T) {
+	c, i, want := carrying(t, 2)
+	w := c.Client("writer")
+	defer w.Close()
+	write := func(b []byte) {
+		if _, err := w.WriteAt(t.Context(), i.Ino, []client.Span{{Data: b}}, 2); err != nil {
+			t.Error(err)
+		}
+	}
+	d := random(4096)
+	write(d)
+	copy(want, d)
+	left, asked := atomic.Int64{}, atomic.Int64{}
+	left.Store(3)
+	now := make([]byte, lcs)
+	copy(now, want)
+	c.hook(func(what string) error {
+		if what != "query:carried" {
+			return nil
+		}
+		asked.Add(1)
+		if left.Add(-1) >= 0 {
+			b := random(4096)
+			copy(now, b)
+			write(b) // the one asked for has no use any more
+		}
+		return nil
+	})
+	r := c.Client("reader")
+	defer r.Close()
+	got := make([]byte, lcs)
+	n, _, err := r.ReadAt(t.Context(), i.Ino, got, 0)
+	if n != lcs || !bytes.Equal(got, now) {
+		t.Errorf("%d bytes, the newest: %v, %v", n, bytes.Equal(got, now), err)
+	}
+	if asked.Load() < 4 {
+		t.Errorf("the masters were asked only %d times", asked.Load())
+	}
+	c.hook(func(string) error { return nil })
+	sound(t, c.Cluster)
 }
