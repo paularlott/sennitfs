@@ -733,7 +733,7 @@ func (c *Client) WriteAttrs(ctx context.Context, ino uint64, spans []Span, mtime
 		return c.Inode(ctx, ino)
 	}
 	var last *meta.Inode
-	for part := range slices.Chunk(idxs, 64) {
+	for _, part := range parts(idxs, byPiece) {
 		var a *meta.Attrs
 		if part[len(part)-1] == idxs[len(idxs)-1] {
 			a = attrs
@@ -750,6 +750,24 @@ func (c *Client) WriteAttrs(ctx context.Context, ino uint64, spans []Span, mtime
 		}
 	}
 	return last, nil
+}
+
+// parts cuts pieces in what one change can have: 64 of them, and no more than
+// meta.MaxPieces with each small write counted, as each can become a layer.
+func parts(idxs []uint64, spans map[uint64][]Span) (l [][]uint64) {
+	from, n := 0, 0
+	for at, idx := range idxs {
+		k := 1
+		if len(spans[idx]) <= foldLayers { // see few
+			k = len(spans[idx])
+		}
+		if at-from == 64 || n+k > meta.MaxPieces {
+			l = append(l, idxs[from:at])
+			from, n = at, 0
+		}
+		n += k
+	}
+	return append(l, idxs[from:])
 }
 
 // writePieces makes one change of up to 64 pieces. now is the file as it was a
