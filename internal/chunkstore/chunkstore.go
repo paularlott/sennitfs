@@ -133,6 +133,8 @@ type Store interface {
 	// result means the end.
 	List(after Hash, max int) ([]Info, error)
 	Usage() (Usage, error)
+	// Sync returns once all that was stored before is on the disk.
+	Sync() error
 	// Reclaim compacts the packs it is worth it for. Other calls can go on
 	// meanwhile.
 	Reclaim(ctx context.Context) error

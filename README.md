@@ -101,6 +101,7 @@ sennit bucket copies media 3 --write-copies 3
 - **Until then there are only as many as the write waited for.** If all machines with those are lost for good before the others are made, the content is gone. `sennit status` shows how many chunks are waiting.
 - **Without `--write-copies` it is 2,** or 1 with a single copy. 1 is allowed, but then one dead disk can take a file that was just saved. As many as `--copies` waits for all.
 - Over S3, `CreateBucket` takes the headers `x-sennit-copies` and `x-sennit-write-copies`. The UI has both as well.
+- **`--chunk-size`** sets what the files of a new bucket are cut in, from 4KiB to 4MiB, and can't be changed later (over S3 `x-sennit-chunk-size`, in bytes). The default, 1 MiB, is right for files. With 64KiB, reading here and there in large files is faster, as databases do, but there is 16 times as much metadata for them.
 - `late_copies` in `[master]`, 32 by default, is how many are made at once.
 
 ## Run it on several machines

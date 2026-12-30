@@ -34,6 +34,7 @@ var (
 	chunks   = flag.Int("chunks", 0, "chunk servers; 0 tests metadata alone")
 	copies   = flag.Int("copies", 2, "of each chunk")
 	writes   = flag.Int("write-copies", 2, "how many a write waits for")
+	chunk    = flag.Int("bucket-chunk", 128<<10, "what the files are cut in")
 	duration = flag.Duration("for", 60*time.Second, "how long to break things")
 	workers  = flag.Int("workers", 12, "clients writing")
 	seed     = flag.Uint64("seed", 1, "")

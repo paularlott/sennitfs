@@ -182,7 +182,7 @@ func (a *ahead) fetch(ino uint64) {
 		return
 	}
 	for _, p := range r.Places {
-		c.read(ctx, p, r.Servers)
+		c.fetch(ctx, p, r.Servers)
 	}
 }
 

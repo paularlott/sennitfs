@@ -95,7 +95,7 @@ func (w *work) failures() int { return int(w.bad.Load()) }
 
 func (w *work) start() {
 	cl := w.client("setup")
-	b, err := cl.CreateBucket(w.ctx, &meta.CreateBucket{Name: "test", Copies: *copies, WriteCopies: *writes, FileMode: 0644, DirMode: 0755})
+	b, err := cl.CreateBucket(w.ctx, &meta.CreateBucket{Name: "test", Copies: *copies, WriteCopies: *writes, ChunkSize: uint32(*chunk), FileMode: 0644, DirMode: 0755})
 	must(err)
 	w.bucket = b
 	for i := range *workers {
@@ -260,12 +260,23 @@ func (k *worker) run() {
 				continue
 			}
 			v := *k.known[name][0]
-			off, p := k.r.IntN(len(v.data)+1), random(k.r, k.r.IntN(80<<10)+1)
-			data := make([]byte, max(len(v.data), off+len(p)))
-			copy(data, v.data)
-			copy(data[off:], p)
-			v.data = data
-			if _, err = k.cl.WriteAt(ctx, i.Ino, []client.Span{{Off: int64(off), Data: p}}, 0); err != nil {
+			// One of any size, or many small ones, which are kept on their own at
+			// first where the chunks are large.
+			times, most := 1, 80<<10
+			if k.r.IntN(2) == 0 {
+				times, most = k.r.IntN(60)+1, 3000
+			}
+			for range times {
+				off, p := k.r.IntN(len(v.data)+1), random(k.r, k.r.IntN(most)+1)
+				data := make([]byte, max(len(v.data), off+len(p)))
+				copy(data, v.data)
+				copy(data[off:], p)
+				v.data = data
+				if _, err = k.cl.WriteAt(ctx, i.Ino, []client.Span{{Off: int64(off), Data: p}}, 0); err != nil {
+					break
+				}
+			}
+			if err != nil {
 				if c := meta.CodeOf(err); c != meta.Unavailable && !errors.As(err, new(*client.Unknown)) {
 					k.w.fail("writing into %s/%s: %v", k.path, name, err)
 				}

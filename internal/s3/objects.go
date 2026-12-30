@@ -100,12 +100,12 @@ func parseRange(v string, size int64) (off, length int64, ok bool, err error) {
 // get answers GET and HEAD for an object.
 func (rq *request) get() error {
 	c, h := rq.s.c, rq.w.Header()
-	cs, err := c.ChunkSize(rq.ctx)
-	if err != nil {
-		return err
-	}
 	for try := 1; ; try++ {
 		i, err := c.Path(rq.ctx, rq.bucket, rq.object)
+		if err != nil {
+			return err
+		}
+		cs, err := c.FileChunk(rq.ctx, i)
 		if err != nil {
 			return err
 		}

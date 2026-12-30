@@ -82,6 +82,9 @@ type (
 		DirMode     uint32 `msgpack:"dm"`
 		UID         uint32 `msgpack:"u"`
 		GID         uint32 `msgpack:"g"`
+		// ChunkSize is what its files are cut in, 0 for the cluster's. It can't be
+		// changed later.
+		ChunkSize uint32 `msgpack:"cs,omitempty"`
 	} // Bucket
 	UpdateBucket struct {
 		Name   string `msgpack:"n"`
@@ -146,16 +149,36 @@ type (
 	// Swap replaces one piece of a file if it still is the one expected.
 	Swap struct {
 		Idx uint64 `msgpack:"i"`
-		// Old is the chunk the new one was made from, zero for none.
+		// Old is the ID of the piece the new one was made from, zero for none.
 		Old Hash `msgpack:"o"`
 		// New is the chunk to put there; Size 0 makes a hole.
 		New  Hash   `msgpack:"n"`
 		Size uint32 `msgpack:"s"`
+		// Layers to have on it: only for pieces copied from another file.
+		Layers []Layer `msgpack:"l,omitempty"`
+	}
+	// Fold replaces what a piece had when its stamp was Stamp and the last layer's
+	// Seq was Upto by a chunk with the same content.
+	Fold struct {
+		Ino      uint64    `msgpack:"i"`
+		Idx      uint64    `msgpack:"x"`
+		Stamp    uint64    `msgpack:"t"`
+		Upto     uint64    `msgpack:"u"`
+		New      Hash      `msgpack:"n"`
+		Size     uint32    `msgpack:"s"`
+		Receipts []Receipt `msgpack:"r"`
+		Ticket   int64     `msgpack:"k"`
+	}
+	// Add puts a changed part on a piece, whatever that is by then.
+	Add struct {
+		Idx   uint64 `msgpack:"i"`
+		Layer `msgpack:"l"`
 	}
 	// Patch changes parts of a file, all or nothing. At most MaxPieces swaps.
 	Patch struct {
 		Ino      uint64    `msgpack:"i"`
 		Swaps    []Swap    `msgpack:"w"`
+		Adds     []Add     `msgpack:"ad,omitempty"` // to other pieces than those, by index
 		Receipts []Receipt `msgpack:"r"`
 		Ticket   int64     `msgpack:"k"` // when the receipts' uploads were allowed
 		// GrowTo makes the file at least this long.
@@ -342,6 +365,8 @@ type (
 	DrainServer struct {
 		ID    string `msgpack:"i"`
 		Drain bool   `msgpack:"d"`
+		// Disk, by id or folder, to drain only that one.
+		Disk string `msgpack:"k,omitempty"`
 	}
 	ForgetServer struct { // only one with no copies left
 		ID string `msgpack:"i"`
@@ -378,6 +403,20 @@ type (
 		Ino uint64 `msgpack:"i"`
 	}
 )
+
+// Patched is the answer to a Patch.
+type Patched struct {
+	Inode  Inode     `msgpack:"i"`
+	Was    uint64    `msgpack:"w"` // Inode.Data before it
+	Layers []Layered `msgpack:"l,omitempty"`
+}
+
+// Layered is how many layers a piece has, and the bytes in them.
+type Layered struct {
+	Idx   uint64 `msgpack:"i"`
+	N     int    `msgpack:"n"`
+	Bytes uint64 `msgpack:"b"`
+}
 
 type Truncated struct {
 	Inode Inode `msgpack:"i"`

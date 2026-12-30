@@ -67,7 +67,7 @@ func (c *Client) DraftDir(r *meta.Make) *meta.Inode {
 	d := m.over(m.dir(r.Parent))
 	now := time.Now().UnixNano()
 	i := &meta.Inode{Ino: ino, Bucket: d.Bucket, Kind: meta.Dir, Mode: r.Mode & 07777, UID: r.UID, GID: r.GID,
-		Mtime: now, Ctime: now, Parent: r.Parent, Name: r.Name}
+		Mtime: now, Ctime: now, Parent: r.Parent, Name: r.Name, ChunkSize: d.ChunkSize}
 	if d.Mode&02000 != 0 {
 		i.GID, i.Mode = d.GID, i.Mode|02000
 	}
