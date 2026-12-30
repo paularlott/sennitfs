@@ -96,7 +96,7 @@
 
         <div class="charts" x-show="!asTable">
           <section class="card span"><div class="head"><h2>Throughput</h2>
-            <div class="legend push"><span><i class="key key-1"></i>Read</span><span><i class="key key-2"></i>Written</span><span><i class="key key-3"></i>Copied between servers</span></div></div>
+            <div class="legend push"><span><i class="key key-1"></i>Read</span><span><i class="key key-2"></i>Write</span><span><i class="key key-3"></i>Copied between servers</span></div></div>
             <div class="chart tall" id="g-traffic"></div></section>
           <section class="card"><div class="head"><h2>Requests to the active master</h2>
             <div class="legend push"><span><i class="key key-1"></i>Questions</span><span><i class="key key-2"></i>Changes</span></div></div>
@@ -109,7 +109,7 @@
         </div>
         <section class="card scroll" x-show="asTable" tabindex="0" aria-label="Activity as a table">
           <table class="tbl">
-            <thead><tr><th>Time</th><th>Health</th><th class="num">Read</th><th class="num">Written</th><th class="num">Copied</th><th class="num">Questions</th><th class="num">Changes</th><th class="num">Too few copies</th></tr></thead>
+            <thead><tr><th>Time</th><th>Health</th><th class="num">Read</th><th class="num">Write</th><th class="num">Copied</th><th class="num">Questions</th><th class="num">Changes</th><th class="num">Too few copies</th></tr></thead>
             <tbody>
               <template x-for="r in rows" :key="r.at">
                 <tr><td x-text="r.time"></td><td x-text="r.health"></td><td class="num" x-text="r.read"></td><td class="num" x-text="r.written"></td><td class="num" x-text="r.copied"></td><td class="num" x-text="r.queries"></td><td class="num" x-text="r.changes"></td><td class="num" x-text="r.under"></td></tr>
@@ -137,7 +137,7 @@
                 </div>
                 <dl class="flows">
                   <div><dt><i class="key key-1"></i>Read</dt><dd x-text="rate(s.read)"></dd></div>
-                  <div><dt><i class="key key-2"></i>Written</dt><dd x-text="rate(s.written)"></dd></div>
+                  <div><dt><i class="key key-2"></i>Write</dt><dd x-text="rate(s.written)"></dd></div>
                   <div><dt><i class="key key-3"></i>Copied in</dt><dd x-text="rate(s.copied)"></dd></div>
                 </dl>
                 <p class="dim" x-show="!s.disks.length">No disk is reported.</p>
