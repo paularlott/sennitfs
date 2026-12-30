@@ -388,13 +388,15 @@ func (t *term) reachable(b []byte) ([]byte, error) {
 		places = append(places[:len(places):len(places)], f.Places...)
 	}
 	for _, x := range places {
-		if !slices.ContainsFunc(x.Copies, func(c meta.Copy) bool { at, _ := p.of(c); return at == up }) {
-			for _, c := range x.Copies {
-				if a, ok := all[c.Server]; ok {
-					r.Servers[c.Server] = a
+		x.Chunks(func(_ meta.Hash, copies []meta.Copy) {
+			if !slices.ContainsFunc(copies, func(c meta.Copy) bool { at, _ := p.of(c); return at == up }) {
+				for _, c := range copies {
+					if a, ok := all[c.Server]; ok {
+						r.Servers[c.Server] = a
+					}
 				}
 			}
-		}
+		})
 	}
 	return meta.Encode(&r), nil
 }

@@ -36,6 +36,7 @@ var ops = map[string]struct {
 	"setattr":           {op(setAttr), false},
 	"patch":             {op(patch), false},
 	"truncate":          {op(truncate), false},
+	"fold":              {op(fold), false},
 	"build":             {op(build), false},
 	"discard":           {op(discard), false},
 	"put-object":        {op(putObject), false},
@@ -145,13 +146,15 @@ func doInit(t *tx, r *Init) (any, *Error) {
 	if t.info.ChunkSize != 0 {
 		return nil, nil
 	}
-	if r.ChunkSize < 4096 || r.ChunkSize > 4<<20 || r.ChunkSize&(r.ChunkSize-1) != 0 {
+	if !validChunkSize(r.ChunkSize) {
 		return nil, errf(Invalid, "chunk size %d", r.ChunkSize)
 	}
 	t.info.ChunkSize = r.ChunkSize
 	t.save(key(kInfo, []byte("timing")), &r.Timing)
 	return nil, nil
 }
+
+func validChunkSize(n uint32) bool { return n >= 4096 && n <= 4<<20 && n&(n-1) == 0 }
 
 func setTiming(t *tx, r *SetTiming) (any, *Error) {
 	t.save(key(kInfo, []byte("timing")), &r.Timing)
@@ -188,6 +191,12 @@ func createBucket(t *tx, r *CreateBucket) (any, *Error) {
 	if r.WriteCopies < 0 || r.WriteCopies > 9 {
 		return nil, errf(Invalid, "%d copies to write", r.WriteCopies)
 	}
+	if r.ChunkSize != 0 && !validChunkSize(r.ChunkSize) {
+		return nil, errf(Invalid, "chunk size %d: it has to be a power of 2 from 4096 to 4194304", r.ChunkSize)
+	}
+	if r.ChunkSize == t.info.ChunkSize {
+		r.ChunkSize = 0
+	}
 	if _, ok := t.bucket(r.Name); ok {
 		return nil, errf(Exists, "bucket %s", r.Name)
 	}
@@ -198,10 +207,10 @@ func createBucket(t *tx, r *CreateBucket) (any, *Error) {
 		r.DirMode = 0755
 	}
 	b := &Bucket{ID: uint32(t.newID()), Name: r.Name, Root: t.newIno(), Copies: r.Copies, WriteCopies: r.WriteCopies, Created: t.now,
-		FileMode: r.FileMode & 07777, DirMode: r.DirMode & 07777, UID: r.UID, GID: r.GID}
+		FileMode: r.FileMode & 07777, DirMode: r.DirMode & 07777, UID: r.UID, GID: r.GID, ChunkSize: r.ChunkSize}
 	t.save(key(kBucket, []byte(b.Name)), b)
 	t.put(key(kBucketID, be8(uint64(b.ID))), []byte(b.Name))
-	t.changed(&Inode{Ino: b.Root, Bucket: b.ID, Kind: Dir, Mode: b.DirMode, UID: b.UID, GID: b.GID, Mtime: t.now})
+	t.changed(&Inode{Ino: b.Root, Bucket: b.ID, Kind: Dir, Mode: b.DirMode, UID: b.UID, GID: b.GID, Mtime: t.now, ChunkSize: b.ChunkSize})
 	return b, nil
 }
 
@@ -368,7 +377,7 @@ func makeEntry(t *tx, r *Make) (any, *Error) {
 		ino = t.newIno()
 	}
 	i := &Inode{Ino: ino, Bucket: p.Bucket, Verf: r.Verf, Kind: r.Kind, Mode: r.Mode & 07777, UID: r.UID, GID: r.GID,
-		Target: r.Target, Mtime: t.now}
+		Target: r.Target, Mtime: t.now, ChunkSize: p.ChunkSize}
 	if r.Kind == Symlink {
 		i.Mode, i.Size = 0777, uint64(len(r.Target))
 	}
@@ -385,7 +394,11 @@ func makeEntry(t *tx, r *Make) (any, *Error) {
 	t.link(p, r.Name, i)
 	if len(r.Swaps) > 0 {
 		size := uint64(0)
-		if err := t.swap(t.newUses(i.Bucket, r.Receipts, r.Ticket), i, r.Swaps, &size); err != nil {
+		u := t.newUses(i.Bucket, r.Receipts, r.Ticket)
+		if err := t.swap(u, i, r.Swaps, &size); err != nil {
+			return nil, err
+		}
+		if err := u.finish(); err != nil {
 			return nil, err
 		}
 		t.resize(i, size, i.Mtime)
@@ -548,7 +561,7 @@ func build(t *tx, r *Build) (any, *Error) {
 	if !ok {
 		return nil, errf(NoBucket, "%s", r.Bucket)
 	}
-	i := &Inode{Ino: t.newIno(), Bucket: b.ID, Kind: File, Mode: b.FileMode, Mtime: t.now, Unlinked: Building}
+	i := &Inode{Ino: t.newIno(), Bucket: b.ID, Kind: File, Mode: b.FileMode, Mtime: t.now, Unlinked: Building, ChunkSize: b.ChunkSize}
 	t.changed(i)
 	t.put(key(kRemoved, be8(i.Ino)), be8(uint64(t.now)))
 	return i, nil
@@ -566,12 +579,20 @@ func patch(t *tx, r *Patch) (any, *Error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(r.Swaps) > MaxPieces {
-		return nil, errf(TooBig, "%d pieces", len(r.Swaps))
+	if n := len(r.Swaps) + len(r.Adds); n > MaxPieces {
+		return nil, errf(TooBig, "%d pieces", n)
 	}
+	was := i.Data
 	size := max(i.Size, r.GrowTo)
 	u := t.newUses(i.Bucket, r.Receipts, r.Ticket)
 	if err := t.swap(u, i, r.Swaps, &size); err != nil {
+		return nil, err
+	}
+	layers, err := t.layer(u, i, r.Adds, &size)
+	if err != nil {
+		return nil, err
+	}
+	if err := u.finish(); err != nil {
 		return nil, err
 	}
 	if a := r.Attrs; a != nil {
@@ -581,38 +602,45 @@ func patch(t *tx, r *Patch) (any, *Error) {
 		}
 	}
 	t.resize(i, size, r.Mtime)
-	return i, nil
+	return &Patched{*i, was, layers}, nil
 }
 
+// swap replaces pieces. u.finish has to follow.
 func (t *tx) swap(u *uses, i *Inode, swaps []Swap, size *uint64) *Error {
+	cs := t.chunkSize(i)
 	seen := map[uint64]bool{}
 	for _, w := range swaps {
-		if seen[w.Idx] || w.Size > t.info.ChunkSize || w.Idx > 1<<40 {
+		if seen[w.Idx] || w.Size > cs || w.Idx > 1<<40 {
 			return errf(Invalid, "piece %d", w.Idx)
 		}
 		seen[w.Idx] = true
 		old, had := t.piece(i.Ino, w.Idx)
-		if old.Hash != w.Old {
+		if old.ID() != w.Old {
 			return errf(Changed, "piece %d was changed by another", w.Idx)
 		}
-		if w.Size == 0 {
+		p := Piece{Idx: w.Idx, Hash: w.New, Size: w.Size, Layers: w.Layers}
+		if len(p.Layers) > 0 {
+			p.Stamp = t.index
+		}
+		end := p.End()
+		if end == 0 {
 			if had {
-				u.drop(old)
+				u.dropPiece(old)
 				t.del(pieceKey(i.Ino, w.Idx))
 			}
 			continue
 		}
-		*size = max(*size, w.Idx*uint64(t.info.ChunkSize)+uint64(w.Size))
-		if had && old.Hash == w.New {
+		*size = max(*size, w.Idx*uint64(cs)+uint64(end))
+		if had && old.ID() == p.ID() {
 			continue
 		}
-		u.add(w.New, w.Size)
+		u.addPiece(p)
 		if had {
-			u.drop(old)
+			u.dropPiece(old)
 		}
-		t.put(pieceKey(i.Ino, w.Idx), encodePiece(Piece{Size: w.Size, Hash: w.New}))
+		t.put(pieceKey(i.Ino, w.Idx), encodePiece(p))
 	}
-	return u.finish()
+	return nil
 }
 
 // resize records that a file's content changed.
@@ -642,18 +670,18 @@ func truncate(t *tx, r *Truncate) (any, *Error) {
 	}
 	res := Truncated{}
 	if r.Size < i.Size {
-		cs := uint64(t.info.ChunkSize)
+		cs := uint64(t.chunkSize(i))
 		u := t.newUses(i.Bucket, r.Receipts, r.Ticket)
 		// Pieces go from the end, so whatever is left is a shorter file.
 		first := (r.Size + cs - 1) / cs
-		pieces := t.lastPieces(i.Ino, first, MaxPieces+1)
+		pieces, more := t.lastPieces(i.Ino, first, MaxPieces)
 		size := r.Size
-		if len(pieces) > MaxPieces {
-			pieces, res.More = pieces[:MaxPieces], true
-			size = pieces[MaxPieces-1].Idx * cs
+		if more {
+			res.More = true
+			size = pieces[len(pieces)-1].Idx * cs
 		}
 		for _, p := range pieces {
-			u.drop(p)
+			u.dropPiece(p)
 			t.del(pieceKey(i.Ino, p.Idx))
 		}
 		if !res.More {
@@ -665,7 +693,7 @@ func truncate(t *tx, r *Truncate) (any, *Error) {
 				if err := t.swap(u, i, []Swap{*r.Last}, &grown); err != nil {
 					return nil, err
 				}
-			} else if p, ok := t.piece(i.Ino, r.Size/cs); ok && r.Size%cs != 0 && uint64(p.Size) > r.Size%cs {
+			} else if p, ok := t.piece(i.Ino, r.Size/cs); ok && r.Size%cs != 0 && uint64(p.End()) > r.Size%cs {
 				// Its bytes beyond the new end would show if the file grew again.
 				return nil, errf(Changed, "the last piece has to be cut")
 			}
@@ -696,15 +724,22 @@ func copyPieces(t *tx, r *CopyPieces) (any, *Error) {
 	if to.Unlinked != Building || r.Count > MaxPieces {
 		return nil, errf(Invalid, "copy")
 	}
+	if t.chunkSize(from) != t.chunkSize(to) {
+		return nil, errf(NeedChunks, "%d is cut in chunks of another size", r.From)
+	}
 	var swaps []Swap
 	for n := range r.Count {
 		if p, ok := t.piece(from.Ino, r.FromIdx+n); ok {
 			old, _ := t.piece(to.Ino, r.ToIdx+n)
-			swaps = append(swaps, Swap{Idx: r.ToIdx + n, Old: old.Hash, New: p.Hash, Size: p.Size})
+			swaps = append(swaps, Swap{Idx: r.ToIdx + n, Old: old.ID(), New: p.Hash, Size: p.Size, Layers: p.Layers})
 		}
 	}
 	size := to.Size
-	if err := t.swap(t.newUses(to.Bucket, nil, 0), to, swaps, &size); err != nil {
+	u := t.newUses(to.Bucket, nil, 0)
+	if err := t.swap(u, to, swaps, &size); err != nil {
+		return nil, err
+	}
+	if err := u.finish(); err != nil {
 		return nil, err
 	}
 	t.resize(to, size, 0)
@@ -793,7 +828,7 @@ func (c *copying) item(r *CopyItem) *Error {
 	var pieces []Piece
 	if from.Kind == File {
 		var err *Error
-		if pieces, err = c.content(from); err != nil {
+		if pieces, err = c.content(from, p); err != nil {
 			return err
 		}
 	}
@@ -802,10 +837,10 @@ func (c *copying) item(r *CopyItem) *Error {
 		t.unlink(p, old)
 	}
 	i := &Inode{Ino: r.Ino, Bucket: p.Bucket, Kind: from.Kind, Mode: from.Mode, UID: from.UID, GID: from.GID, Size: from.Size,
-		Mtime: from.Mtime, Data: t.index, Target: from.Target, ETag: from.ETag, Type: from.Type, Meta: from.Meta}
+		Mtime: from.Mtime, Data: t.index, Target: from.Target, ETag: from.ETag, Type: from.Type, Meta: from.Meta, ChunkSize: p.ChunkSize}
 	r.Attrs.applyTo(i)
 	for _, x := range pieces {
-		c.uses.add(x.Hash, x.Size)
+		c.uses.addPiece(x)
 		t.put(pieceKey(i.Ino, x.Idx), encodePiece(x))
 	}
 	p.Implicit = false
@@ -816,8 +851,12 @@ func (c *copying) item(r *CopyItem) *Error {
 
 // content returns a file's pieces, if there aren't too many and all are stored
 // on enough machines for the bucket that is copied to.
-func (c *copying) content(from *Inode) ([]Piece, *Error) {
-	n := (from.Size + uint64(c.t.info.ChunkSize) - 1) / uint64(c.t.info.ChunkSize)
+func (c *copying) content(from, to *Inode) ([]Piece, *Error) {
+	cs := uint64(c.t.chunkSize(from))
+	if from.Size > 0 && cs != uint64(c.t.chunkSize(to)) {
+		return nil, errf(NeedChunks, "%d is cut in chunks of another size", from.Ino)
+	}
+	n := (from.Size + cs - 1) / cs
 	if c.pieces+n > MaxPieces {
 		return nil, errf(TooBig, "%d pieces", c.pieces+n)
 	}
@@ -827,19 +866,29 @@ func (c *copying) content(from *Inode) ([]Piece, *Error) {
 		if !ok {
 			continue // all zeros
 		}
-		x := c.uses.chunks[p.Hash]
-		if x == nil {
-			if x, ok = c.t.chunk(p.Hash); !ok {
-				return nil, errf(NeedChunks, "%s", p.Hash)
-			}
-		}
-		if c.machines(x.Copies) < c.uses.writes {
+		if p.Size > 0 && !c.stored(p.Hash) {
 			return nil, errf(NeedChunks, "%s", p.Hash)
+		}
+		for _, x := range p.Layers {
+			if !c.stored(x.Hash) {
+				return nil, errf(NeedChunks, "%s", x.Hash)
+			}
 		}
 		l = append(l, p)
 	}
 	c.pieces += n
 	return l, nil
+}
+
+// stored says whether a chunk is on enough machines for the bucket copied to.
+func (c *copying) stored(h Hash) bool {
+	x, ok := c.uses.chunks[h]
+	if !ok {
+		if x, ok = c.t.chunk(h); !ok {
+			return false
+		}
+	}
+	return c.machines(x.Copies) >= c.uses.writes
 }
 
 func (c *copying) machines(copies []Copy) int {
@@ -913,7 +962,7 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 		next, ok := t.lookup(p.Ino, n)
 		there = ok
 		if !ok {
-			next = &Inode{Ino: t.newIno(), Bucket: b.ID, Kind: Dir, Mode: b.DirMode, UID: r.UID, GID: r.GID, Mtime: t.now, Implicit: true}
+			next = &Inode{Ino: t.newIno(), Bucket: b.ID, Kind: Dir, Mode: b.DirMode, UID: r.UID, GID: r.GID, Mtime: t.now, Implicit: true, ChunkSize: b.ChunkSize}
 			t.link(p, n, next)
 			t.changed(next)
 		} else if next.Kind != Dir {
@@ -969,12 +1018,16 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 		if len(r.Pieces) > MaxPieces {
 			return nil, errf(TooBig, "%d pieces", len(r.Pieces))
 		}
-		i = &Inode{Ino: t.newIno(), Bucket: b.ID, Kind: File, Data: t.index}
+		i = &Inode{Ino: t.newIno(), Bucket: b.ID, Kind: File, Data: t.index, ChunkSize: b.ChunkSize}
 		var swaps []Swap
 		for _, c := range r.Pieces {
 			swaps = append(swaps, Swap{Idx: c.Idx, New: c.Hash, Size: c.Size})
 		}
-		if err := t.swap(t.newUses(b.ID, r.Receipts, r.Ticket), i, swaps, &i.Size); err != nil {
+		u := t.newUses(b.ID, r.Receipts, r.Ticket)
+		if err := t.swap(u, i, swaps, &i.Size); err != nil {
+			return nil, err
+		}
+		if err := u.finish(); err != nil {
 			return nil, err
 		}
 	}
@@ -1135,12 +1188,12 @@ func purge(t *tx, r *Purge) (any, *Error) {
 		t.put(key(kRemoved, be8(r.Ino)), be8(0))
 	}
 	u := t.newUses(i.Bucket, nil, 0)
-	pieces := t.lastPieces(i.Ino, 0, MaxPieces)
+	pieces, more := t.lastPieces(i.Ino, 0, MaxPieces)
 	for _, p := range pieces {
-		u.drop(p)
+		u.dropPiece(p)
 		t.del(pieceKey(i.Ino, p.Idx))
 	}
-	if len(pieces) < MaxPieces {
+	if !more {
 		t.del(key(kInode, be8(i.Ino)))
 		t.del(key(kRemoved, be8(i.Ino)))
 		for _, l := range t.locks(i.Ino) {

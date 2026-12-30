@@ -17,25 +17,6 @@ func (t *tx) chunk(h Hash) (*Chunk, bool) {
 	return c, ok
 }
 
-// lastPieces returns up to max pieces from index first on, the last one first.
-func (t *tx) lastPieces(ino, first uint64, max int) []Piece {
-	it := t.iter(key(kPiece, be8(ino)))
-	defer closeIter(it)
-	var out []Piece
-	for ok := it.Last(); ok && len(out) < max; ok = it.Prev() {
-		idx := be8u(it.Key()[9:])
-		if idx < first {
-			break
-		}
-		v, err := it.ValueAndErr()
-		if err != nil {
-			panic(storeError{err})
-		}
-		out = append(out, decodePiece(idx, v))
-	}
-	return out
-}
-
 // uses keeps the count of what uses each chunk while an entry changes files.
 type uses struct {
 	t        *tx
@@ -110,8 +91,8 @@ func (u *uses) add(h Hash, size uint32) {
 	c.Unused = 0
 }
 
-func (u *uses) drop(p Piece) {
-	c := u.chunk(p.Hash)
+func (u *uses) drop(h Hash) {
+	c := u.chunk(h)
 	for i := range c.Uses {
 		if c.Uses[i].Bucket == u.bucket {
 			if c.Uses[i].N--; c.Uses[i].N == 0 {
@@ -123,7 +104,7 @@ func (u *uses) drop(p Piece) {
 			return
 		}
 	}
-	panic(storeError{errf(Internal, "chunk %s isn't used by bucket %d, but a file has it", p.Hash, u.bucket)})
+	panic(storeError{errf(Internal, "chunk %s isn't used by bucket %d, but a file has it", h, u.bucket)})
 }
 
 func (u *uses) finish() *Error {

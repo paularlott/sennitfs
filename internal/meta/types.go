@@ -102,6 +102,9 @@ type Inode struct {
 	// Unlinked marks one that has no name: 1 for a file being built, 2 for one
 	// that was removed. A removed one can still be read until it is purged.
 	Unlinked uint8 `msgpack:"ul,omitempty"`
+	// ChunkSize is what a file is cut in, and those made in a folder: 0 for the
+	// cluster's own. It comes from the bucket and never changes.
+	ChunkSize uint32 `msgpack:"cs,omitempty"`
 }
 
 const (
@@ -130,6 +133,7 @@ type Bucket struct {
 	DirMode     uint32 `msgpack:"dm"`
 	UID         uint32 `msgpack:"u"` // of the root folder
 	GID         uint32 `msgpack:"g"`
+	ChunkSize   uint32 `msgpack:"cs,omitempty"` // 0 for the cluster's
 
 	// Filled when read.
 	Files int64 `msgpack:"f,omitempty"`
@@ -268,10 +272,18 @@ type Upload struct {
 
 // Piece is a chunk at its place in a file. A piece missing from a file reads as
 // zeros, and so do bytes after a chunk's end that are within the file.
+//
+// Small changes made since are Layers on top of it, so that a few bytes can be
+// changed without storing the whole chunk again. Size 0 means that there are
+// only layers.
 type Piece struct {
-	Idx  uint64 `msgpack:"i"`
-	Hash Hash   `msgpack:"h"`
-	Size uint32 `msgpack:"s"`
+	Idx    uint64  `msgpack:"i"`
+	Hash   Hash    `msgpack:"h"`
+	Size   uint32  `msgpack:"s"`
+	Layers []Layer `msgpack:"l,omitempty"` // later ones win
+	// Stamp is when it got its first layer, 0 without any. What is below the
+	// layers is only replaced with a new stamp, or by nothing.
+	Stamp uint64 `msgpack:"t,omitempty"`
 }
 
 // Info is about the cluster as a whole.

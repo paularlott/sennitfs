@@ -265,8 +265,9 @@ func (v *View) List(bucket, prefix, delimiter, after string, max int) (*Listing,
 
 // Place is where a chunk can be read.
 type Place struct {
-	Piece  Piece  `msgpack:"p"`
-	Copies []Copy `msgpack:"c"`
+	Piece  Piece    `msgpack:"p"`
+	Copies []Copy   `msgpack:"c"`
+	Layers [][]Copy `msgpack:"l,omitempty"` // of each of the piece's
 }
 
 // Pieces returns the pieces of a file from index first on, with where they are,
@@ -287,8 +288,22 @@ func (v *View) Pieces(ino, first uint64, count int) (*Inode, []Place, error) {
 		return true
 	})
 	for n := range out {
-		if c, ok := v.t.chunk(out[n].Piece.Hash); ok {
-			out[n].Copies = c.Copies
+		p := &out[n]
+		if p.Piece.Size > 0 {
+			if c, ok := v.t.chunk(p.Piece.Hash); ok {
+				p.Copies = c.Copies
+			}
+		}
+		for k, l := range p.Piece.Layers {
+			if k > 0 && l.Hash == p.Piece.Layers[k-1].Hash {
+				p.Layers = append(p.Layers, p.Layers[k-1])
+				continue
+			}
+			var copies []Copy
+			if c, ok := v.t.chunk(l.Hash); ok {
+				copies = c.Copies
+			}
+			p.Layers = append(p.Layers, copies)
 		}
 	}
 	return i, out, nil
@@ -452,8 +467,9 @@ func (v *View) Check() (problems []string) {
 	uses := map[ref]uint64{}
 	bucketOf := map[uint64]uint32{}
 	size := map[uint64]uint64{}
+	cut := map[uint64]uint64{}
 	for _, i := range all[Inode](v, kInode) {
-		bucketOf[i.Ino], size[i.Ino] = i.Bucket, i.Size
+		bucketOf[i.Ino], size[i.Ino], cut[i.Ino] = i.Bucket, i.Size, uint64(v.t.chunkSize(i))
 		if i.Unlinked == 0 && i.Parent != 0 {
 			if c, ok := v.t.get(entryKey(i.Parent, i.Name, i.Kind == Dir)); !ok || be8u(c) != i.Ino {
 				bad(errf(Internal, "file %d isn't in its folder %d as %q", i.Ino, i.Parent, i.Name))
@@ -473,10 +489,15 @@ func (v *View) Check() (problems []string) {
 			bad(errf(Internal, "piece %d of missing file %d", p.Idx, ino))
 			return true
 		}
-		if p.Idx*uint64(v.t.info.ChunkSize)+uint64(p.Size) > size[ino] {
+		if p.Idx*cut[ino]+uint64(p.End()) > size[ino] {
 			bad(errf(Internal, "piece %d of file %d is beyond its end", p.Idx, ino))
 		}
-		uses[ref{p.Hash, b}]++
+		if p.Size > 0 {
+			uses[ref{p.Hash, b}]++
+		}
+		for _, l := range p.Layers {
+			uses[ref{l.Hash, b}]++
+		}
 		return true
 	})
 	v.t.scan(key(kChunk), nil, true, func(k, val []byte) bool {

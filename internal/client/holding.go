@@ -393,7 +393,7 @@ func (c *Client) Draft(r *meta.Make) *meta.Inode {
 	d := m.over(m.dir(r.Parent))
 	now := time.Now().UnixNano()
 	i := &meta.Inode{Ino: ino, Bucket: d.Bucket, Kind: meta.File, Mode: r.Mode & 07777, UID: r.UID, GID: r.GID,
-		Mtime: now, Ctime: now, Parent: r.Parent, Name: r.Name}
+		Mtime: now, Ctime: now, Parent: r.Parent, Name: r.Name, ChunkSize: d.ChunkSize}
 	if d.Mode&02000 != 0 {
 		i.GID = d.GID
 	}
@@ -559,7 +559,7 @@ func (c *Client) SaveDraft(ctx context.Context, ino uint64, spans []Span, mtime 
 	m.mu.Lock()
 	m.holds.tried[ino] = true
 	m.mu.Unlock()
-	cs, err := c.ChunkSize(ctx)
+	cs, err := c.FileChunk(ctx, d)
 	if err != nil {
 		return nil, err
 	}

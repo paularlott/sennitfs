@@ -119,6 +119,44 @@ func (l *large) places(ctx context.Context, ino, first uint64, count, cs int, fr
 	return r, remembered, err
 }
 
+// changed brings what is known of a file up to date with a change made here.
+func (l *large) changed(ch *change) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for w, x := range l.windows {
+		if w.ino != ch.i.Ino || x.r.Inode.Data != ch.was {
+			continue
+		}
+		in := func(idx uint64) bool { return idx/largeWindow == w.n }
+		here := *ch
+		here.blocks, here.adds = nil, nil
+		for _, b := range ch.blocks {
+			if in(b.idx) {
+				here.blocks = append(here.blocks, b)
+			}
+		}
+		for _, a := range ch.adds {
+			if in(a.Idx) {
+				here.adds = append(here.adds, a)
+			}
+		}
+		if len(here.blocks)+len(here.adds) == 0 {
+			r := *x.r
+			r.Inode = ch.i
+			x.r = &r
+			continue
+		}
+		x.r = here.on(x.r)
+	}
+}
+
+// folded forgets where a piece was, as that is elsewhere now.
+func (l *large) folded(ino, idx uint64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.windows, window{ino, idx / largeWindow})
+}
+
 // read notes a read, and fetches what comes next when the file is read in order.
 func (l *large) read(ino uint64, off int64, n, cs int, r *meta.PiecesReply) {
 	if l.c.mem == nil || r.Inode.Size <= uint64(smallPieces*cs) || n <= 0 {
@@ -150,7 +188,7 @@ func (l *large) read(ino uint64, off int64, n, cs int, r *meta.PiecesReply) {
 			defer func() { <-l.slots }()
 			ctx, cancel := l.c.patience(l.c.ctx)
 			defer cancel()
-			l.c.read(ctx, p, r.Servers)
+			l.c.fetch(ctx, p, r.Servers)
 		}()
 	}
 }

@@ -73,6 +73,7 @@ type Client struct {
 	mem   *memory // nil when nothing is to be remembered
 	ahead *ahead  // the same
 	large *large
+	folds *folds
 	slots chan struct{} // for uploads
 
 	ctx    context.Context
@@ -83,6 +84,7 @@ type Client struct {
 	opening chan struct{}
 	info    *meta.Info
 	advice  map[uint32]*advice // by bucket
+	cuts    map[uint64]uint32  // chunk sizes by file, for those not remembered
 }
 
 type session struct {
@@ -111,7 +113,7 @@ func New(cfg Config) *Client {
 	}
 	c := &Client{cfg: cfg, log: cfg.Logger, cache: newChunkCache(cfg.CacheBytes), slots: make(chan struct{}, cfg.Uploads)}
 	c.ctx, c.cancel = context.WithCancel(context.Background())
-	c.large = newLarge(c)
+	c.large, c.folds = newLarge(c), newFolds(c)
 	if cfg.Remember > 0 {
 		c.ahead = newAhead(c) // before the memory, which tidies it
 		c.mem = newMemory(c)
@@ -390,7 +392,7 @@ func (c *Client) query(ctx context.Context, name string, q, out any) (token, uin
 	}
 }
 
-// ChunkSize is the size files are cut in.
+// ChunkSize is the size files are cut in where the bucket has none of its own.
 func (c *Client) ChunkSize(ctx context.Context) (int, error) {
 	c.mu.Lock()
 	i := c.info

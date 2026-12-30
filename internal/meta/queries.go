@@ -274,7 +274,7 @@ var queries = map[string]func(v *View, body []byte) (any, error){
 		if err != nil {
 			return nil, err
 		}
-		r := &PiecesReply{Inode: i, ChunkSize: v.Info().ChunkSize, Places: places, Servers: map[string]string{}}
+		r := &PiecesReply{Inode: i, ChunkSize: v.t.chunkSize(i), Places: places, Servers: map[string]string{}}
 		for _, s := range v.Servers() {
 			r.Servers[s.ID] = s.Addr
 		}

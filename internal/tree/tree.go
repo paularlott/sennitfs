@@ -624,7 +624,11 @@ func (k *copier) send(ctx context.Context, l []item) error {
 	for n := range l {
 		p := uint64(0)
 		if x := &l[n]; x.From != 0 && x.like.Kind == meta.File {
-			p = (x.like.Size + k.cs - 1) / k.cs
+			cs := k.cs
+			if x.like.ChunkSize != 0 {
+				cs = uint64(x.like.ChunkSize)
+			}
+			p = (x.like.Size + cs - 1) / cs
 		}
 		if n > from && (n-from == batch || pieces+p > meta.MaxPieces) {
 			parts = append(parts, l[from:n])
