@@ -179,10 +179,34 @@ Leave out the sections a machine shouldn't do. `sennit run --help` lists all set
 - `sennit dev` doesn't pass these variables on to its processes.
 
 - **A master restored from a backup:** start it once with `--recover-master`.
+- **All masters lost for good:** see below.
 - **All machines lost power:** the cluster starts by itself once every master is back. If one never will be, start the others once with `--trust-master-data`.
 - **A new version:** those with the same first two numbers (0.1.0 and 0.1.5) work together, so machines can be updated one after another. Others refuse each other: unmount, stop all, and start all with the new one. There is no way back to an older one, as it can't read what the new one stored. `sennit --version` says which it is.
 - **A disk that was replaced:** start its chunk server once with `--accept-new-disks`.
 - **A new bucket's top folder** belongs to root with mode 0755 unless you say otherwise, so ordinary NFS users can't write there until you `chown` it.
+
+### A copy of the metadata, for when all masters are lost
+
+Content is on the chunk servers, but which files it belongs to is only on the masters. If the disks of all of them are gone, a copy of their metadata is what brings the files back. Make one from cron, once a day for instance:
+
+```bash
+sennit master backup /backup/sennit.copy --keep 7 --config /etc/sennit/node1.toml
+sennit master backup --chunk-servers --config /etc/sennit/node1.toml     # or on up to 3 chunk servers' disks, the last 3 kept
+```
+
+Both can be given at once. The file has names, owners, S3 users and where chunks are, and no content. It is there whole or not at all, and the exit code says if it failed. It isn't encrypted (S3 secrets are), so keep it where only root can read. The cluster key isn't in it, and without that key it can't be used: **keep a copy of the key elsewhere too**.
+
+**Set `unused_time` in `[master]` to more than the time between copies**, such as `"26h"` for a daily one. Content that no file uses any more is deleted after `unused_time`, 10 minutes by default, and some 10 minutes more. With the default, files changed or deleted after the copy come back without their content. What it costs is disk space: all that is overwritten or deleted in 26 hours stays that long, with all its copies. The command warns when the copy before is older than `unused_time`.
+
+To start again from a copy:
+
+1. Stop what is left of the masters. If one still has its data, use that instead: the command says how.
+2. On one machine that is to be a master: `sennit master rescue /backup/sennit.copy --config ...`, or `--chunk-servers 10.0.0.1:7700,10.0.0.2:7700` for the newest one there. It shows how old the copy is and asks.
+3. Start that master, and the others with no data.
+4. Restart S3 and NFS servers that went on running, and remount. They can go on showing changes from after the copy.
+5. `sennit master damaged` lists the files that can't be read, once all chunk servers are back.
+
+Everything done after the copy is lost. An old master that turns up later is refused. Chunks stored after the copy are in no file now; they are kept for 30 days (`rescue_wait` in `[master]`) and counted by `sennit master damaged`, but nothing puts them back into files.
 
 ## Tests
 
@@ -199,6 +223,8 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/network.sh` | Three machines on two networks: what goes over which, with the second one down, and after a lost disk |
 | `test/balance.sh` | Chunks moving: a server and a disk added, a limit shrunk, a disk drained, with the active master and a chunk server killed meanwhile |
 | `test/copies.sh` | Copies made after the write, with a chunk server down and the active master killed |
+| `test/rescue.sh` | All masters lost for good, and the cluster started again from a copy of the metadata |
+| `test/mutate-rescue.sh` | Breaks each rule of that in turn, to see that a test notices |
 | `test/clone.sh` | Who may do what with `sennit clone` |
 | `test/nfs.sh 4` | A whole cluster in a container, mounted over NFSv4.0 (or `3`) and used over S3 as well, also during a failover |
 | `internal/nfs/linuxtest/run.sh` | The NFS server and the mount in detail, with Linux's kernel |

@@ -85,6 +85,24 @@ A recovering master counts as a failed one. With 3 masters, a restored one plus 
 
 If more masters lost their data than may fail, none can be trusted and the cluster stays stopped. `--trust-master-data` starts one all the same, and says that acknowledged writes may be lost.
 
+### All masters lost: starting again from a copy
+
+`sennit master backup` stores a consistent copy of the state (a snapshot, compressed, with a checksum made with the cluster key), taken from a master that follows. Nothing makes one by itself. Copies on chunk servers are plain files next to the packs, in `masters/`, that no record mentions.
+
+A copy is old, and chunk servers, gateways and old masters may remember more than it does. All that they agreed on after it has to mean nothing any more. So `sennit master rescue` begins a **new history** of the log:
+
+- **Histories have a name that sorts by age**, sent with each message between masters. A master of an older one stops for good when it meets a newer one, and an empty master joins the one it finds. The gap: if a majority of old masters starts where it can't reach the new ones, it goes on by itself.
+- **All numbers jump** beyond what the old masters can have given out: epochs, log positions, and those of files, buckets and sessions.
+- **Sessions, locks, and uploads allowed before the rescue** don't count.
+- **No chunk server counts as compared with the records**, even one that went on running, until all its chunks were. Before that, an upload could rely on a chunk that was deleted after the copy.
+- **Chunks nobody knows are kept** for `rescue_wait`, 30 days, if they were stored before the rescue or in the hour after. What the copy had as unused is forgotten, and so kept as well.
+
+Only the rescued master has the beginning, and gossip elects nobody until a majority is ready. So a master that is ready and sees that too few others are takes over without an election. It needs a majority's promise as always. This also serves when most masters lost the end of their logs in a power cut.
+
+Versions of files go back to what they were in the copy. A gateway or mount that ran on may prefer the newer one it remembers, so these have to be restarted.
+
+**Why not from the chunk servers alone?** Chunks don't say which file they are of. Writing that with each would cost every small write, for something that should never happen.
+
 ### A fixed set of masters
 
 The majority rule holds only while all agree on who the masters are. The list is in the configuration, and each master writes it down and refuses to start with another one. Masters also refuse each other's messages if their lists differ, order included. Changing the set isn't possible yet.
@@ -350,6 +368,7 @@ Paul wants few writes and flushes, as consumer SSDs are slow at flushing (fsync)
 | **One machine** loses power, crashes or is destroyed | **Nothing lost** | Nothing lost |
 | One disk is lost | Nothing lost | Nothing lost |
 | **Most or all machines lose power at the same moment** | **Up to about the last second of changes can be gone.** Older files are untouched | Nothing lost, if the disks are honest about flushing |
+| All masters are lost for good | All that was done since the last `sennit master backup`, or everything without one | The same |
 | As many machines as copies are lost for good at once. For what was just written: as write copies | Chunks that were only on those | The same |
 
 What is saved first doesn't matter for the last second: after such a cut the masters go back to the newest log any of them has. Chunks that this log refers to and that didn't reach a disk are found by the check after every start, and reported.
