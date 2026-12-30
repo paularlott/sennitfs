@@ -93,6 +93,9 @@ type SetRequest struct {
 	SetFileAttributes
 	// Guard, when not nil, is the ctime the file must have.
 	Guard *FileTime
+	// NotOpen says that the size is set of a file the caller hasn't open to write,
+	// so that the mode has to allow it, to its owner as well. NFSv3 can't say.
+	NotOpen bool
 }
 
 type CreateHow int

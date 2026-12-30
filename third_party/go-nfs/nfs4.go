@@ -75,6 +75,8 @@ const (
 	nfs4ErrSame              nfs4Status = 10009 // sennit: added
 	nfs4ErrDenied            nfs4Status = 10010
 	nfs4ErrExpired           nfs4Status = 10011
+	nfs4ErrLocked            nfs4Status = 10012 // sennit: added
+	nfs4ErrShareDenied       nfs4Status = 10015 // sennit: added
 	nfs4ErrResource          nfs4Status = 10018
 	nfs4ErrNoFileHandle      nfs4Status = 10020
 	nfs4ErrMinorVersMismatch nfs4Status = 10021

@@ -460,10 +460,7 @@ func nfs4bOpen(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4St
 	if st != nfs4OK {
 		return st
 	}
-	if req.ShareDeny != nfs4ShareDenyNone {
-		return nfs4ErrNotSupp
-	}
-	if req.ShareAccess&(nfs4ShareAccessRead|nfs4ShareAccessWrite) == 0 || req.OpenType > nfs4OpenCreate {
+	if req.ShareAccess == 0 || (req.ShareAccess|req.ShareDeny)&^nfs4ShareBoth != 0 || req.OpenType > nfs4OpenCreate {
 		return nfs4ErrInval
 	}
 	sm := c.w.Server.nfs4State()
@@ -519,6 +516,13 @@ func nfs4bOpen(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4St
 				return st
 			}
 			r.Set = set.attrs
+			if s := r.Set.SetSize; r.How == Unchecked && s != nil && *s == 0 {
+				if a, err := b.Lookup(c.ctx, c.callerCred(), ino, req.File); err == nil {
+					if st := sm.mayShare(req.Owner, nfs4bPath(a.Ino), req.ShareAccess|nfs4ShareAccessWrite, req.ShareDeny); st != nfs4OK {
+						return st
+					}
+				}
+			}
 			if m, err = b.Create(c.ctx, c.callerCred(), ino, req.File, r); err != nil {
 				return nfs4bStatus(err)
 			}
@@ -553,7 +557,7 @@ func nfs4bOpen(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4St
 	default:
 		return nfs4ErrSymlink
 	}
-	if out.StateID, st = sm.openFor(req.Owner, nfs4bPath(a.Ino), req.ShareAccess); st != nfs4OK {
+	if out.StateID, st = sm.openFor(req.Owner, nfs4bPath(a.Ino), req.ShareAccess, req.ShareDeny); st != nfs4OK {
 		return st
 	}
 	c.setFile(a.Ino)
@@ -577,7 +581,7 @@ func nfs4bOpenDowngrade(c *nfs4Compound, _ Backend, args io.Reader, res io.Write
 	if _, st := c.file(args, &req); st != nfs4OK {
 		return st
 	}
-	id, st := c.w.Server.nfs4State().downgrade(req.StateID, req.ShareAccess)
+	id, st := c.w.Server.nfs4State().downgrade(req.StateID, req.ShareAccess, req.ShareDeny)
 	if st != nfs4OK {
 		return st
 	}
@@ -609,7 +613,7 @@ func nfs4bRead(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4St
 	if st != nfs4OK {
 		return st
 	}
-	if st := c.w.Server.nfs4State().checkIO(req.StateID); st != nfs4OK {
+	if st := c.w.Server.nfs4State().mayIO(req.StateID, nfs4bPath(ino), nfs4ShareAccessRead); st != nfs4OK {
 		return st
 	}
 	p := make([]byte, min(req.Count, nfs4MaxRead))
@@ -758,11 +762,11 @@ func nfs4bSetAttr(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs
 			return st
 		}
 		if set.attrs.SetSize != nil { // the stateid is only for that
-			if st := c.w.Server.nfs4State().checkWrite(req.StateID); st != nfs4OK {
+			if st := c.w.Server.nfs4State().mayIO(req.StateID, nfs4bPath(ino), nfs4ShareAccessWrite); st != nfs4OK {
 				return st
 			}
 		}
-		if _, err := b.SetAttr(c.ctx, c.callerCred(), ino, &SetRequest{SetFileAttributes: set.attrs}); err != nil {
+		if _, err := b.SetAttr(c.ctx, c.callerCred(), ino, &SetRequest{SetFileAttributes: set.attrs, NotOpen: req.StateID == nfs4AnonymousStateID || req.StateID == nfs4BypassStateID}); err != nil {
 			return nfs4bStatus(err)
 		}
 		mask = set.mask
@@ -787,7 +791,7 @@ func nfs4bWrite(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4S
 		return nfs4ErrInval
 	}
 	epoch := b.Epoch()
-	if st := c.w.Server.nfs4State().checkWrite(req.StateID); st != nfs4OK {
+	if st := c.w.Server.nfs4State().mayIO(req.StateID, nfs4bPath(ino), nfs4ShareAccessWrite); st != nfs4OK {
 		return st
 	}
 	how := unstable

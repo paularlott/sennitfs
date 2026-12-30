@@ -162,6 +162,9 @@ func (b *backend) SetAttr(ctx context.Context, c *gonfs.Cred, ino uint64, r *gon
 	if err != nil {
 		return nil, err
 	}
+	if r.SetSize != nil && r.NotOpen && !a.May(c, gonfs.MayWrite) {
+		return nil, errAccess
+	}
 	rest := r.SetFileAttributes
 	if r.SetSize != nil {
 		i, err := b.truncate(ctx, a, *r.SetSize, set.Mtime)
