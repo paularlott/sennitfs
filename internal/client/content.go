@@ -684,29 +684,78 @@ func (c *Client) WriteAttrs(ctx context.Context, ino uint64, spans []Span, mtime
 		}
 		return c.Inode(ctx, ino)
 	}
+	// Several changes are made in their order, but the content of the next is
+	// uploaded while the one before is still going on.
+	type run struct {
+		done chan struct{}
+		i    *meta.Inode
+		err  error
+	}
+	var runs []*run
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	all := parts(idxs, byPiece)
+	for n, part := range all {
+		if n >= partsAtOnce {
+			before := runs[n-partsAtOnce]
+			if <-before.done; before.err != nil {
+				break
+			}
+		}
+		r, turn := &run{done: make(chan struct{})}, func() error { return nil }
+		if n > 0 {
+			prev := runs[n-1]
+			turn = func() error {
+				if <-prev.done; prev.err != nil {
+					return errBefore
+				}
+				return nil
+			}
+		}
+		runs = append(runs, r)
+		do := func() {
+			defer close(r.done)
+			a, ctx := attrs, ctx
+			if part[len(part)-1] != idxs[len(idxs)-1] {
+				a = nil
+				if by := byOf(ctx); by != nil {
+					ctx = ByJournal(ctx, &meta.ByJournal{ID: by.ID, Taker: by.Taker, After: by.After}) // not all is there yet
+				}
+			}
+			for try := 0; ; try++ {
+				r.i, r.err = c.writePieces(ctx, now, cs, part, byPiece, mtime, a, try > 0, turn)
+				if (meta.CodeOf(r.err) == meta.Changed || errors.Is(r.err, errRemembered)) && try < 200 {
+					continue // another changed a piece first: make ours on top of it
+				}
+				return
+			}
+		}
+		if len(all) == 1 {
+			do()
+		} else {
+			go do()
+		}
+	}
 	var last *meta.Inode
-	for _, part := range parts(idxs, byPiece) {
-		var a *meta.Attrs
-		if part[len(part)-1] == idxs[len(idxs)-1] {
-			a = attrs
+	for _, r := range runs {
+		if <-r.done; r.err != nil && err == nil {
+			err = r.err
+			cancel() // those after it can't be made
 		}
-		for try := 0; ; try++ {
-			ctx := ctx
-			if by := byOf(ctx); by != nil && part[len(part)-1] != idxs[len(idxs)-1] {
-				ctx = ByJournal(ctx, &meta.ByJournal{ID: by.ID, Taker: by.Taker, After: by.After}) // not all is there yet
-			}
-			last, err = c.writePieces(ctx, now, cs, part, byPiece, mtime, a, try > 0)
-			if (meta.CodeOf(err) == meta.Changed || errors.Is(err, errRemembered)) && try < 200 {
-				continue // another changed a piece first: make ours on top of it
-			}
-			if err != nil {
-				return nil, err
-			}
-			break
-		}
+		last = r.i
+	}
+	if err != nil {
+		return nil, err
 	}
 	return last, nil
 }
+
+// partsAtOnce is how many changes of one large write are prepared at once. Each
+// holds up to 64 chunks in memory once more.
+const partsAtOnce = 2
+
+// errBefore is for a change that isn't made as the one before it failed.
+var errBefore = errors.New("an earlier part of this couldn't be written")
 
 // parts cuts pieces in what one change can have: 64 of them, and no more than
 // meta.MaxPieces with each small write counted, as each can become a layer.
@@ -727,8 +776,9 @@ func parts(idxs []uint64, spans map[uint64][]Span) (l [][]uint64) {
 }
 
 // writePieces makes one change of up to 64 pieces. now is the file as it was a
-// moment ago: only its bucket has to be right.
-func (c *Client) writePieces(ctx context.Context, now *meta.Inode, cs int, idxs []uint64, spans map[uint64][]Span, mtime int64, attrs *meta.Attrs, again bool) (*meta.Inode, error) {
+// moment ago: only its bucket has to be right. The change waits for turn, which
+// says whether it may be made.
+func (c *Client) writePieces(ctx context.Context, now *meta.Inode, cs int, idxs []uint64, spans map[uint64][]Span, mtime int64, attrs *meta.Attrs, again bool, turn func() error) (*meta.Inode, error) {
 	ino := now.Ino
 	var whole []uint64
 	var l layers
@@ -811,9 +861,12 @@ func (c *Client) writePieces(ctx context.Context, now *meta.Inode, cs int, idxs 
 		return nil, err
 	}
 	adds := l.done()
-	before := c.mem.places(ino)
 	var done meta.Patched
 	err = c.commit(ctx, now.Bucket, append(slices.Clone(blocks), l.blocks...), func(s *stored) error {
+		if err := turn(); err != nil {
+			return err
+		}
+		before := c.mem.places(ino)
 		done = meta.Patched{}
 		t, at, err := c.do(ctx, "patch", &meta.Patch{Ino: ino, Swaps: swaps, Adds: adds, Receipts: s.receipts, Ticket: s.ticket, Mtime: mtime, Attrs: attrs, By: byOf(ctx)}, &done, &extra{rely: s.rely})
 		if err != nil {

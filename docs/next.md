@@ -52,10 +52,6 @@ From Quisora's documentation, it has all that is needed: sign-in with OpenID Con
 - Discard has to make holes, so that space freed in the VM is freed here. The metadata has holes; there is no request yet to make one.
 - How fast it is over the real network decides if it is worth it: each synced write waits for two or three round trips.
 
-## 4. Small overwrites straight to the chunk servers
-
-One trip over the network for a small synced write, instead of two: [journals.md](journals.md).
-
 ## Smaller things that came up
 
 - A mount killed by `kill -9` in the very moment that it tells the kernel of a changed name, while a program makes a file in that folder, could leave both hanging in the kernel. `umount -f` on the mount point frees them. Not seen but with a fault in the mount that is gone, which made that moment last. A small guard process could do it.
@@ -73,3 +69,7 @@ One trip over the network for a small synced write, instead of two: [journals.md
   macOS, but something in our answers may lead to it. Find out what in a macOS virtual machine, never on somebody's own Mac.
   `cp -R` is slow, as macOS makes a second file, `._name`, for its attributes: `cp -RX` took half the time. Named attributes in
   NFSv4 would save those.
+
+- **A large file written still faster.** The changes that one save makes overlap: the content of the next is uploaded while one is
+  being made. Two saves of a file don't, so the network is idle for a moment between them. For that a save would have to take in
+  what is written while it goes on, but for a chunk that is only partly written yet, and free the memory of what is done bit by bit.

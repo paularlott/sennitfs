@@ -25,8 +25,8 @@ Middle of the runs, with the lowest and highest in brackets. The best is in bold
 | Clone of the folder ² | seconds | lower | **0.03** (0.03 to 2.2) | 0.14 | has none that can be written to |
 | `rm -rf` of a copy, one run each, just mounted and warm | seconds | lower | **30.9**, **30.1** | 46.6, 49.8 | 298, 299 |
 | **One file of 4 GB** | | | | | |
-| Written, content that doesn't compress ² | seconds | lower | 23.2 (23.2 to 23.3) | **17.7** (16.7 to 19.7) | 18.0 (16.7 to 18.2) |
-| Read, nothing cached ² | seconds | lower | **8.2** (7.7 to 8.3) | 11.9 (11.8 to 12.2) | 18.5 (17.7 to 18.6) |
+| Written, content that doesn't compress ³ | seconds | lower | 19.1 (18.9 to 19.1) | **17.7** (16.7 to 19.7) | 18.0 (16.7 to 18.2) |
+| Read, nothing cached ³ | seconds | lower | **7.5** (7.3 to 10.6) | 11.9 (11.8 to 12.2) | 18.5 (17.7 to 18.6) |
 | **20,000 files of 0.3 to 16 KB, 1 process** ² | | | | | |
 | Made | seconds | lower | **8.9** (8.7 to 9.0) | 47.7 (47.3 to 47.8) | 114.8 (114.3 to 118.9) |
 | Read, nothing cached | seconds | lower | **20.0** (19.7 to 20.8) | 25.0 (24.9 to 25.6) | 37.6 (37.1 to 37.8) |
@@ -36,18 +36,18 @@ Middle of the runs, with the lowest and highest in brackets. The best is in bold
 | Read, nothing cached | seconds | lower | **4.1** (4.1 to 4.2) | 4.6 (4.2 to 4.7) | 9.5 (9.4 to 9.5) |
 | Deleted | seconds | lower | **2.2** (2.2 to 2.3) | 2.3 (2.2 to 2.4) | 17.2 (17.1 to 17.2) |
 | **Small changes and databases, two runs** | | | | | |
-| 4 KB written, each synced ² | writes a second | higher | 703, 682 | **995, 1,001** | 520, 1,144 |
-| The same, 8 at once in one file ² | writes a second | higher | 792, 751 | **1,337, 1,286** | 624, 1,021 |
-| 4 KB read here and there, 4 at once | reads a second | higher | 7,895, 9,257 | **14,379, 12,429** | 13,337, 6,808 |
-| SQLite in WAL mode | inserts a second | higher | 384, 383 | 411, 416 | **450, 390** |
-| SQLite with a journal | inserts a second | higher | **114, 113** | 110, 108 | 77, 71 |
-| SQLite in WAL mode, alone | inserts a second | higher | 417, 416 | **884, 904** | 501, 417 |
-| MariaDB, 1 client ² | inserts a second | higher | 583, 606 | 966, 894 | **923, 1,056** |
-| MariaDB, 16 clients ² | inserts a second | higher | 3,679, 3,636 | **4,402, 4,058** | 3,344, 3,462 |
+| 4 KB written, each synced ³ | writes a second | higher | **2,072, 2,351** | 995, 1,001 | 520, 1,144 |
+| The same, 8 at once in one file ³ | writes a second | higher | **1,618, 1,825** | 1,337, 1,286 | 624, 1,021 |
+| 4 KB read here and there, 4 at once ³ | reads a second | higher | 9,219, 7,918 | **14,379, 12,429** | 13,337, 6,808 |
+| SQLite in WAL mode ³ | inserts a second | higher | **1,280, 1,165** | 411, 416 | 450, 390 |
+| SQLite with a journal file, its default ³ | inserts a second | higher | **130, 127** | 110, 108 | 77, 71 |
+| SQLite in WAL mode, alone ³ | inserts a second | higher | **1,774, 1,536** | 884, 904 | 501, 417 |
+| MariaDB, 1 client ³ | inserts a second | higher | **1,904, 1,746** | 966, 894 | 923, 1,056 |
+| MariaDB, 16 clients ³ | inserts a second | higher | **7,398, 7,403** | 4,402, 4,058 | 3,344, 3,462 |
 
-² With `2d39c27`, the others with `54b4b6b`. Both are before files had journals ([journals.md](journals.md)), which are for the rows of small synced changes.
+² With `2d39c27`, before files had journals ([journals.md](journals.md)). ³ With `eddbe0c`, which has them, on 31 December. The others with `54b4b6b`.
 
-**Where Sennit is ahead:** many small files, copies within the storage, clones, and reading a large file. **Where it is behind:** small synced changes, so most databases, by up to 40%; reading here and there; and writing a large file.
+**Where Sennit is ahead:** many small files, copies within the storage, clones, reading a large file, and small synced changes, so databases. **Where it is behind:** reading here and there, and by a little writing a large file.
 
 **What to know about these:**
 
@@ -55,7 +55,10 @@ Middle of the runs, with the lowest and highest in brackets. The best is in bold
 - **A 4 GB file that compresses to half** Sennit writes in 13.5 s and reads in 6.0 s. With compression off that is 23.1 and 7.5 s. For content that doesn't compress, turning it off gains nothing for writing (22.5, 22.8 and 26.4 s). The other two weren't tried with such a file.
 - **Sennit stores the same content once.** So its files had new content for each run, but where a copy within the storage is measured, as that is known content by nature. With known content 4 GB are written in 6 s.
 - **MooseFS moves deleted files to a trash**, for 24 hours by default.
-- **With chunks of 64 KiB** Sennit read 13,224 times a second here and there, and did 558 and 3,403 inserts in MariaDB, one run.
+- **Reading here and there** is mostly a question of how much of the 256 MB file fits in the memory of the mount. With `--content-cache-mb 512` instead of 128 Sennit read 44,600 and 24,200 times a second in the same test. The other two weren't given more memory.
+- **Synced means on two machines, for Sennit, but not on their disks at that moment.** How long that takes, and what it means if all lose power at once, is in [journals.md](journals.md).
+- **The network** carried 295 MB/s from the client to the other two in a bare test, so 4 GB can't be written there in under 14.6 s.
+- **With chunks of 64 KiB**, before files had journals, Sennit read 13,224 times a second here and there, and did 558 and 3,403 inserts in MariaDB, one run.
 - **A clone can be used at once.** The masters make the records of its files in the background, which took 15 s, and do those that are asked for first.
 - CubeFS's two runs of small changes differ a lot, and why wasn't looked into. Neither it nor MooseFS was tuned beyond what is said here.
 
