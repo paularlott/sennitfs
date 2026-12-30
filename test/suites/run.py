@@ -5,9 +5,10 @@ list of what is expected to fail. Results are lines of: id, ok or FAIL, detail.
   run.py fsx DIR PATTERN RESULTS
   run.py cthon DIR PATTERN RESULTS VERSION
   run.py pynfs HOST:PORT/PATH PATTERN RESULTS
+  run.py pynfs-nodeny HOST:PORT/PATH PATTERN RESULTS LIST-OF-PYNFS
   run.py check NAME RESULTS LIST PATTERN
 """
-import collections, concurrent.futures, glob, os, re, subprocess, sys, time
+import collections, concurrent.futures, glob, os, re, shutil, subprocess, sys, time
 
 out = None  # the results file
 short = []  # why a suite didn't run all it has
@@ -149,17 +150,34 @@ def cthon(dir, pattern, version):
               lambda t, o, e: " 0/" in o and not re.search(r"[1-9]\d*/\d+ fail", o))
 
 
-def pynfs(url, pattern):
-    cwd = "/opt/pynfs/nfs4.0"
+# Sennit refuses an OPEN that denies others something, and pynfs sends one by default,
+# so most of its tests stop there. Those that pynfs.txt lists for this reason are run
+# again by a copy of pynfs that never sends a deny.
+DENY = "share deny"
+
+
+def pynfs_nodeny(url, pattern, listed):
+    codes = [m[1] for m in re.finditer(r"^pynfs/(\S+)\s*# " + DENY, open(listed).read(), re.M)]
+    shutil.copytree("/opt/pynfs", "/tmp/pynfs-nodeny")
+    lib = "/tmp/pynfs-nodeny/nfs4.0/nfs4lib.py"
+    old, new = "return op4.open(seqid, access, deny,", "return op4.open(seqid, access, OPEN4_SHARE_DENY_NONE,"
+    text = open(lib).read()
+    assert text.count(old) == 1, "nfs4lib.py isn't as expected"
+    open(lib, "w").write(text.replace(old, new))
+    print("pynfs-nodeny: a copy of pynfs changed to never send a share deny, for the tests that need an OPEN")
+    pynfs(url, pattern, "pynfs-nodeny", "/tmp/pynfs-nodeny/nfs4.0", codes)
+
+
+def pynfs(url, pattern, suite="pynfs", cwd="/opt/pynfs/nfs4.0", among=None):
     listed = subprocess.run(["python3", "testserver.py", "--showcodesflags"], cwd=cwd,
                             capture_output=True, text=True, check=True).stdout
     flags = {code: rest.split(", ") for code, rest in re.findall(r"^(\S+) FLAGS: (.*)$", listed, re.M)}
-    chosen = [c for c in flags if "all" in flags[c] and wanted(pattern, "pynfs/" + c)]
+    chosen = [c for c in flags if "all" in flags[c] and wanted(pattern, f"{suite}/{c}") and (among is None or c in among)]
     timed = [c for c in chosen if "timed" in flags[c]]
     rest = [c for c in chosen if c not in timed]
     if not chosen:
         return
-    everything = wanted(pattern, "pynfs/")
+    everything = wanted(pattern, "pynfs/") and among is None
 
     def run(part):
         name, args, only = part
@@ -191,13 +209,13 @@ def pynfs(url, pattern):
                     break
                 detail.append(more.strip())
             # Skipped because a test it needs failed is a failure as well: it wasn't shown to work.
-            result(f"pynfs/{code}", how in ("PASS", "WARNING", "UNSUPPORTED"), f"{how} {' '.join(detail)}")
+            result(f"{suite}/{code}", how in ("PASS", "WARNING", "UNSUPPORTED"), f"{how} {' '.join(detail)}")
         total = re.search(r"Command line asked for (\d+) of (\d+) tests", o)
         if not total:
-            short.append(f"pynfs{name} did not finish, status {status}: {(o + e)[-1500:]}")
+            short.append(f"{suite}{name} did not finish, status {status}: {(o + e)[-1500:]}")
         elif int(total[1]) != seen:
-            short.append(f"pynfs{name} ran {total[1]} tests, {seen} of them were read")
-    print(f"pynfs: {len(chosen)} tests to run ({len(timed)} timed), of {len(flags)} it has; {sum(ran.values())} run: {dict(ran)}")
+            short.append(f"{suite}{name} ran {total[1]} tests, {seen} of them were read")
+    print(f"{suite}: {len(chosen)} tests to run ({len(timed)} timed), of {len(flags)} it has; {sum(ran.values())} run: {dict(ran)}")
 
 
 def check(name, results, expected, pattern):
@@ -240,7 +258,7 @@ if __name__ == "__main__":
         sys.exit(check(*args))
     out = open(args[2], "w")
     try:
-        {"pjdfstest": pjdfstest, "fsx": fsx, "cthon": cthon, "pynfs": pynfs}[what](args[0], args[1], *args[3:])
+        {"pjdfstest": pjdfstest, "fsx": fsx, "cthon": cthon, "pynfs": pynfs, "pynfs-nodeny": pynfs_nodeny}[what](args[0], args[1], *args[3:])
     except Exception as e:
         short.append(f"{what}: {e!r}")
     for line in short:

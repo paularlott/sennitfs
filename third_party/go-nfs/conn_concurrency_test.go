@@ -151,3 +151,48 @@ func TestHandlersRejectOversizedRequest(t *testing.T) {
 		})
 	}
 }
+
+// sennit: a request in several fragments is one, whatever their sizes.
+func TestFragments(t *testing.T) {
+	c := startTestServer(t, &Server{})
+	client, server := net.Pipe()
+	go func() {
+		sendCall(t, client, 7, testProcFast)
+		client.Close()
+	}()
+	call, err := io.ReadAll(server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call = call[4:]
+	for _, size := range []int{1, 8, len(call) - 1} {
+		var out []byte
+		for at := 0; at < len(call); at += size {
+			end := min(at+size, len(call))
+			mark := uint32(end - at)
+			if end == len(call) {
+				mark |= 1 << 31
+			}
+			out = append(binary.BigEndian.AppendUint32(out, mark), call[at:end]...)
+		}
+		if _, err := c.Write(out); err != nil {
+			t.Fatal(err)
+		}
+		if xid, ok := readReplyXID(t, c, 5*time.Second); !ok || xid != 7 {
+			t.Fatalf("fragments of %d: reply %d, %v", size, xid, ok)
+		}
+	}
+	// Too much in all, though no fragment is.
+	mark := binary.BigEndian.AppendUint32(nil, maxRequestFragmentBytes/2+1)
+	go func() {
+		part := append(mark, make([]byte, maxRequestFragmentBytes/2+1)...)
+		c.Write(part)
+		c.Write(part)
+	}()
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := c.Read(make([]byte, 1)); err == nil {
+		t.Fatal("answered an oversized request")
+	} else if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		t.Fatal("the connection stayed open after an oversized request")
+	}
+}

@@ -114,6 +114,20 @@ func without(locks []Lock, l *Lock) []Lock {
 	return out
 }
 
+// with adds l to its owner's locks. Those of its kind that it touches become one
+// with it, so a file locked piece by piece doesn't collect them.
+func with(locks []Lock, l Lock) []Lock {
+	out := make([]Lock, 0, len(locks)+1)
+	for _, h := range without(locks, &l) {
+		if h.sameOwner(&l) && h.Exclusive == l.Exclusive && (h.End == l.Start || l.End == h.Start) {
+			l.Start, l.End = min(l.Start, h.Start), max(l.End, h.End)
+		} else {
+			out = append(out, h)
+		}
+	}
+	return append(out, l)
+}
+
 func takeLock(t *tx, r *TakeLock) (any, *Error) {
 	if t.sess == 0 || r.Lock.Start >= r.Lock.End {
 		return nil, errf(Invalid, "lock")
@@ -129,7 +143,7 @@ func takeLock(t *tx, r *TakeLock) (any, *Error) {
 	if len(locks) >= 1024 {
 		return nil, errf(TooBig, "locks on one file")
 	}
-	t.setLocks(r.Ino, t.sess, append(without(locks, &r.Lock), r.Lock))
+	t.setLocks(r.Ino, t.sess, with(locks, r.Lock))
 	return nil, nil
 }
 

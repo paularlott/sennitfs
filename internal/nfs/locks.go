@@ -38,6 +38,7 @@ type locks struct {
 var (
 	_ gonfs.ByteRangeLocker = (*locks)(nil)
 	_ gonfs.LockPaths       = (*locks)(nil)
+	_ gonfs.LockHolder      = (*locks)(nil)
 )
 
 func newLocks(ctx context.Context, c *client.Client, log *slog.Logger) *locks {
@@ -65,6 +66,14 @@ func (l *locks) held(ino uint64) bool {
 	m := l.mine
 	l.mu.Unlock()
 	return anyLock(m, ino)
+}
+
+// Holds says whether an owner has a lock on a file through this server.
+func (l *locks) Holds(o gonfs.LockOwner, path string) bool {
+	l.mu.Lock()
+	m := l.mine
+	l.mu.Unlock()
+	return m.(gonfs.LockHolder).Holds(o, path)
 }
 
 // reset forgets all locks, and returns a way to ask about those there were.

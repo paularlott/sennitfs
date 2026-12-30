@@ -96,6 +96,21 @@ What is expected to fail is listed in `test/suites/`, one test a line with its r
 
 On 30 December 2026, before hard links and special files, the lists held only what Sennit can't have. fsx passed. Failed: pjdfstest 3,671 on the mount, 3,680 on NFSv3 and 3,684 on NFSv4.0, nearly all for want of special files and hard links; 3 of the Connectathon tests, all for `link`; and 430 of pynfs's, most of them because `OPEN` with a share reservation is refused.
 
+With hard links, special files and what was put right since:
+
+| | Passed | Listed |
+| --- | --- | --- |
+| pjdfstest on the mount | 8,794 of 8,798 | 4: a folder's link count is 1, as in btrfs |
+| pjdfstest on NFSv3 | 8,792 | those, 1 for an open file that the client renames instead of removing it, and 1 for a time that 32 bits don't hold |
+| pjdfstest on NFSv4.0 | 8,793 | those 4, and the open file |
+| Connectathon tests, NFSv3 and v4.0 | all 30 and 32 | |
+| pynfs | 409 of 601 | 181 for share reservations, 8 for Kerberos, 2 for ACLs, 1 open fault |
+| those 181 with `pynfs-nodeny` | 144 | 9 that test a share reservation, 6 that a server may do or that is on purpose, and 22 open faults |
+
+`pynfs-nodeny` is a copy of pynfs changed in one line, to send no share denies. Without it most of pynfs stops at its first `OPEN`. The **open faults** are called that in the lists. Most are that an old state number or a wrong sequence number is accepted, which the clients of Linux and macOS don't send but after a broken connection. One can be noticed: the locks of an NFSv4 client that died are freed after 270 seconds, and not after 90 when another wants them.
+
+**What the suites found:** over NFSv4.0 a file's owner who had taken their own right to write away could still empty it with `O_TRUNC`, since the server didn't look what the file had been opened for. Requests in several fragments were refused, which no kernel's client sends. Closing a file left its locks. All three have tests in `internal/nfs` or go-nfs.
+
 ## S3 and NFS
 
 - **`test/nfs.sh`**, NFSv3 and v4.0, passed. A whole cluster, both NFS servers mounted by Linux: files written over one protocol read over the other, uid, gid and mode kept, renames, a few bytes changed inside a file. Then writing through both servers while the active master is paused for 15 s and a chunk server for 10 s: no write failed, and all of them were right through the other server and over S3.

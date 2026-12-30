@@ -162,6 +162,9 @@ func (b *backend) SetAttr(ctx context.Context, c *gonfs.Cred, ino uint64, r *gon
 	if err != nil {
 		return nil, err
 	}
+	if r.SetSize != nil && r.NotOpen && !a.May(c, gonfs.MayWrite) {
+		return nil, errAccess
+	}
 	rest := r.SetFileAttributes
 	if r.SetSize != nil {
 		i, err := b.truncate(ctx, a, *r.SetSize, set.Mtime)
@@ -320,10 +323,13 @@ func (b *backend) existing(ctx context.Context, c *gonfs.Cred, a *gonfs.Attr, r 
 	if a.Type != gonfs.FileTypeRegular {
 		return &gonfs.Made{Attr: a}, nil
 	}
-	may := false
+	may, size := false, r.Set.SetSize
 	if r.Open != 0 {
 		want := r.Open
-		if r.Set.SetSize != nil {
+		if size != nil && *size > 0 {
+			size = nil // NFSv4 has a file that is there emptied, or left as it is
+		}
+		if size != nil {
 			want |= gonfs.MayWrite
 		}
 		may = a.MayOpen(c, want)
@@ -331,14 +337,14 @@ func (b *backend) existing(ctx context.Context, c *gonfs.Cred, a *gonfs.Attr, r 
 		// NFSv3 doesn't say what it opens the file for. READ and WRITE are
 		// checked when they come. The owner may be asking again for a file
 		// just made with a mode that forbids writing.
-		may = a.MayIO(c, gonfs.MayWrite) || r.Set.SetSize == nil && a.MayIO(c, gonfs.MayRead)
+		may = a.MayIO(c, gonfs.MayWrite) || size == nil && a.MayIO(c, gonfs.MayRead)
 	}
 	if !may {
 		return nil, errAccess
 	}
-	if r.Set.SetSize != nil {
+	if size != nil {
 		var err error
-		if a, err = b.SetAttr(ctx, c, a.Ino, &gonfs.SetRequest{SetFileAttributes: gonfs.SetFileAttributes{SetSize: r.Set.SetSize}}); err != nil {
+		if a, err = b.SetAttr(ctx, c, a.Ino, &gonfs.SetRequest{SetFileAttributes: gonfs.SetFileAttributes{SetSize: size}}); err != nil {
 			return nil, err
 		}
 	}
