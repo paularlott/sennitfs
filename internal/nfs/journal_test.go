@@ -421,6 +421,114 @@ func TestJournalInHeld(t *testing.T) {
 	}
 }
 
+// holdSaves has saves wait at the masters' door, all but the first ones. held is
+// closed once one does. letGo has those that wait fail, and all after them go
+// through. It is to be called before there are machines.
+func (x *journalTest) holdSaves() (begin func(but int64), held chan struct{}, letGo func()) {
+	var on atomic.Bool
+	var but atomic.Int64
+	held, over := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	x.c.Fail = func(what string) error {
+		if what != "command:patch" || !on.Load() || but.Add(-1) >= 0 {
+			return nil
+		}
+		once.Do(func() { close(held) })
+		<-over
+		return errors.New("held up by the test")
+	}
+	return func(n int64) { but.Store(n); on.Store(true) }, held, func() { on.Store(false); close(over) }
+}
+
+// What is just being saved isn't safe yet: a step has that in the journal, too.
+func TestJournalWhileSaving(t *testing.T) {
+	x := newJournalTest(t, 3, 2)
+	begin, held, letGo := x.holdSaves()
+	a, b := x.machine("a"), x.machine("b")
+	want := x.steps(a)
+	begin(0)
+	x.ok(a.write(x.ino, 100, []byte("not synced")))
+	go a.s.commit(a.ctx, x.ino)
+	<-held
+	x.ok(a.write(x.ino, 200, []byte("synced")))
+	f := a.s.use(x.ino)
+	if !a.s.journal(a.ctx, f) {
+		t.Fatal("the step isn't in the journal")
+	}
+	a.s.unuse(f)
+	a.kill()
+	letGo()
+	x.has(b, grown(grown(want, 100, []byte("not synced")), 200, []byte("synced")))
+}
+
+// A step is safe once all chunk servers of the journal have it.
+func TestJournalNeedsAll(t *testing.T) {
+	for n := range 2 {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			x := newJournalTest(t, 3, 2)
+			a := x.machine("a")
+			want := x.steps(a)
+			x.c.Stop(x.journals()[0].Servers[n])
+			x.ok(a.write(x.ino, 100, []byte("late")))
+			f := a.s.use(x.ino)
+			if a.s.journal(a.ctx, f) {
+				t.Error("one of them hasn't got it")
+			}
+			a.s.unuse(f)
+			x.ok(a.sync(x.ino))
+			x.has(a, grown(want, 100, []byte("late")))
+		})
+	}
+}
+
+// A large save is several changes. Only the last can say that all is there.
+func TestJournalLargeSave(t *testing.T) {
+	x := newJournalTest(t, 3, 2)
+	begin, held, letGo := x.holdSaves()
+	a, b := x.machine("a"), x.machine("b")
+	want := x.steps(a)
+	for n := range uint64(100) { // each in a piece of its own
+		w := []byte(fmt.Sprintf("large %d", n))
+		x.ok(a.write(x.ino, n*4096+500, w))
+		want = grown(want, n*4096+500, w)
+		if n%10 == 9 {
+			f := a.s.use(x.ino)
+			if !a.s.journal(a.ctx, f) {
+				t.Fatal("the step isn't in the journal")
+			}
+			a.s.unuse(f)
+		}
+	}
+	begin(1)
+	go a.s.commit(a.ctx, x.ino)
+	<-held
+	a.kill()
+	letGo()
+	x.has(b, want)
+}
+
+// A save that began before there was a journal mustn't come after what is in one.
+func TestJournalAfterSave(t *testing.T) {
+	x := newJournalTest(t, 3, 2)
+	begin, held, letGo := x.holdSaves()
+	a := x.machine("a")
+	begin(0)
+	x.ok(a.write(x.ino, 0, []byte("first")))
+	go a.s.commit(a.ctx, x.ino)
+	<-held
+	f := a.s.use(x.ino)
+	for range journalAfter + 2 {
+		x.ok(a.write(x.ino, 0, []byte("later")))
+		if a.s.journal(a.ctx, f) {
+			t.Error("the file got a journal while it was saved without")
+		}
+	}
+	a.s.unuse(f)
+	letGo()
+	x.ok(a.sync(x.ino))
+	x.has(a, []byte("later"))
+}
+
 // Without them the file can be used as it was saved, if somebody says so.
 func TestJournalGivenUp(t *testing.T) {
 	x := newJournalTest(t, 2, 2)

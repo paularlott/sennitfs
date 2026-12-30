@@ -74,6 +74,6 @@ one opened-while-saving nfs/journal.go '	case f.busy <- struct{}{}:
 	}
 	defer func() { <-f.busy }()' '	default:
 	}' &
-one one-server-is-enough client/journal.go '		err = errors.Join(err, <-errs)' '		<-errs' &
+one one-server-is-enough client/journal.go '		err = errors.Join(err, <-errs)' '		_ = errors.Join(err, <-errs)' &
 one parts-all-say-upto client/content.go 'by != nil && part[len(part)-1] != idxs[len(idxs)-1]' 'by != nil && false' &
 wait
