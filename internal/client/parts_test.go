@@ -1,6 +1,7 @@
 package client
 
 import (
+	"math/rand/v2"
 	"testing"
 	"time"
 
@@ -73,5 +74,42 @@ func TestCacheAge(t *testing.T) {
 	defer c.mu.Unlock()
 	if len(c.m) != 1 || c.lru.Len() != 1 || c.size != 4096+cachedRoom {
 		t.Fatalf("%d are left, %d bytes", len(c.m), c.size)
+	}
+}
+
+// Reads anywhere in a file aren't taken for reading in order, also when it is so
+// small that they are all near each other, and several programs reading in order
+// at once, each some reads ahead of itself, are.
+func TestInOrder(t *testing.T) {
+	const cs = 1 << 20
+	size := int64(24 * cs)
+	l := newLarge(&Client{mem: &memory{}, cfg: Config{CacheBytes: 128 << 20}})
+	r := &meta.PiecesReply{Inode: &meta.Inode{Size: uint64(size)}}
+	for ino, sizes := range [][]int{{4 << 10}, {16 << 10}, {4 << 10, 8 << 10, 64 << 10}} {
+		whole := 0
+		for range 20_000 {
+			n := sizes[rand.IntN(len(sizes))]
+			if !l.read(uint64(10+ino), rand.Int64N(size/4096-16)*4096, n, cs, r) {
+				whole++
+			}
+		}
+		t.Log(sizes, whole)
+		if whole > 1000 {
+			t.Errorf("%d of 20000 reads of %d bytes here and there would get whole chunks", whole, sizes)
+		}
+	}
+	const n = 128 << 10
+	few := 0
+	for at := int64(0); at < size/2; at += 4 * n {
+		for _, k := range rand.Perm(4) { // as the kernel sends some at once
+			for _, from := range []int64{0, size / 2} {
+				if l.read(2, from+at+int64(k)*n, n, cs, r) {
+					few++
+				}
+			}
+		}
+	}
+	if few > 20 {
+		t.Errorf("%d reads in order would get only what they ask for", few)
 	}
 }

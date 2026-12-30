@@ -31,6 +31,7 @@ type largeFile struct {
 type head struct {
 	at      int64 // where the last read ended
 	inOrder int64 // so many bytes were read in order before that
+	from    int64 // where that began
 	fetched uint64
 }
 
@@ -43,7 +44,7 @@ func (f *largeFile) head(off, near int64) *head {
 			return h
 		}
 	}
-	h := &head{at: off, inOrder: -1}
+	h := &head{at: off, from: off, inOrder: -1}
 	if off == 0 {
 		h.inOrder = 0 // most likely it goes on
 	}
@@ -199,6 +200,12 @@ func (l *large) read(ino uint64, off int64, n, cs int, r *meta.PiecesReply) (few
 		return true
 	}
 	h.inOrder += int64(n)
+	// Reads anywhere in a file that isn't very large are all near some head. They
+	// aren't in order if most of what they went over wasn't read.
+	if h.at-h.from > 2*h.inOrder+int64(largeShuffle*cs) {
+		h.at, h.from, h.inOrder, h.fetched = off+int64(n), off, 0, 0
+		return true
+	}
 	few = h.inOrder < min(wholeFrom, int64(cs))
 	far := min(h.inOrder*largeStart/int64(cs), max(largeAhead, largeBytes/int64(cs)), l.c.cfg.CacheBytes/4/int64(cs))
 	now := uint64(h.at-1) / uint64(cs)
