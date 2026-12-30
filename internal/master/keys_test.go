@@ -104,6 +104,14 @@ func TestKeys(t *testing.T) {
 	if err := putIn(ctx, c, "readonly", "new", "x"); meta.CodeOf(err) != meta.Denied {
 		t.Error("written to one for reading:", err)
 	}
+	mineB, _ := root.Bucket(ctx, "mine")
+	roB, _ := root.Bucket(ctx, "readonly")
+	keeps := client.New(client.Config{Cluster: l.remoteAs(laptop), Gateway: "keeps", Kind: "test", Remember: 1 << 20, Logger: l.log})
+	defer keeps.Close()
+	l.wait("a client to know what it may only read", func() bool {
+		_, err := getFrom(ctx, keeps, "mine", "file")
+		return err == nil && keeps.ReadOnly(roB.ID) && !keeps.ReadOnly(mineB.ID)
+	})
 	if bs, err := c.Buckets(ctx); err != nil || len(bs) != 2 {
 		t.Errorf("buckets: %v, %v", bs, err)
 	}

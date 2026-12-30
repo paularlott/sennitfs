@@ -82,6 +82,9 @@ func mount(ctx context.Context, cmd *cli.Command) error {
 		return fmt.Errorf("%s can't be mounted: %w", at, err)
 	}
 	defer cl.Close()
+	if c.OwnKey() {
+		go cl.Stay(ctx)
+	}
 	if f := os.Getenv("SENNIT_TIMES"); f != "" { // SIGUSR1 writes there what took how long
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGUSR1)

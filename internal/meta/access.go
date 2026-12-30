@@ -429,6 +429,21 @@ func (s *State) MayHold(a *Asker, l []Held) (out []Held, err error) {
 	})
 }
 
+// ReadOnly lists the buckets that the key may only read.
+func (s *State) ReadOnly(a *Asker) (out []uint32, err error) {
+	if !a.Limited() || !slices.ContainsFunc(a.Key.Grants, func(g Grant) bool { return !g.Write }) {
+		return nil, nil
+	}
+	return out, s.View(func(v *View) error {
+		for _, g := range a.Key.Grants {
+			if b, ok := v.t.bucket(g.Bucket); ok && !g.Write {
+				out = append(out, b.ID)
+			}
+		}
+		return nil
+	})
+}
+
 // Trim takes out of an answer what isn't about the key's buckets.
 func (a *Asker) Trim(query string, body []byte) ([]byte, error) {
 	if !a.Limited() || body == nil {

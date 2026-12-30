@@ -23,6 +23,8 @@ cd /data
 for i in $(seq 100); do grep -q "is running" dev.out && break; sleep 0.3; done
 grep -q "is running" dev.out || { cat dev.out; exit 1; }
 kill $dev; wait $dev || true # it only made the configurations
+# The keys went with the data of the masters. The cluster key works for all.
+sed -i 's|^key_file = .*|cluster_key_file = "/data/dev/cluster.key"|' dev/c?.toml
 rm -rf dev/m?/ dev/c?/
 for i in m1 m2 m3 c1 c2 c3; do /t/sennit run --config /data/dev/$i.toml >>/data/dev/$i.log 2>&1 & done
 s() { /t/sennit "$@" --config /data/dev/m1.toml; }

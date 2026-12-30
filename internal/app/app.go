@@ -215,6 +215,9 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 			cc.Plain, _ = Plain(c.S3.Compression)
 		}
 		cl := client.New(cc)
+		if c.OwnKey() {
+			go cl.Stay(ctx) // or the masters wouldn't know of one that isn't used
+		}
 		closers = append(closers, func() { cl.Close() })
 		return cl
 	}

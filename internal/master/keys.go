@@ -122,7 +122,9 @@ func (m *Master) watch(ctx context.Context, w *meta.Watch) (*meta.Watched, error
 		return nil, err
 	}
 	x := *r
-	x.Touched, err = m.state.TrimTouched(a, r.Touched)
+	if x.Touched, err = m.state.TrimTouched(a, r.Touched); err == nil {
+		x.ReadOnly, err = m.state.ReadOnly(a)
+	}
 	return &x, err
 }
 
@@ -157,7 +159,7 @@ func (t *term) keyed() (out []meta.MemberStatus, err error) {
 	t.jobsMu.Lock()
 	defer t.jobsMu.Unlock()
 	for _, s := range list {
-		if s.Key == "" || s.Kind == "cli" {
+		if s.Key == "" || s.Kind == "cli" || s.Kind == "clone" {
 			continue
 		}
 		name := strings.TrimSuffix(s.Gateway, "/"+s.Kind) // a mount has no such end

@@ -39,6 +39,7 @@ var (
 	workers  = flag.Int("workers", 12, "clients writing")
 	seed     = flag.Uint64("seed", 1, "")
 	only     = flag.String("only", "", "only faults whose name has this in it")
+	keys     = flag.Bool("keys", true, "chunk servers have keys of their own, and clients one for the bucket alone")
 	bin      = flag.String("bin", "/sennit", "")
 )
 
@@ -58,18 +59,41 @@ type node struct {
 }
 
 type cluster struct {
-	key    wire.ClusterKey
-	peers  []wire.Peer
-	nodes  []*node
-	caller *wire.Caller
-	r      *rand.Rand
-	begun  time.Time
+	key     wire.ClusterKey
+	peers   []wire.Peer
+	nodes   []*node
+	caller  *wire.Caller // with the cluster key
+	limited *wire.Caller // what the clients have
+	r       *rand.Rand
+	begun   time.Time
 }
 
 // remote is a new connection to the masters, by the list everybody has.
-func (c *cluster) remote() *wire.Remote {
-	d, _ := wire.NewDirectory(c.caller, c.peers, "", quiet)
-	return wire.NewRemote(c.caller, d)
+func (c *cluster) remote(by *wire.Caller) *wire.Remote {
+	d, _ := wire.NewDirectory(by, c.peers, "", quiet)
+	return wire.NewRemote(by, d)
+}
+
+// makeKeys has the masters make the keys of the others.
+func (c *cluster) makeKeys() {
+	c.limited = c.caller
+	if !*keys {
+		return
+	}
+	cl := client.New(client.Config{Cluster: c.remote(c.caller), Gateway: "keys", Kind: "test", Patience: 30 * time.Second})
+	defer cl.Close()
+	for _, n := range c.of(false) {
+		p, err := wire.NewKey(context.Background(), &meta.NewKey{Name: n.name, Roles: []string{string(wire.RoleChunks)}}, cl.Do)
+		must(err)
+		b, err := p.File()
+		must(err)
+		must(os.WriteFile(filepath.Join(dir, n.name+".key"), b, 0600))
+	}
+	p, err := wire.NewKey(context.Background(), &meta.NewKey{Name: "clients", Roles: []string{string(wire.RoleMount)}, Limited: true, Grants: []meta.Grant{{Bucket: "test", Write: true}}}, cl.Do)
+	must(err)
+	_, conf, err := p.TLS()
+	must(err)
+	c.limited = wire.NewCaller(conf)
 }
 
 func sh(format string, a ...any) {
@@ -128,6 +152,9 @@ func (c *cluster) setup() {
 			conf.Master = &app.MasterConfig{ChunkSize: 64 << 10, TicketTime: d(20), UnusedTime: d(6), RemovedTime: d(4), UnfinishedTime: d(60),
 				DownWait: d(5), DeleteWait: d(2), LeftoverWait: d(30), ScanEvery: d(3), Repairs: 16}
 		} else {
+			if *keys {
+				conf.ClusterKey, conf.KeyFile = "", n.name+".key"
+			}
 			conf.Chunks = &app.ChunksConfig{Disks: []string{n.data() + "/disk1", n.data() + "/disk2"}, MinFreeMB: 200, ScrubMBps: 200, ScrubEvery: d(5)}
 		}
 		f, err := os.Create(filepath.Join(dir, n.name+".toml"))
@@ -235,7 +262,7 @@ func (c *cluster) settled(limit time.Duration) bool {
 }
 
 func (c *cluster) status() *meta.Status {
-	cl := client.New(client.Config{Cluster: c.remote(), Gateway: "status", Kind: "test", Patience: 3 * time.Second})
+	cl := client.New(client.Config{Cluster: c.remote(c.caller), Gateway: "status", Kind: "test", Patience: 3 * time.Second})
 	s, err := cl.Status(context.Background())
 	if err != nil {
 		return nil
@@ -486,12 +513,16 @@ func main() {
 	must(err)
 	c.caller = wire.NewCaller(tlsc)
 	c.setup()
-	for _, n := range c.nodes {
+	for _, n := range c.of(true) {
 		n.start()
 	}
 	if !c.settled(40 * time.Second) {
 		c.logs()
 		fatal("the cluster didn't start")
+	}
+	c.makeKeys()
+	for _, n := range c.of(false) {
+		n.start()
 	}
 	w := newWork(c)
 	w.start()

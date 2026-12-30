@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/paularlott/sennit/internal/meta"
@@ -85,6 +87,28 @@ type Client struct {
 	info    *meta.Info
 	advice  map[uint32]*advice // by bucket
 	cuts    map[uint64]uint32  // chunk sizes by file, for those not remembered
+
+	readOnly atomic.Pointer[[]uint32]
+}
+
+// ReadOnly says whether this client's key may only read a bucket, as far as is
+// known. If it isn't yet, a change fails later, when it is saved.
+func (c *Client) ReadOnly(bucket uint32) bool {
+	l := c.readOnly.Load()
+	return l != nil && slices.Contains(*l, bucket)
+}
+
+// Stay keeps a session open until ctx ends, for the masters to know that this one
+// is there although nobody uses it.
+func (c *Client) Stay(ctx context.Context) {
+	for ctx.Err() == nil && c.ctx.Err() == nil {
+		c.session(ctx)
+		select {
+		case <-time.After(RenewEvery):
+		case <-ctx.Done():
+		case <-c.ctx.Done():
+		}
+	}
 }
 
 type session struct {

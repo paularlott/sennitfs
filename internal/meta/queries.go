@@ -238,6 +238,9 @@ type (
 		Touched []Touched `msgpack:"t"`
 		Recall  []uint64  `msgpack:"r,omitempty"` // holds to give back
 		Held    []uint64  `msgpack:"h,omitempty"` // of Holds, those it still has
+		// ReadOnly are the buckets that the watcher's key may only read. The master
+		// refuses a change all the same: this is for saying so before data is taken.
+		ReadOnly []uint32 `msgpack:"ro,omitempty"`
 	}
 )
 

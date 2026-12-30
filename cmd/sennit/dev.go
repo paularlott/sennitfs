@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -68,9 +70,13 @@ func dev(ctx context.Context, cmd *cli.Command) error {
 	var nodes []*app.Config
 	slot := 0
 	add := func(name string, fill func(*app.Config)) {
-		c := &app.Config{Name: name, ClusterKeyFile: key, Masters: list, Data: filepath.Join(root, name), Listen: at(slot * 2)}
+		c := &app.Config{Name: name, Masters: list, Data: filepath.Join(root, name), Listen: at(slot * 2)}
 		slot++
-		fill(c)
+		if fill(c); c.Master != nil {
+			c.ClusterKeyFile = key
+		} else {
+			c.KeyFile = filepath.Join(root, name+".key")
+		}
 		nodes = append(nodes, c)
 	}
 	if single {
@@ -125,13 +131,17 @@ func dev(ctx context.Context, cmd *cli.Command) error {
 			}
 		}
 	}()
-	for _, c := range nodes {
+	save := func(c *app.Config) (path string, err error) {
 		var b bytes.Buffer
 		if err := toml.NewEncoder(&b).Encode(c); err != nil {
-			return err
+			return "", err
 		}
-		path := filepath.Join(root, c.Name+".toml")
-		if err := os.WriteFile(path, b.Bytes(), 0600); err != nil {
+		path = filepath.Join(root, c.Name+".toml")
+		return path, os.WriteFile(path, b.Bytes(), 0600)
+	}
+	start := func(c *app.Config) error {
+		path, err := save(c)
+		if err != nil {
 			return err
 		}
 		log, err := os.OpenFile(filepath.Join(root, c.Name+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
@@ -148,11 +158,19 @@ func dev(ctx context.Context, cmd *cli.Command) error {
 		log.Close()
 		procs = append(procs, p)
 		go func() { p.Wait(); ended <- c.Name }()
+		return nil
+	}
+	fmt.Println("starting", len(nodes), "processes...")
+	// The masters first: only they can make keys for the others.
+	for _, c := range nodes {
+		if c.Master != nil {
+			if err := start(c); err != nil {
+				return err
+			}
+		}
 	}
 
-	// A bucket and a user to begin with.
-	conf := filepath.Join(root, "m1.toml")
-	c, err := app.Load(conf)
+	c, err := app.Load(filepath.Join(root, "m1.toml"))
 	if err != nil {
 		return err
 	}
@@ -161,23 +179,12 @@ func dev(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	cl := client.New(client.Config{Cluster: remote, Gateway: "dev", Kind: "cli", Patience: time.Minute})
-	fmt.Println("starting", len(nodes), "processes...")
-	ready := make(chan error, 1)
+	defer cl.Close()
+	ready := make(chan error, 2)
 	user := filepath.Join(root, "s3-user")
-	go func() {
-		defer cl.Close()
-		_, err := cl.CreateBucket(ctx, &meta.CreateBucket{Name: "demo", WriteCopies: meta.DefaultWriteCopies, FileMode: 0644, DirMode: 0755})
-		if meta.CodeOf(err) == meta.Exists {
-			err = nil
-		}
-		if _, e := os.Stat(user); err == nil && errors.Is(e, os.ErrNotExist) {
-			var u *meta.NewUser
-			if u, err = cl.PutUser(ctx, meta.User{Name: "demo", Admin: true}, ""); err == nil {
-				err = os.WriteFile(user, fmt.Appendf(nil, "export AWS_ACCESS_KEY_ID=%s\nexport AWS_SECRET_ACCESS_KEY=%s\n", u.User.Key, u.Secret), 0600)
-			}
-		}
-		ready <- err
-	}()
+	go func() { ready <- devKeys(ctx, cl, root, nodes) }()
+	all := false
+	conf := filepath.Join(root, "admin.toml")
 	for {
 		select {
 		case err := <-ready:
@@ -185,7 +192,30 @@ func dev(ctx context.Context, cmd *cli.Command) error {
 				return fmt.Errorf("the cluster didn't start, see %s/*.log: %w", root, err)
 			}
 			if single {
-				s3, nfs = 1, 1
+				chunks, s3, nfs = 1, 1, 1
+			}
+			if !all {
+				all = true
+				for _, n := range []string{"admin", "mount"} {
+					if _, err := save(&app.Config{Name: n, Masters: list, KeyFile: filepath.Join(root, n+".key")}); err != nil {
+						return err
+					}
+				}
+				for _, c := range nodes {
+					if c.Master == nil {
+						if err := start(c); err != nil {
+							return err
+						}
+					}
+				}
+				go func() {
+					err := devReady(ctx, cl, chunks, nodes)
+					if err == nil {
+						err = devDemo(ctx, cl, user)
+					}
+					ready <- err
+				}()
+				continue
 			}
 			fmt.Printf("\nSennit is running. Ctrl-C stops it; the data stays in %s\n\n", root)
 			fmt.Printf("  UI      http://%s  password: sennit\n", at(80))
@@ -195,13 +225,117 @@ func dev(ctx context.Context, cmd *cli.Command) error {
 			for i := range nfs {
 				fmt.Printf("  NFS     %s\n", at(95+i))
 			}
-			fmt.Printf("\n  An S3 admin's keys are in  %s\n  Command line:  export SENNIT_CONFIG=%s\n\n", user, conf)
+			fmt.Printf("\n  An S3 admin's keys are in  %s\n  Command line:  export SENNIT_CONFIG=%s\n  Mounts have a key of their own:  sennit mount --config %s FOLDER\n\n", user, conf, filepath.Join(root, "mount.toml"))
 		case n := <-ended:
 			ended <- n
 			return fmt.Errorf("%s ended, see %s", n, filepath.Join(root, n+".log"))
 		case <-ctx.Done():
 			fmt.Println("stopping")
 			return nil
+		}
+	}
+}
+
+// devKeys makes a key for each part that has no master, and for the command line
+// and mounts. Those from an earlier start are used again, unless the masters'
+// data is new.
+func devKeys(ctx context.Context, cl *client.Client, root string, nodes []*app.Config) error {
+	var known []*meta.Key
+	if err := cl.Query(ctx, "keys", &meta.QKeys{}, &known); err != nil {
+		return err
+	}
+	want := map[string][]string{"admin": {string(wire.RoleAdmin)}, "mount": {string(wire.RoleMount)}}
+	for _, c := range nodes {
+		if c.Master != nil {
+			continue
+		}
+		var roles []string
+		for _, x := range []struct {
+			role wire.Role
+			on   bool
+		}{{wire.RoleChunks, c.Chunks != nil}, {wire.RoleS3, c.S3 != nil}, {wire.RoleNFS, c.NFS != nil}, {wire.RoleUI, c.UI != nil}} {
+			if x.on {
+				roles = append(roles, string(x.role))
+			}
+		}
+		want[c.Name] = roles
+	}
+	for name, roles := range want {
+		file := filepath.Join(root, name+".key")
+		had := slices.IndexFunc(known, func(k *meta.Key) bool { return k.Name == name })
+		if b, err := os.ReadFile(file); err == nil && had >= 0 {
+			if p, err := wire.ParsePartKey(b); err == nil && p.ID == known[had].ID {
+				continue
+			}
+		}
+		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if had >= 0 { // and nobody has it any more
+			if err := cl.Do(ctx, "key-revoke", &meta.RevokeKey{Name: name}, nil); err != nil {
+				return err
+			}
+		}
+		if err := writeKey(ctx, file, &meta.NewKey{Name: name, Roles: roles}, cl); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// devDemo makes a bucket and a user to begin with. How many copies the bucket gets
+// depends on the chunk servers there are.
+func devDemo(ctx context.Context, cl *client.Client, user string) error {
+	_, err := cl.CreateBucket(ctx, &meta.CreateBucket{Name: "demo", WriteCopies: meta.DefaultWriteCopies, FileMode: 0644, DirMode: 0755})
+	if err != nil && meta.CodeOf(err) != meta.Exists {
+		return err
+	}
+	if _, err := os.Stat(user); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	u, err := cl.PutUser(ctx, meta.User{Name: "demo", Admin: true}, "")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(user, fmt.Appendf(nil, "export AWS_ACCESS_KEY_ID=%s\nexport AWS_SECRET_ACCESS_KEY=%s\n", u.User.Key, u.Secret), 0600)
+}
+
+// devReady waits until all parts can be used.
+func devReady(ctx context.Context, cl *client.Client, chunks int, nodes []*app.Config) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	for {
+		up := 0
+		if s, err := cl.Status(ctx); err == nil {
+			for _, x := range s.Servers {
+				if x.Up {
+					up++
+				}
+			}
+		}
+		for _, c := range nodes {
+			var l []string
+			if c.S3 != nil {
+				l = append(l, c.S3.Listen)
+			}
+			if c.NFS != nil {
+				l = append(l, c.NFS.Listen)
+			}
+			for _, a := range l {
+				if x, err := net.DialTimeout("tcp", a, time.Second); err != nil {
+					up = -1
+				} else {
+					x.Close()
+				}
+			}
+		}
+		if up >= chunks {
+			return nil
+		}
+		select {
+		case <-time.After(100 * time.Millisecond):
+		case <-ctx.Done():
+			return errors.New("not all parts are ready")
 		}
 	}
 }

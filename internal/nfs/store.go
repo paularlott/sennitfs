@@ -196,7 +196,7 @@ func (s *store) write(ctx context.Context, r *gonfs.WriteRequest) (*meta.Inode, 
 	// the right to write away, that counts from then on.
 	s.mu.Lock()
 	known := f.known
-	if !f.dirty() || time.Since(f.seen) >= saveAfter || known != nil && !permsOf(known).MayIO(r.Cred, gonfs.MayWrite) {
+	if !f.dirty() || time.Since(f.seen) >= saveAfter || known != nil && (!permsOf(known).MayIO(r.Cred, gonfs.MayWrite) || s.c.ReadOnly(known.Bucket)) {
 		known = nil
 	} else if f.last != nil && f.last.Version > known.Version {
 		known = f.last
@@ -215,7 +215,7 @@ func (s *store) write(ctx context.Context, r *gonfs.WriteRequest) (*meta.Inode, 
 			return nil, [8]byte{}, fail(gonfs.NFSStatusIsDir, nil)
 		case i.Kind != meta.File:
 			return nil, [8]byte{}, fail(gonfs.NFSStatusInval, nil)
-		case !permsOf(i).MayIO(r.Cred, gonfs.MayWrite):
+		case !permsOf(i).MayIO(r.Cred, gonfs.MayWrite), s.c.ReadOnly(i.Bucket):
 			return nil, [8]byte{}, errAccess
 		}
 		if !r.Cred.Root() {

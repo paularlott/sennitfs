@@ -379,6 +379,9 @@ func (c *Config) readKey() error {
 	return nil
 }
 
+// OwnKey says whether there is a key of this part's own, and not the cluster key.
+func (c *Config) OwnKey() bool { return c.key == nil }
+
 // Key returns the cluster key, if this configuration has it.
 func (c *Config) Key() (wire.ClusterKey, error) {
 	if c.key == nil {

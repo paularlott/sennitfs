@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -158,6 +160,75 @@ func TestSettingsKeyFile(t *testing.T) {
 	env := WithoutSettings([]string{"PATH=x", "SENNIT_NAME=a", "SENNIT_CONFIG=c", "SENNIT_MASTER_FLUSH_EVERY=3s"})
 	if !reflect.DeepEqual(env, []string{"PATH=x", "SENNIT_CONFIG=c"}) {
 		t.Error(env)
+	}
+}
+
+// A part's own key is enough for all but a master, and only for what it is for.
+func TestSettingsOwnKey(t *testing.T) {
+	root := wire.NewClusterKey()
+	dir := t.TempDir()
+	file := func(name string, roles ...wire.Role) string {
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, authority, err := root.Sign(pub, name, roles)
+		if err != nil {
+			t.Fatal(err)
+		}
+		k, err := wire.NewPartKey(priv, cert, authority)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := k.File()
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := filepath.Join(dir, name+"-"+wire.JoinRoles(roles)+".key")
+		if err := os.WriteFile(f, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	all := filepath.Join(dir, "cluster.key")
+	if err := os.WriteFile(all, []byte(root.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	chunks := file("n", wire.RoleChunks)
+	for _, x := range []struct {
+		more, key, want string
+	}{
+		{"[chunks]\ndisks = [\"a\"]\n", chunks, ""},
+		{"[chunks]\ndisks = [\"a\"]\n", file("other", wire.RoleChunks), "has to have its name"},
+		{"[chunks]\ndisks = [\"a\"]\n", file("n", wire.RoleS3), "not for chunks"},
+		{"[chunks]\ndisks = [\"a\"]\n[s3]\nlisten = \":1\"\n", chunks, "not for s3"},
+		{"[chunks]\ndisks = [\"a\"]\n[s3]\nlisten = \":1\"\n", file("n", wire.RoleChunks, wire.RoleS3), ""},
+		{"[master]\n", file("n", wire.RoleAdmin), "a master needs the cluster key"},
+	} {
+		c, err := load(t, write(t, x.more), "--key-file", x.key) // and not the cluster key in the file
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.mayRun(); (err == nil) != (x.want == "") || err != nil && !strings.Contains(err.Error(), x.want) {
+			t.Errorf("%q with %s: %v", x.more, filepath.Base(x.key), err)
+		}
+		if _, err := c.Key(); err == nil || !c.OwnKey() {
+			t.Error("it has the cluster key")
+		}
+	}
+	f := write(t, "")
+	if _, err := load(t, f, "--key-file", chunks, "--cluster-key-file", all); err == nil {
+		t.Error("both kinds taken")
+	}
+	if _, err := load(t, f, "--key-file", all); err == nil || !strings.Contains(err.Error(), "cluster_key_file") {
+		t.Error("a cluster key as a part's:", err)
+	}
+	t.Setenv("SENNIT_KEY_FILE", chunks)
+	if c, err := load(t, f); err != nil || !c.OwnKey() {
+		t.Error("from the environment:", err)
+	}
+	if c, err := load(t, f, "--cluster-key-file", all); err != nil || c.OwnKey() {
+		t.Error("a flag goes before it:", err)
 	}
 }
 
