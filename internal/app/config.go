@@ -102,6 +102,10 @@ type MasterConfig struct {
 	RepairMBps   int      `toml:"repair_mbps,omitempty" usage:"megabytes a second to repair with, in the whole cluster" default:"100"`
 	Repairs      int      `toml:"repairs,omitempty" usage:"chunks repaired at once" default:"8"`
 	LateCopies   int      `toml:"late_copies,omitempty" usage:"copies beyond a bucket's write copies that are made at once" default:"32"`
+	// Evening out how full the disks are.
+	NoBalance      bool `toml:"no_balance,omitempty" usage:"don't move chunks to even out how full the disks are (draining still moves)"`
+	BalancePercent int  `toml:"balance_percent,omitempty" usage:"move chunks once a disk is this many percentage points from the average" default:"5"`
+	BalanceMBps    int  `toml:"balance_mbps,omitempty" usage:"megabytes a second to even out the disks with, in the whole cluster" default:"50"`
 }
 
 type ChunksConfig struct {

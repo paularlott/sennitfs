@@ -365,6 +365,8 @@ type (
 	DrainServer struct {
 		ID    string `msgpack:"i"`
 		Drain bool   `msgpack:"d"`
+		// Disk, by id or folder, to drain only that one.
+		Disk string `msgpack:"k,omitempty"`
 	}
 	ForgetServer struct { // only one with no copies left
 		ID string `msgpack:"i"`

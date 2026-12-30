@@ -302,17 +302,17 @@ var serverCommand = &cli.Command{
 			}),
 		},
 		{
-			Name: "drain", Usage: "Move everything off a chunk server",
-			Arguments: []cli.Argument{arg("name", "the chunk server")},
+			Name: "drain", Usage: "Move everything off a chunk server, or off one of its disks: status shows how far it is",
+			Arguments: []cli.Argument{arg("name", "the chunk server"), &cli.StringArg{Name: "disk", Usage: "the folder of the one disk to empty"}},
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
-				return c.DrainServer(ctx, cmd.GetStringArg("name"), true)
+				return c.DrainDisk(ctx, cmd.GetStringArg("name"), cmd.GetStringArg("disk"), true)
 			}),
 		},
 		{
-			Name: "undrain", Usage: "Use a drained chunk server again",
-			Arguments: []cli.Argument{arg("name", "the chunk server")},
+			Name: "undrain", Usage: "Use a drained chunk server or disk again",
+			Arguments: []cli.Argument{arg("name", "the chunk server"), &cli.StringArg{Name: "disk", Usage: "the folder of the one disk"}},
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
-				return c.DrainServer(ctx, cmd.GetStringArg("name"), false)
+				return c.DrainDisk(ctx, cmd.GetStringArg("name"), cmd.GetStringArg("disk"), false)
 			}),
 		},
 		{
@@ -369,6 +369,27 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 	}
 	fmt.Fprintf(w, "just written\t%d get their other copies now\n", r.Waiting)
 	fmt.Fprintf(w, "being repaired\t%d (%d copies made, %d removed since this master became active)\n", r.Repairing, r.CopiesMade, r.CopiesCut)
+	b := s.Balance
+	switch {
+	case b.Off:
+		fmt.Fprintln(w, "evening out disks\tswitched off")
+	case b.Moving:
+		fmt.Fprintf(w, "evening out disks\tmoving chunks, about %s left (%d moved since this master became active)\n", humanize.IBytes(b.Left), b.Moved)
+	default:
+		fmt.Fprintf(w, "evening out disks\tnothing to move (%d moved since this master became active)\n", b.Moved)
+	}
+	for _, d := range b.Drains {
+		what, state := d.Server, "being counted"
+		if d.Disk != "" {
+			what += " " + d.Disk
+		}
+		if d.Known && d.Left == 0 {
+			state = "empty, can be taken away"
+		} else if d.Known {
+			state = fmt.Sprintf("%d chunks left", d.Left)
+		}
+		fmt.Fprintf(w, "draining %s\t%s\n", what, state)
+	}
 	return nil
 }
 
@@ -386,6 +407,10 @@ func servers(w *tabwriter.Writer, s *meta.Status) {
 			fmt.Fprintf(w, "%s\t%s\t%s\t\t\t\t\n", x.ID, x.Machine, state)
 		}
 		for _, d := range x.DiskStats {
+			state := state
+			if slices.Contains(x.DrainDisks, d.ID) {
+				state += ", draining"
+			}
 			if d.Error != "" {
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\tFAILED: %s\t\t\n", x.ID, x.Machine, state, d.Path, d.Error)
 				continue

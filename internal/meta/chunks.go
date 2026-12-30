@@ -144,8 +144,8 @@ func (t *tx) condemned(c Copy) bool {
 	return ok
 }
 
-func (t *tx) condemn(h Hash, c Copy) {
-	t.save(condemnedKey(c.Server, c.Stamp), &Condemned{Hash: h, Disk: c.Disk, At: t.now})
+func (t *tx) condemn(h Hash, c Copy, size uint32) {
+	t.save(condemnedKey(c.Server, c.Stamp), &Condemned{Hash: h, Disk: c.Disk, At: t.now, Size: size})
 }
 
 // addCopy records a copy that was just stored. One recorded before on the same
@@ -164,7 +164,7 @@ func (t *tx) addCopy(c *Chunk, n Copy) {
 	}
 	for i, have := range c.Copies {
 		if t.machine(have.Server) == m {
-			t.condemn(c.Hash, have)
+			t.condemn(c.Hash, have, c.Size)
 			c.Copies[i] = n
 			return
 		}
@@ -191,7 +191,7 @@ func addCopies(t *tx, r *AddCopies) (any, *Error) {
 		c, ok := t.chunk(x.Hash)
 		if !ok {
 			if t.machine(x.Copy.Server) != "" && !t.condemned(x.Copy) {
-				t.condemn(x.Hash, x.Copy)
+				t.condemn(x.Hash, x.Copy, 0)
 			}
 			continue
 		}
@@ -240,7 +240,7 @@ func condemn(t *tx, r *Condemn) (any, *Error) {
 		if at < 0 || t.machines(keep) < max(enough, 1) {
 			continue
 		}
-		t.condemn(x.Hash, c.Copies[at])
+		t.condemn(x.Hash, c.Copies[at], c.Size)
 		c.Copies = slices.Delete(c.Copies, at, at+1)
 		t.save(chunkKey(x.Hash), c)
 		done++
@@ -255,7 +255,7 @@ func condemnUnused(t *tx, r *CondemnUnused) (any, *Error) {
 			continue
 		}
 		for _, x := range c.Copies {
-			t.condemn(h, x)
+			t.condemn(h, x, c.Size)
 		}
 		t.del(chunkKey(h))
 	}
@@ -268,7 +268,7 @@ func condemnLeftovers(t *tx, r *CondemnLeftovers) (any, *Error) {
 			continue
 		}
 		if !t.condemned(x.Copy) {
-			t.condemn(x.Hash, x.Copy)
+			t.condemn(x.Hash, x.Copy, 0)
 		}
 	}
 	return nil, nil
@@ -287,7 +287,7 @@ func putServer(t *tx, r *PutServer) (any, *Error) {
 	}
 	k := key(kServer, []byte(r.Server.ID))
 	if old, ok := load[Server](t, k); ok {
-		r.Server.Draining = old.Draining
+		r.Server.Draining, r.Server.DrainDisks = old.Draining, old.DrainDisks
 	}
 	t.save(k, &r.Server)
 	return nil, nil
@@ -299,7 +299,29 @@ func drainServer(t *tx, r *DrainServer) (any, *Error) {
 	if !ok {
 		return nil, errf(NoEntry, "server %s", r.ID)
 	}
-	s.Draining = r.Drain
+	if r.Disk == "" {
+		s.Draining = r.Drain
+		t.save(k, s)
+		return nil, nil
+	}
+	id := ""
+	for _, d := range s.Disks {
+		if d.ID == r.Disk || d.Path == r.Disk {
+			id = d.ID
+		}
+	}
+	// One that is gone can still be taken off the list.
+	if id == "" && !r.Drain && slices.Contains(s.DrainDisks, r.Disk) {
+		id = r.Disk
+	}
+	if id == "" {
+		return nil, errf(NoEntry, "disk %s on %s", r.Disk, r.ID)
+	}
+	s.DrainDisks = slices.DeleteFunc(s.DrainDisks, func(x string) bool { return x == id })
+	if r.Drain {
+		s.DrainDisks = append(s.DrainDisks, id)
+		slices.Sort(s.DrainDisks)
+	}
 	t.save(k, s)
 	return nil, nil
 }

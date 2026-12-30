@@ -1,0 +1,469 @@
+package master
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/mlog"
+	"github.com/paularlott/sennit/internal/wire"
+)
+
+// rig is an active master's term with the real state, without a log, and chunk
+// servers that only keep which copies they have.
+type rig struct {
+	t      *testing.T
+	state  *meta.State
+	index  uint64
+	term   *term
+	bucket *meta.Bucket
+
+	mu      sync.Mutex
+	stored  map[diskKey]map[meta.Stamp]meta.Hash
+	syncs   []bool                               // of each pull
+	fail    func(what, server string) error      // "pull", "condemn" (of the master, with no server)
+	state4  func(server, disk string) wire.CopyState // what a verify finds, 0 for what is there
+	ordered []string                             // what was done, in order
+}
+
+// A disk, and a chunk that is a hundredth of it.
+const (
+	size  = 400_000_000
+	piece = 4_000_000
+)
+
+// newRig has servers, each on its own machine and with as many disks of one size
+// as given, and a bucket with copies.
+func newRig(t *testing.T, copies int, disks ...int) *rig {
+	r := &rig{t: t, stored: map[diskKey]map[meta.Stamp]meta.Hash{}}
+	var err error
+	if r.state, err = meta.Open(t.TempDir(), 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	key := wire.NewClusterKey()
+	server, client, err := key.TLS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &Master{state: r.state, cfg: Config{Caller: wire.NewCaller(client)}}
+	m.cfg.Timing.defaults()
+	ctx, cancel := context.WithCancel(context.Background())
+	x := &term{m: m, log: slog.New(slog.DiscardHandler), epoch: 1, begun: time.Now(), ctx: ctx, cancel: cancel, live: map[string]*live{},
+		jobs: map[meta.Hash]bool{}, late: newLate(1), repairs: make(chan struct{}, 8), scan: make(chan struct{}, 1), bad: make(chan wire.Bad, 100),
+		pace: pace{rate: 1e15}, bal: balance{pace: pace{rate: 1e15}, refused: map[diskKey]time.Time{}}}
+	x.own = r.own
+	r.term = x
+	t.Cleanup(func() {
+		cancel()
+		m.cfg.Caller.Close()
+		r.state.Close()
+	})
+	r.must("init", &meta.Init{ChunkSize: 4 << 20, Timing: meta.Timing{Ticket: int64(time.Hour), Unused: int64(time.Hour), Session: int64(time.Minute),
+		Removed: int64(time.Hour), Build: int64(time.Hour)}})
+	r.must("bucket-create", &meta.CreateBucket{Name: "files", Copies: copies})
+	if err := r.state.View(func(v *meta.View) error { r.bucket, err = v.Bucket("files"); return err }); err != nil {
+		t.Fatal(err)
+	}
+	for n, count := range disks {
+		id := fmt.Sprint("s", n+1)
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mux := http.NewServeMux()
+		r.serve(mux, id)
+		s := wire.Serve(l, mux, server, slog.New(slog.DiscardHandler))
+		t.Cleanup(func() { s.Close() })
+		rec := meta.Server{ID: id, Machine: "machine-" + id, Addr: l.Addr().String(), Instance: "i"}
+		var status []meta.DiskStatus
+		for d := range count {
+			disk := fmt.Sprintf("%s-d%d", id, d)
+			rec.Disks = append(rec.Disks, meta.Disk{ID: disk, Path: "/" + disk})
+			status = append(status, meta.DiskStatus{ID: disk, Total: size, Free: size, Up: true})
+		}
+		r.must("server-put", &meta.PutServer{Server: rec})
+		x.live[id] = &live{hello: wire.Hello{Instance: "i", Server: rec, Disks: status}, seen: time.Now(), checked: true}
+	}
+	return r
+}
+
+func (r *rig) serve(mux *http.ServeMux, id string) {
+	wire.Handle(mux, "/chunks/pull", func(_ context.Context, p *wire.Pull) (any, error) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.syncs = append(r.syncs, p.Sync)
+		r.ordered = append(r.ordered, "pull "+id)
+		if r.fail != nil {
+			if err := r.fail("pull", id); err != nil {
+				return nil, err
+			}
+		}
+		if len(p.From) == 0 || p.Disk == "" {
+			return nil, errors.New("from where, or to which disk?")
+		}
+		c := meta.Copy{Server: id, Disk: p.Disk}
+		rand.Read(c.Stamp[:])
+		r.put(c, p.Hash)
+		return &c, nil
+	})
+	wire.Handle(mux, "/chunks/verify", func(_ context.Context, v *wire.Verify) (any, error) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		var out wire.Verified
+		for _, i := range v.Items {
+			state := wire.Missing
+			if r.stored[diskKey{id, i.Copy.Disk}][i.Copy.Stamp] == i.Hash {
+				state = wire.Good
+			}
+			if r.state4 != nil {
+				if s := r.state4(id, i.Copy.Disk); s != 0 {
+					state = s
+				}
+			}
+			r.ordered = append(r.ordered, "verify "+id)
+			out.States = append(out.States, state)
+		}
+		return &out, nil
+	})
+}
+
+func (r *rig) put(c meta.Copy, h meta.Hash) {
+	k := diskKey{c.Server, c.Disk}
+	if r.stored[k] == nil {
+		r.stored[k] = map[meta.Stamp]meta.Hash{}
+	}
+	r.stored[k][c.Stamp] = h
+}
+
+func (r *rig) apply(op string, body any) *meta.Reply {
+	cmd := meta.NewCommand(op, body)
+	cmd.Now = time.Now().UnixNano()
+	res, err := r.state.Apply([]mlog.Entry{{Index: r.index + 1, Epoch: 1, Data: meta.Encode(cmd)}})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.index++
+	return res[0].(*meta.Reply)
+}
+
+func (r *rig) must(op string, body any) {
+	r.t.Helper()
+	if x := r.apply(op, body); x.Err != nil {
+		r.t.Fatal(op, x.Err)
+	}
+}
+
+func (r *rig) own(_ context.Context, op string, body, out any) error {
+	r.mu.Lock()
+	fail := r.fail
+	r.ordered = append(r.ordered, op)
+	r.mu.Unlock()
+	if fail != nil {
+		if err := fail(op, ""); err != nil {
+			return err
+		}
+	}
+	x := r.apply(op, body)
+	if x.Err != nil {
+		return x.Err
+	}
+	if out != nil {
+		return meta.Decode(x.Body, out)
+	}
+	return nil
+}
+
+// write makes n chunks of a hundredth of a disk, each with a copy on every disk in on, and
+// counts them in what the disks say they have.
+func (r *rig) write(n int, on ...diskKey) (hashes []meta.Hash) {
+	for range n {
+		var h meta.Hash
+		rand.Read(h[:])
+		var receipts []meta.Receipt
+		for _, k := range on {
+			c := meta.Copy{Server: k.server, Disk: k.disk}
+			rand.Read(c.Stamp[:])
+			r.put(c, h)
+			receipts = append(receipts, meta.Receipt{Hash: h, Copy: c})
+			d := r.disk(k)
+			d.Free -= piece
+		}
+		r.must("put-object", &meta.PutObject{Bucket: "files", Path: h.String(), Pieces: []meta.Piece{{Hash: h, Size: piece}}, Size: piece,
+			Receipts: receipts, Ticket: time.Now().UnixNano()})
+		hashes = append(hashes, h)
+	}
+	return hashes
+}
+
+func (r *rig) disk(k diskKey) *meta.DiskStatus {
+	l := r.term.live[k.server].hello.Disks
+	return &l[slices.IndexFunc(l, func(d meta.DiskStatus) bool { return d.ID == k.disk })]
+}
+
+func (r *rig) chunk(h meta.Hash) (c *meta.Chunk) {
+	r.state.View(func(v *meta.View) error { c, _ = v.Chunk(h); return nil })
+	return c
+}
+
+// count returns how many copies the records have on each disk, and fails on two
+// on one machine or a copy that the disk doesn't have.
+func (r *rig) count(hashes []meta.Hash) map[diskKey]int {
+	r.t.Helper()
+	n := map[diskKey]int{}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, h := range hashes {
+		machines := map[string]bool{}
+		for _, c := range r.chunk(h).Copies {
+			if machines[c.Server] {
+				r.t.Fatal("two copies on one machine", r.chunk(h).Copies)
+			}
+			machines[c.Server] = true
+			if r.stored[diskKey{c.Server, c.Disk}][c.Stamp] != h {
+				r.t.Fatal("a record of a copy that isn't there")
+			}
+			n[diskKey{c.Server, c.Disk}]++
+		}
+	}
+	return n
+}
+
+func (r *rig) condemned() (n int) {
+	r.state.View(func(v *meta.View) error {
+		for _, s := range v.Servers() {
+			n += len(v.CondemnedOn(s.ID, nil, 10000))
+		}
+		return nil
+	})
+	return n
+}
+
+var (
+	d1 = diskKey{"s1", "s1-d0"}
+	d2 = diskKey{"s2", "s2-d0"}
+	d3 = diskKey{"s3", "s3-d0"}
+)
+
+func TestBalanceMoves(t *testing.T) {
+	r := newRig(t, 2, 1, 1, 1)
+	h := r.write(60, d1, d2) // 60% on two, nothing on the third
+	evening := false
+	moved, _, _ := r.term.even(&evening)
+	n := r.count(h)
+	// 120 copies, so 40 each, give or take the hysteresis of 2 points.
+	if moved < 30 || n[d3] != moved || n[d3] < 34 || n[d1]+n[d2]+n[d3] != 120 || n[d1] > 44 || n[d2] > 44 {
+		t.Fatal("moved", moved, n)
+	}
+	if got := r.condemned(); got != moved {
+		t.Error("condemned", got, "of", moved)
+	}
+	if slices.Contains(r.syncs, false) || len(r.syncs) != moved {
+		t.Error("copies that weren't made to be on the disk before the old ones go", r.syncs)
+	}
+	// Copy, read back, record, read the one that stays, condemn.
+	var order []string
+	for _, x := range r.ordered {
+		word := x
+		if len(word) > 3 && (word[:4] == "pull" || word[:4] == "veri") {
+			word = word[:4]
+		}
+		if len(order) == 0 || order[len(order)-1] != word {
+			order = append(order, word)
+		}
+	}
+	if i := slices.Index(order, "copies-add"); i < 2 || order[i-1] != "veri" || order[i+1] != "veri" || order[i+2] != "condemn" {
+		t.Error("done in the order", order)
+	}
+
+	// The disks still say they are as full as before, as they do until what is
+	// condemned is deleted. Nothing is to move again.
+	if moved, _, _ := r.term.even(&evening); moved != 0 {
+		t.Error("moved again while the old copies wait to be deleted:", moved)
+	}
+}
+
+func TestBalanceLeavesAlone(t *testing.T) {
+	for name, do := range map[string]func(r *rig){
+		"the new copy can't be read": func(r *rig) {
+			r.state4 = func(server, _ string) wire.CopyState {
+				if server == "s3" {
+					return wire.Corrupt
+				}
+				return 0
+			}
+		},
+		"switched off": func(r *rig) { r.term.m.cfg.Timing.NoBalance = true },
+		"a server is restarting": func(r *rig) {
+			r.term.live["s2"].seen = time.Now().Add(-time.Minute)
+		},
+		"a server isn't compared yet": func(r *rig) { r.term.live["s2"].checked = false },
+		"not uneven enough":           func(r *rig) { r.term.m.cfg.Timing.BalancePercent = 70 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, 2, 1, 1, 1)
+			h := r.write(60, d1, d2)
+			do(r)
+			evening := false
+			r.term.even(&evening)
+			if n := r.count(h); n[d1] != 60 || n[d2] != 60 || n[d3] != 0 {
+				t.Error(n)
+			}
+			if got := r.condemned(); got != 0 {
+				t.Error("condemned", got)
+			}
+		})
+	}
+}
+
+func TestBalanceKeepsWhenTheOtherIsBad(t *testing.T) {
+	r := newRig(t, 2, 1, 1, 1)
+	h := r.write(60, d1, d2)
+	// The copies that would stay can't be read, on either server.
+	r.state4 = func(server, _ string) wire.CopyState {
+		if server != "s3" {
+			return wire.Corrupt
+		}
+		return 0
+	}
+	evening := false
+	r.term.even(&evening)
+	if got := r.condemned(); got != 0 {
+		t.Error("condemned", got, "copies though the ones to keep are damaged")
+	}
+	for _, x := range h {
+		if len(r.chunk(x).Copies) < 2 {
+			t.Fatal(r.chunk(x).Copies)
+		}
+	}
+}
+
+func TestBalanceNewMaster(t *testing.T) {
+	r := newRig(t, 1, 1, 1)
+	h := r.write(60, d1)
+	// The master fails once the new copies are noted.
+	r.fail = func(what, _ string) error {
+		if what == "condemn" {
+			return errors.New("not active")
+		}
+		return nil
+	}
+	evening := false
+	r.term.even(&evening)
+	two := 0
+	for _, x := range h {
+		if len(r.chunk(x).Copies) == 2 {
+			two++
+		}
+	}
+	if two < 25 || r.condemned() != 0 {
+		t.Fatal(two, r.condemned())
+	}
+	// The next one removes the copies too many, from the fuller disk.
+	r.fail = nil
+	r.disk(d2).Free -= uint64(two) * piece
+	for _, x := range h {
+		r.term.cut(x)
+	}
+	if n := r.count(h); n[d1] != 60-two || n[d2] != two {
+		t.Error(n, two)
+	}
+}
+
+func TestBalanceTargetFails(t *testing.T) {
+	r := newRig(t, 1, 1, 1, 1)
+	h := r.write(60, d1)
+	r.fail = func(what, server string) error {
+		if what == "pull" && server == "s2" {
+			return errors.New("no space")
+		}
+		return nil
+	}
+	evening := false
+	_, again, _ := r.term.even(&evening)
+	n := r.count(h)
+	if !again || n[d2] != 0 || n[d1]+n[d3] != 60 {
+		t.Error(again, n)
+	}
+	// It is left alone for a while.
+	pulls := len(r.syncs)
+	r.term.even(&evening)
+	for _, x := range r.ordered[len(r.ordered)-(len(r.syncs)-pulls):] {
+		if x == "pull s2" {
+			t.Error("tried again at once")
+		}
+	}
+}
+
+func TestDrainDisk(t *testing.T) {
+	// Three machines and three copies: only another disk of the same will do.
+	r := newRig(t, 3, 2, 1, 1)
+	other := diskKey{"s1", "s1-d1"}
+	h := r.write(20, d1, d2, d3)
+	r.term.m.cfg.Timing.NoBalance = true // draining goes on
+	evening := false
+	drains := func() meta.Drain {
+		var s meta.Status
+		r.state.View(func(v *meta.View) error {
+			for _, x := range v.Servers() {
+				s.Servers = append(s.Servers, meta.ServerStatus{Server: *x})
+			}
+			return nil
+		})
+		r.term.balanced(&s)
+		if len(s.Balance.Drains) != 1 {
+			t.Fatal(s.Balance.Drains)
+		}
+		return s.Balance.Drains[0]
+	}
+	r.must("server-drain", &meta.DrainServer{ID: "s1", Disk: "/s1-d0", Drain: true})
+	// What the new copy is read as decides whether the record changes at all.
+	r.state4 = func(_, disk string) wire.CopyState {
+		if disk == other.disk {
+			return wire.Corrupt
+		}
+		return 0
+	}
+	r.term.even(&evening)
+	if n := r.count(h); n[d1] != 20 || r.condemned() != 0 {
+		t.Fatal("replaced by a copy that can't be read", n)
+	}
+	r.state4 = nil
+	clear(r.term.bal.refused)
+	if moved, _, _ := r.term.even(&evening); moved != 20 {
+		t.Fatal("moved", moved)
+	}
+	if n := r.count(h); n[d1] != 0 || n[other] != 20 || r.condemned() != 20 {
+		t.Fatal(n, r.condemned())
+	}
+	if d := drains(); d.Disk != "/s1-d0" || !d.Known || d.Left != 20 {
+		t.Error("counted before the moves:", d)
+	}
+	r.term.even(&evening)
+	if d := drains(); !d.Known || d.Left != 0 {
+		t.Error("not empty:", d)
+	}
+	// It stays drained when its server says hello again, and is given nothing.
+	r.must("server-put", &meta.PutServer{Server: meta.Server{ID: "s1", Machine: "machine-s1", Addr: "x",
+		Disks: []meta.Disk{{ID: d1.disk, Path: "/s1-d0"}, {ID: other.disk, Path: "/s1-d1"}}}})
+	p, _ := r.term.places()
+	if s := p.servers["s1"]; s.mayTake(d1.disk) || !s.mayTake(other.disk) {
+		t.Error("may take", s.DrainDisks)
+	}
+	if x := r.apply("server-drain", &meta.DrainServer{ID: "s1", Disk: "/nowhere", Drain: true}); x.Err == nil {
+		t.Error("drained a disk that there isn't")
+	}
+	r.must("server-drain", &meta.DrainServer{ID: "s1", Disk: d1.disk})
+	p, _ = r.term.places()
+	if !p.servers["s1"].mayTake(d1.disk) {
+		t.Error("still draining")
+	}
+}

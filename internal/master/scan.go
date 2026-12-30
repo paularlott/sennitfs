@@ -2,6 +2,7 @@ package master
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -69,7 +70,7 @@ func (t *term) signature() string {
 			disks = append(disks, d)
 		}
 		slices.Sort(disks)
-		l = append(l, fmt.Sprint(id, s.where, s.instance, s.Draining, disks))
+		l = append(l, fmt.Sprint(id, s.where, s.instance, s.Draining, s.DrainDisks, disks))
 	}
 	slices.Sort(l)
 	return strings.Join(l, "|")
@@ -369,7 +370,7 @@ func (t *term) judge(p *place, c *meta.Chunk, need, atOnce int, extra map[meta.S
 		// Adopting a copy that is there already costs less than making one.
 		var maybe []meta.Copy
 		for s, i := range extra {
-			if srv := p.servers[i.at.server]; srv != nil && !healthy[srv.Machine] && !waiting[srv.Machine] && !srv.Draining {
+			if srv := p.servers[i.at.server]; srv != nil && !healthy[srv.Machine] && !waiting[srv.Machine] && srv.mayTake(i.at.disk) {
 				maybe = append(maybe, meta.Copy{Server: i.at.server, Disk: i.at.disk, Stamp: s})
 			}
 		}
@@ -572,19 +573,9 @@ func (t *term) cut(h meta.Hash) {
 			good = append(good, held{x, s})
 		}
 	}
-	// Those to go come last: on servers being emptied, then on the fullest.
-	slices.SortStableFunc(good, func(a, b held) int {
-		if a.s.Draining != b.s.Draining {
-			if b.s.Draining {
-				return -1
-			}
-			return 1
-		}
-		if a.s.free > b.s.free {
-			return -1
-		}
-		return 1
-	})
+	// Those to go come last: on servers and disks being emptied, then on the
+	// fullest.
+	slices.SortStableFunc(good, func(a, b held) int { return cmp.Compare(a.s.crowding(a.c), b.s.crowding(b.c)) })
 	var keep []meta.Stamp
 	machines := map[string]bool{}
 	var drop []meta.Copy
@@ -612,7 +603,7 @@ func (t *term) cut(h meta.Hash) {
 		r.Items = append(r.Items, meta.CondemnItem{Hash: h, Drop: x.Stamp, Keep: keep, Extra: true})
 	}
 	var n int
-	if err := t.m.own(t.ctx, "condemn", r, &n); err == nil {
+	if err := t.own(t.ctx, "condemn", r, &n); err == nil {
 		t.count(func(s *meta.RepairStatus) { s.CopiesCut += uint64(n) })
 	}
 }
