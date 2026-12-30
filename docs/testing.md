@@ -121,6 +121,8 @@ With hard links, special files and what was put right since:
 
 **What the suites found:** over NFSv4.0 a file's owner who had taken their own right to write away could still empty it with `O_TRUNC`, since the server didn't look what the file had been opened for. Requests in several fragments were refused, which no kernel's client sends. Closing a file left its locks. All three have tests in `internal/nfs` or go-nfs.
 
+**`chmod/00.t` fails now and then on the mount** (seen once, checks 88 and 92). A file or folder made in memory shows the client's time as its change time (ctime), and gets the master's when it is saved, about 11 ms later. The test sees it when a second ends in between. It isn't in the list, as it mostly passes.
+
 ## S3 and NFS
 
 - **`test/nfs.sh`**, NFSv3 and v4.0, passed. A whole cluster, both NFS servers mounted by Linux: files written over one protocol read over the other, uid, gid and mode kept, renames, a few bytes changed inside a file. Then writing through both servers while the active master is paused for 15 s and a chunk server for 10 s: no write failed, and all of them were right through the other server and over S3.
