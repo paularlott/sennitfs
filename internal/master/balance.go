@@ -43,8 +43,8 @@ type balance struct {
 	moving     bool
 	left       uint64 // bytes above the average
 	moved      uint64 // chunks, since this master became active
-	// drains has how many copies were on each disk and server being drained
-	// when all chunks were last gone through. "" as disk is the whole server.
+	// drains has how many copies are on each disk and server being drained:
+	// counted before moving, and counted down. "" as disk is the whole server.
 	drains map[diskKey]uint64
 }
 
@@ -136,7 +136,7 @@ func (t *term) planFrom(p *place) *plan {
 			}
 			used := float64(d.Total) - float64(min(d.Free, d.Total)) - going[k]
 			l = append(l, tank{key: k, machine: s.Machine, total: float64(d.Total), used: used,
-				takes: s.mayTake(id) && now.After(t.bal.refused[k])})
+				takes: s.mayTake(id), shut: now.Before(t.bal.refused[k])})
 		}
 	}
 	return newPlan(l, float64(t.m.cfg.Timing.BalancePercent)/100)
@@ -178,10 +178,12 @@ func (t *term) even(evening *bool) (moved int, again, walked bool) {
 		*evening = true
 	}
 	t.note(pl, *evening)
-	if !*evening && len(drains) == 0 {
-		t.bal.mu.Lock()
-		t.bal.drains = nil
-		t.bal.mu.Unlock()
+	defer func() {
+		if moved > 0 {
+			t.log.Info("moved chunks between disks", "chunks", moved, "disks", pl.describe())
+		}
+	}()
+	if !t.countDrains(drains) || !*evening && len(drains) == 0 {
 		return 0, false, false
 	}
 
@@ -233,14 +235,6 @@ func (t *term) even(evening *bool) (moved int, again, walked bool) {
 				k := diskKey{x.Server, x.Disk}
 				on = append(on, k)
 				at, s := p.of(x)
-				if s != nil {
-					if _, ok := drains[diskKey{x.Server, ""}]; ok {
-						drains[diskKey{x.Server, ""}]++
-					}
-					if _, ok := drains[k]; ok {
-						drains[k]++
-					}
-				}
 				if at != up {
 					allUp = false
 					continue
@@ -285,16 +279,59 @@ func (t *term) even(evening *bool) (moved int, again, walked bool) {
 	if !flush() || t.ctx.Err() != nil {
 		return moved, false, false
 	}
-	for _, n := range drains {
-		again = again || n > 0
-	}
+	// What is shown of a drain is kept fresh: a write that was under way may
+	// have put something on it since.
+	again = again || len(drains) > 0
 	t.bal.mu.Lock()
 	for _, until := range t.bal.refused {
 		again = again || time.Now().Before(until)
 	}
-	t.bal.drains = drains
 	t.bal.mu.Unlock()
 	return moved, again, true
+}
+
+// countDrains counts what is on the disks and servers being drained.
+func (t *term) countDrains(drains map[diskKey]uint64) bool {
+	var after *meta.Hash
+	for len(drains) > 0 {
+		var chunks []*meta.Chunk
+		if err := t.view(func(v *meta.View) error { chunks = v.Chunks(after, scanPage); return nil }); err != nil || t.ctx.Err() != nil {
+			return false
+		}
+		if len(chunks) == 0 {
+			break
+		}
+		after = &chunks[len(chunks)-1].Hash
+		for _, c := range chunks {
+			if !c.Used() {
+				continue
+			}
+			for _, x := range c.Copies {
+				for _, k := range []diskKey{{x.Server, ""}, {x.Server, x.Disk}} {
+					if _, ok := drains[k]; ok {
+						drains[k]++
+					}
+				}
+			}
+		}
+	}
+	t.bal.mu.Lock()
+	t.bal.drains = drains
+	t.bal.mu.Unlock()
+	return true
+}
+
+// gone counts down for moves off disks being drained that are recorded.
+func (t *term) gone(l []*move) {
+	t.bal.mu.Lock()
+	defer t.bal.mu.Unlock()
+	for _, m := range l {
+		for _, k := range []diskKey{{m.from.server, ""}, m.from} {
+			if n := t.bal.drains[k]; m.drain && n > 0 {
+				t.bal.drains[k] = n - 1
+			}
+		}
+	}
 }
 
 // note says what there is to tell of evening out.
@@ -394,16 +431,26 @@ func (t *term) moveAll(l []*move) (moved int) {
 		drop.Items = append(drop.Items, meta.CondemnItem{Hash: m.h, Drop: old, Keep: keep, Extra: true})
 		mu.Unlock()
 	})
+	var within, between []*move
 	for _, m := range l {
-		if m.ok && m.within {
-			moved++
+		switch {
+		case m.ok && m.within:
+			within = append(within, m)
+		case m.ok:
+			between = append(between, m)
 		}
 	}
+	moved = len(within)
+	t.gone(within)
 	if len(drop.Items) > 0 {
 		slices.SortFunc(drop.Items, func(a, b meta.CondemnItem) int { return cmp.Compare(a.Hash.String(), b.Hash.String()) })
 		var n int
 		if t.own(t.ctx, "condemn", drop, &n) == nil {
 			moved += n
+			// Which weren't isn't said: then the next count tells.
+			if n == len(between) {
+				t.gone(between)
+			}
 		}
 	}
 	t.bal.mu.Lock()
@@ -516,11 +563,10 @@ func (t *term) balanced(s *meta.Status) {
 			add("", "")
 		}
 		for _, id := range x.DrainDisks {
-			path := id
+			// One that was taken away is no longer told of.
 			if i := slices.IndexFunc(x.Disks, func(d meta.Disk) bool { return d.ID == id }); i >= 0 {
-				path = x.Disks[i].Path
+				add(id, x.Disks[i].Path)
 			}
-			add(id, path)
 		}
 	}
 }

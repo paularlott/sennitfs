@@ -104,6 +104,17 @@ sennit bucket copies media 3 --write-copies 3
 - **`--chunk-size`** sets what the files of a new bucket are cut in, from 4KiB to 4MiB, and can't be changed later (over S3 `x-sennit-chunk-size`, in bytes). The default, 1 MiB, is right for files. With 64KiB, reading here and there in large files is faster, as databases do, but there is 16 times as much metadata for them.
 - `late_copies` in `[master]`, 32 by default, is how many are made at once.
 
+## Disks and servers that come and go
+
+Add a chunk server or a disk, or change a disk's limit, and chunks move by themselves until all disks are about equally full for their size. `sennit status` shows how much is left, and so does the web UI.
+
+```bash
+sennit server drain node2 /mnt/ssd1   # empty one disk, or leave out the folder for the whole server
+sennit status                         # "empty, can be taken away"
+```
+
+In `[master]`: `balance_percent` (5) is how far from the average a disk may be before chunks move, `balance_mbps` (50) how fast they move, and `no_balance = true` switches it off.
+
 ## Run it on several machines
 
 Each machine has one configuration with the roles it takes. Make the key once with `sennit key` and put the same one on all, readable only by the user Sennit runs as.
@@ -162,7 +173,7 @@ Leave out the sections a machine shouldn't do. `sennit run --help` lists all set
 
 - **Which roles run is up to the file:** a role runs when its section is there. An environment variable for another role does nothing, and a flag for one is an error.
 - **The cluster key and the UI's password** can only be given this way as files, `--cluster-key-file` and `--ui-password-file`, as others on the machine can see a command line.
-- **The size after a disk's folder** (`30GB`, `1.5TB`) is the most Sennit takes there, with all it needs besides content. New chunks go to the disks in proportion to what is left on each. A smaller one than is in use deletes and moves nothing: that disk just gets no new chunks until enough was deleted. A change needs a restart of that chunk server.
+- **The size after a disk's folder** (`30GB`, `1.5TB`) is the most Sennit takes there, with all it needs besides content. New chunks go to the disks in proportion to what is left on each. With a smaller one than is in use, chunks move to other disks until it fits in with them; nothing moves if the others are no emptier. A change needs a restart of that chunk server.
 - **Folders and files** in the configuration are relative to it, and otherwise to where Sennit is started.
 - `status`, `bucket`, `user`, `server` and `mount` take `--masters`, `--cluster-key-file` and `--log-level`, and with the first two need no file.
 - `sennit dev` doesn't pass these variables on to its processes.
@@ -186,6 +197,7 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/fault/run.sh 8 4 -chunks 4` | **The failure test:** 8 runs, 4 at once. Real processes are killed, paused, cut off and brought back with old data during writes |
 | `test/locks.sh` | Locks between two mounts, while the active master is killed, and after a mount that has one is |
 | `test/network.sh` | Three machines on two networks: what goes over which, with the second one down, and after a lost disk |
+| `test/balance.sh` | Chunks moving: a server and a disk added, a limit shrunk, a disk drained, with the active master and a chunk server killed meanwhile |
 | `test/copies.sh` | Copies made after the write, with a chunk server down and the active master killed |
 | `test/clone.sh` | Who may do what with `sennit clone` |
 | `test/nfs.sh 4` | A whole cluster in a container, mounted over NFSv4.0 (or `3`) and used over S3 as well, also during a failover |

@@ -3,7 +3,9 @@ package master
 import (
 	"cmp"
 	"encoding/binary"
+	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/paularlott/sennit/internal/chunkstore"
 	"github.com/paularlott/sennit/internal/meta"
@@ -23,7 +25,8 @@ type tank struct {
 	machine string
 	total   float64
 	used    float64 // as it will be
-	takes   bool    // may be given copies
+	takes   bool    // may hold copies: it counts for the average
+	shut    bool    // but is given none just now, as a copy couldn't be made on it
 }
 
 func (k *tank) full() float64 { return fill(k.total, k.used) }
@@ -63,6 +66,19 @@ func (p *plan) mean() float64 {
 func (p *plan) uneven(by float64) bool {
 	m := p.mean()
 	return slices.ContainsFunc(p.tanks, func(k *tank) bool { return k.takes && (k.full() > m+by || k.full() < m-by) })
+}
+
+// describe says how full each disk is, for the log.
+func (p *plan) describe() string {
+	var l []string
+	for _, k := range p.tanks {
+		s := fmt.Sprintf("%s:%.0f%%", k.key.server, 100*k.full())
+		if !k.takes || k.shut {
+			s += " (not to)"
+		}
+		l = append(l, s)
+	}
+	return strings.Join(l, " ")
 }
 
 // excess is the bytes on disks above the average: about what is left to move.

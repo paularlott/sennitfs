@@ -21,7 +21,7 @@ func (s *server) mayTake(disk string) bool {
 // mayHold says whether a copy of a chunk may go to a disk, given the machines
 // that have one that stays: never two on one machine.
 func (k *tank) mayHold(size float64, machines []string) bool {
-	return k.takes && k.total-k.used-size >= margin && !slices.Contains(machines, k.machine)
+	return k.takes && !k.shut && k.total-k.used-size >= margin && !slices.Contains(machines, k.machine)
 }
 
 // fill is how full a disk is, from 0 to 1.

@@ -29,10 +29,10 @@ type rig struct {
 
 	mu      sync.Mutex
 	stored  map[diskKey]map[meta.Stamp]meta.Hash
-	syncs   []bool                               // of each pull
-	fail    func(what, server string) error      // "pull", "condemn" (of the master, with no server)
+	syncs   []bool                                   // of each pull
+	fail    func(what, server string) error          // "pull", "condemn" (of the master, with no server)
 	state4  func(server, disk string) wire.CopyState // what a verify finds, 0 for what is there
-	ordered []string                             // what was done, in order
+	ordered []string                                 // what was done, in order
 }
 
 // A disk, and a chunk that is a hundredth of it.
@@ -393,6 +393,12 @@ func TestBalanceTargetFails(t *testing.T) {
 	if !again || n[d2] != 0 || n[d1]+n[d3] != 60 {
 		t.Error(again, n)
 	}
+	// What is on it still counts, so that the others aren't evened out as if it
+	// weren't there, only to be evened out again.
+	p, _ := r.term.places()
+	if k := r.term.planFrom(p).by[d2]; !k.takes || !k.shut {
+		t.Error("left out altogether", k.takes, k.shut)
+	}
 	// It is left alone for a while.
 	pulls := len(r.syncs)
 	r.term.even(&evening)
@@ -436,6 +442,9 @@ func TestDrainDisk(t *testing.T) {
 	if n := r.count(h); n[d1] != 20 || r.condemned() != 0 {
 		t.Fatal("replaced by a copy that can't be read", n)
 	}
+	if d := drains(); !d.Known || d.Left != 20 {
+		t.Error("not counted:", d)
+	}
 	r.state4 = nil
 	clear(r.term.bal.refused)
 	if moved, _, _ := r.term.even(&evening); moved != 20 {
@@ -444,11 +453,8 @@ func TestDrainDisk(t *testing.T) {
 	if n := r.count(h); n[d1] != 0 || n[other] != 20 || r.condemned() != 20 {
 		t.Fatal(n, r.condemned())
 	}
-	if d := drains(); d.Disk != "/s1-d0" || !d.Known || d.Left != 20 {
-		t.Error("counted before the moves:", d)
-	}
-	r.term.even(&evening)
-	if d := drains(); !d.Known || d.Left != 0 {
+	// Counted before the moves and down with each, so shown while they go on.
+	if d := drains(); d.Disk != "/s1-d0" || !d.Known || d.Left != 0 {
 		t.Error("not empty:", d)
 	}
 	// It stays drained when its server says hello again, and is given nothing.
