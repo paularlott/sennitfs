@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -62,6 +63,10 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 	fmt.Fprintf(w, "being repaired\t%d (%d copies made, %d removed since this master became active)\n", r.Repairing, r.CopiesMade, r.CopiesCut)
 	if n := s.Info.Unfilled; n > 0 {
 		fmt.Fprintf(w, "clones being filled\t%d folders or more to go. All in them can be used\n", n)
+	}
+	for _, x := range s.Stuck {
+		fmt.Fprintf(w, "CAN'T BE USED\t%s since %s: %s. When %s is back that ends by itself; \"sennit server give-up-journal %d\" uses the file without its last changes\n",
+			x.Path, humanize.Time(time.Unix(0, x.Since)), x.Why, strings.Join(x.Servers, " or "), x.Ino)
 	}
 	b := s.Balance
 	switch {

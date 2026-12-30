@@ -348,8 +348,33 @@ func TestJournalOnNone(t *testing.T) {
 		}
 	}()
 	<-done
+	time.Sleep(3 * time.Second)
+	x.c.Keeper().TakeIn(context.Background(), x.ino)
+	if l := x.c.Keeper().Stuck(); len(l) != 1 || l[0].Ino != x.ino || l[0].Path != "files/db" || len(l[0].Servers) != 2 {
+		t.Errorf("stuck: %+v", l)
+	}
 	x.ok(x.c.Start("s2"))
 	x.has(b, want)
+}
+
+// Without them the file can be used as it was saved, if somebody says so.
+func TestJournalGivenUp(t *testing.T) {
+	x := newJournalTest(t, 2, 2)
+	a, b := x.machine("a"), x.machine("b")
+	x.steps(a)
+	k, ctx := x.c.Keeper(), context.Background()
+	if k.GiveUp(ctx, x.ino) == nil {
+		t.Error("a journal that is in use was given up")
+	}
+	a.kill()
+	x.c.Stop("s1")
+	x.c.Stop("s2")
+	if k.TakeIn(ctx, x.ino) == nil {
+		t.Fatal("a journal was taken in from nowhere")
+	}
+	x.ok(k.GiveUp(ctx, x.ino))
+	_, err := b.read(x.ino, 0, 100)
+	x.ok(err)
 }
 
 // Who was cut off finds out before it uses what it has.

@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -41,8 +42,14 @@ type Keeper struct {
 	// Leave says that nothing more should be put on a chunk server.
 	Leave func(server string) bool
 
-	mu   sync.Mutex
-	busy map[uint64]*job
+	mu    sync.Mutex
+	busy  map[uint64]*job
+	stuck map[uint64]stuck
+}
+
+type stuck struct {
+	since time.Time
+	err   error
 }
 
 type job struct {
@@ -136,6 +143,17 @@ func (k *Keeper) TakeIn(ctx context.Context, ino uint64) error {
 			j.err = k.take(ctx, ino)
 			k.mu.Lock()
 			delete(k.busy, ino)
+			if j.err == nil {
+				delete(k.stuck, ino)
+			} else if s, ok := k.stuck[ino]; ok || ctx.Err() == nil {
+				if !ok {
+					if s.since = time.Now(); k.stuck == nil {
+						k.stuck = map[uint64]stuck{}
+					}
+				}
+				s.err = j.err
+				k.stuck[ino] = s
+			}
 			k.mu.Unlock()
 			close(j.done)
 		}()
@@ -147,6 +165,49 @@ func (k *Keeper) TakeIn(ctx context.Context, ino uint64) error {
 	case <-ctx.Done():
 		return &meta.Error{Code: meta.Unavailable, Text: "waiting for a file's journal: " + ctx.Err().Error()}
 	}
+}
+
+// Stuck lists files whose journals couldn't be taken in for some seconds.
+func (k *Keeper) Stuck() (l []meta.Stuck) {
+	k.mu.Lock()
+	for ino, s := range k.stuck {
+		if time.Since(s.since) > 3*lookEach {
+			l = append(l, meta.Stuck{Ino: ino, Since: s.since.UnixNano(), Why: s.err.Error()})
+		}
+	}
+	k.mu.Unlock()
+	slices.SortFunc(l, func(a, b meta.Stuck) int { return cmp.Compare(a.Ino, b.Ino) })
+	k.State.View(func(v *meta.View) error {
+		l = slices.DeleteFunc(l, func(s meta.Stuck) bool { _, ok := v.Journal(s.Ino); return !ok })
+		for n := range l {
+			j, _ := v.Journal(l[n].Ino)
+			l[n].Servers, l[n].Path = j.Servers, v.PathOf(l[n].Ino)
+		}
+		return nil
+	})
+	return l
+}
+
+// GiveUp has a file be as it was last saved. What is only in its journal is lost.
+func (k *Keeper) GiveUp(ctx context.Context, ino uint64) error {
+	var j *meta.Journal
+	if err := k.State.View(func(v *meta.View) error { j, _ = v.Journal(ino); return nil }); err != nil {
+		return err
+	}
+	if j == nil {
+		return &meta.Error{Code: meta.NoEntry, Text: "the file has no journal"}
+	}
+	k.mu.Lock()
+	_, ok := k.stuck[ino]
+	k.mu.Unlock()
+	if !ok {
+		return &meta.Error{Code: meta.Invalid, Text: "the file's journal can be read, or nobody has tried yet"}
+	}
+	if err := k.Do(ctx, "journal-seal", &meta.SealJournal{Ino: ino, ID: j.ID}, nil); err != nil {
+		return err
+	}
+	k.Log.Warn("a journal was given up by hand, and the last changes of a file with it", "file", ino, "servers", j.Servers)
+	return k.Do(ctx, "journal-taken", &meta.JournalTaken{Ino: ino, ID: j.ID}, nil)
 }
 
 func (k *Keeper) take(ctx context.Context, ino uint64) error {

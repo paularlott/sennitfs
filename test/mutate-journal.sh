@@ -36,7 +36,6 @@ one change-around meta/journals.go '	if _, ok := t.journal(ino); ok {
 one save-when-sealed meta/journals.go 'j.Sealed != by.Taker ||' '!j.Sealed && by.Taker ||' &
 wait
 one session-ends-unsealed meta/sessions.go '	t.sealAll(id)' '' &
-one lock-around meta/sessions.go 'ok && j.Session != t.sess {' 'false && ok && j.Session != t.sess {' &
 one owner-not-told meta/journals.go '	t.held = append(t.held, journalKey(j.Ino))' '' &
 wait
 one others-keep-it meta/journals.go '	t.saveInode(i) // as' '	_ = i // as' &

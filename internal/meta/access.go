@@ -193,12 +193,13 @@ var commands = map[string]access{
 	"unlock-all": {forFiles, allowed},
 	"lock-give":  {forFiles, in(func(s *scope, r *GiveLocks) *Error { return s.file(r.Ino, false) })},
 
-	"user-new":      {forPeople, nil}, // becomes user-put
-	"user-put":      {forMaster, nil},
-	"user-delete":   {forPeople, nil},
-	"server-drain":  {forPeople, nil},
-	"server-tag":    {forPeople, nil},
-	"server-forget": {forPeople, nil}, // the master looks first whether it may be
+	"user-new":        {forPeople, nil}, // becomes user-put
+	"user-put":        {forMaster, nil},
+	"user-delete":     {forPeople, nil},
+	"server-drain":    {forPeople, nil},
+	"server-tag":      {forPeople, nil},
+	"journal-give-up": {forPeople, nil}, // which isn't put in the log as such
+	"server-forget":   {forPeople, nil}, // the master looks first whether it may be
 
 	"key-new":    {forAdmin, nil}, // becomes key-put
 	"key-put":    {forMaster, nil},

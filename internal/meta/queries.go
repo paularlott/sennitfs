@@ -131,6 +131,7 @@ type (
 		Work    Work
 		Locked  int // files with locks, counted up to MaxLocked
 		Balance BalanceStatus
+		Stuck   []Stuck
 	}
 	// BalanceStatus is about chunks moving between disks.
 	BalanceStatus struct {

@@ -152,6 +152,14 @@ func (v *View) Damaged(good func(Copy) bool, max int) (paths []string, files int
 	return paths, files
 }
 
+// PathOf is the bucket and path of a file, as far as is known.
+func (v *View) PathOf(ino uint64) string {
+	if i, ok := v.t.inode(ino); ok {
+		return v.pathOf(i)
+	}
+	return "?"
+}
+
 // pathOf is the bucket and path of a file.
 func (v *View) pathOf(i *Inode) string {
 	var names []string

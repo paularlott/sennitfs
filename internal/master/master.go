@@ -467,6 +467,15 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (rep *meta.Reply,
 		}
 	case "user-put":
 		return nil, &meta.Error{Code: meta.Denied, Text: "use user-new"}
+	case "journal-give-up":
+		var g meta.GiveUpJournal
+		if err := meta.Decode(c.Body, &g); err != nil {
+			return nil, &meta.Error{Code: meta.Invalid, Text: err.Error()}
+		}
+		if err := t.keeper.GiveUp(ctx, g.Ino); err != nil {
+			return nil, err
+		}
+		return &meta.Reply{}, nil
 	case "journal-open":
 		x, done, err := t.keeper.Prepare(ctx, c)
 		if err != nil {

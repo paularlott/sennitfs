@@ -414,9 +414,7 @@ var boot = sync.OnceValue(func() string {
 	return strings.TrimSpace(string(b))
 })
 
-// Pack makes a change's body of what was written, and Unpack the opposite.
-func Pack(mtime int64, l []client.Span) []byte { return client.PackJournal(mtime, l) }
-
+// Unpack is the opposite of client.PackJournal.
 func Unpack(b []byte) (mtime int64, l []client.Span, err error) {
 	bad := errors.New("a change in a journal makes no sense")
 	if len(b) < 8 {

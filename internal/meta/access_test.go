@@ -11,7 +11,7 @@ import (
 
 // Every operation and query has an entry that says who may ask for it.
 func TestAllHaveAccess(t *testing.T) {
-	made := []string{"user-new", "key-new"} // by the active master into others
+	made := []string{"user-new", "key-new", "journal-give-up"} // by the active master into others
 	for name, o := range ops {
 		a, ok := commands[name]
 		if !ok {
@@ -38,7 +38,7 @@ func TestAllHaveAccess(t *testing.T) {
 		}
 	}
 	// What no gateway or mount may ever ask for, written out once more.
-	for _, name := range strings.Fields("bucket-update user-new user-put user-delete server-drain server-forget key-new key-put key-revoke key-allow") {
+	for _, name := range strings.Fields("bucket-update user-new user-put user-delete server-drain server-forget journal-give-up key-new key-put key-revoke key-allow") {
 		for _, r := range []string{"s3", "nfs", "mount", "chunks"} {
 			if slices.Contains(commands[name].may, r) {
 				t.Errorf("%s may ask for %s", r, name)

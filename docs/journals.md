@@ -1,42 +1,58 @@
 # Design: small overwrites straight to the chunk servers
 
-Not built yet. This is for deciding whether to.
-
 ## Why
 
-A program that writes 4 KB and waits until it is safe waits for two trips over the network: from the mount to the active master and back, and from there to another master and back. With servers 0.42 ms apart that was 0.84 of 1.04 ms (one Intel server, three masters in one container with that delay, one job). The masters' own work after a majority has the change takes 0.02 ms, so making them faster gains nothing more here.
-
-Sent straight to the chunk servers, all at the same time, it is **one trip**. The estimate is 0.6 to 0.7 ms instead of 1.04. It hasn't been measured.
+A program that writes 4 KB and waits until it is safe waited for two trips over the network: from the mount to the active master and back, and from there to another master and back. Sent straight to the chunk servers, all at the same time, it is **one trip**. What that gains is in [benchmarks.md](benchmarks.md).
 
 ## How
 
-A mount that keeps changing a file in small steps gets a **journal** for it: a short list of changes on as many chunk servers as the bucket has write copies, each on another machine.
+A mount that keeps changing a file in small steps gets a **journal** for it: a list of changes on as many chunk servers as the bucket has write copies, each on another machine.
 
-1. **Opening.** After a few small synced changes of a file within 2 seconds the mount asks the active master for a journal. That is an entry in the masters' log: this file, this journal, these chunk servers, this mount. A file has one at most.
-2. **Writing.** The mount numbers each change and sends it to all the journal's chunk servers at once: number, place in the file, content, checksum. Each adds it to the end and answers. **The program gets its answer once all of them have it.** A chunk server takes the next number only.
-3. **Taking it in.** Every few MB, or when the file is quiet for some seconds, the mount stores what changed the usual way, as chunks, with one ordinary change in the masters' log. That says up to which number the journal is in the file now, and the chunk servers drop that part.
-4. **Closing.** When the file is closed, when it is quiet, or when anybody else wants it.
+1. **Opening.** At the third synced change of no more than 64 KB within 2 seconds the mount asks the active master for a journal. The master chooses the chunk servers, makes the journal there, and notes in its log: this file, this journal, these chunk servers, this mount. A file has one at most. Files with setuid or setgid get none.
+2. **Writing.** The mount numbers each change and sends it to all the journal's chunk servers at once: number, time, places in the file, content, checksum. **The program gets its answer once all of them have it.** A chunk server takes the next number only. Each change has all that was written before it, synced or not, so what is in the journal is always the beginning of what was written.
+3. **Saving.** What was written stays in the mount's memory as well, and is saved in the background the usual way, as chunks. That save also says up to which number the journal is in the file now: both are one entry of the masters' log. The chunk servers then drop what isn't needed.
+4. **Closing.** After 5 seconds without a change, or when the file is cut or its attributes are set.
+5. **Taking it in.** When anybody else wants the file, or the mount is gone.
 
 Chunks are still never changed in place. The journal is only added to.
 
+`sennit mount --no-journals` does without. NFS and S3 have none.
+
+## One way to end it
+
+There is no asking the mount to give a journal back. **Whoever wants the file, and whether the mount is alive or not, the active master does the same:**
+
+1. It notes in its log that the journal is **sealed**. From then on the mount's saves by it are refused, and the mount is told before anybody else gets an answer. It then forgets what it had in the journal, as that isn't its to save any more. What wasn't in it yet it saves as any other write.
+2. It seals the journal on the chunk servers, which then refuse more.
+3. It puts what isn't in the file yet there, in order.
+4. It notes that the file has no journal, and has the chunk servers delete it.
+
+If the master dies in between, the next one does it again. Nobody else can change the file meanwhile, and an older master's late change is refused, as each says which number it follows.
+
+**The state itself refuses** all that would show or change a file that has a journal: reading, listing, writing, cutting, renaming, removing, cloning a folder above it. The master then takes the journal in and tries again. So nothing can go around it. Only the mount that has it may read the file, and save by it. A lock takes no journal away: who gets one has to ask before reading or writing.
+
+A mount whose journal was taken away waits 2 seconds before it asks for the next one, and twice as long each time, up to a minute.
+
 ## Why it is safe
 
-**One order for every change.** Only one mount writes a journal, and it numbers the changes. Anything else about the file goes through the active master: another machine reading, writing, renaming, deleting, cloning, cutting it, S3, NFS, a lock. Before the master answers it has the mount take the journal in, as it does today with folders that a mount holds. So two machines never write past each other, and nobody reads old content.
+**One order for every change.** Only one mount writes a journal, and it numbers the changes. All else about the file goes through the active master.
 
-**What was acknowledged is on enough machines**: as many as the bucket's write copies, as now.
+**What was acknowledged is on enough machines**: as many as the bucket's write copies.
 
 | What happens | What is done | Acknowledged changes |
 | --- | --- | --- |
-| The mount dies | Its lease ends after a second. The active master **seals** the journal on the chunk servers, which then refuse more, and takes in the longest one it finds | All there: each is on every one of them |
-| The mount is only cut off | The same. When it comes back, its next change is refused by the sealed ones, and as it needs all of them, one that is sealed is enough | All there. Changes that were not acknowledged may be there or not, as with any disk |
-| A chunk server dies or hangs | The mount still has in memory all that isn't taken in. It saves that through the masters, and asks for another journal elsewhere | All there. The write under way waits, for about a second |
-| Mount and one chunk server die together | The master seals and reads the other one | All there |
-| Mount and all chunk servers of the journal are away | The file can't be read until one is back, and `sennit status` has to say so | There when one is back. Gone only if all those disks are |
-| The active master changes | The journal is in the log, so the new one knows of it. The mount writes on meanwhile | All there |
-| Power fails everywhere at once | As for chunks and the masters' log today: what wasn't on the disks yet is lost | The last moments can be lost, as now |
-| Taking it in is asked for twice | The file's record has the number it is at, so nothing is taken in twice or on top of something later | All there |
+| The mount dies | Who wants the file has the journal taken in at once. Else that is done when its session ends | All there: each is on every one of the chunk servers |
+| The mount is only cut off from the masters | The same, once its lease is over: after about a second. From then on it calls nothing safe that it adds, and asks the masters before it uses what it has | All there. Changes that were not acknowledged may be there or not, as with any disk |
+| A chunk server dies or hangs | The mount gives the journal up after a second and saves through the masters | All there |
+| Mount and one chunk server die together | The master takes in the other one's | All there |
+| Mount and all chunk servers of the journal are away | The file can't be read until one is back | There when one is back. Gone only if all those disks are |
+| A chunk server's machine went down since, or some of its journal can't be read | It isn't trusted to have all of it: the others are asked too, and waited for. The longest one counts | All there, if one of the others is |
+| The active master changes | The journal is in the log, so the new one knows of it. The mount writes on meanwhile, as long as its lease lasts | All there |
+| Power fails everywhere at once | As for chunks and the masters' log: what wasn't on the disks yet is lost | The last moments can be lost |
 
-**Locks:** when a session ends, its journals are sealed and taken in before another gets a lock on the file. So nobody writes on under a lock that is lost.
+**Locks:** when a session ends, its journals are sealed in the same entry of the log. So nobody writes on under a lock that is lost.
+
+**Late requests:** only the active master can make a journal. A change for one that a chunk server doesn't know is refused, so one that comes late can't bring it back.
 
 ## The masters keep metadata only
 
@@ -56,10 +72,8 @@ It goes only after journals have passed their crash tests. Without either, each 
 
 It also works for buckets with three copies and with rules by tags, where small changes can't go in the masters' log today.
 
-## Before it counts as done
+## How it is tested
 
-- A first version of only step 2, to measure whether the gain is real. **If it is under a quarter, stop.**
-- A model test: random changes, readers and locks from several machines, with mounts, chunk servers and masters dying, cut off and coming back late, and answers lost. After each run every acknowledged change has to be there, in order.
-- Each rule above broken on purpose, one at a time, to see that a test notices.
-- SQLite's and MariaDB's own checks after the mount was killed in the middle of writing.
-- The same measurements as in [benchmarks.md](benchmarks.md), on the servers.
+- `TestJournalModel` (package nfs): three machines change one file under a lock and another reads it without, while machines are switched off, cut off and lose their sessions, chunk servers go down and lose what they had, masters change, and answers get lost. After each change of hands every acknowledged change has to be there, in order.
+- `test/mutate-journal.sh` breaks each rule on purpose, one at a time, to see that a test notices.
+- `test/journal.sh` kills the mount in the middle of writing, and has SQLite and MariaDB check what is left.

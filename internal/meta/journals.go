@@ -88,6 +88,21 @@ type (
 	}
 )
 
+// Stuck is a file that can't be used, as its last changes can't be read.
+type Stuck struct {
+	Ino     uint64   `msgpack:"i"`
+	Path    string   `msgpack:"p"`
+	Servers []string `msgpack:"v"`
+	Since   int64    `msgpack:"s"`
+	Why     string   `msgpack:"w"`
+}
+
+// GiveUpJournal is "journal-give-up": the file is to be as it was last saved,
+// without what is only in its journal. The active master does that.
+type GiveUpJournal struct {
+	Ino uint64 `msgpack:"i"`
+}
+
 func journalKey(ino uint64) []byte { return key(kJournal, be8(ino)) }
 
 // journaled is passed up by panic, as unfilled is.
