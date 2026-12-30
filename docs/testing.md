@@ -150,6 +150,18 @@ With hard links, special files and what was put right since:
 
 Not tried: the mount on another kernel than OrbStack's, the AWS command line and SDKs, macOS and Windows as NFS clients, Kerberos.
 
+## Tags, idle data, disk cache and keys (0.3.0)
+
+All on the Mac in containers, on 30 December 2026:
+
+- **`test/place.sh`** passed: copies lie where a bucket's rule says, move when it changes and when they are idle, and come back when read. A master and a chunk server were killed while they moved, and all content was right. A chunk server killed then can keep copies that no record knows of. They only take space, and go after `leftover_wait`.
+- **`test/cache.sh`** passed: with all chunk servers stopped, a mount read all files from its disk cache, also after a restart. Damaged files in it are noticed and fetched again. It keeps to its size.
+- **`test/keys.sh`** passed: what each kind of key may and may not do, and that a revoked one is refused.
+- **From 0.2.1 to 0.3.0:** 3,004 files were the same after it.
+- **The failure test found a write given up too early:** after several failures close together, a client whose receipts had become too old tried five times at once and then reported an error. No data was lost, as the write had not been acknowledged. Now it goes on for as long as any other request. The same failures passed after that.
+
+Not tried: very many keys, and moving a running cluster off the cluster key.
+
 ## The rest
 
 `go vet` is clean, and all unit tests pass with the race detector. The web UI was tried in one browser against a running cluster: sign-in, overview, buckets and users were looked at. Its changes were tested against the cluster in memory, not by hand on a running one. The new look was checked in light and dark and at a phone's width with made-up figures (`go run ./internal/ui/demo`), and its counters on a real cluster: for 300 MB written with 3 copies and read once they said 600 MB written, 300 copied and 300 read.
