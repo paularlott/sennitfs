@@ -410,14 +410,18 @@ func (v *View) Session(id uint64) (*Session, bool) {
 	return load[Session](v.t, key(kSession, be8(id)))
 }
 
-// Locked counts the files that have locks, up to max.
+// Locked counts the files that have locks, up to max, and those whose locks a
+// session keeps, as it isn't known whether they have any.
 func (v *View) Locked(max int) (n int) {
 	v.t.scan(key(kLock), nil, false, func(_, _ []byte) bool { n++; return n < max })
 	return n
 }
 
+// KeptBy returns the session that keeps the locks of a file, 0 for none.
+func (v *View) KeptBy(ino uint64) uint64 { by, _ := v.t.keptBy(ino); return by }
+
 // TestLock returns the lock in the way of l, nil for none.
-func (v *View) TestLock(ino uint64, l *Lock) *Lock { return conflict(v.t.locks(ino), l) }
+func (v *View) TestLock(ino uint64, l *Lock) *Lock { return Conflict(v.t.locks(ino), l) }
 
 func (v *View) Upload(id string) (*Upload, []Part, error) {
 	u, ok := load[Upload](v.t, key(kUpload, []byte(id)))

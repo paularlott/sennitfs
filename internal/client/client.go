@@ -69,6 +69,12 @@ type Config struct {
 	// Settle, if set, lets files be made here first in folders this client
 	// holds: see Draft. It has to save a draft, by SaveDraft.
 	Settle func(ctx context.Context, ino uint64) error
+	// KeepLocks, if not 0, lets this client keep the locks of files whose locks it
+	// asks for often, until another wants one or it hasn't used them for so long:
+	// see keeplocks.go. Only with Remember. Before they are given back BeforeGive
+	// is called, which has to save what was written to the file.
+	KeepLocks  time.Duration
+	BeforeGive func(ctx context.Context, ino uint64) error
 }
 
 type Client struct {
@@ -283,7 +289,7 @@ func (c *Client) do(ctx context.Context, op string, body, out any, x *extra) (to
 		cmd := meta.NewCommand(op, body)
 		cmd.Rely, cmd.Hold = x.rely, x.hold
 		_, cmd.Watcher, _ = c.mem.begin()
-		x.who = cmd.Watcher
+		x.who, x.sess = cmd.Watcher, s.id
 		c.mu.Lock()
 		s.next++
 		seq := s.next
@@ -324,6 +330,7 @@ func (c *Client) lost(s *session) {
 	s.gone.Do(func() {
 		s.stop()
 		c.log.Warn("the session ended", "session", s.id)
+		c.mem.sessionEnded(s.id)
 		if c.cfg.OnSessionLost != nil {
 			c.cfg.OnSessionLost()
 		}

@@ -102,9 +102,15 @@ func conflictOf(k *meta.Lock) *gonfs.LockConflict {
 }
 
 func (l *locks) Lock(o gonfs.LockOwner, path string, r gonfs.LockRange) (*gonfs.LockConflict, error) {
+	_, c, err := l.lock(o, path, r)
+	return c, err
+}
+
+// lock is Lock, and says whether the lock was given here: see client.Lock.
+func (l *locks) lock(o gonfs.LockOwner, path string, r gonfs.LockRange) (here bool, _ *gonfs.LockConflict, _ error) {
 	ino, err := strconv.ParseUint(path, 10, 64)
 	if err != nil {
-		return nil, err
+		return false, nil, err
 	}
 	l.releasing.RLock()
 	defer l.releasing.RUnlock()
@@ -113,27 +119,27 @@ func (l *locks) Lock(o gonfs.LockOwner, path string, r gonfs.LockRange) (*gonfs.
 	delete(l.pending, o) // it would drop the new lock as well
 	l.mu.Unlock()
 
-	err = l.c.Lock(l.ctx, ino, lockOf(o, r))
+	here, err = l.c.TakeLock(l.ctx, ino, lockOf(o, r))
 	l.asked(o.Client) // the session may have been lost meanwhile
 	var e *meta.Error
 	if errors.As(err, &e) {
 		switch e.Code {
 		case meta.Locked:
 			if e.Lock != nil {
-				return conflictOf(e.Lock), nil
+				return here, conflictOf(e.Lock), nil
 			}
 		case meta.TooBig:
-			return nil, gonfs.ErrLockLimit
+			return here, nil, gonfs.ErrLockLimit
 		}
 	}
 	if err != nil {
-		return nil, status(err, true)
+		return here, nil, status(err, true)
 	}
 	l.mu.Lock()
 	m := l.mine
 	l.mu.Unlock()
 	_, err = m.Lock(o, path, r)
-	return nil, err
+	return here, nil, err
 }
 
 // Unlock saves what was written under the lock before anybody else can have it.
@@ -145,13 +151,19 @@ func (l *locks) Unlock(o gonfs.LockOwner, path string, r gonfs.LockRange) error 
 	if err := l.flush(ino); err != nil && codeOf(err) != gonfs.NFSStatusStale {
 		return err
 	}
-	if err := l.c.Unlock(l.ctx, ino, lockOf(o, r)); err != nil {
-		return status(err, true)
-	}
 	l.mu.Lock()
 	m := l.mine
 	l.mu.Unlock()
-	return m.Unlock(o, path, r)
+	// First here: once the cluster has it back another can take it at once, and is
+	// not to find it here still.
+	if err := m.Unlock(o, path, r); err != nil {
+		return err
+	}
+	if err := l.c.Unlock(l.ctx, ino, lockOf(o, r)); err != nil {
+		m.Lock(o, path, r)
+		return status(err, true)
+	}
+	return nil
 }
 
 func (l *locks) Test(o gonfs.LockOwner, path string, r gonfs.LockRange) (*gonfs.LockConflict, error) {

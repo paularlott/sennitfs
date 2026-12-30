@@ -60,6 +60,8 @@ type watcher struct {
 	wake    chan struct{}
 	holds   map[uint64]*hold // by tag
 	by      string           // the key it came with. With another nobody is this watcher
+	session uint64           // its own, once it has one
+	wanted  map[uint64]bool  // files whose locks others want: see locks.go
 }
 
 func NewHub() *Hub {
@@ -183,6 +185,10 @@ func (h *Hub) Poll(ctx context.Context, r *meta.Watch, confirm func(context.Cont
 		return nil, &meta.Error{Code: meta.NoWatcher}
 	}
 	if w != nil {
+		if r.Session != 0 && w.session != r.Session {
+			w.session, w.wanted = r.Session, nil
+			h.step() // somebody may be looking for it
+		}
 		for _, tag := range r.Release {
 			h.release(w, tag)
 		}
@@ -213,8 +219,9 @@ func (h *Hub) Poll(ctx context.Context, r *meta.Watch, confirm func(context.Cont
 			for id == 0 || h.m[id] != nil {
 				id = rand.Uint64()
 			}
-			w = &watcher{wake: make(chan struct{}, 1), holds: map[uint64]*hold{}, by: r.By}
+			w = &watcher{wake: make(chan struct{}, 1), holds: map[uint64]*hold{}, by: r.By, session: r.Session}
 			h.m[id] = w
+			h.step()
 			// Until Over nobody was answered here: they can go on.
 			for _, x := range r.Holds {
 				if came < h.began+Over && h.add(w, id, x.Dir, x.Tag) {
@@ -251,6 +258,9 @@ func (h *Hub) Poll(ctx context.Context, r *meta.Watch, confirm func(context.Cont
 		if x.recalled {
 			out.Recall = append(out.Recall, tag)
 		}
+	}
+	for ino := range w.wanted {
+		out.Locks = append(out.Locks, ino)
 	}
 	return out, nil
 }

@@ -43,6 +43,12 @@ func StartMount(c client.Config, o MountOptions) (*Mount, *client.Client, error)
 	c.OnSessionLost = func() { with((*Mount).SessionLost) }
 	c.OnTouched = func(k meta.KeyKind, ino uint64, name string) { with(func(m *Mount) { m.Touched(k, ino, name) }) }
 	c.OnForgot = func() { with((*Mount).Forgot) }
+	c.BeforeGive = func(ctx context.Context, ino uint64) error {
+		if m := p.Load(); m != nil {
+			return m.BeforeGive(ctx, ino)
+		}
+		return nil
+	}
 	if !o.Sync {
 		c.Settle = func(ctx context.Context, ino uint64) error {
 			if m := p.Load(); m != nil {

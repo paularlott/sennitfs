@@ -291,6 +291,10 @@ type Lock struct {
 	Start     uint64 `msgpack:"a"`
 	End       uint64 `msgpack:"b"`
 	Exclusive bool   `msgpack:"x"`
+	// Kept, when not 0, is of the whole file: its session gives out the file's
+	// locks by itself, and tells nobody which. It is the log entry by which that
+	// began. See TakeLock.
+	Kept uint64 `msgpack:"k,omitempty"`
 }
 
 type Part struct {

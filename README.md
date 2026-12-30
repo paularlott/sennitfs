@@ -355,6 +355,7 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/keys.sh` | A key for each part: what mounts and S3 servers held to some buckets can't do, also with requests made by hand, and what is left of a revoked key |
 | `test/mutate-mlog.sh` | Breaks each safety rule of the log in turn, to see that a test notices |
 | `test/mutate-holds.sh` | The same for the rules by which a mount makes files in its own memory |
+| `test/mutate-locks.sh` | The same for the locks that a mount gives out by itself |
 | `test/fault/run.sh 8 4 -chunks 4` | **The failure test:** 8 runs, 4 at once. Real processes are killed, paused, cut off and brought back with old data during writes |
 | `test/locks.sh` | Locks between two mounts, while the active master is killed, and after a mount that has one is |
 | `test/network.sh` | Three machines on two networks: what goes over which, with the second one down, and after a lost disk |
@@ -362,6 +363,7 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/place.sh` | Copies by tags: rules change, idle chunks move and come back, copies share a server and part, with the active master and a chunk server killed meanwhile |
 | `test/cache.sh` | A disk cache that two mounts share: read with all chunk servers stopped, pruned, damaged, and its disk full |
 | `test/db.sh` | How fast MariaDB, SQLite and small synced writes are on a mount, and that nothing is lost when they are killed |
+| `test/sync.sh` | Small synced writes and databases with a delay on the network, and how long each kind of request took |
 | `test/db-one.sh` | The same in one folder, also on the mount of a real cluster |
 | `test/copies.sh` | Copies made after the write, with a chunk server down and the active master killed |
 | `test/masters.sh` | A cluster that begins as one process, grows to three machines, loses the first for good, and shrinks again, with files written all along |

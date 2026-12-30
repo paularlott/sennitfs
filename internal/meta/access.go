@@ -183,6 +183,7 @@ var commands = map[string]access{
 	"lock":       {forFiles, in(func(s *scope, r *TakeLock) *Error { return s.file(r.Ino, true) })},
 	"unlock":     {forFiles, in(func(s *scope, r *DropLock) *Error { return s.file(r.Ino, false) })},
 	"unlock-all": {forFiles, allowed},
+	"lock-give":  {forFiles, in(func(s *scope, r *GiveLocks) *Error { return s.file(r.Ino, false) })},
 
 	"user-new":      {forPeople, nil}, // becomes user-put
 	"user-put":      {forMaster, nil},

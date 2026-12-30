@@ -56,6 +56,7 @@ var ops = map[string]struct {
 	"lock":              {op(takeLock), false},
 	"unlock":            {op(dropLock), false},
 	"unlock-all":        {op(dropLocks), false},
+	"lock-give":         {op(giveLocks), false},
 	"user-put":          {op(putUser), false},
 	"user-delete":       {op(deleteUser), false},
 	"key-put":           {op(putKey), true},

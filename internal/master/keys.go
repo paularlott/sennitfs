@@ -108,6 +108,21 @@ func (m *Master) watch(ctx context.Context, w *meta.Watch) (*meta.Watched, error
 	if w.Holds, err = m.state.MayHold(a, w.Holds); err != nil {
 		return nil, err
 	}
+	// What a session keeps is nobody else's business.
+	if k, ok := t.owners.Get(w.Session); w.Session != 0 && (!ok || k != w.By) {
+		if err := m.state.View(func(v *meta.View) error {
+			if s, there := v.Session(w.Session); there {
+				k, ok = s.Key, true
+				t.owners.Set(s.ID, s.Key)
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		if !ok || k != w.By {
+			w.Session = 0
+		}
+	}
 	r, err := t.hub.Poll(ctx, w, func(ctx context.Context) error {
 		if err := m.node.ReadBarrier(ctx); err != nil {
 			return m.fails(err)

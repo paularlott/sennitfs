@@ -37,7 +37,7 @@ import (
 // The kernel checks who may do what. It keeps names and attributes for
 // kernelKeeps, so a change made on another machine can be seen that much later;
 // it is told of those, but nobody waits for it. Opening a file looks at it
-// anew, and so does taking a lock.
+// anew, and so does taking a lock that the masters give.
 type Mount struct {
 	fuse.RawFileSystem
 	b      *backend
@@ -75,8 +75,9 @@ type Mount struct {
 	pages map[uint64]uint64
 	tell  map[note]bool // for the kernel, which has to forget them
 	told  chan struct{}
-	// telling is set while it is told what was in tell.
-	telling bool
+	// telling is what it is being told of, and toldIt is closed after that.
+	telling note
+	toldIt  chan struct{}
 }
 
 type note struct {
@@ -301,7 +302,7 @@ func (m *Mount) Forgot() {
 }
 
 // notify tells the kernel. It can have to wait there for requests that are
-// being answered here, so nothing may wait for it.
+// being answered here, so nothing may wait for it, but see reread.
 func (m *Mount) notify() {
 	for {
 		select {
@@ -309,22 +310,64 @@ func (m *Mount) notify() {
 		case <-m.ctx.Done():
 			return
 		}
-		m.mu.Lock()
-		l := m.tell
-		m.tell = map[note]bool{}
-		m.telling = true
-		m.mu.Unlock()
-		for n := range l {
+		for {
+			m.mu.Lock()
+			var n note
+			for n = range m.tell {
+				break
+			}
+			if n == (note{}) {
+				m.mu.Unlock()
+				break
+			}
+			delete(m.tell, n)
+			done := make(chan struct{})
+			m.telling, m.toldIt = n, done
+			m.mu.Unlock()
 			if n.name != "" {
 				m.srv.EntryNotify(m.node(n.ino), n.name)
 			} else {
 				m.srv.InodeNotify(m.node(n.ino), 0, 0)
 			}
+			m.mu.Lock()
+			m.telling = note{}
+			m.mu.Unlock()
+			close(done)
 		}
-		m.mu.Lock()
-		m.telling = false
-		m.mu.Unlock()
 	}
+}
+
+// reread has the kernel ask anew for a file somebody just got a lock on. here is
+// as from client.TakeLock: what the kernel has is good then, unless others
+// changed the file without a lock and it is still to be told.
+//
+// It isn't told again by notify afterwards. When it is told while it waits for
+// a file's attributes it doesn't believe the answer, and goes by the size the
+// file had before: the end of what the last one wrote would be missing.
+func (m *Mount) reread(ino uint64, here bool) {
+	n := note{ino: ino}
+	m.mu.Lock()
+	busy := m.telling == n
+	done := m.toldIt
+	if here && !busy && !m.tell[n] {
+		m.mu.Unlock()
+		return
+	}
+	delete(m.tell, n)
+	m.mu.Unlock()
+	if busy {
+		<-done // as long as the one below may take
+	}
+	m.srv.InodeNotify(m.node(ino), 0, 0)
+}
+
+// BeforeGive is to be called before the locks of a file are given back: see
+// client.Config. The kernel isn't told anything, for the reason that reread has.
+func (m *Mount) BeforeGive(ctx context.Context, ino uint64) error {
+	if err := m.data.flushFile(ino); err != nil && codeOf(err) != gonfs.NFSStatusStale {
+		return err
+	}
+	return nil
 }
 
 // saved keeps the kernel's pages good after a change made here: it has them
@@ -994,13 +1037,13 @@ func (m *Mount) lock(cancel <-chan struct{}, in *fuse.LkIn, wait bool) fuse.Stat
 	h.mu.Unlock()
 	for pause := 2 * time.Millisecond; ; pause = min(pause*2, 100*time.Millisecond) {
 		var c *gonfs.LockConflict
-		st := m.do(cancel, func() (err error) { c, err = m.locks.Lock(o, name(h.ino), r); return })
+		var here bool
+		st := m.do(cancel, func() (err error) { here, c, err = m.locks.lock(o, name(h.ino), r); return })
 		if st != fuse.OK {
 			return st
 		}
 		if c == nil {
-			// What is read under the lock is to be what the last one wrote.
-			m.srv.InodeNotify(m.node(h.ino), 0, 0)
+			m.reread(h.ino, here) // what is read under the lock is to be what the last one wrote
 			return fuse.OK
 		}
 		if !wait {

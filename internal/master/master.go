@@ -592,6 +592,9 @@ func (m *Master) query(ctx context.Context, q *meta.Query) (*meta.Answer, error)
 		b, err := a.Trim(q.Name, meta.Encode(s))
 		return &meta.Answer{Body: b}, err
 	}
+	if err := t.hub.Tested(ctx, q, m.state); err != nil {
+		return nil, err
+	}
 	r, err := t.hub.Query(ctx, q.Watcher, func(saw func(uint64)) (*meta.Answer, error) { return m.state.ReadQuery(q.Name, q.Body, saw) })
 	if err != nil {
 		return nil, err

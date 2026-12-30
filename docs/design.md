@@ -224,6 +224,16 @@ Large files are built out of sight in batches and then given their name in one e
 
 Byte-range locks, of NFSv4 and mounts, are kept by the masters, in the log, by file number and session. All NFS servers and mounts see the same ones and they survive a failover. Who waits for one asks again after 2 ms, then less often, up to every 0.1 s, so it isn't first come, first served. When an NFS server dies its session ends within a minute and its locks go. Writes from it are refused afterwards, so it can't write on under a lock it has lost. NFSv3 locks (NLM) aren't supported: mount with v4.0, or `nolock`.
 
+**A mount keeps the locks of a file it uses often.** SQLite takes about six locks for each change, and each was two round trips. So from the second lock of a file within 2 s on, a mount asks to keep that file's locks. The masters grant it when no other session has any, and note only that, in the log. From then on the mount gives them out by itself.
+
+- When another client wants a lock there, or asks who has one, the master has the mount give them back first. The mount saves what was written to the file, tells the masters which locks are taken, and asks for each again for the next 5 s.
+- **It gives out none without a lease** (the one of a second that names and attributes need, below), nor before it has asked a new master whether it still keeps them.
+- They are its session's, as locks always were. When the session ends all watchers are told before another's lock is acknowledged, so the mount knows, or has no lease any more. Writes under a lost lock are refused as before.
+- If the answer to its request is lost, it asks again before it says anything about that file's locks.
+- **What it costs:** if the mount dies, others wait until its session ends (up to a minute) for a lock on a file it kept, even if none was taken there. Nobody else knows whether one was.
+
+They are given back when none was taken for `--keep-locks` (10 s, or `SENNIT_MOUNT_KEEP_LOCKS`). With 0 the masters give each lock. NFS servers don't keep any.
+
 In NFSv4 a client can also open a file and deny others to read or write it (share reservations). **Such an open is refused** (`NFS4ERR_NOTSUPP`): one NFS server can't keep the others to it, and there is no way to give the file and say so. The clients of Linux and macOS don't ask for it, Windows' would.
 
 ## Keeping metadata in memory

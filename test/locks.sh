@@ -63,6 +63,15 @@ killactive() {
 	pkill -9 -f "dev/$m.toml"; sleep 1
 	/t/sennit run --config /data/dev/$m.toml >>/data/dev/$m.log 2>&1 &
 }
+# The first time a lock goes from one mount to the other, each time with a new
+# file: the kernel of the second has it as empty.
+bad=0
+for n in $(seq 40); do
+	for x in a a b b; do python3 count.py /$x/$d/new$n fcntl 0.3 >>new$n.out & p="${p:-} $!"; done
+	wait $p; p=
+	[ "$(cat /a/$d/new$n)" = "$(awk '{n+=$1} END {print n}' new$n.out)" ] || bad=$((bad+1))
+done
+is "additions counted in 40 new files, files where not" $bad 0
 count flock flock 6 :
 count fcntl fcntl 6 :
 count failover flock 18 killactive

@@ -44,6 +44,7 @@ type memory struct {
 	servers map[string]string // as last heard: most files' are the same
 	buckets []*meta.Bucket    // nil: not known
 	holds   holds
+	keep    keeping
 	nearby  map[uint64]bool // files whose places are being asked for with another's
 
 	recent node  // of all inodes and folders: next is what was used last. See recent.go
@@ -115,6 +116,9 @@ func (m *memory) forget() {
 	m.inodes, m.folders, m.size, m.buckets = map[uint64]*known{}, map[uint64]*folder{}, 0, nil
 	m.recent.prev, m.recent.next, m.peak = &m.recent, &m.recent, 0
 	m.forgot = map[uint64]uint64{}
+	for _, f := range m.keep.files {
+		f.id, f.doubt = 0, true
+	}
 	if f := m.c.cfg.OnForgot; f != nil {
 		f()
 	}
@@ -129,6 +133,16 @@ func (m *memory) is(id uint64) {
 	m.holds.dirs, m.holds.tags = map[uint64]*held{}, map[uint64]uint64{}
 	clear(m.holds.wants)
 	m.forget()
+}
+
+// sessionNow is the session there is, 0 for none.
+func (c *Client) sessionNow() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sess == nil {
+		return 0
+	}
+	return c.sess.id
 }
 
 // good says whether what is here can be used. m.mu is held.
@@ -581,6 +595,8 @@ func (m *memory) heard(x *meta.Touched) {
 			m.buckets = nil
 		case meta.KeyHeld:
 			m.forgetFolder(ino, x.Index)
+		case meta.KeyLock:
+			m.lockEnded(ino)
 		case meta.KeyInode:
 			if k := m.inodes[ino]; k != nil && k.at < x.Index {
 				m.dropInode(ino)
@@ -705,13 +721,15 @@ func (m *memory) run() {
 	}
 	var claims []meta.Held // what was held when the master didn't know this one any more
 	for try := 0; ; {
+		session := m.c.sessionNow()
 		m.mu.Lock()
 		m.idle()
+		m.idleLocks()
 		m.tidy()
 		if watch.Now()-m.used > idleStop && len(m.inodes)+len(m.folders) == 0 {
 			m.on = false // nothing to keep the lease for
 		}
-		on, r := m.on || len(m.holds.drafts)+len(m.holds.attrs)+len(m.holds.gone.queue) > 0, &meta.Watch{ID: m.id, Ack: m.ack}
+		on, r := m.on || len(m.holds.drafts)+len(m.holds.attrs)+len(m.holds.gone.queue)+m.keep.kept > 0, &meta.Watch{ID: m.id, Ack: m.ack, Session: session}
 		if m.id == 0 {
 			r.Holds = claims
 		}
@@ -777,6 +795,7 @@ func (m *memory) run() {
 			m.until = asked + watch.Lease
 		}
 		m.recalled(w.Recall)
+		m.locksWanted(w.Locks)
 		if now := watch.Now(); now-m.genAt > seenFor {
 			m.gen, m.genAt = m.gen+1, now
 			m.older, m.seen = m.seen, map[string]uint64{}
