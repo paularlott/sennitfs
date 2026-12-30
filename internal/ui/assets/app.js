@@ -564,6 +564,23 @@ document.addEventListener('alpine:init', () => {
       });
     },
 
+    askDrainDisk(s, d) {
+      const drain = !d.draining, name = d.path || d.id;
+      this.open({
+        kind: 'drain', target: { id: s.id, disk: d.id, name: name + ' on ' + s.id, drain }, danger: drain,
+        title: (drain ? 'Drain ' : 'Stop draining ') + name + ' on ' + s.id + '?',
+        text: drain ? 'Its chunks move to other disks and no new ones are put on it. The other disks of ' + s.id + ' stay in use.'
+          : 'New chunks can be put on it again.',
+        ok: drain ? 'Drain disk' : 'Stop draining',
+      });
+    },
+
+    diskDrain(s, d) {
+      const x = this.status.balance.drains.find((x) => x.server === s.id && (x.disk === d.path || x.disk === d.id));
+      if (!x || !x.known) return 'draining';
+      return x.left ? 'draining, ' + this.number(x.left) + ' chunks left' : 'empty, can be taken away';
+    },
+
     // ---- buckets
 
     async loadBuckets() {
@@ -576,7 +593,8 @@ document.addEventListener('alpine:init', () => {
 
     newBucket() {
       this.error = this.notice = '';
-      this.bucketForm = { name: '', copies: 2, writeCopies: 2, chunkSize: '0', uid: 0, gid: 0, fileMode: '0644', dirMode: '0755' };
+      const machines = new Set(((this.status && this.status.servers) || []).map(s => s.machine)).size;
+      this.bucketForm = { name: '', copies: machines === 1 ? 1 : 2, writeCopies: 2, chunkSize: '0', uid: 0, gid: 0, fileMode: '0644', dirMode: '0755' };
       this.focus('b-name');
     },
 
@@ -773,8 +791,8 @@ document.addEventListener('alpine:init', () => {
       this.closeAsk();
       await this.change(async () => {
         if (kind === 'drain') {
-          await this.api('POST', 'api/servers/' + encodeURIComponent(target.id) + '/drain', { drain: target.drain });
-          this.notice = target.id + (target.drain ? ' is being drained.' : ' is no longer draining.');
+          await this.api('POST', 'api/servers/' + encodeURIComponent(target.id) + '/drain', { drain: target.drain, disk: target.disk || '' });
+          this.notice = (target.name || target.id) + (target.drain ? ' is being drained.' : ' is no longer draining.');
         } else if (kind === 'copies') {
           await this.api('PATCH', 'api/buckets/' + encodeURIComponent(target), { copies: Number(value), writeCopies: Math.min(writes, value) });
           this.notice = 'Copies of ' + target + ' set to ' + value + '.';

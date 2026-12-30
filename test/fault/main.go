@@ -66,6 +66,12 @@ type cluster struct {
 	begun  time.Time
 }
 
+// remote is a new connection to the masters, by the list everybody has.
+func (c *cluster) remote() *wire.Remote {
+	d, _ := wire.NewDirectory(c.caller, c.peers, "", quiet)
+	return wire.NewRemote(c.caller, d)
+}
+
 func sh(format string, a ...any) {
 	c := fmt.Sprintf(format, a...)
 	if out, err := exec.Command("sh", "-c", c).CombinedOutput(); err != nil {
@@ -229,7 +235,7 @@ func (c *cluster) settled(limit time.Duration) bool {
 }
 
 func (c *cluster) status() *meta.Status {
-	cl := client.New(client.Config{Cluster: wire.NewRemote(c.caller, c.peers), Gateway: "status", Kind: "test", Patience: 3 * time.Second})
+	cl := client.New(client.Config{Cluster: c.remote(), Gateway: "status", Kind: "test", Patience: 3 * time.Second})
 	s, err := cl.Status(context.Background())
 	if err != nil {
 		return nil

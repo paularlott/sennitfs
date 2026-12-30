@@ -40,6 +40,13 @@ func works(a, b string) bool {
 	return ok && ok2 && x[0] == y[0] && x[1] == y[1]
 }
 
+// Newer says whether another version's data can't be read by this one.
+func Newer(other string) bool {
+	x, ok := parse(other)
+	y, _ := parse(Version)
+	return !ok || x[0] > y[0] || x[0] == y[0] && x[1] > y[1]
+}
+
 // ErrOther is what a Refusal is.
 var ErrOther = errors.New("the versions don't go together")
 

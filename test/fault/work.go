@@ -16,7 +16,6 @@ import (
 
 	"github.com/paularlott/sennit/internal/client"
 	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/wire"
 )
 
 // value is what a path should have: a link's target and attributes, or a
@@ -84,7 +83,7 @@ func newWork(c *cluster) *work {
 }
 
 func (w *work) client(name string) *client.Client {
-	return client.New(client.Config{Cluster: wire.NewRemote(w.c.caller, w.c.peers), Gateway: name, Kind: "test", Patience: 60 * time.Second, Logger: quiet, CacheBytes: 1 << 20})
+	return client.New(client.Config{Cluster: w.c.remote(), Gateway: name, Kind: "test", Patience: 60 * time.Second, Logger: quiet, CacheBytes: 1 << 20})
 }
 
 func (w *work) fail(format string, a ...any) {

@@ -26,7 +26,7 @@ func (m *Master) watchPeers() {
 			continue
 		}
 		var wg sync.WaitGroup
-		for _, p := range m.cfg.Masters {
+		for _, p := range m.masters().Masters {
 			if p.ID == m.cfg.ID {
 				continue
 			}
@@ -51,9 +51,9 @@ func (m *Master) watchPeers() {
 func (t *term) status() (*meta.Status, error) {
 	s := &meta.Status{Members: t.m.elect.List(), Work: meta.Work{Instance: t.m.instance, Uptime: int64(time.Since(t.m.started)),
 		Queries: t.m.queries.Load(), Changes: t.m.changes.Load()}}
-	own := t.m.node.Status()
+	own, masters := t.m.node.Status(), t.m.masters().Masters
 	t.m.peers.mu.Lock()
-	for _, p := range t.m.cfg.Masters {
+	for _, p := range masters {
 		x := meta.MasterStatus{ID: p.ID, Addr: p.Addr}
 		seen, ok := peerSeen{own, time.Now()}, true
 		if p.ID != t.m.cfg.ID {

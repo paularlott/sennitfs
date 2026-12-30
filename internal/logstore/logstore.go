@@ -28,7 +28,8 @@ import (
 
 // A frame is a header and then its body, whose first byte is its kind:
 //
-//	S  what a file begins with: hard state, base and witnesses
+//	B  what a file begins with: hard state, base and witnesses
+//	S  the same as 0.1.0 wrote it
 //	H  the hard state
 //	W  a witness
 //	E  entries, which replace all from the first one's index on
@@ -50,7 +51,11 @@ type place struct {
 	at   int64
 	size uint32
 	sum  uint32
+	set  bool // see mlog.Entry
 }
+
+// isSet marks the size of an entry that is a set of masters.
+const isSet = 1 << 31
 
 type segment struct {
 	f     *os.File
@@ -164,8 +169,8 @@ func Open(dir string, o Options) (*Store, error) {
 	s.safe = s.last
 	if s.doubt == damage || s.doubt == tail && s.exists {
 		s.log.Warn("the log may lack the last changes", "damaged", s.doubt == damage, "last", s.last)
-		s.hard = mlog.HardState{Promised: s.hard.Promised, Recovering: true,
-			Tail: s.doubt == tail && (s.hard.Tail || !s.hard.Recovering)}
+		s.hard.Tail = s.doubt == tail && (s.hard.Tail || !s.hard.Recovering)
+		s.hard.Recovering = true
 		s.exists = true
 	}
 	if len(s.files) == 0 || s.doubt != none || s.end >= s.size {
@@ -332,7 +337,7 @@ func (s *Store) load() error {
 			if !ok {
 				break
 			}
-			if s.next == first && body[0] != 'S' {
+			if s.next == first && body[0] != 'B' && body[0] != 'S' {
 				return fmt.Errorf("%s doesn't begin as it should", path)
 			}
 			if err := s.replay(seg, body, int64(n)+headSize); err != nil {
@@ -423,13 +428,18 @@ func position(b []byte) mlog.Position { return mlog.Position{Epoch: u64(b), Inde
 func (s *Store) replay(seg *segment, body []byte, at int64) error {
 	b := body[1:]
 	switch body[0] {
-	case 'S':
-		s.hard, s.exists = decodeHard(b), b[9] == 1
-		base := position(b[10:])
+	case 'B', 'S':
+		n := 9
+		if body[0] == 'B' {
+			n, b = int(binary.BigEndian.Uint32(b)), b[4:]
+		}
+		s.hard, s.exists = decodeHard(b[:n]), b[n] == 1
+		b = b[n+1:]
+		base := position(b)
 		if len(s.files) == 1 {
 			s.base, s.last = base, base
 		}
-		for b = b[26:]; len(b) > 0; b = b[1+int(b[0])+24:] {
+		for b = b[16:]; len(b) > 0; b = b[1+int(b[0])+24:] {
 			s.wit[string(b[1:1+b[0]])] = decodeWitness(b[1+b[0]:])
 		}
 	case 'H':
@@ -441,6 +451,8 @@ func (s *Store) replay(seg *segment, body []byte, at int64) error {
 		for i := 0; len(b) > 0; i++ {
 			p := mlog.Position{Index: u64(b), Epoch: u64(b[8:])}
 			n := binary.BigEndian.Uint32(b[16:])
+			set := n&isSet != 0
+			n &^= isSet
 			if i == 0 {
 				if s.guess && p.Index <= s.base.Index || p.Index > s.last.Index+1 && len(s.files) == 1 && len(s.places) == 0 {
 					// Entries before it were in a file that is gone. They are all
@@ -453,7 +465,7 @@ func (s *Store) replay(seg *segment, body []byte, at int64) error {
 				}
 				s.cut(p.Index)
 			}
-			s.extend(p, place{seg, at + 24, n, binary.BigEndian.Uint32(b[20:])})
+			s.extend(p, place{seg, at + 24, n, binary.BigEndian.Uint32(b[20:]), set})
 			b, at = b[24+n:], at+24+int64(n)
 		}
 	case 'C':
@@ -473,10 +485,20 @@ func encodeHard(b []byte, h mlog.HardState) []byte {
 			k = 2
 		}
 	}
-	return append(put(b, h.Promised), k)
+	numbered := uint64(0)
+	if h.Numbered {
+		numbered = 1
+	}
+	b = put(append(put(b, h.Promised), k), h.Disk, numbered, uint64(h.Number), h.Settled)
+	return append(b, h.Founding...)
 }
 func decodeHard(b []byte) mlog.HardState {
-	return mlog.HardState{Promised: u64(b), Recovering: b[8] > 0, Tail: b[8] == 2}
+	h := mlog.HardState{Promised: u64(b), Recovering: b[8] > 0, Tail: b[8] == 2}
+	if b = b[9:]; len(b) >= 32 { // 0.1.0 had no more
+		h.Disk, h.Numbered, h.Number, h.Settled = u64(b), u64(b[8:]) == 1, uint32(u64(b[16:])), u64(b[24:])
+		h.Founding = string(b[32:])
+	}
+	return h
 }
 func encodeWitness(b []byte, w mlog.Witness) []byte {
 	return put(b, w.Promised, w.Last.Epoch, w.Last.Index)
@@ -587,8 +609,9 @@ func (s *Store) roll() error {
 	}
 	s.files = append(s.files, seg)
 	s.end = 0
-	b := encodeHard(s.begin('S'), s.hard)
-	b = append(b, 0)
+	hard := encodeHard(nil, s.hard)
+	b := binary.BigEndian.AppendUint32(s.begin('B'), uint32(len(hard)))
+	b = append(append(b, hard...), 0)
 	if s.exists {
 		b[len(b)-1] = 1
 	}
@@ -684,19 +707,23 @@ func (s *Store) Append(entries []mlog.Entry) error {
 		}
 	}
 	b := s.begin('E')
-	places := make([]place, len(entries))
+	places, set := make([]place, len(entries)), false
 	for i, e := range entries {
 		if e.Index != first+uint64(i) {
 			return fmt.Errorf("entry %d is out of order", e.Index)
 		}
 		b = put(b, e.Index, e.Epoch)
 		sum := crc32.Checksum(e.Data, table)
-		b = binary.BigEndian.AppendUint32(b, uint32(len(e.Data)))
+		size := uint32(len(e.Data))
+		if e.Set {
+			size, set = size|isSet, true
+		}
+		b = binary.BigEndian.AppendUint32(b, size)
 		b = binary.BigEndian.AppendUint32(b, sum)
-		places[i] = place{at: int64(len(b)) - headSize, size: uint32(len(e.Data)), sum: sum}
+		places[i] = place{at: int64(len(b)) - headSize, size: uint32(len(e.Data)), sum: sum, set: e.Set}
 		b = append(b, e.Data...)
 	}
-	at, err := s.write(b, false)
+	at, err := s.write(b, set)
 	if err != nil {
 		return err
 	}
@@ -740,7 +767,7 @@ func (s *Store) Read(index uint64, maxBytes int) (out []mlog.Entry, err error) {
 		for range n {
 			q := s.places[index-s.base.Index-1]
 			epoch, _ := s.epochAt(index)
-			e := mlog.Entry{Index: index, Epoch: epoch}
+			e := mlog.Entry{Index: index, Epoch: epoch, Set: q.set}
 			if q.size > 0 {
 				e.Data = b[q.at-p.at:][:q.size:q.size]
 			}

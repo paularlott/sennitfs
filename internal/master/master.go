@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,9 +28,12 @@ import (
 )
 
 type Config struct {
-	ID      string
-	Masters []wire.Peer // all of them, in the same order everywhere
-	Dir     string
+	ID   string
+	Addr string // where the others reach it
+	// Masters are the configured ones: see mlog.Config.
+	Masters   []wire.Peer
+	Directory *wire.Directory // is told who the masters are
+	Dir       string
 	// FlushEvery is how often the log is flushed, 0 for before each answer.
 	FlushEvery time.Duration
 	Cache      int64 // bytes, for reading the state
@@ -58,6 +60,7 @@ type Timing struct {
 	RepairRate   int64         // bytes a second in all (100 MB/s)
 	Repairs      int           // at once (8)
 	LateCopies   int           // made at once of what was just written (32)
+	RescueWait   time.Duration // before condemning what a rescued cluster doesn't know (30 days)
 	Withdraw     time.Duration // not standing for election after failing (15s)
 	// NoBalance leaves disks as uneven as they get. Draining still moves.
 	NoBalance      bool
@@ -75,6 +78,7 @@ func (t *Timing) defaults() {
 	def(&t.DownWait, 5*time.Minute)
 	def(&t.DeleteWait, 10*time.Minute)
 	def(&t.LeftoverWait, 24*time.Hour)
+	def(&t.RescueWait, 30*24*time.Hour)
 	def(&t.ScanEvery, 10*time.Minute)
 	def(&t.Withdraw, 15*time.Second)
 	if t.BalancePercent <= 0 {
@@ -101,6 +105,9 @@ type Election interface {
 	Leader() string
 	OnChange(func())
 	List() []meta.MemberStatus
+	// Size says how many masters there are, and Forget that one isn't any more.
+	Size(int)
+	Forget(name string)
 }
 
 type Master struct {
@@ -118,6 +125,8 @@ type Master struct {
 	poke   chan struct{}
 
 	term  atomic.Pointer[term] // while active
+	away  atomic.Int64         // until when not to stand for election, in Unix nanoseconds
+	told  mlog.Stated          // the set that others were told of last
 	peers peers
 
 	instance         string
@@ -132,7 +141,8 @@ func New(cfg Config) (*Master, error) {
 	if err := os.MkdirAll(cfg.Dir, 0700); err != nil {
 		return nil, err
 	}
-	if err := sameMasters(cfg.Dir, cfg.Masters); err != nil {
+	founders, err := oldMasters(cfg.Dir, cfg.Masters)
+	if err != nil {
 		return nil, err
 	}
 	m := &Master{cfg: cfg, log: cfg.Logger.With("master", cfg.ID), poke: make(chan struct{}, 1), instance: rand.Text(), started: time.Now()}
@@ -171,42 +181,16 @@ func New(cfg Config) (*Master, error) {
 			t.short(l)
 		}
 	}
-	var ids []string
-	for _, p := range cfg.Masters {
-		ids = append(ids, p.ID)
-	}
-	m.node, err = mlog.New(mlog.Config{ID: cfg.ID, Members: ids, Storage: m.store, State: m.state,
-		Transport: wire.NewLogTransport(cfg.Caller, cfg.Masters), Logger: m.log, TrustData: cfg.TrustData})
+	m.node, err = mlog.New(mlog.Config{ID: cfg.ID, Addr: cfg.Addr, Founders: founders, Storage: m.store, State: m.state,
+		Transport: wire.NewLogTransport(cfg.Caller), Logger: m.log, TrustData: cfg.TrustData})
 	if err != nil {
 		m.state.Close()
 		m.store.Close()
 		return nil, err
 	}
+	upgraded(cfg.Dir)
 	m.ctx, m.cancel = context.WithCancel(context.Background())
 	return m, nil
-}
-
-// sameMasters refuses data that belongs to another list of masters: a majority
-// of a new list needn't have anybody who knows the newest changes.
-func sameMasters(dir string, masters []wire.Peer) error {
-	var ids []string
-	for _, p := range masters {
-		ids = append(ids, p.ID)
-	}
-	now := strings.Join(ids, "\n") + "\n"
-	path := filepath.Join(dir, "masters")
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return os.WriteFile(path, []byte(now), 0600)
-	}
-	if err != nil {
-		return err
-	}
-	if string(b) != now {
-		return fmt.Errorf("the data in %s is of a cluster with masters %q, but %q are configured: changing the masters isn't supported",
-			dir, strings.Fields(string(b)), ids)
-	}
-	return nil
 }
 
 func (m *Master) Start(e Election) {
@@ -253,7 +237,7 @@ const giveUp = 10 * time.Second
 
 // lead follows the election's advice. Nothing here is needed for safety.
 func (m *Master) lead() {
-	var chosen, away time.Time // since when chosen without managing; until when not standing
+	var chosen time.Time // since when, without managing
 	for {
 		select {
 		case <-m.poke:
@@ -263,7 +247,9 @@ func (m *Master) lead() {
 			return
 		}
 		now := time.Now()
-		m.elect.Stand(m.node.Ready() && now.After(away))
+		alone := m.tell()
+		stand := m.node.CanLead() && now.UnixNano() > m.away.Load()
+		m.elect.Stand(stand)
 		epoch, active := m.node.Active()
 		if t := m.term.Load(); t != nil && (!active || t.epoch != epoch) {
 			m.stopTerm()
@@ -273,14 +259,17 @@ func (m *Master) lead() {
 			m.log.Warn("no majority of masters answers, giving way", "epoch", epoch)
 			m.node.Deactivate()
 			m.stopTerm()
-			away, chosen = now.Add(m.cfg.Timing.Withdraw), time.Time{}
+			m.withdraw()
+			chosen = time.Time{}
 		case active:
 			// Also when no longer chosen: it goes on until another takes over.
 			chosen = time.Time{}
 			if m.term.Load() == nil {
 				m.startTerm(epoch)
 			}
-		case !m.elect.Chosen():
+		case !stand || !m.elect.Chosen() && !alone || m.node.Follows(time.Second):
+			// When the masters change, others may be chosen while the active one is
+			// well. It goes on, and this one takes over when it falls silent.
 			chosen = time.Time{}
 		default:
 			if chosen.IsZero() {
@@ -296,7 +285,8 @@ func (m *Master) lead() {
 			}
 			if time.Since(chosen) > giveUp {
 				m.log.Warn("chosen but can't take over, giving way", "error", err)
-				away, chosen = time.Now().Add(m.cfg.Timing.Withdraw), time.Time{}
+				m.withdraw()
+				chosen = time.Time{}
 			}
 			sleep(m.ctx, 100*time.Millisecond)
 		}
@@ -347,7 +337,12 @@ func (m *Master) own(ctx context.Context, op string, body, out any) error {
 
 // Register adds the requests masters answer to mux.
 func (m *Master) Register(mux *http.ServeMux) {
-	wire.ServeLog(mux, m.cfg.Masters, func() *mlog.Node { return m.node }, m.state)
+	wire.ServeLog(mux, func() *mlog.Node { return m.node }, m.state)
+	outer := mux
+	mux = http.NewServeMux()
+	outer.Handle("/master/", wire.OfCluster(func() string { s, _ := m.node.Masters(); return s.Set.Cluster }, mux))
+	wire.Handle(mux, "/master/masters", func(context.Context, *struct{}) (any, error) { return m.masters(), nil })
+	wire.Handle(mux, "/master/change", func(ctx context.Context, c *wire.ChangeMasters) (any, error) { return m.change(ctx, c) })
 	wire.Handle(mux, "/master/command", func(ctx context.Context, c *meta.Command) (any, error) { return m.command(ctx, c) })
 	wire.Handle(mux, "/master/query", func(ctx context.Context, q *meta.Query) (any, error) { return m.query(ctx, q) })
 	wire.Handle(mux, "/master/watch", func(ctx context.Context, w *meta.Watch) (any, error) {
@@ -366,6 +361,7 @@ func (m *Master) Register(mux *http.ServeMux) {
 		}
 		return r, nil
 	})
+	wire.Handle(mux, "/master/takeover", func(ctx context.Context, _ *struct{}) (any, error) { return nil, m.takeOver(ctx) })
 	wire.Handle(mux, "/master/ping", func(context.Context, *struct{}) (any, error) { return m.node.Status(), nil })
 	wire.Handle(mux, "/master/check", func(context.Context, *struct{}) (any, error) {
 		c := &wire.Checked{}
@@ -375,6 +371,14 @@ func (m *Master) Register(mux *http.ServeMux) {
 		}
 		c.Index, c.Sum = at.Index, sum
 		return c, m.state.View(func(v *meta.View) error { c.Problems = v.Check(); return nil })
+	})
+	mux.HandleFunc("GET /master/copy", m.serveCopy)
+	wire.Handle(mux, "/master/damaged", func(ctx context.Context, q *wire.QDamaged) (any, error) {
+		t, err := m.willing(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return t.damaged(q)
 	})
 	wire.Handle(mux, "/master/hello", func(ctx context.Context, h *wire.Hello) (any, error) {
 		t := m.term.Load()

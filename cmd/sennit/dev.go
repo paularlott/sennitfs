@@ -25,6 +25,7 @@ var devCommand = &cli.Command{
 	Usage: "Start a whole cluster on this machine, to try it",
 	Flags: []cli.Flag{
 		&cli.StringFlag{Name: "dir", DefaultValue: ".dev", Usage: "folder for its data, logs and configurations"},
+		&cli.BoolFlag{Name: "single", Usage: "one process with one of each part, instead of the numbers below. Its folder is .dev-single unless given"},
 		&cli.IntFlag{Name: "masters", DefaultValue: 3, Usage: "masters"},
 		&cli.IntFlag{Name: "chunks", DefaultValue: 4, Usage: "chunk servers"},
 		&cli.IntFlag{Name: "disks", DefaultValue: 2, Usage: "disks of each chunk server (folders, here)"},
@@ -39,7 +40,14 @@ var devCommand = &cli.Command{
 func dev(ctx context.Context, cmd *cli.Command) error {
 	masters, chunks, disks := cmd.GetInt("masters"), cmd.GetInt("chunks"), cmd.GetInt("disks")
 	s3, nfs, port := cmd.GetInt("s3"), cmd.GetInt("nfs"), cmd.GetInt("port")
-	root, err := filepath.Abs(cmd.GetString("dir"))
+	dir, single := cmd.GetString("dir"), cmd.GetBool("single")
+	if single {
+		masters, chunks, disks, s3, nfs = 1, 1, 1, 1, 1
+		if !cmd.HasFlag("dir") {
+			dir = ".dev-single"
+		}
+	}
+	root, err := filepath.Abs(dir)
 	if err != nil {
 		return err
 	}
@@ -64,6 +72,15 @@ func dev(ctx context.Context, cmd *cli.Command) error {
 		slot++
 		fill(c)
 		nodes = append(nodes, c)
+	}
+	if single {
+		add("m1", func(c *app.Config) {
+			c.Master = &app.MasterConfig{}
+			c.Chunks = &app.ChunksConfig{Disks: []string{filepath.Join(root, "m1", "disk1")}}
+			c.S3, c.NFS = &app.S3Config{Listen: at(90)}, &app.NFSConfig{Listen: at(95)}
+			c.UI = &app.UIConfig{Listen: at(80), Password: "sennit"}
+		})
+		masters, chunks, s3, nfs = 0, 0, 0, 0
 	}
 	for i := range masters {
 		add(fmt.Sprintf("m%d", i+1), func(c *app.Config) {
@@ -149,7 +166,7 @@ func dev(ctx context.Context, cmd *cli.Command) error {
 	user := filepath.Join(root, "s3-user")
 	go func() {
 		defer cl.Close()
-		_, err := cl.CreateBucket(ctx, &meta.CreateBucket{Name: "demo", Copies: min(2, chunks), WriteCopies: meta.DefaultWriteCopies, FileMode: 0644, DirMode: 0755})
+		_, err := cl.CreateBucket(ctx, &meta.CreateBucket{Name: "demo", WriteCopies: meta.DefaultWriteCopies, FileMode: 0644, DirMode: 0755})
 		if meta.CodeOf(err) == meta.Exists {
 			err = nil
 		}
@@ -166,6 +183,9 @@ func dev(ctx context.Context, cmd *cli.Command) error {
 		case err := <-ready:
 			if err != nil {
 				return fmt.Errorf("the cluster didn't start, see %s/*.log: %w", root, err)
+			}
+			if single {
+				s3, nfs = 1, 1
 			}
 			fmt.Printf("\nSennit is running. Ctrl-C stops it; the data stays in %s\n\n", root)
 			fmt.Printf("  UI      http://%s  password: sennit\n", at(80))

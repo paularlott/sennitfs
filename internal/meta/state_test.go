@@ -82,3 +82,35 @@ func TestCrash(t *testing.T) {
 		t.Fatalf("the copy differs, at %v", at)
 	}
 }
+
+// Who the masters are is part of the state, and goes along with a copy of it.
+func TestSetInState(t *testing.T) {
+	open := func() *State {
+		s, err := Open(t.TempDir(), 0, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	a, b := open(), open()
+	if at, d, err := a.Set(); err != nil || d != nil || at.Index != 0 {
+		t.Fatal(at, d, err)
+	}
+	r, err := a.Apply([]mlog.Entry{{Index: 1, Epoch: 64, Set: true, Data: []byte("m1")}, {Index: 2, Epoch: 65, Set: true, Data: []byte("m1 m2")}, {Index: 3, Epoch: 65}})
+	if err != nil || len(r) != 3 {
+		t.Fatal(r, err)
+	}
+	var snap bytes.Buffer
+	if err := a.Snapshot(&snap); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Restore(&snap); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []*State{a, b} {
+		if at, d, err := s.Set(); err != nil || string(d) != "m1 m2" || at != (mlog.Position{Epoch: 65, Index: 2}) {
+			t.Fatal(at, string(d), err)
+		}
+	}
+}

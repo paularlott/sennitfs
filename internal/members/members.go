@@ -30,8 +30,8 @@ type Config struct {
 	Join      []string
 	Key       wire.ClusterKey
 	Logger    *slog.Logger
-	// Masters is how many are configured, when this is one of them.
-	Masters int
+	// Master says whether this process has a master.
+	Master bool
 }
 
 type Members struct {
@@ -45,8 +45,7 @@ const (
 
 func Start(c Config) (*Members, error) {
 	gc := gossip.DefaultConfig()
-	id := sha256.Sum256([]byte("sennit node " + c.Name))
-	gc.NodeID = uuid.Must(uuid.FromBytes(id[:16])).String()
+	gc.NodeID = nodeID(c.Name).String()
 	gc.BindAddr, gc.AdvertiseAddr = c.Listen, c.Advertise
 	gc.EncryptionKey, gc.Cipher = c.Key.Derive("gossip"), aes.New()
 	gc.ApplicationVersion, gc.ApplicationVersionCheck = version.Version, version.Works
@@ -59,13 +58,13 @@ func Start(c Config) (*Members, error) {
 	}
 	cl.LocalMetadata().SetString(mName, c.Name).SetString(mRoles, strings.Join(c.Roles, ",")).SetString(mAddr, c.Addr).SetString(mStand, "no")
 	m := &Members{cluster: cl}
-	if c.Masters > 0 {
+	if c.Master {
 		lc := leader.DefaultConfig()
 		// Masters that may lead, and vote, are those that say so: one that is
 		// recovering or can't reach a majority doesn't.
 		lc.MetadataCriteria = map[string]string{mStand: "yes"}
-		lc.MinClusterSize = c.Masters/2 + 1
-		lc.ExpectedClusterSize = c.Masters
+		// How many there are is said by Size. Until then none is chosen.
+		lc.MinClusterSize, lc.ExpectedClusterSize = 1000, 1000
 		m.leader = leader.NewLeaderElection(cl, lc)
 	}
 	cl.Start()
@@ -79,6 +78,26 @@ func Start(c Config) (*Members, error) {
 		}
 	}
 	return m, nil
+}
+
+// Size says how many masters there are.
+func (m *Members) Size(n int) { m.leader.SetClusterSize(n, n/2+1) }
+
+// Forget says that one isn't a master any more. If its process still runs, that
+// says itself that it doesn't stand.
+func (m *Members) Forget(name string) {
+	id := gossip.NodeID(nodeID(name))
+	for _, n := range m.cluster.AliveNodes() {
+		if n.ID == id {
+			return
+		}
+	}
+	m.leader.ForgetNode(id)
+}
+
+func nodeID(name string) uuid.UUID {
+	id := sha256.Sum256([]byte("sennit node " + name))
+	return uuid.Must(uuid.FromBytes(id[:16]))
 }
 
 // Stand says whether this master may be chosen.

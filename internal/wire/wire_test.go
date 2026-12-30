@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -16,7 +17,6 @@ import (
 
 	"github.com/paularlott/sennit/internal/client"
 	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/mlog"
 	"github.com/paularlott/sennit/internal/version"
 )
 
@@ -35,6 +35,11 @@ func serve(t *testing.T, k ClusterKey, mux *http.ServeMux) string {
 	s := Serve(l, mux, conf, slog.New(slog.DiscardHandler))
 	t.Cleanup(func() { s.Close() })
 	return l.Addr().String()
+}
+
+func directory(c *Caller, l ...Peer) *Directory {
+	d, _ := NewDirectory(c, l, "", quietLog)
+	return d
 }
 
 func caller(t *testing.T, k ClusterKey) *Caller {
@@ -91,22 +96,65 @@ func TestErrorsKeepTheirCode(t *testing.T) {
 	}
 }
 
-func TestOtherListOfMasters(t *testing.T) {
+// Who only knows one master finds the others, also when they changed, and
+// doesn't listen to those of another cluster.
+func TestDirectory(t *testing.T) {
 	k := NewClusterKey()
+	c := caller(t, k)
+	var says atomic.Pointer[MasterList]
 	mux := http.NewServeMux()
-	ServeLog(mux, []Peer{{"a", ""}, {"b", ""}, {"c", ""}}, func() *mlog.Node { return nil }, nil)
+	Handle(mux, "/master/masters", func(context.Context, *struct{}) (any, error) { return says.Load(), nil })
 	addr := serve(t, k, mux)
-	for _, x := range []struct {
-		l    []Peer
-		code meta.Code
-	}{
-		{[]Peer{{"a", addr}, {"b", addr}, {"c", addr}}, meta.Unavailable}, // starting
-		{[]Peer{{"b", addr}, {"a", addr}, {"c", addr}}, meta.Denied},
-		{[]Peer{{"a", addr}, {"b", addr}, {"c", addr}, {"d", addr}, {"e", addr}}, meta.Denied},
-	} {
-		_, err := NewLogTransport(caller(t, k), x.l).Confirm(t.Context(), "a", &mlog.ConfirmReq{})
-		if meta.CodeOf(err) != x.code {
-			t.Errorf("%v: %v, not %v", x.l, err, x.code)
+	file := filepath.Join(t.TempDir(), "masters.json")
+	open := func() *Directory {
+		d, err := NewDirectory(c, []Peer{{"m1", addr}}, file, quietLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	is := func(d *Directory, n int) {
+		t.Helper()
+		if l, _ := d.Masters(); len(l) != n {
+			t.Fatalf("knows %v, not %d", l, n)
+		}
+	}
+	three := &MasterList{Cluster: "a", Epoch: 1, Index: 7, Masters: []Peer{{"m2", "x"}, {"m3", "y"}, {"m4", "z"}}}
+	d := open()
+	says.Store(three)
+	d.Refresh(t.Context())
+	is(d, 3)
+	d = open() // remembered
+	is(d, 3)
+	says.Store(&MasterList{Cluster: "other", Epoch: 9, Index: 9, Masters: []Peer{{"m1", addr}}})
+	d.Refresh(t.Context()) // m1, as configured, was begun anew by mistake
+	is(d, 3)
+	d = open()
+	says.Store(&MasterList{Cluster: "a", Epoch: 1, Index: 6, Masters: []Peer{{"m1", addr}}})
+	d.Refresh(t.Context()) // m1 is behind
+	is(d, 3)
+	d = open()
+	rescued := &MasterList{Cluster: "0001000000000000-x", Epoch: 1, Index: 1, Masters: []Peer{{"m1", addr}}}
+	says.Store(rescued)
+	d.Refresh(t.Context()) // all were lost, and m1 made anew from a copy
+	is(d, 1)
+	d = open()
+	says.Store(three)
+	d.Refresh(t.Context()) // from before that
+	is(d, 1)
+}
+
+// A master that was begun anew by mistake doesn't get to tell those of the
+// cluster it was in anything.
+func TestOfCluster(t *testing.T) {
+	k := NewClusterKey()
+	mux, in := http.NewServeMux(), http.NewServeMux()
+	Handle(in, "/master/x", func(context.Context, *struct{}) (any, error) { return nil, nil })
+	mux.Handle("/master/", OfCluster(func() string { return "a" }, in))
+	addr, c := serve(t, k, mux), caller(t, k)
+	for id, ok := range map[string]bool{"": true, "a": true, "b": false} {
+		if err := c.With(headerCluster, id).Call(t.Context(), addr, "/master/x", struct{}{}, nil); (err == nil) != ok {
+			t.Errorf("cluster %q: %v", id, err)
 		}
 	}
 }
@@ -133,7 +181,7 @@ func TestFindsTheActiveMaster(t *testing.T) {
 		})
 		peers = append(peers, Peer{n, serve(t, k, mux)})
 	}
-	cl := client.New(client.Config{Cluster: NewRemote(caller(t, k), peers), Gateway: "x", Patience: 10 * time.Second})
+	cl := client.New(client.Config{Cluster: NewRemote(caller(t, k), directory(caller(t, k), peers...)), Gateway: "x", Patience: 10 * time.Second})
 	for round := range 9 {
 		active.Store(int32(round * 2 % 3))
 		var wg sync.WaitGroup
@@ -181,7 +229,7 @@ func TestOtherVersion(t *testing.T) {
 				r.Body.Close()
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-			reach := NewRemote(call, []Peer{{ID: "m", Addr: l.Addr().String()}}).Reach(ctx, func(error) {})
+			reach := NewRemote(call, directory(call, Peer{ID: "m", Addr: l.Addr().String()})).Reach(ctx, func(error) {})
 			cancel()
 			if ok != (reach == nil) || !ok && name == "server" && !errors.Is(reach, version.ErrOther) {
 				t.Errorf("another %s with version %q can be reached: %v", name, ver, reach)

@@ -187,6 +187,14 @@ func createBucket(t *tx, r *CreateBucket) (any, *Error) {
 	if !validBucket(r.Name) {
 		return nil, errf(Invalid, "bucket name %q", r.Name)
 	}
+	if r.Copies == 0 {
+		// As many as fit: one while there is only one machine to have them.
+		machines := map[string]bool{}
+		for _, s := range (&View{t: t}).Servers() {
+			machines[s.Machine] = true
+		}
+		r.Copies = max(1, min(2, len(machines)))
+	}
 	if r.Copies < 1 || r.Copies > 9 {
 		return nil, errf(Invalid, "%d copies", r.Copies)
 	}

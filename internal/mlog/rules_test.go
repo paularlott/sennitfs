@@ -2,14 +2,29 @@ package mlog
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
 
 // These are the rules whose breaking the simulation is unlikely to notice.
 
-func testNode(t *testing.T, id string, disk *memStorage, members ...string) *Node {
-	n, err := New(Config{ID: id, Members: members, Storage: disk,
+func masters(ids ...string) (l []Member) {
+	for _, id := range ids {
+		l = append(l, Member{ID: id, Addr: id})
+	}
+	return l
+}
+
+// nobody is a network without anybody else.
+type nobody struct{ Transport }
+
+func (nobody) Append(context.Context, Member, *AppendReq) (*AppendResp, error) {
+	return nil, errors.New("no answer")
+}
+
+func bareNode(t *testing.T, id string, disk *memStorage, ids ...string) *Node {
+	n, err := New(Config{ID: id, Addr: id, Founders: masters(ids...), Storage: disk, Transport: nobody{},
 		State: &memState{ids: map[string]bool{}, orac: &oracle{entries: map[uint64]Entry{}}}})
 	if err != nil {
 		t.Fatal(err)
@@ -17,52 +32,84 @@ func testNode(t *testing.T, id string, disk *memStorage, members ...string) *Nod
 	return n
 }
 
+// testNode is one that was around for long enough to have heard of all.
+func testNode(t *testing.T, id string, disk *memStorage, ids ...string) *Node {
+	n := bareNode(t, id, disk, ids...)
+	n.begun = time.Time{}
+	return n
+}
+
+// inCluster has a node take part, as one of those who began the cluster.
+func inCluster(t *testing.T, n *Node, promised uint64) {
+	m, _ := n.founding.named(n.cfg.ID)
+	hs := n.hs
+	hs.Number, hs.Numbered, hs.Promised = m.Number, true, promised
+	if err := n.join(hs, Sets{{Set: n.founding}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testTerm(n *Node, epoch uint64) *term {
+	tm := &term{epoch: epoch, peers: map[uint32]*peer{}}
+	tm.ctx, tm.cancel = context.WithCancel(context.Background())
+	n.term, n.mode = tm, modeTaking
+	n.meet(tm)
+	return tm
+}
+
+func headFrom(n *Node, from, to uint32, epoch uint64) Head {
+	m, _ := n.founding.number(from)
+	return Head{From: m, To: to, Founders: n.founding.Founders, Epoch: epoch}
+}
+
+const e1 = epochSlots // of the first master
+
 // An entry of an earlier epoch isn't committed by being on a majority: another
 // master with a later one in its place could still win (Raft paper, figure 8).
 func TestEarlierEpochIsNotCommittedByCopies(t *testing.T) {
 	d := newMemStorage()
-	d.SaveHard(HardState{Promised: 64})
-	d.Append([]Entry{{Index: 1, Epoch: 64, Data: []byte("a")}, {Index: 2, Epoch: 64, Data: []byte("b")}})
 	n := testNode(t, "m1", d, "m1", "m2", "m3")
-	n.mode = modeTaking
-	tm := &term{epoch: 192, match: map[string]uint64{"m2": 2}, heard: map[string]time.Time{}, kick: map[string]chan struct{}{}}
-	tm.ctx, tm.cancel = context.WithCancel(context.Background())
+	inCluster(t, n, e1)
+	d.Append([]Entry{{Index: 1, Epoch: e1, Data: []byte("a")}, {Index: 2, Epoch: e1, Data: []byte("b")}})
+	tm := testTerm(n, 3*e1)
 	defer tm.cancel()
-	n.term = tm
+	tm.peers[1].match = 2
 	n.advanceLocked(tm)
 	if n.commit != 0 {
 		t.Fatalf("committed %d by copies of an earlier epoch", n.commit)
 	}
-	d.Append([]Entry{{Index: 3, Epoch: 192}})
+	d.Append([]Entry{{Index: 3, Epoch: 3 * e1}})
 	n.advanceLocked(tm)
 	if n.commit != 0 {
 		t.Fatalf("committed %d although only this master has entry 3", n.commit)
 	}
-	tm.match["m2"] = 3
+	tm.peers[1].match = 3
 	n.advanceLocked(tm)
 	if n.commit != 3 {
 		t.Fatalf("commit is %d, want 3", n.commit)
 	}
 }
 
+func said(id string, r AskResp) answer {
+	r.ID = id
+	return answer{Member{ID: id, Addr: id}, &r}
+}
+
 // A recovering master that finds another recovering asks everybody again: the
 // third may have acknowledged something between the two answers.
 func TestRecoveringAsksAgainAfterFindingAnother(t *testing.T) {
 	n := testNode(t, "m1", newMemStorage(), "m1", "m2", "m3", "m4", "m5")
-	at := func(i uint64) Witness { return Witness{Promised: 64, Last: Position{64, i}} }
-	answers := func(i uint64, m2 bool) map[string]*AskResp {
-		a := map[string]*AskResp{}
+	at := func(i uint64) Witness { return Witness{Promised: e1, Last: Position{e1, i}} }
+	answers := func(i uint64, m2 bool) (a []answer) {
 		for _, m := range []string{"m3", "m4", "m5"} {
-			a[m] = &AskResp{Self: at(i), Ready: true}
+			a = append(a, said(m, AskResp{Self: at(i), Ready: true}))
 		}
-		a["m2"] = &AskResp{Self: at(i), Ready: !m2, Recovering: m2}
-		return a
+		return append(a, said("m2", AskResp{Self: at(i), Ready: !m2, Recovering: m2}))
 	}
 	starting := answers(5, false)
-	starting["m2"].Ready = false
-	missing := answers(5, false)
-	delete(missing, "m3")
-	for round, a := range []map[string]*AskResp{missing, starting, answers(5, true), answers(9, true)} {
+	starting[3].Ready = false
+	missing := answers(5, false)[1:]
+	for round, a := range [][]answer{missing, starting, answers(5, true), answers(9, true)} {
 		done, err := n.joinLocked(a)
 		if err != nil || done != (round == 3) {
 			t.Fatalf("round %d: done %v, %v", round, done, err)
@@ -73,12 +120,12 @@ func TestRecoveringAsksAgainAfterFindingAnother(t *testing.T) {
 	}
 }
 
-// With more masters forgetful than may fail, none can tell what was lost.
+// With a majority forgetful, none can tell what was lost.
 func TestTooManyForgetful(t *testing.T) {
 	n := testNode(t, "m1", newMemStorage(), "m1", "m2", "m3")
 	for range 5 {
-		done, _ := n.joinLocked(map[string]*AskResp{
-			"m2": {Recovering: true}, "m3": {Ready: true, Self: Witness{64, Position{64, 9}}}})
+		done, _ := n.joinLocked([]answer{
+			said("m2", AskResp{Recovering: true}), said("m3", AskResp{Ready: true, Self: Witness{e1, Position{e1, 9}}})})
 		if done {
 			t.Fatal("recovered from one master out of three")
 		}
@@ -87,9 +134,36 @@ func TestTooManyForgetful(t *testing.T) {
 
 func TestForeignEpochRefused(t *testing.T) {
 	n := testNode(t, "m1", newMemStorage(), "m1", "m2", "m3")
-	n.mode = modeFollowing
-	if _, err := n.HandlePrepare(&PrepareReq{From: "m3", Epoch: 64 + 1}); err == nil {
+	inCluster(t, n, 0)
+	if _, err := n.HandlePrepare(&PrepareReq{Head: headFrom(n, 2, 0, e1+2)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.HandlePrepare(&PrepareReq{Head: headFrom(n, 2, 0, 2*e1+1)}); err == nil {
 		t.Fatal("took m2's epoch from m3")
+	}
+}
+
+// Masters that were configured with different lists have nothing to do with
+// each other, nor have those of different clusters.
+func TestOtherClusterRefused(t *testing.T) {
+	n := testNode(t, "m1", newMemStorage(), "m1", "m2", "m3")
+	inCluster(t, n, 0)
+	for _, l := range [][]Member{masters("m1", "m3", "m2"), masters("m1", "m2", "m3", "m4"), masters("m1")} {
+		h := headFrom(n, 1, 0, e1+1)
+		h.Founders = Found(l).Founders
+		if _, err := n.HandleAppend(&AppendReq{Head: h}); err == nil {
+			t.Fatalf("listened to one configured with %v", l)
+		}
+	}
+	n.sets[0].Set.Cluster = "one"
+	h := headFrom(n, 1, 0, e1+1)
+	h.Cluster = "two"
+	if _, err := n.HandleAppend(&AppendReq{Head: h}); err == nil {
+		t.Fatal("listened to one of another cluster")
+	}
+	h.Cluster = "one"
+	if _, err := n.HandleAppend(&AppendReq{Head: h}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -99,13 +173,13 @@ type fakeNet struct {
 	appended bool
 }
 
-func (f *fakeNet) Prepare(_ context.Context, _ string, r *PrepareReq) (*PrepareResp, error) {
+func (f *fakeNet) Prepare(_ context.Context, _ Member, r *PrepareReq) (*PrepareResp, error) {
 	return &PrepareResp{OK: true, Promised: r.Epoch}, nil
 }
-func (f *fakeNet) Confirm(context.Context, string, *ConfirmReq) (*ConfirmResp, error) {
+func (f *fakeNet) Confirm(context.Context, Member, *ConfirmReq) (*ConfirmResp, error) {
 	return &ConfirmResp{}, nil
 }
-func (f *fakeNet) Append(_ context.Context, _ string, r *AppendReq) (*AppendResp, error) {
+func (f *fakeNet) Append(_ context.Context, _ Member, r *AppendReq) (*AppendResp, error) {
 	f.appended = true
 	return &AppendResp{OK: true, Promised: r.Epoch, Votes: true, Match: r.Prev.Index + uint64(len(r.Entries))}, nil
 }
@@ -114,10 +188,10 @@ func (f *fakeNet) Append(_ context.Context, _ string, r *AppendReq) (*AppendResp
 // count: it may since have joined another epoch.
 func TestPromiseForgottenBeforeTakingOver(t *testing.T) {
 	d := newMemStorage()
-	d.SaveHard(HardState{Promised: 64})
 	n := testNode(t, "m1", d, "m1", "m2", "m3")
+	inCluster(t, n, e1)
 	f := &fakeNet{}
-	n.cfg.Transport, n.mode = f, modeFollowing
+	n.cfg.Transport = f
 	n.spawn(n.applyLoop)
 	defer n.Stop()
 	if err := n.Activate(context.Background()); err == nil || f.appended || d.Last().Index != 0 {
@@ -132,19 +206,350 @@ func TestRecoveringNeedsEveryAnswer(t *testing.T) {
 	if n.mode != modeRecovering {
 		t.Fatal("mode", n.mode)
 	}
-	m2 := &AskResp{Self: Witness{Promised: 64, Last: Position{64, 5}}, Ready: true}
-	m3 := &AskResp{Self: Witness{Promised: 128, Last: Position{64, 9}}, Ready: true}
+	m2 := said("m2", AskResp{Self: Witness{Promised: e1, Last: Position{e1, 5}}, Ready: true})
+	m3 := said("m3", AskResp{Self: Witness{Promised: 2 * e1, Last: Position{e1, 9}}, Ready: true})
 	for range 3 { // the second round settles it, when all answer
-		if _, err := n.joinLocked(map[string]*AskResp{"m2": m2}); err != nil || n.target != nil {
+		if _, err := n.joinLocked([]answer{m2}); err != nil || n.target != nil {
 			t.Fatalf("went by one answer of two: %v, %v", n.target, err)
 		}
 	}
 	for range 3 {
-		if _, err := n.joinLocked(map[string]*AskResp{"m2": m2, "m3": m3}); err != nil {
+		if _, err := n.joinLocked([]answer{m2, m3}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if n.target == nil || n.target.Index != 9 || n.promised.Load() != 128 {
+	if n.target == nil || n.target.Index != 9 || n.promised.Load() != 2*e1 {
 		t.Fatalf("target %v, promised %d", n.target, n.promised.Load())
+	}
+}
+
+// ---- changing the masters
+
+// with is a set with members added to that of a node, by number.
+func with(s Set, cluster string, ids ...string) Set {
+	s.Cluster = cluster
+	s.Members = append([]Member{}, s.Members...)
+	for _, id := range ids {
+		s.Members = append(s.Members, Member{Number: s.Next, ID: id, Addr: id})
+		s.Next++
+	}
+	return s
+}
+
+func logged(i, epoch uint64, s Set) Entry {
+	return Entry{Index: i, Epoch: epoch, Set: true, Data: s.encode()}
+}
+
+// The masters aren't changed before an entry of this epoch is committed, nor
+// twice at a time.
+func TestOneChangeAtATime(t *testing.T) {
+	n := testNode(t, "m1", newMemStorage(), "m1", "m2", "m3")
+	inCluster(t, n, e1)
+	tm := testTerm(n, 2*e1)
+	defer tm.cancel()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if err := n.write([]Entry{{Index: 1, Epoch: 2 * e1}}); err != nil {
+		t.Fatal(err)
+	}
+	tm.start = 1
+	s := with(n.founding, "c", "m4", "m5")
+	if _, err := n.change(tm, s.Members[:4], 4); err == nil {
+		t.Fatal("changed before anything of this epoch was committed")
+	}
+	tm.peers[1].match = 1
+	n.advanceLocked(tm)
+	if _, err := n.change(tm, s.Members[:4], 4); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.change(tm, s.Members, 5); err == nil {
+		t.Fatal("changed again before that was committed")
+	}
+	// It takes three of the four, and two of the three before.
+	tm.peers[1].match = 2
+	n.advanceLocked(tm)
+	if n.commit != 1 {
+		t.Fatal("committed by two of four")
+	}
+	tm.peers[3].match = 2
+	n.advanceLocked(tm)
+	if n.commit != 2 || len(n.known()) != 1 {
+		t.Fatalf("commit is %d, sets %v", n.commit, n.known())
+	}
+	if _, err := n.change(tm, s.Members, 5); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A new set is only committed once a majority of the one before has it, or one
+// that lost its disk couldn't find out about it: with two masters, the one
+// making the change and the new one would do otherwise.
+func TestBothSetsCount(t *testing.T) {
+	n := testNode(t, "m1", newMemStorage(), "m1", "m2")
+	inCluster(t, n, e1)
+	tm := testTerm(n, e1)
+	defer tm.cancel()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if err := n.write([]Entry{logged(1, e1, with(n.founding, "c", "m3"))}); err != nil {
+		t.Fatal(err)
+	}
+	n.meet(tm)
+	tm.peers[2].match = 1
+	n.advanceLocked(tm)
+	if n.commit != 0 {
+		t.Fatal("committed without m2")
+	}
+	tm.peers[1].match = 1
+	n.advanceLocked(tm)
+	if n.commit != 1 {
+		t.Fatal("not committed with all three")
+	}
+}
+
+// One that is just being added can't become active: a master that lost its disk
+// asks only those that others know of.
+func TestNewMasterCantLeadYet(t *testing.T) {
+	n := testNode(t, "m3", newMemStorage(), "m1", "m2")
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	first := Found(masters("m1", "m2"))
+	hs := n.hs
+	hs.Number, hs.Numbered = 2, true
+	if err := n.join(hs, Sets{{Set: first}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.write([]Entry{logged(1, e1, with(first, "c", "m3"))}); err != nil {
+		t.Fatal(err)
+	}
+	if n.canLead() == nil {
+		t.Fatal("could lead before it was certain to be added")
+	}
+	n.commitLocked(1)
+	if err := n.canLead(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// One that is no longer in the cluster gets no promise.
+func TestRemovedGetsNoPromise(t *testing.T) {
+	n := testNode(t, "m1", newMemStorage(), "m1", "m2", "m3")
+	inCluster(t, n, e1)
+	s := with(n.founding, "c")
+	s.Members = s.Members[:2]
+	n.mu.Lock()
+	if err := n.write([]Entry{logged(1, e1, s)}); err != nil {
+		t.Fatal(err)
+	}
+	n.commitLocked(1)
+	n.mu.Unlock()
+	h := headFrom(n, 2, 0, 5*e1+2)
+	if r, err := n.HandlePrepare(&PrepareReq{Head: h, Last: Position{9 * e1, 99}}); err == nil {
+		t.Fatalf("a removed master got %+v", r)
+	}
+	if n.promised.Load() != e1 {
+		t.Fatal("and disturbed this one")
+	}
+	h = headFrom(n, 1, 0, 5*e1+1)
+	h.From.Number, h.From.ID, h.Epoch = 7, "m7", 5*e1+7
+	if r, err := n.HandlePrepare(&PrepareReq{Head: h}); err != nil || !r.OK {
+		t.Fatalf("one that this master hasn't heard of yet got %+v, %v", r, err)
+	}
+}
+
+// What is meant for the master that had this place before isn't taken.
+func TestMeantForAnother(t *testing.T) {
+	n := testNode(t, "m1", newMemStorage(), "m1", "m2", "m3")
+	inCluster(t, n, 0)
+	if _, err := n.HandlePrepare(&PrepareReq{Head: headFrom(n, 1, 5, e1+1)}); err == nil {
+		t.Fatal("promised as another")
+	}
+	if _, err := n.HandleConfirm(&ConfirmReq{headFrom(n, 1, 5, e1+1)}); err == nil {
+		t.Fatal("confirmed as another")
+	}
+}
+
+// Only the disk that an active master asked is made a new master's. A message
+// that comes late, to one that lost its disk since, would have it take part
+// although it has forgotten.
+func TestLearnerIsTheDiskThatWasAsked(t *testing.T) {
+	n := testNode(t, "m4", newMemStorage(), "m1", "m2", "m3")
+	h := Head{From: Member{0, "m1", "m1"}, To: 3, Cluster: "c", Epoch: e1}
+	if _, err := n.HandleAppend(&AppendReq{Head: h, Learner: n.hs.Disk + 1}); err == nil || n.hs.Numbered {
+		t.Fatal("took a number meant for another disk")
+	}
+	r, err := n.HandleAppend(&AppendReq{Head: h, Learner: n.hs.Disk})
+	if err != nil || r.Votes || n.hs.Number != 3 || n.hs.Recovering {
+		t.Fatalf("%+v, %v, %+v", r, err, n.hs)
+	}
+	// It counts once the log has it among the masters, and others confirm that
+	// they know of nothing it has forgotten.
+	s := with(Found(masters("m1", "m2", "m3")), "c", "m4")
+	r, err = n.HandleAppend(&AppendReq{Head: h, Entries: []Entry{logged(1, e1, s)}, Commit: 1})
+	if err != nil || r.Votes || n.mode != modeStarting {
+		t.Fatalf("%+v, %v, %v", r, err, n.mode)
+	}
+}
+
+// A master that lost its disk asks those in the newest set there is, and those
+// in one that may yet be undone, whatever its configuration says.
+func TestRecoveringAsksTheNewestSets(t *testing.T) {
+	n := testNode(t, "m1", newMemStorage(), "m1", "m2")
+	s1 := with(n.founding, "c", "m3")
+	s2 := with(s1, "c", "m4")
+	at := Witness{Promised: 9 * e1, Last: Position{e1, 9}}
+	sets := Sets{{Position{e1, 3}, s1}, {Position{e1, 9}, s2}}
+	m2 := said("m2", AskResp{Self: at, Ready: true, Numbered: true, Number: 1, Sets: Sets{{Set: with(n.founding, "")}}})
+	m3 := said("m3", AskResp{Self: at, Ready: true, Numbered: true, Number: 2, Sets: sets})
+	m4 := said("m4", AskResp{Self: at, Waiting: true, Numbered: true, Number: 3})
+	for range 3 {
+		if n.joinLocked([]answer{m2, m3}); n.target != nil {
+			t.Fatal("went on without m4")
+		}
+	}
+	for range 2 {
+		n.joinLocked([]answer{m2, m3, m4})
+	}
+	if n.target == nil {
+		t.Fatal("didn't go on with all")
+	}
+}
+
+// One that was the only master listens for others before it goes by its data:
+// it may be a copy from then.
+func TestListensBeforeGoingAlone(t *testing.T) {
+	n := bareNode(t, "m1", newMemStorage(), "m1")
+	for range 3 {
+		if n.joinLocked(nil); n.mode != modeRecovering {
+			t.Fatal("began a cluster at once")
+		}
+	}
+	n.begun = time.Time{}
+	for range 2 {
+		n.joinLocked(nil)
+	}
+	if n.mode != modeFollowing {
+		t.Fatal("didn't begin a cluster")
+	}
+	// Another knows it from before.
+	h := Head{From: Member{3, "m4", "m4"}, Founders: n.founding.Founders, Cluster: "c", Epoch: e1 + 3}
+	if _, err := n.HandlePrepare(&PrepareReq{Head: h}); err == nil || n.mode != modeRecovering || n.hs.Founding != "" {
+		t.Fatalf("goes on with an empty disk: %v, %v", err, n.mode)
+	}
+}
+
+// What is certain about the masters is still so after a restart, although the
+// state is written late: those before may be gone.
+func TestSettledSetIsRemembered(t *testing.T) {
+	d := newMemStorage()
+	n := testNode(t, "m1", d, "m1", "m2")
+	inCluster(t, n, e1)
+	n.mu.Lock()
+	n.write([]Entry{logged(1, e1, with(n.founding, "c", "m3"))})
+	n.commitLocked(1)
+	n.mu.Unlock()
+	n = testNode(t, "m1", d.copy(), "m1", "m2")
+	if s, ok := n.Masters(); !ok || len(s.Set.Members) != 3 || len(n.known()) != 1 {
+		t.Fatalf("%+v %v", s, ok)
+	}
+}
+
+// 0.1.0 had no sets in its log. Its masters keep their places as numbers.
+func TestUpgrade(t *testing.T) {
+	d := newMemStorage()
+	d.SaveHard(HardState{Promised: 64*20 + 1})
+	d.Append([]Entry{{Index: 1, Epoch: 64*20 + 1}})
+	w := Witness{64 * 20, Position{64 * 20, 7}}
+	d.SaveWitness("m3", w)
+	n := testNode(t, "m2", d, "m1", "m2", "m3")
+	if n.hs.Number != 1 || !n.hs.Numbered || n.hs.Recovering || n.promised.Load() != 64*20+1 || len(n.known()) != 1 {
+		t.Fatalf("%+v", n.hs)
+	}
+	if g, _ := d.Witness(witnessOf(2)); g != w {
+		t.Fatal(g)
+	}
+	if e := n.nextEpoch(n.promised.Load()); e != e1+1 {
+		t.Fatal(e)
+	}
+}
+
+// rescued is a master made from a copy of a state.
+func rescued(t testing.TB, id string, at Position, set Set) (*memStorage, *memState) {
+	d := newMemStorage()
+	st := &memState{ids: map[string]bool{}, orac: &oracle{entries: map[uint64]Entry{}}}
+	to, b, hs, err := Rescued(at, set.encode(), id, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.SaveHard(hs)
+	d.Reset(to)
+	x, _ := decodeSet(b)
+	st.at, st.set = to, Stated{to, x}
+	st.Sync()
+	return d, st
+}
+
+// After a rescue there is one master, whatever the copy says of others. New ones
+// that are configured with the old list wait to be added, and those of before
+// stop for good, whoever of the two asks.
+func TestRescued(t *testing.T) {
+	was := with(Found(masters("m1", "m2", "m3")), newCluster(0), "m4")
+	d, st := rescued(t, "m1", Position{5*e1 + 2, 1000}, was)
+	n, err := New(Config{ID: "m1", Addr: "m1", Founders: masters("m1", "m2", "m3"), Storage: d, State: st, Transport: nobody{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, ok := n.Masters()
+	if !ok || len(s.Set.Members) != 1 || s.Set.Members[0].Number < was.Next || !Replaces(s.Set.Cluster, was.Cluster) || !Replaces(s.Set.Cluster, "") {
+		t.Fatalf("%+v", s)
+	}
+	n.begun = time.Time{}
+	if n.joinLocked(nil); n.canLead() != nil {
+		t.Fatal(n.canLead())
+	}
+
+	ask, _ := n.HandleAsk(&AskReq{From: Member{ID: "m2", Addr: "m2"}})
+	fresh := testNode(t, "m2", newMemStorage(), "m1", "m2", "m3")
+	for range 3 {
+		fresh.joinLocked([]answer{{Member{ID: "m1", Addr: "m1"}, ask}})
+	}
+	if fresh.mode != modeOutside {
+		t.Fatal("a new one took part without being added")
+	}
+
+	for _, cluster := range []string{was.Cluster, ""} { // "" as 0.1.0 has it
+		for _, asks := range []bool{true, false} {
+			old := testNode(t, "m2", newMemStorage(), "m1", "m2", "m3")
+			inCluster(t, old, e1)
+			old.mu.Lock()
+			if cluster != "" {
+				old.write([]Entry{logged(1, e1, with(old.founding, cluster))})
+			} else {
+				old.write([]Entry{{Index: 1, Epoch: e1}})
+			}
+			old.mu.Unlock()
+			if asks {
+				a, err := n.HandleAsk(old.askReq(true))
+				if err != nil {
+					t.Fatal("an old master isn't told:", err)
+				}
+				old.mu.Lock()
+				old.outdated(a.Sets[0].Set.Cluster, "m1")
+				old.mu.Unlock()
+			} else if _, err := old.HandleAsk(n.askReq(false)); err == nil {
+				t.Fatal("answered as if nothing was")
+			}
+			if old.Failed() == nil || old.Ready() || n.Failed() != nil {
+				t.Fatal("an old master goes on, or the new one doesn't")
+			}
+			if _, err := n.HandlePrepare(&PrepareReq{Head: old.head(99 * e1), Last: Position{99 * e1, 99999}}); err == nil {
+				t.Fatal("promised an old master")
+			}
+		}
+	}
+	// Clusters that aren't one after the other leave each other alone.
+	_, other := rescued(t, "m1", Position{5*e1 + 2, 1000}, was)
+	if n.outdated(other.set.Set.Cluster, "m1") || Replaces(newCluster(0), "") || Replaces(newCluster(0), newCluster(0)) {
+		t.Fatal("stopped for a cluster that didn't replace its own")
 	}
 }

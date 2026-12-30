@@ -26,7 +26,6 @@ const (
 	xmlns = "http://s3.amazonaws.com/doc/2006-03-01/"
 	// defaultRegion is what clients are told when none is configured.
 	defaultRegion = "us-east-1"
-	defaultCopies = 2
 	maxXML        = 8 << 20 // 1000 keys of 1 KB, escaped
 )
 
@@ -425,7 +424,7 @@ func (rq *request) createBucket() error {
 		}
 		return errAccessDenied
 	}
-	copies := defaultCopies
+	copies := 0 // as many as fit the cluster
 	if v := rq.r.Header.Get("X-Sennit-Copies"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 || n > 9 {
@@ -436,7 +435,7 @@ func (rq *request) createBucket() error {
 	writes := meta.DefaultWriteCopies
 	if v := rq.r.Header.Get("X-Sennit-Write-Copies"); v != "" {
 		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > copies {
+		if err != nil || n < 1 || n > 9 || copies > 0 && n > copies {
 			return invalid("x-sennit-write-copies must be from 1 to the number of copies")
 		}
 		writes = n

@@ -3,6 +3,7 @@ package mlog
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -102,14 +103,14 @@ func (n *Node) appliedTo(index uint64) {
 }
 
 // pullSnapshotLocked starts copying peer's state, unless that is going on.
-func (n *Node) pullSnapshotLocked(peer string) {
+func (n *Node) pullSnapshotLocked(peer Member) {
 	if n.pulling {
 		return
 	}
 	n.pulling = true
 	n.spawn(func() {
 		if err := n.takeSnapshot(n.ctx, peer); err != nil {
-			n.log.Warn("copying the state failed", "from", peer, "error", err)
+			n.log.Warn("copying the state failed", "from", peer.ID, "error", err)
 		}
 		n.mu.Lock()
 		n.pulling = false
@@ -119,7 +120,7 @@ func (n *Node) pullSnapshotLocked(peer string) {
 
 // takeSnapshot replaces the state with peer's, which holds only committed
 // changes, so it is right whoever is active.
-func (n *Node) takeSnapshot(ctx context.Context, peer string) error {
+func (n *Node) takeSnapshot(ctx context.Context, peer Member) error {
 	r, err := n.cfg.Transport.Snapshot(ctx, peer)
 	if err != nil {
 		return err
@@ -144,25 +145,59 @@ func (n *Node) takeSnapshot(ctx context.Context, peer string) error {
 			return n.failLocked(err)
 		}
 	}
-	n.commit = max(n.commit, at.Index)
 	n.appliedTo(at.Index)
-	n.log.Info("took a copy of the state", "from", peer, "at", at)
+	if err := n.loadSets(); err != nil {
+		return n.failLocked(err)
+	}
+	n.commitLocked(at.Index)
+	n.settle()
+	n.log.Info("took a copy of the state", "from", peer.ID, "at", at)
 	return nil
 }
 
-// askAll asks every other master what it knows, and returns the answers.
-func (n *Node) askAll(tell bool) map[string]*AskResp {
+// answer is what a master said when asked.
+type answer struct {
+	from Member // who was asked
+	*AskResp
+}
+
+func (n *Node) askReq(tell bool) *AskReq {
 	n.mu.Lock()
-	req := &AskReq{From: n.cfg.ID, Tell: tell, Self: Witness{Promised: n.promised.Load(), Last: n.cfg.Storage.Flushed()}}
-	n.mu.Unlock()
-	type answer struct {
-		peer string
-		r    *AskResp
+	defer n.mu.Unlock()
+	r := &AskReq{From: n.self(), Numbered: n.hs.Numbered, Founders: n.founding.Founders, Tell: tell,
+		Self: Witness{Promised: n.promised.Load(), Last: n.cfg.Storage.Flushed()}}
+	if k := n.known(); len(k) > 0 {
+		r.Cluster, r.Founders = k[0].Set.Cluster, k[0].Set.Founders
 	}
-	ch := make(chan answer, len(n.peers))
+	return r
+}
+
+// askAll asks all the masters there may be what they know, and returns what
+// those of this cluster answered.
+func (n *Node) askAll(tell bool) (out []answer) {
+	req := n.askReq(tell)
+	n.mu.Lock()
+	mine := n.known()
+	ask := n.others(mine)
+	add := func(m Member) {
+		if m.ID != n.cfg.ID && !slices.ContainsFunc(ask, func(o Member) bool { return o.Addr == m.Addr && o.ID == m.ID }) {
+			ask = append(ask, m)
+		}
+	}
+	for _, m := range n.heard {
+		add(m)
+	}
+	clear(n.heard)
+	if n.mode < modeFollowing {
+		for _, m := range n.cfg.Founders {
+			add(m)
+		}
+	}
+	n.mu.Unlock()
+	ch := make(chan answer, len(ask))
 	ctx, cancel := n.call()
 	defer cancel()
-	for _, p := range n.peers {
+	for _, p := range ask {
 		go func() {
 			r, err := n.cfg.Transport.Ask(ctx, p, req)
 			if err != nil {
@@ -171,70 +206,249 @@ func (n *Node) askAll(tell bool) map[string]*AskResp {
 			ch <- answer{p, r}
 		}()
 	}
-	out := map[string]*AskResp{}
-	for range n.peers {
-		if a := <-ch; a.r != nil {
-			out[a.peer] = a.r
-			n.sawEpoch(a.r.Self.Promised)
+	for range ask {
+		a := <-ch
+		if a.AskResp == nil {
+			continue
 		}
+		if len(a.Sets) > 0 {
+			n.mu.Lock()
+			old := n.outdated(a.Sets[0].Set.Cluster, a.ID)
+			n.mu.Unlock()
+			if old {
+				return nil
+			}
+		}
+		// One that knows of no set yet belongs to no cluster: it is new, or has
+		// lost its data, and its list may be another by now.
+		if len(a.Sets) > 0 && len(mine) > 0 && !mine[0].Set.sameCluster(a.Sets[0].Set.Cluster, a.Sets[0].Set.Founders) {
+			n.warnOther(a.from)
+			continue
+		}
+		out = append(out, a)
+		n.sawEpoch(a.Self.Promised)
 	}
 	return out
 }
 
-// witnessLoop has the others remember what this master has.
-func (n *Node) witnessLoop() {
-	for n.sleep(n.cfg.WitnessEvery) {
-		if n.Ready() {
-			n.askAll(true)
-		}
+// warnOther says once that somebody isn't of this cluster.
+func (n *Node) warnOther(m Member) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.odd != m {
+		n.odd = m
+		n.log.Warn("a master that was asked is of another cluster, or was configured with another list of masters", "asked", m.ID, "at", m.Addr)
 	}
 }
 
-// joinLoop finds out, once, whether this master's data can be relied on.
+// witnessLoop has the others remember what this master has, and finds out when
+// the cluster goes on without it.
+func (n *Node) witnessLoop() {
+	for n.sleep(n.cfg.WitnessEvery) {
+		if !n.Ready() {
+			continue
+		}
+		answers := n.askAll(true)
+		n.mu.Lock()
+		if n.votes() {
+			sets := n.learnFrom(answers)
+			if n.began() && sets[0].Set.Next > n.founding.Next {
+				n.forget("")
+			}
+			if m, ok := sets.find(n.cfg.ID); !ok || m.Number != n.hs.Number {
+				n.leave()
+			}
+		}
+		n.mu.Unlock()
+	}
+}
+
+// learnFrom returns the sets that count by what the others said, and notes
+// their members, to be asked next time. mu is held.
+func (n *Node) learnFrom(answers []answer) Sets {
+	all, upTo := []Sets{n.known()}, n.commit
+	if len(all[0]) == 0 && n.founding.Members != nil {
+		all[0] = Sets{{Set: n.founding}}
+	}
+	for _, a := range answers {
+		all = append(all, a.Sets)
+		upTo = max(upTo, a.Commit)
+		if a.Numbered {
+			n.hear(Member{a.Number, a.ID, a.from.Addr}) // it is there for certain
+		}
+		for _, m := range a.Moved {
+			if len(n.heard) < 64 {
+				n.heard[m.Addr] = m // to be tried too
+			}
+		}
+	}
+	sets := relevant(upTo, all...)
+	for _, x := range sets {
+		for _, m := range x.Set.Members {
+			if !n.known().has(m.Number) {
+				n.hear(m)
+			}
+		}
+	}
+	return sets
+}
+
+// joinLoop finds out whether this master is one of the cluster's, and whether
+// its data can be relied on.
 func (n *Node) joinLoop() {
 	wait := 20 * time.Millisecond
 	for {
 		answers := n.askAll(false)
 		n.mu.Lock()
 		done, err := n.joinLocked(answers)
+		done = done && n.mode != modeRecovering // it may be removed meanwhile
+		if n.mode == modeOutside {
+			wait = n.cfg.WitnessEvery
+		}
+		target := n.target
 		n.mu.Unlock()
+		if err == nil && target != nil {
+			n.pull(answers, *target)
+		}
 		if err != nil {
 			n.log.Error("starting failed", "error", err)
 			return
 		}
 		if done {
+			select {
+			case <-n.rejoin:
+			case <-n.ctx.Done():
+				return
+			}
+			wait = 20 * time.Millisecond
+			continue
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-t.C:
+			wait = min(wait*2, time.Second)
+		case <-n.rejoin:
+			wait = 20 * time.Millisecond
+		case <-n.ctx.Done():
 			return
 		}
-		if !n.sleep(wait) {
-			return
-		}
-		wait = min(wait*2, time.Second)
+		t.Stop()
 	}
 }
 
-func (n *Node) joinLocked(answers map[string]*AskResp) (done bool, err error) {
+// pull copies what a recovering master lacks from whoever has the newest log.
+// The active master would send it too, but there may be none without this one:
+// of two masters both are needed to have one. The newest log has all that was
+// committed, for the same reason as when a master takes over.
+func (n *Node) pull(answers []answer, target Position) {
+	var from *answer
+	for i, a := range answers {
+		if a.Numbered && !a.Self.Last.Less(target) && (from == nil || from.Self.Last.Less(a.Self.Last)) {
+			from = &answers[i]
+		}
+	}
+	n.mu.Lock()
+	last := n.cfg.Storage.Last()
+	n.mu.Unlock()
+	if from == nil || from.Self.Last.Less(last) {
+		return
+	}
+	peer := Member{from.Number, from.ID, from.from.Addr}
+	if err := n.copyLog(n.ctx, nil, peer, target); err != nil {
+		n.log.Debug("copying the log failed", "from", peer.ID, "error", err)
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.mode == modeRecovering && n.target != nil && *n.target == target {
+		n.recovered()
+	}
+}
+
+// about returns what m said, if it did.
+func about(answers []answer, m Member) *AskResp {
+	var forgot *AskResp
+	for _, a := range answers {
+		if a.ID == m.ID && a.Numbered && a.Number == m.Number {
+			return a.AskResp
+		} else if a.ID == m.ID && !a.Numbered {
+			forgot = a.AskResp
+		}
+	}
+	return forgot
+}
+
+func (n *Node) joinLocked(answers []answer) (done bool, err error) {
 	if n.failed != nil {
 		return true, n.failed
 	}
+	if n.mode >= modeFollowing {
+		return true, nil
+	}
+	sets := n.learnFrom(answers)
+	me, in := sets.find(n.cfg.ID)
+	if !in {
+		if n.mode != modeOutside {
+			n.log.Info("not one of the cluster's masters: waiting to be added")
+			n.mode, n.target = modeOutside, nil
+		}
+		return false, nil
+	}
+	hs := n.hs
+	if hs.Numbered && hs.Number != me.Number {
+		if hs.Number > me.Number {
+			return false, nil // about to be added with that one
+		}
+		// The data is from before this master was removed and added again.
+		n.log.Warn("this master's data is from before it was added")
+		hs.Numbered = false
+	}
+	if !hs.Numbered {
+		// It has this number, and forgot all it did with it.
+		hs.Number, hs.Numbered, hs.Recovering, hs.Tail = me.Number, true, true, false
+		if sets[0].At != (Position{}) { // or it may be a new cluster, and the list not final
+			if err := n.save(hs); err != nil {
+				return true, err
+			}
+		}
+		n.mode = modeRecovering
+	} else if n.mode == modeOutside {
+		n.mode, n.target, n.forgot = modeStarting, nil, nil
+		if hs.Recovering {
+			n.mode = modeRecovering
+		}
+	}
+	others := sets.others(me.Number)
+	// A majority of its own may be from when it was the only master. Any others
+	// that know it have made themselves heard by then.
+	listened := time.Since(n.begun) >= 2*n.cfg.WitnessEvery
 	last, promised := n.cfg.Storage.Last(), n.promised.Load()
+
+	if n.cfg.TrustData && listened {
+		n.log.Warn("taking part with data that may be incomplete, as told to", "at", last)
+		return true, n.join(hs, sets)
+	}
 	if n.mode == modeStarting {
-		counted := 0
-		for peer, a := range answers {
+		counted := map[uint32]bool{me.Number: true}
+		for _, a := range answers {
 			if a.Recovering && !a.Tail {
 				continue
 			}
-			counted++
-			if a.Known && (promised < a.You.Promised || last.Less(a.You.Last)) && !n.cfg.TrustData {
-				n.log.Warn("this master's data is older than what it had before", "witness", peer,
+			if m, ok := sets.number(a.Number); ok && a.Numbered && m.ID == a.ID {
+				counted[a.Number] = true
+			}
+			if a.Known && (promised < a.You.Promised || last.Less(a.You.Last)) {
+				n.log.Warn("this master's data is older than what it had before", "witness", a.ID,
 					"has", last, "had", a.You.Last, "promised", promised, "had_promised", a.You.Promised)
-				if err := n.cfg.Storage.SaveHard(HardState{Promised: promised, Recovering: true}); err != nil {
-					return true, n.failLocked(err)
+				hs.Recovering, hs.Tail = true, false
+				if err := n.save(hs); err != nil {
+					return true, err
 				}
 				n.mode = modeRecovering
 				return false, nil
 			}
 		}
-		if counted < n.majority-1 {
+		if !sets.quorum(func(num uint32) bool { return counted[num] }) || len(counted) == 1 && !listened {
 			return false, nil
 		}
 		n.mode = modeFollowing
@@ -247,28 +461,29 @@ func (n *Node) joinLocked(answers map[string]*AskResp) (done bool, err error) {
 	// this one acknowledged and forgot is known to the one that asked. Fewer
 	// answers could leave that one out.
 	//
+	// Every other one is all in the newest set that is known to be committed, and
+	// in any after it. docs/design.md says why nobody else can have asked.
+	//
 	// If the one that asked has forgotten too, what a majority acknowledged is
-	// still on another, as long as no more masters have forgotten than may fail.
-	// That other one may have answered here before it acknowledged, so the
-	// answers used are from a round begun after the forgetful ones were known.
+	// still on another, as long as fewer than a majority have forgotten. That
+	// other one may have answered here before it acknowledged, so the answers
+	// used are from a round begun after the forgetful ones were known.
 	//
 	// Masters that lost only the end of their logs, to a power cut, don't count
 	// against that limit: with all of them answering, whatever is left on any is
 	// found. If more were cut off at once than may fail, that is all there is.
 	if n.target != nil {
-		return n.mode != modeRecovering, nil
+		return true, nil
 	}
-	if len(answers) < len(n.peers) {
-		n.forgot = nil
-		return false, nil
-	}
-	forgot, wiped := map[string]bool{}, 0
-	if !n.tail {
-		wiped++
-	}
+	forgot, wiped := map[uint32]bool{}, map[uint32]bool{me.Number: !hs.Tail}
 	empty, usable, settled := last == Position{}, true, n.forgot != nil
 	target := Position{}
-	for peer, a := range answers {
+	for _, m := range others {
+		a := about(answers, m)
+		if a == nil {
+			n.forgot = nil
+			return false, nil
+		}
 		promised = max(promised, a.Self.Promised)
 		if a.Known {
 			promised = max(promised, a.You.Promised)
@@ -279,37 +494,72 @@ func (n *Node) joinLocked(answers map[string]*AskResp) (done bool, err error) {
 		empty = empty && a.Self.Last == Position{}
 		switch {
 		case a.Recovering:
-			forgot[peer] = true
-			settled = settled && n.forgot[peer]
-			if !a.Tail {
-				wiped++
-			}
-		case !a.Ready:
+			forgot[m.Number] = true
+			settled = settled && n.forgot[m.Number]
+			wiped[m.Number] = !a.Tail
+		case !a.Ready && !a.Waiting:
 			usable = false
 		}
 	}
-	usable = usable && wiped <= len(n.cfg.Members)-n.majority
+	for _, x := range sets {
+		c := 0
+		for _, m := range x.Set.Members {
+			if wiped[m.Number] {
+				c++
+			}
+		}
+		usable = usable && c < x.Set.majority()
+	}
 	n.forgot = forgot
+	hs.Promised = promised
 	switch {
 	case !settled:
-	case empty:
-		// Nothing was ever written: a new cluster.
-		if err := n.save(HardState{Promised: promised}); err != nil {
-			return true, err
+	case empty && sets[0].At == Position{}:
+		// Nothing was ever written: a new cluster. All have to begin it with the
+		// same list.
+		for _, m := range others {
+			if about(answers, m).Founders != sets[0].Set.Founders {
+				go n.warnOther(m)
+				return false, nil
+			}
 		}
-		n.mode, n.fresh, n.tail = modeFollowing, false, false
-		n.log.Info("ready, in a new cluster")
-		return true, nil
+		if !listened {
+			return false, nil
+		}
+		n.log.Info("in a new cluster")
+		return true, n.join(hs, sets)
 	case usable:
-		if err := n.save(HardState{Promised: promised, Recovering: true, Tail: n.tail}); err != nil {
+		if hs.Tail && !last.Less(target) {
+			return true, n.join(hs, sets) // nobody has anything newer
+		}
+		n.begin(&hs, sets)
+		if err := n.save(hs); err != nil {
 			return true, err
 		}
-		if n.tail && !last.Less(target) {
-			return true, n.recovered() // nobody has anything newer
-		}
-		n.target = &target
+		n.target, n.joining = &target, sets[0].Set
 		n.log.Info("recovering", "from", last, "to", target, "promised", promised)
 		return true, nil
 	}
 	return false, nil
+}
+
+// begin takes the set a cluster begins with, while there is none in the log. mu
+// is held.
+func (n *Node) begin(hs *HardState, sets Sets) {
+	if len(n.sets) == 0 && sets[0].At == (Position{}) {
+		hs.Founding = string(sets[0].Set.encode())
+		n.sets = Sets{sets[0]}
+	}
+}
+
+// join begins taking part. mu is held.
+func (n *Node) join(hs HardState, sets Sets) error {
+	hs.Recovering, hs.Tail = false, false
+	n.begin(&hs, sets)
+	if err := n.save(hs); err != nil {
+		return err
+	}
+	n.mode, n.target = modeFollowing, nil
+	n.log.Info("ready", "at", n.cfg.Storage.Last(), "promised", hs.Promised)
+	return nil
 }

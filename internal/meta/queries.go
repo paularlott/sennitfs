@@ -180,6 +180,9 @@ type (
 		CopiesMade   uint64 // since this master became active
 		CopiesCut    uint64
 		LostExamples []string
+		// Unknown are chunks from before the cluster was rescued from a copy of
+		// its metadata, which that doesn't have.
+		Unknown, UnknownBytes uint64
 	}
 	MemberStatus struct{ ID, Role, Addr, State string }
 
@@ -389,3 +392,19 @@ func (s *State) Reads(c *Command, saw func(dir uint64)) error {
 
 // MaxLocked is how many files with locks a status counts.
 const MaxLocked = 10000
+
+// Single says in words what there is only one of, so that losing one machine
+// loses data. It is no error: a cluster may begin like that.
+func (s *Status) Single() (l []string) {
+	if len(s.Masters) == 1 {
+		l = append(l, "there is one master. If its disk is lost, so is what all files are called and where they are.")
+	}
+	machines := map[string]bool{}
+	for _, x := range s.Servers {
+		machines[x.Machine] = true
+	}
+	if len(machines) == 1 {
+		l = append(l, "all chunk servers are on one machine, so there is one copy of each chunk.")
+	}
+	return l
+}

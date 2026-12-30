@@ -48,7 +48,7 @@ Every change is a numbered entry. Each master keeps:
 - the entries, each with its index and the epoch it was written in.
 - the state made by applying committed entries in order.
 
-An epoch is `round × 64 + the master's position in the configured list`, so two masters never use the same one.
+An epoch is `round × 65536 + the master's number`, so two masters never use the same one. The numbers are [below](#adding-and-removing-masters).
 
 **Taking over.** When the leader package names a master, it:
 
@@ -73,11 +73,12 @@ An entry from an earlier epoch is never counted as committed by its copies alone
 A majority only protects a write if masters don't forget what they acknowledged. One restored from an old copy of its disk, or given a new empty one, has forgotten. LeilFS's failure is close to this. So:
 
 - Every second each master tells the others its `(promised, last epoch, last index)`. They save it: they are its *witnesses*.
-- When it starts, it asks the others what they last heard. It takes part only after at least `majority - 1` of them answered, which it would need anyway.
+- When it starts, it asks the others what they last heard. It takes part only after enough of them answered for a majority, which it would need anyway.
 - If a witness remembers more than it has, or its disk is empty, it is **recovering**: it doesn't promise, doesn't count towards a majority and can't be active. It needs an answer from **all** the other masters. The active master saves an entry before it asks anybody to acknowledge it, so whatever this one acknowledged and forgot is known to whoever asked. Then it takes the highest promise among the answers, and follows the active master until it has at least the newest log position among them.
 - If another master turns out to be recovering too, everybody is asked again, and it goes on only if no more have forgotten than may fail (with 3 masters, one).
 - **After a power cut** a master may lack the last second of its log, and knows it, as it wasn't stopped properly and the machine has been restarted. It recovers in the same way, but as its promises are all there it doesn't count against that limit. So a cluster whose machines all lost power starts by itself once **every** master is back, with the newest log any of them has. If one never comes back, `--trust-master-data` starts it without.
 - When every other master answers with an empty log, no write was ever acknowledged, and it starts as a member of a new cluster.
+- It copies what it lacks from the master with the newest log, whether that is active or not: of two masters neither can be active without the other.
 
 A recovering master counts as a failed one. With 3 masters, a restored one plus another failure stops writes until that other one is back.
 
@@ -85,9 +86,69 @@ A recovering master counts as a failed one. With 3 masters, a restored one plus 
 
 If more masters lost their data than may fail, none can be trusted and the cluster stays stopped. `--trust-master-data` starts one all the same, and says that acknowledged writes may be lost.
 
-### A fixed set of masters
+### All masters lost: starting again from a copy
 
-The majority rule holds only while all agree on who the masters are. The list is in the configuration, and each master writes it down and refuses to start with another one. Masters also refuse each other's messages if their lists differ, order included. Changing the set isn't possible yet.
+`sennit master backup` stores a consistent copy of the state (a snapshot, compressed, with a checksum made with the cluster key), taken from a master that follows. Nothing makes one by itself. Copies on chunk servers are plain files next to the packs, in `masters/`, that no record mentions.
+
+A copy is old, and chunk servers, gateways and old masters may remember more than it does. All that they agreed on after it has to mean nothing any more. So `sennit master rescue` begins **another cluster** with the same content:
+
+- **It has one master**, with the name and address in its configuration. Who the masters were is in the copy, but not which of them come back. The others are added like any new master, and until then there is one copy of the metadata, which `status` says.
+- **The name of a cluster says when it was rescued**: it begins with the epoch the new log starts at, 0 for one that never was. It is part of the set of masters, and sent with each message between them. A master of an earlier one stops for good when it meets a later one. Two that were rescued from the same copy leave each other alone. The gap: if a majority of old masters starts where it can't reach the new one, it goes on by itself.
+- **All numbers jump** beyond what the old masters can have given out: epochs, log positions, and those of files, buckets and sessions.
+- **Sessions, locks, and uploads allowed before the rescue** don't count.
+- **No chunk server counts as compared with the records**, even one that went on running, until all its chunks were. Before that, an upload could rely on a chunk that was deleted after the copy.
+- **Chunks nobody knows are kept** for `rescue_wait`, 30 days, if they were stored before the rescue or in the hour after. What the copy had as unused is forgotten, and so kept as well.
+
+Versions of files go back to what they were in the copy. A gateway or mount that ran on may prefer the newer one it remembers, so these have to be restarted.
+
+**Why not from the chunk servers alone?** Chunks don't say which file they are of. Writing that with each would cost every small write, for something that should never happen.
+
+### Adding and removing masters
+
+A majority only means something while it is clear of whom. So the set of masters is itself an **entry in the log**, with name, address and number of each, and it changes as in Raft's change of a single server:
+
+- **An entry with another set counts from when it is in a master's log**, committed or not. Sets are flushed to the disk at once.
+- **One master at a time is added or removed**, and only by an active master that has committed an entry of its own epoch, when no other change is open.
+- **Until that entry is committed it takes a majority of both sets**, the old and the new. For Raft the new one is enough, as its servers never forget. Ours may lose a disk and then ask the others, and those may only know the old set. With both majorities, whatever they go by, someone who knows better is among them.
+- **Before proposing it, the active master asks majorities of both sets if they are there.** An entry that can't be committed would stop all writes, and can't be taken back.
+- **A new master catches up first**, without a vote, until it is less than 1,000 entries behind. The request to do so names a random number its disk has, so that a late message can't make a master of one whose disk was replaced meanwhile.
+- **One can only be active if it is in every set that counts.** A master that was just added might not be known yet to one that has to ask everybody.
+- **The active master isn't removed by itself.** It asks the one with the longest log to take over, and that one removes it. If the last one were to go, it is refused.
+- **An active master looks at the set again after copying a newer log**, as the masters may be others by then.
+
+**Numbers.** An epoch is `round × 65536 + the master's number`. Each gets the next number when it is added, and none is given twice, also not to a machine that comes back under the same name. So epochs, witnesses and acknowledgements of the one before are never taken for the new one's. A number that was offered to a master that then wasn't added can be offered to another one, so name and number are always compared together.
+
+**What the other rules mean when sets differ:**
+
+| Rule | With sets that change |
+|---|---|
+| Witnesses | Are kept by number. A master that starts goes by all sets that count, and needs majorities of each |
+| All other masters have to answer a recovering one | All others in the newest set that *any* of them knows to be committed, and in each later one that may have been. Whoever asked this master to acknowledge something was active, and so in one of these |
+| Sets that were undone | Each says how far it knows the log to be committed. A set before that which isn't the committed one was undone, and is left out |
+| Fewer than a majority may have forgotten | In each of those sets |
+| Power cuts | Sets are flushed, so an acknowledged change isn't lost with the last second. What was known to be committed is noted as well: the masters before may be gone |
+| `--trust-master-data` | Takes the newest set this master has. It doesn't make a new majority: with two of three gone for good that master still can't be active. Make a copy of its metadata and use `sennit master rescue` |
+
+**A removed master** finds out from the others, or from the log, and then waits to be added. It gets no promise from any who know, so it can't disturb. If it is added again it has a new number and catches up like a new one.
+
+**Who a master is to talk to** at first is in its configuration, and after that in its log. If its data is gone and its configuration is old, it asks those, and learns from them who the others are. If the set says it is one of them, it recovers; if not, it waits to be added. A new cluster is only begun when all in the list answer, have the same list, and have nothing.
+
+**What is refused, or can't be done:**
+
+- With two masters, one of them dead: nothing can be written, and so the dead one can't be removed either. Start it, or rescue the cluster from a copy of the other's metadata. Two masters are no safer than one, only a step to three.
+- Moving a master to another address by editing files. `sennit master add NAME=NEW` tells the others. One that moved is found if it can reach the others itself; if several move at once, do one after the other.
+- **A copy of a master's disk from when it was the only one** believes it still is, as its majority is itself. It first listens for two seconds for others that know better, but if they can't reach it, nobody tells it. Start such a copy with `--recover-master`.
+- After all machines lost power, one that was catching up can have more of the log than any master. It stops, and has to begin with an empty folder.
+
+**How everybody else learns of it.** Any master says who the masters are, active or not. Chunk servers, gateways and mounts ask those they know every 5 seconds, and when one doesn't answer as it should. Those with a data folder keep the answer in `masters.json`. They only listen to their own cluster, or one rescued from it. The leader package is told how many there are, and to forget those that are gone.
+
+**The active master stays when others are added**, whoever the leader package then chooses: a chosen one takes over only when it hasn't heard from an active one for a second.
+
+**Data of 0.1.0** has no set in its log. Its masters take the list they had, in that order, as the first set, and the first one that becomes active writes it to the log.
+
+### One master
+
+One master is a majority of itself, and one chunk server can have buckets with one copy, so a cluster can begin on one machine and grow. That isn't treated as a fault: `sennit status` and the web UI say what there is only one of. A bucket made without a number of copies gets two, or one while the chunk servers are all on one machine. Raising it later is `sennit bucket copies`, and repair makes them.
 
 ### If the chosen master can't work
 
@@ -284,7 +345,7 @@ A new disk or server is empty, and one whose limit was made smaller is too full.
 
 **If the master fails** in the middle, what it leaves is a chunk with a copy too many, or a copy that no record has. The next one removes the first from the fullest disk, and the second after the usual wait.
 
-**Draining** empties a server (`sennit server drain NAME`) or one disk (`sennit server drain NAME FOLDER`). It gets no new chunks. A server's chunks are copied to other machines as for one that is lost. A disk's are moved, to another disk of the same machine if that is the best there is, at the repair rate, also with `no_balance`. `status` shows how many chunks are left, and then that it is empty and can be taken away. `server undrain` takes it back. What has nowhere to go stays: with 3 machines and 3 copies a whole server can't be drained, and nor can a machine's only disk.
+**Draining** empties a server (`sennit server drain NAME`) or one disk (`sennit server drain NAME FOLDER`), and asks first unless `--yes` is given. It gets no new chunks. A server's chunks are copied to other machines as for one that is lost. A disk's are moved, to another disk of the same machine if that is the best there is, at the repair rate, also with `no_balance`. `status` shows how many chunks are left, and then that it is empty and can be taken away. `server undrain` takes it back. What has nowhere to go stays: with 3 machines and 3 copies a whole server can't be drained, and nor can a machine's only disk.
 
 Where a copy may go and which of several is in the worst place are decided in one file, `internal/master/where.go`, for writing, repair and evening out alike, where rules by tags would go.
 
@@ -364,6 +425,7 @@ Paul wants few writes and flushes, as consumer SSDs are slow at flushing (fsync)
 | **One machine** loses power, crashes or is destroyed | **Nothing lost** | Nothing lost |
 | One disk is lost | Nothing lost | Nothing lost |
 | **Most or all machines lose power at the same moment** | **Up to about the last second of changes can be gone.** Older files are untouched | Nothing lost, if the disks are honest about flushing |
+| All masters are lost for good | All that was done since the last `sennit master backup`, or everything without one | The same |
 | As many machines as copies are lost for good at once. For what was just written: as write copies | Chunks that were only on those | The same |
 
 What is saved first doesn't matter for the last second: after such a cut the masters go back to the newest log any of them has. Chunks that this log refers to and that didn't reach a disk are found by the check after every start, and reported.

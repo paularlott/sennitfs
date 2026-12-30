@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/paularlott/sennit/internal/chunkd"
@@ -39,7 +40,9 @@ func (c *Config) Remote() (*wire.Remote, error) {
 	if err != nil {
 		return nil, err
 	}
-	return wire.NewRemote(wire.NewCaller(cl).Idle(time.Duration(c.IdleTime)), peers), nil
+	caller := wire.NewCaller(cl).Idle(time.Duration(c.IdleTime))
+	dir, err := wire.NewDirectory(caller, peers, "", slog.New(slog.DiscardHandler))
+	return wire.NewRemote(caller, dir), err
 }
 
 func or[T comparable](v, def T) T {
@@ -76,7 +79,11 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		return err
 	}
 	caller := wire.NewCaller(clientTLS).Idle(time.Duration(c.IdleTime))
-	remote := wire.NewRemote(caller, peers)
+	dir, err := wire.NewDirectory(caller, peers, filepath.Join(c.Data, "masters.json"), log)
+	if err != nil {
+		return err
+	}
+	remote := wire.NewRemote(caller, dir)
 	advertise := or(c.Advertise, c.Listen)
 	gossip := or(c.Gossip, next(c.Listen))
 	gossipAdv := c.GossipAdvertise
@@ -98,14 +105,21 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 	var ms *master.Master
 	if mc := c.Master; mc != nil {
 		roles = append(roles, "master")
-		ms, err = master.New(master.Config{ID: c.Name, Masters: peers, Dir: filepath.Join(c.Data, "master"),
+		addr, err := c.masterAddr(peers)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(peers, func(p wire.Peer) bool { return p.ID == c.Name }) {
+			log.Info("this master isn't in the configured list. If it isn't in the cluster yet, add it", "command", "sennit master add "+c.Name+"="+addr)
+		}
+		ms, err = master.New(master.Config{ID: c.Name, Addr: addr, Masters: peers, Directory: dir, Dir: filepath.Join(c.Data, "master"),
 			FlushEvery: flushEvery(mc.FlushEvery), Cache: int64(mc.CacheMB) << 20, Key: c.key, Caller: caller, Logger: log, Recover: f.RecoverMaster, TrustData: f.TrustData,
 			Init: meta.Init{ChunkSize: uint32(or(mc.ChunkSize, 1<<20)), Timing: meta.Timing{
 				Ticket: int64(or(mc.TicketTime, Duration(time.Hour))), Unused: int64(or(mc.UnusedTime, Duration(10*time.Minute))),
 				Session: int64(or(mc.SessionTime, Duration(time.Minute))), Removed: int64(or(mc.RemovedTime, Duration(time.Hour))),
 				Build: int64(or(mc.UnfinishedTime, Duration(24*time.Hour)))}},
 			Timing: master.Timing{DownWait: time.Duration(mc.DownWait), DeleteWait: time.Duration(mc.DeleteWait),
-				LeftoverWait: time.Duration(mc.LeftoverWait), ScanEvery: time.Duration(mc.ScanEvery),
+				LeftoverWait: time.Duration(mc.LeftoverWait), ScanEvery: time.Duration(mc.ScanEvery), RescueWait: time.Duration(mc.RescueWait),
 				RepairRate: int64(mc.RepairMBps) * 1e6, Repairs: mc.Repairs, LateCopies: mc.LateCopies,
 				NoBalance: mc.NoBalance, BalancePercent: mc.BalancePercent, BalanceRate: int64(mc.BalanceMBps) * 1e6}})
 		if err != nil {
@@ -158,14 +172,13 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 	}
 	join := c.Join
 	if len(join) == 0 {
-		for _, p := range peers {
+		known, _ := dir.Masters()
+		for _, p := range append(known, peers...) {
 			join = append(join, next(p.Addr))
 		}
 	}
 	mc := members.Config{Name: c.Name, Roles: roles, Addr: advertise, Listen: gossip, Advertise: gossipAdv, Join: join, Key: c.key, Logger: log}
-	if ms != nil {
-		mc.Masters = len(peers)
-	}
+	mc.Master = ms != nil
 	mem, err := members.Start(mc)
 	if err != nil {
 		return fmt.Errorf("gossip: %w", err)
@@ -180,7 +193,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 
 	// gateway makes the client one role works with.
 	gateway := func(kind string, lost func()) *client.Client {
-		cc := client.Config{Cluster: wire.NewRemote(caller, peers), Gateway: c.Name + "/" + kind, Kind: kind, Logger: log, OnSessionLost: lost}
+		cc := client.Config{Cluster: wire.NewRemote(caller, dir), Gateway: c.Name + "/" + kind, Kind: kind, Logger: log, OnSessionLost: lost}
 		if kind == "nfs" {
 			cc.Remember, cc.RememberMin = int64(or(c.NFS.MetaCacheMaxMB, metaCacheMax))<<20, int64(or(c.NFS.MetaCacheMinMB, metaCacheMin))<<20
 			cc.RememberAge = time.Duration(c.NFS.MetaCacheAge)

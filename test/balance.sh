@@ -125,7 +125,7 @@ evened "a disk added, its server killed" c1/disk1=1 c1/disk2=2 c2/disk1=2 c3/dis
 disks c2 '"/data/dev/c2/disk1=1GB"'; stop c2; run c2
 evened "a limit shrunk" c1/disk1=1 c1/disk2=2 c2/disk1=1 c3/disk1=1 c4/disk1=1
 
-s server drain c1 /data/dev/c1/disk1
+s server drain c1 /data/dev/c1/disk1 --yes
 a=$(active); echo "note killing $a while draining"; stop $a -KILL; sleep 2; run $a
 for i in $(seq 90); do s status 2>/dev/null | grep -q "draining c1 /data/dev/c1/disk1 *empty" && break; sleep 1; done
 is "a disk drained" "$(s status | grep -c 'draining c1 /data/dev/c1/disk1 *empty')" 1

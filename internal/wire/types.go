@@ -23,12 +23,46 @@ type (
 		Draining []string
 	}
 
+	// ChangeMasters adds a master, or removes one by name. While a new one is
+	// catching up the answer says how far behind it is, and to ask again.
+	// /master/change -> ChangedMasters
+	ChangeMasters struct {
+		Add    Peer
+		Remove string
+	}
+	ChangedMasters struct {
+		Done   bool
+		Behind uint64
+	}
+
 	// Checked is one master's state in short: with the same index the sums are
 	// the same. Problems are contradictions in it. /master/check
 	Checked struct {
 		Index    uint64
 		Sum      string
 		Problems []string
+	}
+
+	// QDamaged asks the active master which files can't be read now, as no chunk
+	// server that is up has some chunk of theirs. /master/damaged -> Damaged
+	QDamaged struct{ Max int }
+	Damaged  struct {
+		Paths     []string // up to Max
+		Files     int      // in all
+		Down      []string // chunk servers
+		Unchecked []string // that weren't compared with the records yet
+		// After a rescue: when it was, when the copy was made, and the chunks that
+		// aren't in it.
+		Rescued, CopyAt       int64
+		Unknown, UnknownBytes uint64
+		KeptUntil             int64
+	}
+
+	// CopyFile is a copy of the metadata that a chunk server keeps for a rescue.
+	// GET /copies -> []CopyFile
+	CopyFile struct {
+		Name string
+		Size int64
 	}
 
 	// The rest are requests to chunk servers. Those that change something carry

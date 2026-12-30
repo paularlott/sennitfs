@@ -75,7 +75,7 @@ func copies(n, writes int) error {
 func (s *server) createBucket(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		Name     string `json:"name"`
-		Copies   int    `json:"copies"`
+		Copies   *int   `json:"copies"` // as many as fit the cluster if it isn't given
 		Writes   int    `json:"writeCopies"`
 		UID      uint32 `json:"uid"`
 		GID      uint32 `json:"gid"`
@@ -86,8 +86,14 @@ func (s *server) createBucket(w http.ResponseWriter, r *http.Request) error {
 	if err := input(r, &in); err != nil {
 		return err
 	}
-	if err := copies(in.Copies, in.Writes); err != nil {
-		return err
+	n := 0
+	if in.Copies != nil {
+		n = *in.Copies
+	}
+	if in.Copies != nil || in.Writes != 0 {
+		if err := copies(n, in.Writes); err != nil {
+			return err
+		}
 	}
 	if in.Chunk != 0 && !meta.ValidChunkSize(uint64(in.Chunk)) {
 		return bad("The chunk size has to be a power of 2 from 4096 to 4194304.")
@@ -105,7 +111,7 @@ func (s *server) createBucket(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
-	b, err := s.c.CreateBucket(ctx, &meta.CreateBucket{Name: in.Name, Copies: in.Copies, WriteCopies: in.Writes, UID: in.UID, GID: in.GID,
+	b, err := s.c.CreateBucket(ctx, &meta.CreateBucket{Name: in.Name, Copies: n, WriteCopies: in.Writes, UID: in.UID, GID: in.GID,
 		FileMode: fm, DirMode: dm, ChunkSize: in.Chunk})
 	if err != nil {
 		return err
