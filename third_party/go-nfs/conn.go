@@ -583,16 +583,34 @@ func (c *conn) readRequestHeader(ctx context.Context, reader *bufio.Reader) (w *
 		}
 		return nil, err
 	}
+	// sennit: a record can come in several fragments. They are put together as
+	// they arrive, so nothing is held for one that is only announced. Upstream
+	// closed the connection.
+	from, reqLen := io.Reader(reader), fragment&^(1<<31)
 	if fragment&(1<<31) == 0 {
-		Log.Warnf("Warning: haven't implemented fragment reconstruction.\n")
-		return nil, ErrInputInvalid
+		var whole bytes.Buffer
+		for {
+			last, n := fragment&(1<<31) != 0, fragment&^(1<<31)
+			if n == 0 && !last || int64(whole.Len())+int64(n) > maxRequestFragmentBytes {
+				return nil, ErrInputInvalid
+			}
+			if _, err := io.CopyN(&whole, reader, int64(n)); err != nil {
+				return nil, err
+			}
+			if last {
+				break
+			}
+			if fragment, err = xdr.ReadUint32(reader); err != nil {
+				return nil, err
+			}
+		}
+		from, reqLen = &whole, uint32(whole.Len())
 	}
-	reqLen := fragment - uint32(1<<31)
 	if reqLen < 40 || reqLen > maxRequestFragmentBytes {
 		return nil, ErrInputInvalid
 	}
 
-	r := io.LimitedReader{R: reader, N: int64(reqLen)}
+	r := io.LimitedReader{R: from, N: int64(reqLen)}
 
 	xid, err := xdr.ReadUint32(&r)
 	if err != nil {

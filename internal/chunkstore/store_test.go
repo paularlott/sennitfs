@@ -499,6 +499,17 @@ func TestLimit(t *testing.T) {
 			})
 		}
 		wg.Wait()
+		// What the others had on its way counted as well when the first was
+		// refused. One alone fills what that left.
+		for {
+			b, h := random(20_000)
+			st, err := putEither(s, h, b)
+			if errors.Is(err, ErrFull) {
+				return
+			}
+			check(t, err)
+			all[h] = st
+		}
 	}
 	fill()
 	u, err := s.Usage()

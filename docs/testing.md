@@ -52,6 +52,16 @@ Since then 80 more runs after changes to the mount, for `sennit clone` and for w
 - 2,800 runs on the present code: about 2.3 million changes acknowledged, some 780 cuts of all and 6,100 of one, and none lost that shouldn't be.
 - `test/mutate-mlog.sh` breaks eleven safety rules one at a time, and a test notices each.
 
+## All masters lost
+
+- **`test/rescue.sh`** passed. A real cluster of three masters and four chunk servers, used through a mount and S3: a copy of the metadata is made, more is written, changed and deleted, all masters' data is deleted, and the cluster is started again from a copy on the chunk servers. All 4,125 files and links were as at the copy: content, owner, mode and time, and so were buckets, S3 users and S3 metadata. It took writes 3 s after the masters started. A chunk server that was away joined with nothing damaged, and an old master's disk was refused.
+- **`TestRescue`, `TestRescueDamaged`**: chunk servers that go on running through it, content that was deleted after the copy is noticed and named, chunks from after the copy are kept, and two old masters, a majority, stop. One in three runs of the log's simulation is a rescued cluster.
+- `test/mutate-rescue.sh` breaks 15 rules one at a time, and a test notices each.
+- **Found by the container and not by the first unit test:** nobody was active after a rescue, as gossip elects nobody until a majority is ready.
+- **One million small files** in a container with 4 cores for everything: a copy has 126 MiB and takes 1.3 to 1.8 s. Making files went on at 3,800 to 5,700 a second with one copy after another without a pause, against 4,900 to 6,200 without, as the machine was busy with other tests too. In one round of five it was only 2,000. So a daily copy isn't slowed down on purpose. A rescue took 2.2 s, and a master was active 4 s after they were started.
+
+Not tried: copies between versions of Sennit, a chunk server's disk that is full, machines that are really apart, more than 2.1 million files, and old masters starting while the new ones can't be reached, which is a known gap.
+
 ## The mount
 
 - **A client in a test cluster** that makes files in its own memory, against others that ask for them at any moment, with answers lost and masters changing: `go test ./internal/clienttest`. `test/mutate-holds.sh` breaks thirty-four rules of this one at a time, and a test notices each.
@@ -95,6 +105,21 @@ Race detection found one mistake in the chunk store that could have ended a chun
 What is expected to fail is listed in `test/suites/`, one test a line with its reason. A script fails if anything else fails, if a listed one passes, if a listed one didn't run, or if a suite ran fewer tests than it says it has. A test skipped because one it needs failed counts as failed. The same pjdfstest passes all 8,798 on tmpfs (`SUITES_ON=tmpfs test/posix.sh`), so what fails on Sennit isn't the environment's doing.
 
 On 30 December 2026, before hard links and special files, the lists held only what Sennit can't have. fsx passed. Failed: pjdfstest 3,671 on the mount, 3,680 on NFSv3 and 3,684 on NFSv4.0, nearly all for want of special files and hard links; 3 of the Connectathon tests, all for `link`; and 430 of pynfs's, most of them because `OPEN` with a share reservation is refused.
+
+With hard links, special files and what was put right since:
+
+| | Passed | Listed |
+| --- | --- | --- |
+| pjdfstest on the mount | 8,794 of 8,798 | 4: a folder's link count is 1, as in btrfs |
+| pjdfstest on NFSv3 | 8,792 | those, 1 for an open file that the client renames instead of removing it, and 1 for a time that 32 bits don't hold |
+| pjdfstest on NFSv4.0 | 8,793 | those 4, and the open file |
+| Connectathon tests, NFSv3 and v4.0 | all 30 and 32 | |
+| pynfs | 409 of 601 | 181 for share reservations, 8 for Kerberos, 2 for ACLs, 1 open fault |
+| those 181 with `pynfs-nodeny` | 144 | 9 that test a share reservation, 6 that a server may do or that is on purpose, and 22 open faults |
+
+`pynfs-nodeny` is a copy of pynfs changed in one line, to send no share denies. Without it most of pynfs stops at its first `OPEN`. The **open faults** are called that in the lists. Most are that an old state number or a wrong sequence number is accepted, which the clients of Linux and macOS don't send but after a broken connection. One can be noticed: the locks of an NFSv4 client that died are freed after 270 seconds, and not after 90 when another wants them.
+
+**What the suites found:** over NFSv4.0 a file's owner who had taken their own right to write away could still empty it with `O_TRUNC`, since the server didn't look what the file had been opened for. Requests in several fragments were refused, which no kernel's client sends. Closing a file left its locks. All three have tests in `internal/nfs` or go-nfs.
 
 ## S3 and NFS
 

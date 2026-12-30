@@ -297,12 +297,12 @@ func TestNFSv4SetAttrFailureCarriesAttrsSet(t *testing.T) {
 	args := nfs4SetAttrArgs{Attrs: nfs4FAttr{Mask: nfs4BitmapOf(nfs4AttrFileID)}}
 
 	status, resp := nfs4RunCompound(t, srv, handler, nfs4TestOp{nfs4OpPutRootFH, nil}, nfs4TestOp{nfs4OpSetAttr, args})
-	if status != nfs4ErrAttrNotSupp {
-		t.Fatalf("status = %d, want ATTRNOTSUPP", status)
+	if status != nfs4ErrInval {
+		t.Fatalf("status = %d, want INVAL", status)
 	}
 	nfs4ExpectOp(t, resp, nfs4OpPutRootFH, nfs4OK, nil)
 	var set nfs4Bitmap
-	nfs4ExpectOp(t, resp, nfs4OpSetAttr, nfs4ErrAttrNotSupp, &set)
+	nfs4ExpectOp(t, resp, nfs4OpSetAttr, nfs4ErrInval, &set)
 	if len(set) != 0 {
 		t.Fatalf("attrsset = %v, want empty", set)
 	}

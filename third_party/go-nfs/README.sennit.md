@@ -28,15 +28,22 @@ inode number. Rather than dress up numbers as paths, there is another way in.
   `Server.ExpireNFSv4State` ends all clients' state at once, and
   `Server.SweepNFSv4State` that of clients which went away.
 
+- `sennit_opens.go`: what a file was opened for: writing with an open to read is
+  OPENMODE. CLOSE releases the locks had under the open, and answers a client that
+  asks again. Opens that deny others something are refused (NOTSUPP), as other
+  servers of the same files couldn't be kept to it.
+
 ## Changed files
 
 - `server.go`: the fields `Backend`, `MapCred` and `OnPanic`.
 - `file.go`, `nfs4_attrs.go`: `SetFileAttributes` says whether a time is to be the
   server's (`AtimeNow`, `MtimeNow`), which takes less permission to set.
-- `conn.go`: requests go to the Backend when there is one; a panic in a handler is
+- `conn.go`: a request can come in several fragments; requests go to the Backend when there is one; a panic in a handler is
   reported to `OnPanic` when set.
-- `nfs4.go`: a Backend's operations are used when there is one; the statuses DELAY
-  and SYMLINK; JUKEBOX becomes DELAY.
+- `nfs4.go`: a Backend's operations are used when there is one, also for VERIFY and
+  NVERIFY; more statuses; JUKEBOX becomes DELAY.
+- `nfs4_attrs.go`: setting an attribute that can only be read is INVAL, as are
+  nanoseconds of a second or more; anything after the attributes is BADXDR.
 - `nfs4_state.go`: the locker is called without the state's mutex (`unlocked`), as
   it may have to ask other machines. After a lock was had the client is looked at
   again, as its state may have ended meanwhile. A locker's error can carry a

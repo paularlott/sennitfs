@@ -177,9 +177,21 @@ Folder entries are stored so that they sort as S3 wants (`a-b` before `a/`), so 
 
 Renaming between buckets is refused on NFS (`EXDEV`), and `mv` then copies.
 
+### Several names, and special files
+
+**A file can have several names** (hard links), in any folders of its bucket. Its inode has one of them, as each has, and a count of the others. The others are records under the file's number, so a file with very many names costs no more to change. When the name in the inode goes, the first of the others takes its place. The file goes with its last name, and until then it counts once for the bucket's size.
+
+- S3 lists each name as an object with all of the content. Putting an object at one name replaces that name, and the others keep what they had.
+- `sennit clone` makes a file of its own for each name, as `rsync -a` does. They share the chunks.
+- What a client remembers of a file is forgotten by its number, whatever name it was found by. A mount never replaces a file with several names in its own memory, only in the cluster: others would find it by another name, or by number, without asking the mount.
+
+**Pipes, sockets and device nodes** are kept with their numbers for the machines that mount them. S3 doesn't show them. Devices are for root only, also in `sennit clone`, and the mount is `nodev`.
+
+A folder's link count is 1, as in btrfs, which says that the folders in it aren't counted.
+
 ### Attributes
 
-Each has uid, gid, mode, size, mtime, ctime, a version, S3 user metadata and content type. The version is the index of the log entry that last changed it, so it only goes up, and never repeats.
+Each has uid, gid, mode, size, mtime, ctime, a version, S3 user metadata and content type. The version is the index of the log entry that last changed it, so it only goes up, and never repeats. The time of the last access is what somebody set, or else that of the last change: reading doesn't change it.
 
 - **NFS:** all are real. New files belong to the user making them, as the client says (AUTH_SYS). The **server** checks permissions. A Linux client doesn't do it all by itself: tried without, any user could `chmod` another's file.
 - **S3:** new files get the S3 user's uid and gid, and the bucket's default modes. `x-amz-meta-uid`, `-gid`, `-mode` and `-mtime`, the names `rclone` and `s3fs` use, set and show the real attributes.
@@ -213,6 +225,8 @@ Large files are built out of sight in batches and then given their name in one e
 ### Locks across NFS servers
 
 Byte-range locks, of NFSv4 and mounts, are kept by the masters, in the log, by file number and session. All NFS servers and mounts see the same ones and they survive a failover. Who waits for one asks again after 2 ms, then less often, up to every 0.1 s, so it isn't first come, first served. When an NFS server dies its session ends within a minute and its locks go. Writes from it are refused afterwards, so it can't write on under a lock it has lost. NFSv3 locks (NLM) aren't supported: mount with v4.0, or `nolock`.
+
+In NFSv4 a client can also open a file and deny others to read or write it (share reservations). **Such an open is refused** (`NFS4ERR_NOTSUPP`): one NFS server can't keep the others to it, and there is no way to give the file and say so. The clients of Linux and macOS don't ask for it, Windows' would.
 
 ## Keeping metadata in memory
 
@@ -433,9 +447,8 @@ Paul left the choice between Badger and files to what is faster, simpler, scales
 
 ## Not in this proof of concept
 
-- Changing the set of masters while running. It is fixed in the configuration.
 - Quotas, versioned objects, lifecycle rules, S3 ACLs and policies beyond read or write for each bucket.
 - NFS with Kerberos. A client's word is taken for who its users are.
 - NFS locks being reclaimed after a server restarts. They are lost, and the client is told.
-- **Hard links**, also not through the mount: `cp -a` and `tar` fail on them. Extended attributes. Zones: it is for one LAN.
+- Extended attributes and POSIX ACLs. Zones: it is for one LAN.
 - The `knot` plugin.

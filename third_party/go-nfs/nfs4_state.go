@@ -80,6 +80,12 @@ type nfs4State struct {
 	owner nfs4Owner
 	path  string
 	id    nfs4StateID
+	// sennit: added, see sennit_opens.go. access is what an open is for, 0 if that
+	// isn't known, opened a bit for each access an OPEN asked for, and locks the
+	// lock states made with it. open is the one a lock state was made with, if any.
+	access, opened uint32
+	locks          map[*nfs4State]bool
+	open           *nfs4State
 }
 
 // nfs4OwnerKey keeps open owners and lock owners apart: a client may use the
@@ -198,6 +204,9 @@ type nfs4StateManager struct {
 	// byOwner finds an owner's state for a file.
 	byOwner   map[nfs4OwnerKey]map[string]*nfs4State
 	lastSweep time.Time
+	// closed are the last opens closed, oldest first in closedOrder. sennit: added.
+	closed      map[[nfs4OtherSize]byte]nfs4Closed
+	closedOrder [][nfs4OtherSize]byte
 	// counter feeds unique stateid "other" values.
 	counter uint64
 
@@ -367,6 +376,9 @@ func (sm *nfs4StateManager) dropClientLocked(clientID uint64) {
 
 func (sm *nfs4StateManager) dropStateLocked(st *nfs4State) {
 	delete(sm.states, st.id.Other)
+	if st.open != nil { // sennit: added
+		delete(st.open.locks, st)
+	}
 	key := nfs4OwnerKey{st.kind, st.owner}
 	if files, ok := sm.byOwner[key]; ok && files[st.path] == st {
 		delete(files, st.path)
