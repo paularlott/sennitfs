@@ -58,6 +58,7 @@ type Timing struct {
 	RepairRate   int64         // bytes a second in all (100 MB/s)
 	Repairs      int           // at once (8)
 	LateCopies   int           // made at once of what was just written (32)
+	RescueWait   time.Duration // before condemning what a rescued cluster doesn't know (30 days)
 	Withdraw     time.Duration // not standing for election after failing (15s)
 }
 
@@ -71,6 +72,7 @@ func (t *Timing) defaults() {
 	def(&t.DownWait, 5*time.Minute)
 	def(&t.DeleteWait, 10*time.Minute)
 	def(&t.LeftoverWait, 24*time.Hour)
+	def(&t.RescueWait, 30*24*time.Hour)
 	def(&t.ScanEvery, 10*time.Minute)
 	def(&t.Withdraw, 15*time.Second)
 	if t.RepairRate <= 0 {
@@ -165,8 +167,15 @@ func New(cfg Config) (*Master, error) {
 	for _, p := range cfg.Masters {
 		ids = append(ids, p.ID)
 	}
+	history, founded, err := readHistory(cfg.Dir)
+	if err != nil {
+		m.state.Close()
+		m.store.Close()
+		return nil, err
+	}
 	m.node, err = mlog.New(mlog.Config{ID: cfg.ID, Members: ids, Storage: m.store, State: m.state,
-		Transport: wire.NewLogTransport(cfg.Caller, cfg.Masters), Logger: m.log, TrustData: cfg.TrustData})
+		Transport: wire.NewLogTransport(cfg.Caller, cfg.Masters, func() *mlog.Node { return m.node }), Logger: m.log, TrustData: cfg.TrustData,
+		History: history, Founded: founded, Adopt: func(h string) error { return writeHistory(cfg.Dir, h, mlog.Position{}) }})
 	if err != nil {
 		m.state.Close()
 		m.store.Close()
@@ -365,6 +374,14 @@ func (m *Master) Register(mux *http.ServeMux) {
 		}
 		c.Index, c.Sum = at.Index, sum
 		return c, m.state.View(func(v *meta.View) error { c.Problems = v.Check(); return nil })
+	})
+	mux.HandleFunc("GET /master/copy", m.serveCopy)
+	wire.Handle(mux, "/master/damaged", func(ctx context.Context, q *wire.QDamaged) (any, error) {
+		t, err := m.willing(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return t.damaged(q)
 	})
 	wire.Handle(mux, "/master/hello", func(ctx context.Context, h *wire.Hello) (any, error) {
 		t := m.term.Load()

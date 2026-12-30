@@ -191,6 +191,10 @@ type AskResp struct {
 	Ready      bool
 	Known      bool // whether You holds anything
 	You        Witness
+
+	History string // see history.go
+	New     bool   // it is new and empty, and has no history yet
+	Founded bool   // its log is the first of its history, and nothing was added yet
 }
 
 var (
@@ -200,6 +204,8 @@ var (
 	// with the same request id.
 	ErrUnknown = errors.New("outcome unknown: the master stopped being active")
 	ErrStopped = errors.New("stopped")
+
+	errReplaced = errors.New("the cluster was rescued from a copy, and masters from before don't count any more")
 
 	errBehind = errors.New("a higher epoch was promised")
 )

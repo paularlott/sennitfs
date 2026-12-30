@@ -474,6 +474,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 		}
 		wire.AnswerChunk(w, b, packed)
 	})
+	s.registerCopies(mux)
 	wire.Handle(mux, "/chunks/list", func(_ context.Context, r *wire.ListChunks) (any, error) {
 		d := s.disk(r.Disk)
 		if d == nil {

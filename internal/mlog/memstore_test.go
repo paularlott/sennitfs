@@ -23,6 +23,9 @@ type memStorage struct {
 	wit     map[string]Witness
 	dead    bool
 
+	history string
+	founded Position
+
 	// What a power cut leaves for certain.
 	wasBase    Position
 	wasEntries []Entry
@@ -79,7 +82,7 @@ func newMemStorage() *memStorage { return &memStorage{wit: map[string]Witness{}}
 func (s *memStorage) copy() *memStorage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return &memStorage{exists: s.exists, hs: s.hs, base: s.base, entries: slices.Clone(s.entries), wit: maps.Clone(s.wit),
+	return &memStorage{history: s.history, founded: s.founded, exists: s.exists, hs: s.hs, base: s.base, entries: slices.Clone(s.entries), wit: maps.Clone(s.wit),
 		wasBase: s.wasBase, wasEntries: s.wasEntries, wasWit: s.wasWit}
 }
 func (s *memStorage) kill() { s.mu.Lock(); s.dead = true; s.mu.Unlock() }

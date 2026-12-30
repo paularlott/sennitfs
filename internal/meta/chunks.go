@@ -58,7 +58,7 @@ func (t *tx) newUses(bucket uint32, receipts []Receipt, ticket int64) *uses {
 	if b, ok := t.bucketByID(bucket); ok {
 		u.copies, u.writes = b.Copies, b.Writes()
 	}
-	u.late = len(receipts) > 0 && t.now-ticket > t.time.Ticket
+	u.late = len(receipts) > 0 && (t.now-ticket > t.time.Ticket || ticket < t.info.Rescued)
 	for _, r := range receipts {
 		u.receipts[r.Hash] = append(u.receipts[r.Hash], r.Copy)
 	}

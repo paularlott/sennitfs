@@ -204,7 +204,10 @@ func (n *Node) HandleAsk(r *AskReq) (*AskResp, error) {
 			}
 		}
 	}
+	history, old := n.History()
 	return &AskResp{
+		History: history, New: !old,
+		Founded:    n.mode != modeRecovering && n.cfg.Founded != Position{} && s.Last() == n.cfg.Founded,
 		Self:       Witness{Promised: n.promised.Load(), Last: s.Last()},
 		Recovering: n.mode == modeRecovering, Tail: n.tail,
 		Ready: n.votes(),

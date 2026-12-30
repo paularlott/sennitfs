@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/paularlott/sennit/internal/meta"
 	"github.com/paularlott/sennit/internal/mlog"
@@ -26,21 +28,45 @@ func digest(masters []Peer) string {
 
 // LogTransport carries the log's requests to other masters.
 type LogTransport struct {
-	c    *Caller
-	addr map[string]string
+	c       *Caller
+	masters string // their digest
+	node    func() *mlog.Node
+	addr    map[string]string
 }
 
-func NewLogTransport(c *Caller, masters []Peer) *LogTransport {
-	t := &LogTransport{c: c.With(headerMasters, digest(masters)), addr: map[string]string{}}
+func NewLogTransport(c *Caller, masters []Peer, node func() *mlog.Node) *LogTransport {
+	t := &LogTransport{c: c, masters: digest(masters), node: node, addr: map[string]string{}}
 	for _, m := range masters {
 		t.addr[m.ID] = m.Addr
 	}
 	return t
 }
 
+// none stands for no history in the header.
+const none = "?"
+
+// caller says which masters this one knows, and which history it is of.
+func (t *LogTransport) caller() *Caller {
+	h, ok := t.node().History()
+	if !ok {
+		h = none
+	}
+	return t.c.With(headerMasters, t.masters+" "+h)
+}
+
+// check ends this master's part if another one says that its history is over.
+func (t *LogTransport) check(err error) error {
+	if meta.CodeOf(err) == meta.Replaced {
+		var e *meta.Error
+		errors.As(err, &e)
+		t.node().Meet(e.Text, true)
+	}
+	return err
+}
+
 func send[Out any](t *LogTransport, ctx context.Context, peer, what string, in any) (*Out, error) {
 	out := new(Out)
-	return out, t.c.Call(ctx, t.addr[peer], "/log/"+what, in, out)
+	return out, t.check(t.caller().Call(ctx, t.addr[peer], "/log/"+what, in, out))
 }
 
 func (t *LogTransport) Prepare(ctx context.Context, peer string, r *mlog.PrepareReq) (*mlog.PrepareResp, error) {
@@ -59,9 +85,9 @@ func (t *LogTransport) Ask(ctx context.Context, peer string, r *mlog.AskReq) (*m
 	return send[mlog.AskResp](t, ctx, peer, "ask", r)
 }
 func (t *LogTransport) Snapshot(ctx context.Context, peer string) (io.ReadCloser, error) {
-	r, err := t.c.Do(ctx, http.MethodGet, t.addr[peer], "/log/snapshot", nil)
+	r, err := t.caller().Do(ctx, http.MethodGet, t.addr[peer], "/log/snapshot", nil)
 	if err != nil {
-		return nil, err
+		return nil, t.check(err)
 	}
 	return r.Body, nil
 }
@@ -80,12 +106,21 @@ func ServeLog(mux *http.ServeMux, masters []Peer, node func() *mlog.Node, state 
 		state.Snapshot(w)
 	})
 	mux.HandleFunc("/log/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get(headerMasters) != want {
+		masters, history, _ := strings.Cut(r.Header.Get(headerMasters), " ")
+		if masters != want {
 			Fail(w, &meta.Error{Code: meta.Denied, Text: "this master is configured with another list of masters"})
 			return
 		}
 		if node() == nil {
 			Fail(w, &meta.Error{Code: meta.Unavailable, Text: "starting"})
+			return
+		}
+		if ours, err := node().Meet(history, history != none); err != nil {
+			e := &meta.Error{Code: meta.Unavailable, Text: err.Error()}
+			if ours != "" {
+				e = &meta.Error{Code: meta.Replaced, Text: ours}
+			}
+			Fail(w, e)
 			return
 		}
 		in.ServeHTTP(w, r)

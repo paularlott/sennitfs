@@ -148,3 +148,64 @@ func TestRecoveringNeedsEveryAnswer(t *testing.T) {
 		t.Fatalf("target %v, promised %d", n.target, n.promised.Load())
 	}
 }
+
+// A new master joins a rescued one, which has nothing but what it began with.
+// Until it has that too, it may only help a master that does.
+func TestJoinRescued(t *testing.T) {
+	at := Position{Epoch: 64 << 32, Index: 5000}
+	m1 := &AskResp{Self: Witness{Promised: at.Epoch, Last: at}, History: "b", Founded: true}
+	empty := &AskResp{Recovering: true, New: true}
+	join := func(m1, m3 *AskResp) *Node {
+		n := testNode(t, "m2", newMemStorage(), "m1", "m2", "m3")
+		for range 4 {
+			if _, err := n.joinLocked(map[string]*AskResp{"m1": m1, "m3": m3}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return n
+	}
+	n := join(m1, empty)
+	if h, _ := n.History(); n.target == nil || h != "b" || n.Ready() {
+		t.Fatalf("target %v, history %q, ready %v", n.target, h, n.Ready())
+	}
+	if r, _ := n.HandlePrepare(&PrepareReq{From: "m3", Epoch: 65<<32 + 2}); r.OK {
+		t.Fatal("promised an empty master")
+	}
+	if r, _ := n.HandlePrepare(&PrepareReq{From: "m1", Epoch: 65 << 32, Last: at}); !r.OK {
+		t.Fatal("didn't promise the rescued one")
+	}
+	// Once something was added, some master may have acknowledged and forgotten it.
+	more := *m1
+	more.Founded, more.Self.Last.Index = false, at.Index+1
+	if n := join(&more, empty); n.target != nil {
+		t.Fatal("joined with two masters forgetful")
+	}
+	if n := join(m1, &AskResp{Recovering: true, History: "b", Self: Witness{Last: more.Self.Last}}); n.target != nil {
+		t.Fatal("joined although another has more than the first")
+	}
+	if n := join(m1, &AskResp{Ready: true, Self: Witness{Last: Position{64, 9}}}); n.target != nil {
+		t.Fatal("joined masters of two histories")
+	}
+	if n := join(&AskResp{Recovering: true, History: "b"}, empty); n.Ready() {
+		t.Fatal("made a new cluster of what is left of a rescued one")
+	}
+}
+
+func TestOlderHistoryEnds(t *testing.T) {
+	d := newMemStorage()
+	d.SaveHard(HardState{Promised: 64})
+	n := testNode(t, "m1", d, "m1", "m2", "m3")
+	n.mode = modeFollowing
+	if _, err := n.Meet("", false); err != nil || !n.Ready() {
+		t.Fatal("refused a new master", err)
+	}
+	if _, err := n.Meet("b", true); err == nil || n.Ready() {
+		t.Fatal("an old master goes on although the cluster was rescued")
+	}
+	d.history = "b"
+	n, _ = New(Config{ID: "m1", Members: []string{"m1", "m2"}, Storage: d, History: "b", State: &memState{}})
+	n.mode = modeFollowing
+	if ours, err := n.Meet("", true); err == nil || ours != "b" || !n.Ready() {
+		t.Fatalf("answered an old master, or stopped for one: %q %v", ours, err)
+	}
+}

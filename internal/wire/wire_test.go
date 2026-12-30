@@ -104,7 +104,7 @@ func TestOtherListOfMasters(t *testing.T) {
 		{[]Peer{{"b", addr}, {"a", addr}, {"c", addr}}, meta.Denied},
 		{[]Peer{{"a", addr}, {"b", addr}, {"c", addr}, {"d", addr}, {"e", addr}}, meta.Denied},
 	} {
-		_, err := NewLogTransport(caller(t, k), x.l).Confirm(t.Context(), "a", &mlog.ConfirmReq{})
+		_, err := NewLogTransport(caller(t, k), x.l, func() *mlog.Node { return &mlog.Node{} }).Confirm(t.Context(), "a", &mlog.ConfirmReq{})
 		if meta.CodeOf(err) != x.code {
 			t.Errorf("%v: %v, not %v", x.l, err, x.code)
 		}

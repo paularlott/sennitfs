@@ -29,6 +29,13 @@ type Config struct {
 	// missing. Acknowledged writes can be lost. For an operator with nothing
 	// better left.
 	TrustData bool
+
+	// History is the one this master's data belongs to, "" for the first.
+	// Founded is where it began, if that was on this master. Adopt saves the
+	// one that a new master joins. See history.go.
+	History string
+	Founded Position
+	Adopt   func(history string) error
 }
 
 type mode int
@@ -62,6 +69,7 @@ type Node struct {
 
 	// promised is the hard state's, readable without mu.
 	promised atomic.Uint64
+	history  atomic.Pointer[string] // nil for a new master that has none yet
 
 	mu      sync.Mutex // held across writes to Storage
 	mode    mode
@@ -179,6 +187,16 @@ func New(cfg Config) (*Node, error) {
 			return nil, err
 		}
 	}
+	if cfg.History != "" || hs.Promised > 0 || cfg.Storage.Last() != (Position{}) || cfg.TrustData {
+		n.history.Store(&cfg.History)
+	} else if !hs.Recovering {
+		// It took part in a new cluster, but nothing came of that yet. Another
+		// may have been rescued meanwhile.
+		hs.Recovering = true
+		if err := cfg.Storage.SaveHard(hs); err != nil {
+			return nil, err
+		}
+	}
 	n.mode = modeStarting
 	if hs.Recovering {
 		n.mode, n.tail = modeRecovering, hs.Tail
@@ -256,6 +274,9 @@ func (n *Node) Status() Status {
 	defer n.mu.Unlock()
 	s := Status{ID: n.cfg.ID, Mode: n.mode.String(), Leader: n.leader, Promised: n.promised.Load(),
 		Last: n.cfg.Storage.Last(), Base: n.cfg.Storage.Base(), Commit: n.commit, Applied: n.applied.Load()}
+	if n.failed != nil {
+		s.Mode = "stopped: " + n.failed.Error()
+	}
 	if n.term != nil {
 		s.Match = map[string]uint64{}
 		for k, v := range n.term.match {

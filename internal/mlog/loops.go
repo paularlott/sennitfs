@@ -262,13 +262,24 @@ func (n *Node) joinLocked(answers map[string]*AskResp) (done bool, err error) {
 		n.forgot = nil
 		return false, nil
 	}
+	history, ok := n.agree(answers)
+	if !ok {
+		n.forgot = nil
+		return false, nil
+	}
 	forgot, wiped := map[string]bool{}, 0
 	if !n.tail {
 		wiped++
 	}
 	empty, usable, settled := last == Position{}, true, n.forgot != nil
 	target := Position{}
+	founder, others := false, last != Position{}
 	for peer, a := range answers {
+		if a.Founded {
+			founder = true
+		} else if a.Self.Last != (Position{}) {
+			others = true
+		}
 		promised = max(promised, a.Self.Promised)
 		if a.Known {
 			promised = max(promised, a.You.Promised)
@@ -292,15 +303,34 @@ func (n *Node) joinLocked(answers map[string]*AskResp) (done bool, err error) {
 	n.forgot = forgot
 	switch {
 	case !settled:
-	case empty:
+	case empty && history == "":
 		// Nothing was ever written: a new cluster.
+		if err := n.adopt(history); err != nil {
+			return true, err
+		}
 		if err := n.save(HardState{Promised: promised}); err != nil {
 			return true, err
 		}
 		n.mode, n.fresh, n.tail = modeFollowing, false, false
 		n.log.Info("ready, in a new cluster")
 		return true, nil
+	case founder && !others:
+		// The first master of a history has only what it began with, and the
+		// rest have nothing. So nobody has acknowledged anything in it, and this
+		// one only lacks that beginning. It can't be active without.
+		if err := n.adopt(history); err != nil {
+			return true, err
+		}
+		if err := n.save(HardState{Promised: promised, Recovering: true, Tail: true}); err != nil {
+			return true, err
+		}
+		n.tail, n.target = true, &target
+		n.log.Info("joining a rescued cluster", "from", target)
+		return true, nil
 	case usable:
+		if err := n.adopt(history); err != nil {
+			return true, err
+		}
 		if err := n.save(HardState{Promised: promised, Recovering: true, Tail: n.tail}); err != nil {
 			return true, err
 		}

@@ -967,6 +967,12 @@ func (s *store) space() (total uint64, free int64, err error) {
 		}
 		if s.o.Limit > 0 {
 			s.spaceI = s.db.Metrics().DiskSpaceUsage()
+			l, _ := os.ReadDir(filepath.Join(s.dir, CopiesDir))
+			for _, e := range l {
+				if fi, err := e.Info(); err == nil {
+					s.spaceI += uint64(fi.Size())
+				}
+			}
 		}
 		s.spaceAt = time.Now()
 	}

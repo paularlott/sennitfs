@@ -23,6 +23,9 @@ import (
 	"time"
 )
 
+// CopiesDir is a folder for files that aren't chunks but count towards a limit.
+const CopiesDir = "masters"
+
 // MaxSize is the largest chunk that can be stored.
 const MaxSize = 4 << 20
 

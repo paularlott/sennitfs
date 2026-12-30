@@ -116,6 +116,11 @@ func call[Q, R any](s *simNet, ctx context.Context, peer string, q *Q, h func(*N
 			if !up {
 				return
 			}
+			hist, has := s.n.n.History()
+			if _, err := target.Meet(hist, has); err != nil {
+				s.w.fail("%s refused %s: %v", peer, s.self, err)
+				return
+			}
 			r, err := h(target, q)
 			time.Sleep(d2)
 			if s.open(peer, s.self) {
@@ -163,7 +168,8 @@ func (w *world) start(id string) {
 	sn := w.nodes[id]
 	node, err := New(Config{ID: id, Members: w.members, Storage: sn.disk, State: sn.state, KeepEntries: 15,
 		Transport: &simNet{w: w, self: id, n: sn, disk: sn.disk}, Logger: w.log.With("m", id),
-		RequestTimeout: time.Second})
+		RequestTimeout: time.Second, History: sn.disk.history, Founded: sn.disk.founded,
+		Adopt: func(h string) error { sn.disk.history = h; return nil }})
 	if err != nil {
 		w.fail("start %s: %v", id, err)
 		return
@@ -237,6 +243,7 @@ func (w *world) blackout() {
 			left[string(e.Data)] = true
 		}
 	}
+	left["from the copy"] = true
 	w.orac.mu.Unlock()
 	w.mu.Lock()
 	had := len(w.acked)
@@ -440,6 +447,16 @@ func simulate(t *testing.T, seed uint64, size int, logs bool, total map[string]i
 			id := fmt.Sprintf("m%d", i+1)
 			w.members = append(w.members, id)
 			w.nodes[id] = &simNode{disk: newMemStorage(), state: &memState{ids: map[string]bool{}, orac: w.orac}}
+		}
+		if seed%3 == 0 { // rescued: the first has a copy, the others nothing
+			at, m1 := Position{Epoch: 64 << 32, Index: 5000}, w.nodes["m1"]
+			m1.disk.SaveHard(HardState{Promised: at.Epoch})
+			m1.disk.Reset(at)
+			m1.disk.history, m1.disk.founded = NewHistory(at, "x"), at
+			m1.state.at, m1.state.ids["from the copy"] = at, true
+			m1.state.Sync()
+			w.acked = append(w.acked, "from the copy")
+			w.count("rescued")
 		}
 		for _, m := range w.members {
 			w.start(m)

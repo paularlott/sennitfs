@@ -164,6 +164,9 @@ type (
 		CopiesMade   uint64 // since this master became active
 		CopiesCut    uint64
 		LostExamples []string
+		// Unknown are chunks from before the cluster was rescued from a copy of
+		// its metadata, which that doesn't have.
+		Unknown, UnknownBytes uint64
 	}
 	MemberStatus struct{ ID, Role, Addr, State string }
 

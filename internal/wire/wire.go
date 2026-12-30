@@ -141,10 +141,16 @@ const statusError = 460 // the body is a meta.Error
 
 // Do sends a request with a body of bytes and returns the open answer.
 func (c *Caller) Do(ctx context.Context, method, addr, path string, body []byte) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, "https://"+addr+path, bytes.NewReader(body))
+	return c.Send(ctx, method, addr, path, bytes.NewReader(body), int64(len(body)))
+}
+
+// Send is Do for a body that is read as it is sent.
+func (c *Caller) Send(ctx context.Context, method, addr, path string, body io.Reader, size int64) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, "https://"+addr+path, body)
 	if err != nil {
 		return nil, err
 	}
+	req.ContentLength = size
 	for k, v := range c.headers {
 		req.Header.Set(k, v)
 	}
