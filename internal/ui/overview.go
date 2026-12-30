@@ -81,6 +81,7 @@ type (
 		Disk   string `json:"disk"` // "" for the whole server
 		Left   uint64 `json:"left"`
 		Known  bool   `json:"known"`
+		Copied bool   `json:"copied"` // elsewhere, and only to be deleted here
 	}
 	balance struct {
 		Off    bool    `json:"off"`
@@ -135,7 +136,7 @@ func summarise(st *meta.Status) *overview {
 	b := st.Balance
 	o.Balance = balance{Off: b.Off, Asked: b.Asked, Moving: b.Moving, Left: b.Left, Drains: []drain{}}
 	for _, d := range b.Drains {
-		o.Balance.Drains = append(o.Balance.Drains, drain{d.Server, d.Disk, d.Left, d.Known})
+		o.Balance.Drains = append(o.Balance.Drains, drain{d.Server, d.Disk, d.Left, d.Known, d.Copied})
 	}
 	if rp.Lost > 0 {
 		say(&bads, "%s lost: in use, with no copy anywhere.", plural(rp.Lost, "chunk is", "chunks are"))

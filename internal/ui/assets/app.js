@@ -509,7 +509,7 @@ document.addEventListener('alpine:init', () => {
       const t = b.moving ? ['Moving chunks to even out disks, about ' + this.bytes(b.left) + ' left.'] : [];
       for (const d of b.drains) {
         const what = d.server + (d.disk ? ' ' + d.disk : '');
-        t.push('Draining ' + what + ': ' + (!d.known ? 'being counted.' : d.left ? this.number(d.left) + ' chunks left.' : 'empty, can be taken away.'));
+        t.push('Draining ' + what + ': ' + (!d.known ? 'being counted.' : d.left ? this.number(d.left) + ' chunks left' + (d.copied ? ', all copied elsewhere, being deleted here.' : '.') : 'empty, can be taken away.'));
       }
       return t.join(' ');
     },

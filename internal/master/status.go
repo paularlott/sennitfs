@@ -111,9 +111,7 @@ func (t *term) status() (*meta.Status, error) {
 		}
 	}
 	t.mu.Unlock()
-	t.statMu.Lock()
-	s.Repair = t.stat
-	t.statMu.Unlock()
+	s.Repair = t.repairStatus()
 	t.jobsMu.Lock()
 	s.Repair.Waiting = uint64(len(t.late.on))
 	t.jobsMu.Unlock()

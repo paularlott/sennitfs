@@ -86,6 +86,9 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 			state = "empty, can be taken away"
 		} else if d.Known {
 			state = fmt.Sprintf("%d chunks left", d.Left)
+			if d.Copied {
+				state += ", all copied elsewhere, being deleted here"
+			}
 		}
 		fmt.Fprintf(w, "draining %s\t%s\n", what, state)
 	}

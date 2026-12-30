@@ -143,6 +143,9 @@ type (
 		Server, Disk string // Disk is its folder, "" for the whole server
 		Left         uint64 // chunks with a copy still there
 		Known        bool   // Left was counted
+		// Copied says that all of a whole server's chunks have enough copies
+		// elsewhere, so that those here only have to be deleted.
+		Copied bool
 	}
 	// Work is what the active master did since it was started.
 	Work struct {
@@ -183,6 +186,7 @@ type (
 		Scanned   uint64 // chunks looked at in the last full round
 		LastRound int64  // when it ended, Unix ns
 		Under     uint64 // chunks with too few copies on servers that are up
+		Leaving   uint64 // enough, but only with those on servers that are being emptied
 		Over      uint64
 		Lost      uint64 // chunks in use with no copy recorded
 		Unused    uint64

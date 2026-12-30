@@ -155,7 +155,7 @@ func (p *place) allotted(d meta.Demand, n int, w *meta.Want, c *meta.Chunk) ([]m
 }
 
 // judgePlaced is judge for a chunk that has places of its own.
-func (t *term) judgePlaced(p *place, c *meta.Chunk, need needs, atOnce int, extra map[meta.Stamp]found, st *meta.RepairStatus) {
+func (t *term) judgePlaced(p *place, c *meta.Chunk, need needs, atOnce int, extra map[meta.Stamp]found, st *tally) {
 	good := p.good(c)
 	var healthy, all []meta.Spot
 	for _, x := range good {
@@ -170,11 +170,12 @@ func (t *term) judgePlaced(p *place, c *meta.Chunk, need needs, atOnce int, extr
 		}
 	}
 	now := need.fit(healthy)
+	var made func()
 	if now.missing > 0 {
 		if len(healthy) >= atOnce && t.isLate(c.Hash) {
 			return
 		}
-		st.Under++
+		made = st.short(p, c, need)
 		if len(c.Copies) == 0 && len(extra) == 0 {
 			st.Lost++
 			if len(st.LostExamples) < 10 {
@@ -204,7 +205,7 @@ func (t *term) judgePlaced(p *place, c *meta.Chunk, need needs, atOnce int, extr
 		if len(good) > 0 || len(maybe) > 0 {
 			t.job(c.Hash, func() {
 				if !t.adopt(p, c.Hash, maybe) {
-					t.repair(c.Hash)
+					t.mend(c.Hash, made)
 				}
 			})
 		}

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/paularlott/sennit/internal/chunkstore"
@@ -127,7 +128,7 @@ func (t *term) round() error {
 			disks = append(disks, &lister{k: diskKey{s.ID, d}, s: s})
 		}
 	}
-	var st meta.RepairStatus
+	st := tally{mended: &mended{}}
 	var after *meta.Hash
 	last := false
 	var rescued int64
@@ -289,7 +290,12 @@ func (t *term) round() error {
 	t.statMu.Lock()
 	st.Repairing, st.CopiesMade, st.CopiesCut, st.Placed = t.stat.Repairing, t.stat.CopiesMade, t.stat.CopiesCut, t.stat.Placed
 	first := rescued > 0 && t.stat.LastRound == 0
-	t.stat = st
+	t.stat, t.mended, t.emptying = st.RepairStatus, st.mended, map[string]bool{}
+	for id, s := range p.servers {
+		if s.Draining {
+			t.emptying[id] = true
+		}
+	}
 	t.statMu.Unlock()
 	if first {
 		t.log.Info("this cluster was rescued from a copy of its metadata. \"sennit master damaged\" lists files whose content is gone",
@@ -391,10 +397,78 @@ func (t *term) leftovers(l []meta.Receipt) error {
 	return nil
 }
 
+// tally is what a round counts.
+type tally struct {
+	meta.RepairStatus
+	mended *mended
+}
+
+// mended are those that were counted in a round and have enough copies since. A
+// round, and the time to the next one, can be long.
+type mended struct{ under, leaving atomic.Int64 }
+
+// short counts a chunk that has too few copies, or only with those on servers that
+// are being emptied. What it returns is to be called once it has enough.
+func (st *tally) short(p *place, c *meta.Chunk, need needs) (made func()) {
+	if p.enough(c, need, true) {
+		st.Leaving++
+		return func() { st.mended.leaving.Add(1) }
+	}
+	st.Under++
+	return func() { st.mended.under.Add(1) }
+}
+
+// repairStatus is what to tell of the last round, as it is by now.
+func (t *term) repairStatus() meta.RepairStatus {
+	t.statMu.Lock()
+	defer t.statMu.Unlock()
+	st := t.stat
+	if m := t.mended; m != nil {
+		st.Under -= min(uint64(m.under.Load()), st.Under)
+		st.Leaving -= min(uint64(m.leaving.Load()), st.Leaving)
+	}
+	return st
+}
+
+// enough says whether a chunk has as many copies as it needs on servers that are
+// up, with those on servers that are being emptied or without.
+func (p *place) enough(c *meta.Chunk, need needs, leaving bool) bool {
+	machines := map[string]bool{}
+	var spots []meta.Spot
+	for _, x := range c.Copies {
+		if at, s := p.of(x); at == up && (leaving || !s.Draining) {
+			machines[s.Machine] = true
+			spots = append(spots, s.spot(x.Disk))
+		}
+	}
+	if need.wants == nil {
+		return len(machines) >= need.n
+	}
+	return need.fit(spots).missing == 0
+}
+
+// mend is repair for a chunk that was counted.
+func (t *term) mend(h meta.Hash, made func()) {
+	t.repair(h)
+	if made == nil {
+		return
+	}
+	p, err := t.places()
+	if err != nil {
+		return
+	}
+	if c, need := t.chunk(h); c != nil && p.enough(c, need, false) {
+		made()
+		if slices.ContainsFunc(c.Copies, func(x meta.Copy) bool { _, s := p.of(x); return s != nil && s.Draining }) {
+			t.scanSoon() // what is on servers that are being emptied can go now
+		}
+	}
+}
+
 // judge decides what a chunk in use needs: need copies, of which atOnce were to
 // be there when it was written. extra are copies of it that no
 // record has.
-func (t *term) judge(p *place, c *meta.Chunk, need, atOnce int, extra map[meta.Stamp]found, st *meta.RepairStatus) {
+func (t *term) judge(p *place, c *meta.Chunk, need, atOnce int, extra map[meta.Stamp]found, st *tally) {
 	healthy, waiting := map[string]bool{}, map[string]bool{}
 	var good []meta.Copy
 	for _, x := range c.Copies {
@@ -419,11 +493,12 @@ func (t *term) judge(p *place, c *meta.Chunk, need, atOnce int, extra map[meta.S
 	for m := range healthy {
 		delete(waiting, m)
 	}
+	var made func() // counts one that has what it needs again
 	if len(healthy) < need {
 		if len(healthy) >= atOnce && t.isLate(c.Hash) {
 			return // it was just written, and is being seen to
 		}
-		st.Under++
+		made = st.short(p, c, needs{n: need})
 		if len(c.Copies) == 0 && len(extra) == 0 {
 			st.Lost++
 			if len(st.LostExamples) < 10 {
@@ -444,7 +519,7 @@ func (t *term) judge(p *place, c *meta.Chunk, need, atOnce int, extra map[meta.S
 		if len(good) > 0 || len(maybe) > 0 {
 			t.job(c.Hash, func() {
 				if !t.adopt(p, c.Hash, maybe) {
-					t.repair(c.Hash)
+					t.mend(c.Hash, made)
 				}
 			})
 		}

@@ -52,6 +52,10 @@ type term struct {
 
 	statMu sync.Mutex
 	stat   meta.RepairStatus
+	mended *mended // since stat was counted
+	// emptying are the servers that were being emptied when the last full round
+	// began.
+	emptying map[string]bool
 }
 
 // live is a chunk server as last heard.

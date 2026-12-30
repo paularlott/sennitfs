@@ -772,6 +772,10 @@ func (t *term) balanced(s *meta.Status) {
 		}
 		if x.Draining {
 			add("", "")
+			t.statMu.Lock()
+			seen := t.emptying[x.ID]
+			t.statMu.Unlock()
+			b.Drains[len(b.Drains)-1].Copied = seen && s.Repair.Leaving == 0 && s.Repair.Under == 0
 		}
 		for _, id := range x.DrainDisks {
 			// One that was taken away is no longer told of.
