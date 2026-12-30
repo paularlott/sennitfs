@@ -69,9 +69,9 @@ const (
 	largeWindows = 256
 	largeFiles   = 256
 	largeHeads   = 8
-	largeAhead   = 8       // chunks, or
-	largeBytes   = 8 << 20 // if that is more
-	largeAtOnce  = 16
+	largeAhead   = 16       // chunks, or
+	largeBytes   = 16 << 20 // if that is more
+	largeAtOnce  = 32
 	largeStart   = 4 // for every quarter of a chunk read in order one is fetched ahead
 	largeShuffle = 2 // chunks: so far out of order reads can come, as several are on their way at once
 )

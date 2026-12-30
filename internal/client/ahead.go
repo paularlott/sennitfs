@@ -33,6 +33,7 @@ type listing struct {
 	list       []uint64
 	asked      []bool
 	left       int // not asked for
+	at         int // what follows the one read last, 0 if none was
 	prev, next *listing
 }
 
@@ -43,13 +44,15 @@ type spot struct {
 
 const (
 	aheadSize   = 64 << 10 // of the biggest file fetched ahead
-	aheadFiles  = 48       // how far
-	aheadStreak = 4        // begins after so many
-	aheadMost   = 200_000  // files listed that are kept in mind
+	aheadFiles  = 64       // how far
+	aheadBatch  = 16       // so many are fetched together, if there are
+	aheadAtOnce = aheadFiles
+	aheadStreak = 4       // begins after so many
+	aheadMost   = 200_000 // files listed that are kept in mind
 )
 
 func newAhead(c *Client) *ahead {
-	return &ahead{c: c, walk: walk{below: map[uint64]bool{}, busy: map[uint64]chan struct{}{}}, slots: make(chan struct{}, 16), dirs: map[uint64]*listing{}, files: map[uint64]spot{}}
+	return &ahead{c: c, walk: walk{below: map[uint64]bool{}, busy: map[uint64]chan struct{}{}}, slots: make(chan struct{}, aheadAtOnce), dirs: map[uint64]*listing{}, files: map[uint64]spot{}}
 }
 
 func (a *ahead) drop(l *listing) {
@@ -84,11 +87,19 @@ func (a *ahead) listed(dir uint64, more bool, list []*meta.Inode) {
 		if l == a.at.l {
 			return // it is being read
 		}
+		if a.same(l, list) {
+			// It keeps its place, as does what is known of what comes after it.
+			if l.left == 0 {
+				clear(l.asked)
+				l.left = len(l.asked)
+			}
+			return
+		}
 		a.drop(l)
 		l = nil
 	}
 	for _, i := range list {
-		if i.Kind != meta.File || i.Size == 0 || i.Size > aheadSize {
+		if !aheadWants(i) || l != nil && a.files[i.Ino].l == l {
 			continue
 		}
 		if l == nil {
@@ -107,6 +118,24 @@ func (a *ahead) listed(dir uint64, more bool, list []*meta.Inode) {
 	for len(a.files) > aheadMost && a.first != a.last {
 		a.drop(a.first)
 	}
+}
+
+func aheadWants(i *meta.Inode) bool {
+	return i.Kind == meta.File && i.Size != 0 && i.Size <= aheadSize
+}
+
+// same says whether a listing begins with the files in list.
+func (a *ahead) same(l *listing, list []*meta.Inode) bool {
+	n := 0
+	for _, i := range list {
+		if aheadWants(i) {
+			if n == len(l.list) || l.list[n] != i.Ino {
+				return false
+			}
+			n++
+		}
+	}
+	return n > 0
 }
 
 // tidy forgets all when nothing was listed for a while.
@@ -138,12 +167,13 @@ func (a *ahead) reading(ino uint64) {
 	if !ok || s == a.at {
 		return
 	}
-	if s.l == a.at.l && s.n > a.at.n && s.n <= a.at.n+4 || s.l != a.at.l && s.n < 2 {
+	// By folder, as several can read at once, each in another one.
+	if s.n < 2 || s.l.at > 0 && s.n >= s.l.at && s.n < s.l.at+4 {
 		a.streak = min(a.streak+1, 2*aheadStreak)
 	} else {
 		a.streak = max(a.streak-2, 0)
 	}
-	a.at = s
+	a.at, s.l.at = s, s.n+1
 	if !s.l.asked[s.n] {
 		s.l.asked[s.n] = true
 		s.l.left--
@@ -151,38 +181,72 @@ func (a *ahead) reading(ino uint64) {
 	if a.streak < aheadStreak {
 		return
 	}
-	n, far := s.n+1, 0
+	// What is next and not asked for, by folder: where files are is asked of the
+	// master for many in one at once. So it isn't done for each file read.
+	var todo []spot
+	n, far, near := s.n+1, 0, aheadFiles
 	for l, folders := s.l, 0; l != nil && far < aheadFiles && folders < 100; l, n = l.next, 0 {
 		folders++
 		for ; l.left > 0 && n < len(l.list) && far < aheadFiles; n++ {
-			far++
-			if l.asked[n] {
-				continue
+			if far++; !l.asked[n] {
+				near = min(near, far)
+				todo = append(todo, spot{l, n})
 			}
-			select {
-			case a.slots <- struct{}{}:
-			default:
-				return // at the next one
-			}
-			l.asked[n] = true
-			l.left--
-			go a.fetch(l.list[n])
 		}
+	}
+	if len(todo) < aheadBatch && near > aheadBatch {
+		return
+	}
+	slot := func() bool {
+		select {
+		case a.slots <- struct{}{}:
+			return true
+		default:
+			return false
+		}
+	}
+	for len(todo) > 0 {
+		var inos []uint64
+		l := todo[0].l
+		for len(todo) > 0 && todo[0].l == l && len(inos) <= meta.MaxAlso && slot() {
+			l.asked[todo[0].n] = true
+			l.left--
+			inos, todo = append(inos, l.list[todo[0].n]), todo[1:]
+		}
+		if len(inos) == 0 {
+			return // the others at the next one
+		}
+		go a.fetch(inos)
 	}
 }
 
-// fetch puts a file's content into the memory it is looked for in.
-func (a *ahead) fetch(ino uint64) {
-	defer func() { <-a.slots }()
+// fetch puts the content of files in one folder into the memory it is looked for
+// in. It has a slot for each.
+func (a *ahead) fetch(inos []uint64) {
 	c := a.c
 	ctx, cancel := c.patience(c.ctx)
 	defer cancel()
-	r, _, err := c.piecesNear(ctx, ino, 0, 4, false, false) // others are fetched at the same time
-	if err != nil || r.Inode.Size > aheadSize {
-		return
-	}
-	for _, p := range r.Places {
-		c.fetch(ctx, p, r.Servers)
+	first, _, err := c.piecesNear(ctx, inos[0], 0, 4, false, false, inos[1:]...)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for n, ino := range inos {
+		wg.Go(func() {
+			defer func() { <-a.slots }()
+			r, err := first, err
+			if n > 0 {
+				if r = c.mem.places(ino); r == nil {
+					r, _, err = c.piecesNear(ctx, ino, 0, 4, false, false)
+				} else {
+					err = nil
+				}
+			}
+			if err != nil || r.Inode.Size > aheadSize {
+				return
+			}
+			for _, p := range r.Places {
+				c.fetch(ctx, p, r.Servers)
+			}
+		})
 	}
 }
 

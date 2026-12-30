@@ -42,6 +42,8 @@ type Cluster struct {
 	Now   func() time.Time
 	Bad   []meta.Copy // reported
 	Parts int         // how often part of a chunk was read
+	// Spoil, when set, changes a part of a chunk on its way.
+	Spoil func(from string, p *chunkstore.Part)
 }
 
 // Timing used unless Init is given another.
@@ -375,6 +377,9 @@ func (c *Cluster) GetPart(ctx context.Context, from meta.Address, h meta.Hash, o
 	p := chunkstore.PartOf(h, slices.Clone(b), off, n)
 	if p == nil {
 		return nil, chunkstore.ErrRange
+	}
+	if c.Spoil != nil {
+		c.Spoil(from.ID, p)
 	}
 	return p, nil
 }

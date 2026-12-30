@@ -203,7 +203,8 @@ func (c *Client) pieces(ctx context.Context, ino, first uint64, count int, fresh
 }
 
 // piecesNear is pieces, and near says to ask about others in the folder as well.
-func (c *Client) piecesNear(ctx context.Context, ino, first uint64, count int, fresh, near bool) (r *meta.PiecesReply, remembered bool, err error) {
+// also are some of those to be asked about, up to meta.MaxAlso.
+func (c *Client) piecesNear(ctx context.Context, ino, first uint64, count int, fresh, near bool, also ...uint64) (r *meta.PiecesReply, remembered bool, err error) {
 	if err := c.settle(ctx, ino); err != nil {
 		return nil, false, err
 	}
@@ -213,7 +214,7 @@ func (c *Client) piecesNear(ctx context.Context, ino, first uint64, count int, f
 		}
 	}
 	r = &meta.PiecesReply{}
-	q := &meta.QPieces{Ino: ino, First: first, Count: count}
+	q := &meta.QPieces{Ino: ino, First: first, Count: count, Also: also}
 	if near && first == 0 && !fresh {
 		var done func()
 		q.Also, done = c.mem.near(ino)

@@ -55,7 +55,7 @@ func (c *Client) some(ctx context.Context, h meta.Hash, at []meta.Copy, servers 
 	err := c.from(ctx, h, at, servers, func(a meta.Address) (err error) {
 		defer timing.Of("chunk part get").Since(time.Now())
 		p, err = c.cfg.Cluster.GetPart(ctx, a, h, off, (last-miss+1)*bs)
-		if err == nil && (p.Off != off || len(p.Data) == p.Size && chunkstore.Sum(p.Data) != h) {
+		if err == nil && (p.Off != off || !p.Good(h) || len(p.Data) == p.Size && chunkstore.Sum(p.Data) != h) {
 			err = chunkstore.ErrCorrupt
 		}
 		return err
