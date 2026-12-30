@@ -228,7 +228,15 @@
           <label class="field">Owner gid
             <input type="number" required min="0" max="4294967295" x-model="bucketForm.gid">
           </label>
-          <span></span>
+          <label class="field">Chunk size
+            <select x-model="bucketForm.chunkSize">
+              <option value="0">As the cluster (for files)</option>
+              <option value="65536">64 KiB (for databases and disks)</option>
+              <option value="262144">256 KiB</option>
+              <option value="1048576">1 MiB</option>
+              <option value="4194304">4 MiB (for large files)</option>
+            </select>
+          </label>
           <label class="field">File mode (octal)
             <input type="text" required pattern="[0-7]{3,4}" inputmode="numeric" x-model="bucketForm.fileMode">
           </label>
@@ -236,7 +244,7 @@
             <input type="text" required pattern="[0-7]{3,4}" inputmode="numeric" x-model="bucketForm.dirMode">
           </label>
         </div>
-        <p class="dim">Names use lower case letters, digits, dots and hyphens. The modes are for files and folders made over S3.</p>
+        <p class="dim">Names use lower case letters, digits, dots and hyphens. The modes are for files and folders made over S3. The chunk size can't be changed later.</p>
         <div class="row">
           <button class="btn btn-main" type="submit" :disabled="busy">Create</button>
           <button class="btn" type="button" @click="closeBucket">Cancel</button>

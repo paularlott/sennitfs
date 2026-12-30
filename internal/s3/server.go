@@ -441,7 +441,14 @@ func (rq *request) createBucket() error {
 		}
 		writes = n
 	}
-	_, err := rq.s.c.CreateBucket(rq.ctx, &meta.CreateBucket{Name: rq.bucket, Copies: copies, WriteCopies: writes, UID: rq.user.UID, GID: rq.user.GID})
+	chunk := uint64(0)
+	if v := rq.r.Header.Get("X-Sennit-Chunk-Size"); v != "" {
+		var err error
+		if chunk, err = strconv.ParseUint(v, 10, 32); err != nil || !meta.ValidChunkSize(chunk) {
+			return invalid("x-sennit-chunk-size must be a power of 2 from 4096 to 4194304")
+		}
+	}
+	_, err := rq.s.c.CreateBucket(rq.ctx, &meta.CreateBucket{Name: rq.bucket, Copies: copies, WriteCopies: writes, ChunkSize: uint32(chunk), UID: rq.user.UID, GID: rq.user.GID})
 	switch meta.CodeOf(err) {
 	case meta.OK:
 	case meta.Exists:

@@ -146,7 +146,7 @@ func doInit(t *tx, r *Init) (any, *Error) {
 	if t.info.ChunkSize != 0 {
 		return nil, nil
 	}
-	if !validChunkSize(r.ChunkSize) {
+	if !ValidChunkSize(uint64(r.ChunkSize)) {
 		return nil, errf(Invalid, "chunk size %d", r.ChunkSize)
 	}
 	t.info.ChunkSize = r.ChunkSize
@@ -154,7 +154,8 @@ func doInit(t *tx, r *Init) (any, *Error) {
 	return nil, nil
 }
 
-func validChunkSize(n uint32) bool { return n >= 4096 && n <= 4<<20 && n&(n-1) == 0 }
+// ValidChunkSize says whether files can be cut in it.
+func ValidChunkSize(n uint64) bool { return n >= 4096 && n <= 4<<20 && n&(n-1) == 0 }
 
 func setTiming(t *tx, r *SetTiming) (any, *Error) {
 	t.save(key(kInfo, []byte("timing")), &r.Timing)
@@ -191,7 +192,7 @@ func createBucket(t *tx, r *CreateBucket) (any, *Error) {
 	if r.WriteCopies < 0 || r.WriteCopies > 9 {
 		return nil, errf(Invalid, "%d copies to write", r.WriteCopies)
 	}
-	if r.ChunkSize != 0 && !validChunkSize(r.ChunkSize) {
+	if r.ChunkSize != 0 && !ValidChunkSize(uint64(r.ChunkSize)) {
 		return nil, errf(Invalid, "chunk size %d: it has to be a power of 2 from 4096 to 4194304", r.ChunkSize)
 	}
 	if r.ChunkSize == t.info.ChunkSize {

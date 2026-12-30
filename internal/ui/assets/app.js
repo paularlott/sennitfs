@@ -565,7 +565,7 @@ document.addEventListener('alpine:init', () => {
 
     newBucket() {
       this.error = this.notice = '';
-      this.bucketForm = { name: '', copies: 2, writeCopies: 2, uid: 0, gid: 0, fileMode: '0644', dirMode: '0755' };
+      this.bucketForm = { name: '', copies: 2, writeCopies: 2, chunkSize: '0', uid: 0, gid: 0, fileMode: '0644', dirMode: '0755' };
       this.focus('b-name');
     },
 
@@ -576,7 +576,7 @@ document.addEventListener('alpine:init', () => {
     async createBucket() {
       const f = this.bucketForm;
       await this.change(async () => {
-        await this.api('POST', 'api/buckets', { name: f.name, copies: Number(f.copies), writeCopies: Math.min(f.writeCopies, f.copies), uid: Number(f.uid), gid: Number(f.gid), fileMode: f.fileMode, dirMode: f.dirMode });
+        await this.api('POST', 'api/buckets', { name: f.name, copies: Number(f.copies), writeCopies: Math.min(f.writeCopies, f.copies), chunkSize: Number(f.chunkSize), uid: Number(f.uid), gid: Number(f.gid), fileMode: f.fileMode, dirMode: f.dirMode });
         this.bucketForm = null;
         this.notice = 'Bucket ' + f.name + ' created.';
       });

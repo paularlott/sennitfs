@@ -26,12 +26,13 @@ type bucket struct {
 	GID      uint32 `json:"gid"`
 	FileMode string `json:"fileMode"`
 	DirMode  string `json:"dirMode"`
-	Created  int64  `json:"created"` // Unix ms
+	Created  int64  `json:"created"`   // Unix ms
+	Chunk    uint32 `json:"chunkSize"` // 0 for the cluster's
 }
 
 func toBucket(b *meta.Bucket) bucket {
 	return bucket{Name: b.Name, Copies: b.Copies, Writes: b.Writes(), Items: b.Files, Bytes: b.Bytes, UID: b.UID, GID: b.GID,
-		FileMode: fmt.Sprintf("%04o", b.FileMode), DirMode: fmt.Sprintf("%04o", b.DirMode), Created: b.Created / 1e6}
+		FileMode: fmt.Sprintf("%04o", b.FileMode), DirMode: fmt.Sprintf("%04o", b.DirMode), Created: b.Created / 1e6, Chunk: b.ChunkSize}
 }
 
 func (s *server) buckets(w http.ResponseWriter, r *http.Request) error {
@@ -80,12 +81,16 @@ func (s *server) createBucket(w http.ResponseWriter, r *http.Request) error {
 		GID      uint32 `json:"gid"`
 		FileMode string `json:"fileMode"`
 		DirMode  string `json:"dirMode"`
+		Chunk    uint32 `json:"chunkSize"`
 	}
 	if err := input(r, &in); err != nil {
 		return err
 	}
 	if err := copies(in.Copies, in.Writes); err != nil {
 		return err
+	}
+	if in.Chunk != 0 && !meta.ValidChunkSize(uint64(in.Chunk)) {
+		return bad("The chunk size has to be a power of 2 from 4096 to 4194304.")
 	}
 	if in.Writes == 0 {
 		in.Writes = meta.DefaultWriteCopies
@@ -101,7 +106,7 @@ func (s *server) createBucket(w http.ResponseWriter, r *http.Request) error {
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
 	b, err := s.c.CreateBucket(ctx, &meta.CreateBucket{Name: in.Name, Copies: in.Copies, WriteCopies: in.Writes, UID: in.UID, GID: in.GID,
-		FileMode: fm, DirMode: dm})
+		FileMode: fm, DirMode: dm, ChunkSize: in.Chunk})
 	if err != nil {
 		return err
 	}
