@@ -2,6 +2,7 @@ package chunkstore
 
 import (
 	"bytes"
+	"encoding/binary"
 	"sync"
 
 	"github.com/klauspost/compress/s2"
@@ -17,6 +18,10 @@ var packBufs = sync.Pool{New: func() any { return new([]byte) }}
 
 // Pack compresses data. It returns nil when that saves less than a sixteenth,
 // which S2 finds out quickly: it takes longer steps while it finds nothing.
+//
+// Each 64 KiB are compressed without looking at what is before, so that a part
+// can be read without the rest: see part.go. Together they still are one block of
+// S2, as such a block is its length and then one step after another.
 func Pack(data []byte) []byte {
 	if len(data) < packMin || len(data) > MaxSize {
 		return nil
@@ -26,11 +31,21 @@ func Pack(data []byte) []byte {
 	if n := s2.MaxEncodedLen(len(data)); cap(*buf) < n {
 		*buf = make([]byte, n)
 	}
-	b := s2.Encode((*buf)[:cap(*buf)], data)
+	b := packSegments((*buf)[:cap(*buf)], data)
 	if len(b) > len(data)-len(data)/16 {
 		return nil
 	}
 	return bytes.Clone(b)
+}
+
+func packSegments(out, data []byte) []byte {
+	b := binary.AppendUvarint(out[:0], uint64(len(data)))
+	for ; len(data) > 0; data = data[min(segment, len(data)):] {
+		s := s2.Encode(out[len(b):cap(out)], data[:min(segment, len(data))])
+		_, n := binary.Uvarint(s) // its own length isn't wanted
+		b = append(b, s[n:]...)
+	}
+	return b
 }
 
 // Unpack is the reverse. The error is ErrCorrupt.

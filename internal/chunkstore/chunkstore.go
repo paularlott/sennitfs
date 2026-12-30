@@ -107,6 +107,9 @@ type Options struct {
 	// besides chunks, 0 for no limit. Put returns ErrFull a little below it, so
 	// that there is room for compacting. What is there already stays.
 	Limit uint64
+	// SumsBytes is how much memory to use for the checksums of blocks, for reading
+	// parts of chunks (64 MiB). That is about 1.3 KB for a chunk of 1 MiB.
+	SumsBytes int64
 	// PackSize is about how large each pack gets (512 MiB).
 	PackSize int64
 }
@@ -125,6 +128,9 @@ type Store interface {
 	// GetPacked is Get, but returns what was stored: if packed, Unpack makes the
 	// content of it. There is room for one more byte behind it.
 	GetPacked(h Hash) (b []byte, packed bool, err error)
+	// GetPart returns the blocks that n bytes from off on are in, checked as Get
+	// does. What is beyond the end is left out.
+	GetPart(h Hash, off, n int) (*Part, error)
 	// Has reports whether the copy with that stamp is there. It doesn't read
 	// the content.
 	Has(h Hash, s Stamp) (bool, error)

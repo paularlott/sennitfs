@@ -1,6 +1,7 @@
 package chunkstore
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -87,6 +88,8 @@ type store struct {
 	spaceI  uint64 // that the index takes
 
 	coming atomic.Int64 // bytes of chunks on their way to the writer
+
+	sums *sums // for reading parts of chunks
 }
 
 // op is something for the writer to do.
@@ -133,7 +136,7 @@ func Open(dir string, o Options) (Store, error) {
 		return nil, err
 	}
 	s := &store{dir: dir, o: o, log: o.Logger, lock: lock, packs: map[uint32]*pack{},
-		ops: make(chan *op, 256), quit: make(chan struct{})}
+		ops: make(chan *op, 256), quit: make(chan struct{}), sums: newSums(cmp.Or(o.SumsBytes, sumsKept))}
 	if err := s.open(); err != nil {
 		if s.db != nil {
 			s.db.Close()
@@ -882,18 +885,19 @@ func (s *store) put(h Hash, data []byte, packed bool) (Stamp, error) {
 	return o.stamp, s.do(o)
 }
 
-// read returns a chunk's content, and what is stored for it.
-func (s *store) read(h Hash) (data, b []byte, packed bool, at place, err error) {
+// stored calls fn with where a chunk is, and with the file, which stays open that
+// long. e is nil if the chunk isn't there or its content was lost.
+func (s *store) stored(h Hash, fn func(e *entry, f *os.File) error) (e *entry, err error) {
 	for {
 		e, err := s.lookup(s.db, h)
 		if err != nil {
-			return nil, nil, false, at, err
+			return nil, err
 		}
 		if e == nil {
-			return nil, nil, false, at, ErrNotFound
+			return nil, ErrNotFound
 		}
-		if at = (place{e.pack, int64(e.at)}); e.pack == 0 {
-			return nil, nil, false, at, ErrCorrupt
+		if e.pack == 0 {
+			return nil, ErrCorrupt
 		}
 		s.mu.RLock()
 		p := s.packs[e.pack]
@@ -906,17 +910,30 @@ func (s *store) read(h Hash) (data, b []byte, packed bool, at place, err error) 
 			p.mu.RUnlock()
 			continue
 		}
-		b = make([]byte, e.size, e.size+1)
-		_, err = p.f.ReadAt(b, int64(e.at))
+		err = fn(e, p.f)
 		p.mu.RUnlock()
-		if err != nil {
-			return nil, nil, false, at, fmt.Errorf("%w: %v", ErrCorrupt, err)
-		}
-		if data, err = content(b, e.packed); err != nil || Sum(data) != h {
-			return nil, nil, false, at, ErrCorrupt
-		}
-		return data, b, e.packed, at, nil
+		return e, err
 	}
+}
+
+// read returns a chunk's content, and what is stored for it.
+func (s *store) read(h Hash) (data, b []byte, packed bool, at place, err error) {
+	e, err := s.stored(h, func(e *entry, f *os.File) error {
+		b = make([]byte, e.size, e.size+1)
+		_, err := f.ReadAt(b, int64(e.at))
+		return err
+	})
+	if e == nil {
+		return nil, nil, false, at, err
+	}
+	at = place{e.pack, int64(e.at)}
+	if err != nil {
+		return nil, nil, false, at, fmt.Errorf("%w: %v", ErrCorrupt, err)
+	}
+	if data, err = content(b, e.packed); err != nil || Sum(data) != h {
+		return nil, nil, false, at, ErrCorrupt
+	}
+	return data, b, e.packed, at, nil
 }
 
 func (s *store) Get(h Hash) ([]byte, error) {
