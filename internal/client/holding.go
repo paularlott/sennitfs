@@ -35,7 +35,8 @@ type wanted struct {
 }
 
 const (
-	holdAfter  = 3                // made in a folder within two seconds
+	holdAfter  = 3                // made or removed in a folder within
+	holdWithin = 10 * time.Second // so that going round a thousand folders counts too
 	holdIdle   = 2 * time.Minute  // then it is given back: rsync makes folders long before what is in them
 	holdBusy   = 10 * time.Second // or then when there are more than
 	holdMany   = 25_000
@@ -148,7 +149,7 @@ func (m *memory) want(dir uint64) {
 		return
 	}
 	w := h.wants[dir]
-	if w == nil || now-w.since > 2*time.Second && now >= w.not {
+	if w == nil || now >= w.not && (now-w.since > holdWithin || w.n >= holdAfter) { // or it was asked for, and is counted anew
 		if len(h.wants) > 10_000 {
 			clear(h.wants)
 		}
