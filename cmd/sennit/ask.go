@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"errors"
@@ -55,6 +56,51 @@ func ask(fn func(ctx context.Context, cmd *cli.Command, c *client.Client, w *tab
 		defer w.Flush()
 		return fn(ctx, cmd, c, w)
 	}
+}
+
+// confirm asks before something is done, unless --yes was given.
+func confirm(ctx context.Context, cmd *cli.Command, question string) error {
+	if cmd.GetBool("yes") {
+		return nil
+	}
+	fmt.Fprint(os.Stderr, question+" [y/N] ")
+	answer := make(chan string, 1)
+	go func() {
+		a, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil {
+			fmt.Fprintln(os.Stderr)
+		}
+		answer <- strings.ToLower(strings.TrimSpace(a))
+	}()
+	select {
+	case a := <-answer:
+		if a == "y" || a == "yes" {
+			return nil
+		}
+	case <-ctx.Done(): // interrupted
+		fmt.Fprintln(os.Stderr)
+	}
+	return errors.New("nothing was changed (--yes goes on without asking)")
+}
+
+// drainQuestion says what would be emptied: with no folder given that is all of
+// a server, which is easily not what was meant.
+func drainQuestion(s *meta.Status, name, disk string) (string, error) {
+	i := slices.IndexFunc(s.Servers, func(x meta.ServerStatus) bool { return x.ID == name })
+	if i < 0 {
+		return "", fmt.Errorf("no chunk server is called %q", name)
+	}
+	var all []string
+	for _, d := range s.Servers[i].DiskStats {
+		if disk != "" && (d.Path == disk || d.ID == disk) {
+			return fmt.Sprintf("Drain only %s on %s (%d chunks)? They move to other disks.", d.Path, name, d.Chunks), nil
+		}
+		all = append(all, d.Path)
+	}
+	if disk != "" {
+		return "", fmt.Errorf("%s has no disk %q, it has: %s", name, disk, strings.Join(all, ", "))
+	}
+	return fmt.Sprintf("Drain ALL of %s (%s)? Its chunks are copied to other servers.", name, strings.Join(all, ", ")), nil
 }
 
 func arg(name, usage string) cli.Argument {
@@ -304,8 +350,21 @@ var serverCommand = &cli.Command{
 		{
 			Name: "drain", Usage: "Move everything off a chunk server, or off one of its disks: status shows how far it is",
 			Arguments: []cli.Argument{arg("name", "the chunk server"), &cli.StringArg{Name: "disk", Usage: "the folder of the one disk to empty"}},
+			Flags:     []cli.Flag{&cli.BoolFlag{Name: "yes", Usage: "don't ask"}},
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
-				return c.DrainDisk(ctx, cmd.GetStringArg("name"), cmd.GetStringArg("disk"), true)
+				name, disk := cmd.GetStringArg("name"), cmd.GetStringArg("disk")
+				s, err := c.Status(ctx)
+				if err != nil {
+					return err
+				}
+				q, err := drainQuestion(s, name, disk)
+				if err != nil {
+					return err
+				}
+				if err := confirm(ctx, cmd, q); err != nil {
+					return err
+				}
+				return c.DrainDisk(ctx, name, disk, true)
 			}),
 		},
 		{
