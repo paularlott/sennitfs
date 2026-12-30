@@ -425,12 +425,12 @@ func (rq *request) createBucket() error {
 		return errAccessDenied
 	}
 	copies := 0 // as many as fit the cluster
+	var groups []meta.Group
 	if v := rq.r.Header.Get("X-Sennit-Copies"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > 9 {
-			return invalid("x-sennit-copies must be from 1 to 9")
+		var err error
+		if copies, groups, err = meta.ParseCopies(v); err != nil {
+			return invalid("x-sennit-copies: " + err.Error())
 		}
-		copies = n
 	}
 	writes := meta.DefaultWriteCopies
 	if v := rq.r.Header.Get("X-Sennit-Write-Copies"); v != "" {
@@ -447,7 +447,7 @@ func (rq *request) createBucket() error {
 			return invalid("x-sennit-chunk-size must be a power of 2 from 4096 to 4194304")
 		}
 	}
-	_, err := rq.s.c.CreateBucket(rq.ctx, &meta.CreateBucket{Name: rq.bucket, Copies: copies, WriteCopies: writes, ChunkSize: uint32(chunk), UID: rq.user.UID, GID: rq.user.GID})
+	_, err := rq.s.c.CreateBucket(rq.ctx, &meta.CreateBucket{Name: rq.bucket, Copies: copies, Groups: groups, WriteCopies: writes, ChunkSize: uint32(chunk), UID: rq.user.UID, GID: rq.user.GID})
 	switch meta.CodeOf(err) {
 	case meta.OK:
 	case meta.Exists:

@@ -213,9 +213,31 @@ func (r *rig) own(_ context.Context, op string, body, out any) error {
 			return err
 		}
 	}
+	had := map[meta.Hash][]meta.Copy{}
+	if a, ok := body.(*meta.AddCopies); ok {
+		for _, x := range a.Copies {
+			if c := r.chunk(x.Hash); c != nil {
+				had[x.Hash] = c.Copies
+			}
+		}
+	}
 	x := r.apply(op, body)
 	if x.Err != nil {
 		return x.Err
+	}
+	// No copy goes for one that may only be in memory.
+	if a, ok := body.(*meta.AddCopies); ok {
+		for _, n := range a.Copies {
+			now := r.chunk(n.Hash)
+			for _, c := range had[n.Hash] {
+				r.mu.Lock()
+				flushed := r.synced[n.Copy.Stamp]
+				r.mu.Unlock()
+				if !flushed && now != nil && !slices.Contains(now.Copies, c) {
+					r.t.Error("a copy went for one that isn't on the disk", c, n.Copy)
+				}
+			}
+		}
 	}
 	if out != nil {
 		return meta.Decode(x.Body, out)

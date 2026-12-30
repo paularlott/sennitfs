@@ -209,7 +209,7 @@ var apiCalls = []struct{ method, target string }{
 	{"GET", "/api/overview"}, {"GET", "/api/history?last=1h"}, {"GET", "/api/buckets"}, {"POST", "/api/buckets"}, {"PATCH", "/api/buckets/abc"},
 	{"DELETE", "/api/buckets/abc"}, {"GET", "/api/buckets/abc/files"}, {"DELETE", "/api/buckets/abc/files?path=x"},
 	{"GET", "/api/buckets/abc/download?path=x"}, {"GET", "/api/users"}, {"POST", "/api/users"},
-	{"PATCH", "/api/users/K"}, {"DELETE", "/api/users/K"}, {"POST", "/api/servers/s1/drain"}, {"POST", "/api/balance"},
+	{"PATCH", "/api/users/K"}, {"DELETE", "/api/users/K"}, {"POST", "/api/servers/s1/drain"}, {"POST", "/api/servers/s1/tags"}, {"POST", "/api/balance"},
 }
 
 func TestAuth(t *testing.T) {

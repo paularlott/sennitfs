@@ -150,6 +150,21 @@ func (t *tx) place(b *Bucket, copies int, groups []Group, idle *Idling) *Error {
 	return nil
 }
 
+// ParseCopies reads a rule, and gives only the number if any disks will do.
+func ParseCopies(s string) (copies int, groups []Group, err error) {
+	l, err := ParseGroups(s)
+	if err != nil {
+		return 0, nil, err
+	}
+	if !slices.ContainsFunc(l, func(g Group) bool { return len(g.Any) > 0 }) {
+		return Total(l), nil, nil
+	}
+	return Total(l), l, nil
+}
+
+// Copying is the bucket's rule, as it is written.
+func (b *Bucket) Copying() string { return ShowGroups(b.Rule(false)) }
+
 func validGroups(l []Group) *Error {
 	for _, g := range l {
 		if g.N < 1 {

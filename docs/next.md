@@ -2,32 +2,19 @@
 
 Thoughts only: nothing here is built or tested. The order is what I would do first.
 
-## 1. Tags for placement
+## 1. More for tags
 
-Now each copy goes to another machine, and nothing else counts. More general, and simpler than fixed levels like rack and data centre:
+Tags, rules, and moving idle chunks are built: see the README. Left out:
 
-- **Each disk has tags**, `name=value`, in the chunk server's configuration: `disk=ssd`, `rack=r1`, `dc=mel`. Those of a server count for all its disks. `machine` is there by itself.
-- **Each bucket has a rule**, one line for each group of copies: `2 on dc=mel`, `1 on dc=syd`. Or `3, different rack`. Without a rule it is as now.
-- **Never two copies on one machine** stays, whatever a rule says.
-
-What it takes: the choice of servers (`internal/meta/choose.go`) works on servers and would have to on disks. Repair, evening out and draining all ask "is this chunk where it should be", so that has to be one function that all use. Changing a rule then moves data by itself, through what evens out disks now.
-
-To decide: **what happens when a rule can't be met**, as when a data centre is down. I would accept the write if as many copies as it waits for are on different machines anywhere, show it in `status`, and put it right later. Refusing is safer for "must be in two places", so it could be a word in the rule.
+- **"Each copy in another rack", whichever racks there are.** Now racks have to be named. Tags like `rack=1` allow for it, without giving new ones.
+- **Not on disks with a tag.**
+- **Refusing a write that a rule can't be met for**, for "must be in two places".
+- **Reading from the faster of the copies.** With `1 ssd, 2 hdd` a client picks any of the three.
+- **A least size for idle files.** Many small ones fit in little space, and disks that turn are at their worst with them.
 
 Between data centres each change waits for a majority of masters. With masters in two places, the one with fewer stops when the link is down. That needs a third place, if only for one master.
 
-## 2. Moving between tags: SSD and HDD
-
-"To HDD when not used for 7 days, to SSD when used twice within 15 minutes" fits on top of tags: the bucket's rule names two sets of disks and the times.
-
-- **Who knows what is used?** The chunk servers, as they are who is asked for chunks. Reads that a client's or the kernel's memory answers never arrive there, which is right: those are fast already.
-- **Not in the masters.** A change of metadata for each read would cost more than it brings. Each chunk server can keep the day of the last read in its own index, 2 bytes for each chunk, and the last 15 minutes in memory. It tells the active master only of chunks that should move.
-- Moving is what evening out does: copy, record, then delete the old one. It needs a limit in MB a second, and room kept free on the SSDs.
-- **One copy on SSD and one on HDD** may be the better rule for many files: reads take the fast one, and it needs half the SSDs. That needs reads to prefer some copies, which is little work.
-- A chunk that files in two buckets share gets the faster of the two.
-- Small files are hardly worth moving: many of them fit in little space, and disks that turn are at their worst with them. A least size would help.
-
-## 3. An identity provider, such as Quisora
+## 2. An identity provider, such as Quisora
 
 From Quisora's documentation, it has all that is needed: sign-in with OpenID Connect, sign-in on another device for command lines, and `authorization_details`, JSON that an administrator gives to a user or group and that arrives in the access token.
 
@@ -38,7 +25,7 @@ From Quisora's documentation, it has all that is needed: sign-in with OpenID Con
 - To decide: how soon somebody who is locked out at the provider loses access. Fixed keys would need a look at the provider now and then, by SCIM or by asking about the user.
 - NFS stays as it is: it takes the client machine's word for uid and gid. Only the numbers have to match.
 
-## 4. Disks for virtual machines
+## 3. Disks for virtual machines
 
 - **An image file on a mount works already**, with `cache=none` in qemu. Since small changes are kept as layers it should be usable. `qemu-img bench` ran on the mount earlier; no VM was booted from it yet, so that is the first thing to try.
 - **A block device** would save the way through the kernel's file system. `sennit nbd BUCKET/FILE` would be the smallest step: Linux and qemu both speak NBD, and the client has all it needs. Each disk stays a normal file, so it can be cloned with `sennit clone` in an instant, which is also a snapshot.

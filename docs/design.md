@@ -350,7 +350,27 @@ A new disk or server is empty, and one whose limit was made smaller is too full.
 
 **Draining** empties a server (`sennit server drain NAME`) or one disk (`sennit server drain NAME FOLDER`), and asks first unless `--yes` is given. It gets no new chunks. A server's chunks are copied to other machines as for one that is lost. A disk's are moved, to another disk of the same machine if that is the best there is, at the repair rate, also with `no_balance`. `status` shows how many chunks are left, and then that it is empty and can be taken away. `server undrain` takes it back. What has nowhere to go stays: with 3 machines and 3 copies a whole server can't be drained, and nor can a machine's only disk.
 
-Where a copy may go and which of several is in the worst place are decided in one file, `internal/master/where.go`, for writing, repair and evening out alike, where rules by tags would go.
+Where a copy may go and which of several is in the worst place are decided in one file, `internal/master/where.go`, for writing, repair and evening out alike, and for buckets with rules in `internal/master/fit.go`.
+
+### Rules by tags
+
+**One function decides** whether copies are where they belong: `Demand.Fit` in `internal/meta/place.go`. It matches the copies a rule asks for with the disks there are, each on another machine, so that as many as possible are right (bipartite matching). For writing, repair, removing, evening out and draining it is the same one. A chunk that several buckets use has to suit each of them.
+
+- **Being safe comes before being in the right place.** The log only accepts a change, or gives a copy up, if there are enough copies on as many machines as there can be. Tags aren't part of that. So a wrong tag or rule can move data, but not lose it.
+- **How many machines there can be** follows from all disks that are registered, up or not. With 3 copies for `ssd` and SSDs in 2 machines it is 2, and the third copy goes on another SSD of one of them. A machine that is down still counts, so nothing is put together because of a restart.
+- **What is at the wrong place** the look through all chunks finds. A change of tags or rules starts one. It is moved like what evens out the disks, at `balance_mbps`, also with `no_balance`: the new copy is flushed, read back and recorded before the old one is condemned.
+- **Evening out** looks at the disks of each rule by themselves: full SSDs and empty HDDs aren't uneven if nothing may move between them. For chunks without a rule it is as before.
+- A disk being emptied is emptied within the rule. If there is no room there, a copy goes anywhere, and moves back later.
+
+### Chunks nobody reads
+
+Chunk servers note when each chunk was last read by a client, in memory, about 40 bytes for each that was read in the time that matters, and save it every 5 minutes. They do so only if a bucket has a rule for idle chunks. The times are up to a fiftieth of `--idle-after` too late, so that most reads change nothing.
+
+The active master gets these times with the lists of what is on the disks. A chunk is idle if none of its copies was read in that time, all of them were heard of, the time has passed since the oldest was stored, and reads were noted for all of it. That is an entry in the log, for many chunks at once, and the bucket's rule for idle chunks counts from then on.
+
+Reads from disks where idle chunks are go to the active master with the next message, and it counts them in memory. Several within 10 s count as one, as a program reads a chunk in parts. When it is in use again, that is an entry too, and the chunk is moved at once. Writing a file with the same content also makes it so. No entry is made for a read as such.
+
+A crash loses up to 5 minutes of these notes. At worst a chunk goes to the slower disks too soon, and comes back when it is read.
 
 ### Deleting
 

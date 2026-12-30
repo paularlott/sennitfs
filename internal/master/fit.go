@@ -237,12 +237,20 @@ func (t *term) lacksPlaced(p *place, c *meta.Chunk, need needs) (from []meta.Add
 			have = append(have, s.spot(x.Disk))
 		}
 	}
-	if len(from) == 0 || need.fit(have).missing == 0 {
+	missing := need.fit(have).missing
+	if len(from) == 0 || missing == 0 {
 		return nil, nil
 	}
-	spots := append(have[:len(have):len(have)], p.spotsFor(c.Hash)...)
+	// Only those that are missing. One on a machine that has a copy would go for
+	// that one, which is a move, and needs the care of one.
+	spots := have[:len(have):len(have)]
+	for _, s := range p.spotsFor(c.Hash) {
+		if need.shares() || !slices.ContainsFunc(have, func(h meta.Spot) bool { return h.Machine == s.Machine }) {
+			spots = append(spots, s)
+		}
+	}
 	for _, i := range slices.Sorted(maps.Keys(need.fit(spots).used)) {
-		if i >= len(have) {
+		if i >= len(have) && len(to) < missing {
 			to = append(to, dest{p.servers[spots[i].Server], spots[i].Disk})
 		}
 	}

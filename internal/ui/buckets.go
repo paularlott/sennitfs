@@ -19,7 +19,9 @@ import (
 type bucket struct {
 	Name     string `json:"name"`
 	Copies   int    `json:"copies"`
+	Rule     string `json:"rule"`        // how many copies, and where: see meta.ParseGroups
 	Writes   int    `json:"writeCopies"` // how many a write waits for
+	Idle     *idle  `json:"idle"`        // null if chunks stay when nobody reads them
 	Items    int64  `json:"items"`       // files, folders and links
 	Bytes    int64  `json:"bytes"`
 	UID      uint32 `json:"uid"`
@@ -30,8 +32,37 @@ type bucket struct {
 	Chunk    uint32 `json:"chunkSize"` // 0 for the cluster's
 }
 
+type idle struct {
+	Rule   string `json:"rule"`
+	After  int64  `json:"after"`  // seconds
+	Reads  int    `json:"reads"`  // that bring a chunk back
+	Within int64  `json:"within"` // seconds
+}
+
+// asked is what is given, nil for nothing and with no rule for none.
+func (x *idle) asked() (*meta.Idling, error) {
+	if x == nil {
+		return nil, nil
+	}
+	if strings.TrimSpace(x.Rule) == "" {
+		return &meta.Idling{}, nil
+	}
+	l, err := meta.ParseGroups(x.Rule)
+	if err != nil {
+		return nil, bad("Idle copies: " + err.Error())
+	}
+	if x.After < 0 || x.After > 1e9 || x.Within < 0 || x.Within > 1e9 {
+		return nil, bad("The time after which a chunk is idle is out of range.")
+	}
+	return &meta.Idling{Groups: l, After: x.After * 1e9, Reads: x.Reads, Within: x.Within * 1e9}, nil
+}
+
 func toBucket(b *meta.Bucket) bucket {
-	return bucket{Name: b.Name, Copies: b.Copies, Writes: b.Writes(), Items: b.Files, Bytes: b.Bytes, UID: b.UID, GID: b.GID,
+	var i *idle
+	if x := b.Idle; x != nil {
+		i = &idle{meta.ShowGroups(x.Groups), x.After / 1e9, x.Reads, x.Within / 1e9}
+	}
+	return bucket{Name: b.Name, Copies: b.Copies, Rule: b.Copying(), Idle: i, Writes: b.Writes(), Items: b.Files, Bytes: b.Bytes, UID: b.UID, GID: b.GID,
 		FileMode: fmt.Sprintf("%04o", b.FileMode), DirMode: fmt.Sprintf("%04o", b.DirMode), Created: b.Created / 1e6, Chunk: b.ChunkSize}
 }
 
@@ -76,6 +107,8 @@ func (s *server) createBucket(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		Name     string `json:"name"`
 		Copies   *int   `json:"copies"` // as many as fit the cluster if it isn't given
+		Rule     string `json:"rule"`   // instead of copies
+		Idle     *idle  `json:"idle"`
 		Writes   int    `json:"writeCopies"`
 		UID      uint32 `json:"uid"`
 		GID      uint32 `json:"gid"`
@@ -90,7 +123,18 @@ func (s *server) createBucket(w http.ResponseWriter, r *http.Request) error {
 	if in.Copies != nil {
 		n = *in.Copies
 	}
-	if in.Copies != nil || in.Writes != 0 {
+	var groups []meta.Group
+	if in.Rule != "" {
+		var err error
+		if n, groups, err = meta.ParseCopies(in.Rule); err != nil {
+			return bad("Copies: " + err.Error())
+		}
+	}
+	idling, err := in.Idle.asked()
+	if err != nil {
+		return err
+	}
+	if in.Copies != nil || in.Rule != "" || in.Writes != 0 {
 		if err := copies(n, in.Writes); err != nil {
 			return err
 		}
@@ -111,22 +155,35 @@ func (s *server) createBucket(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
-	b, err := s.c.CreateBucket(ctx, &meta.CreateBucket{Name: in.Name, Copies: n, WriteCopies: in.Writes, UID: in.UID, GID: in.GID,
+	b, err := s.c.CreateBucket(ctx, &meta.CreateBucket{Name: in.Name, Copies: n, Groups: groups, Idle: idling, WriteCopies: in.Writes, UID: in.UID, GID: in.GID,
 		FileMode: fm, DirMode: dm, ChunkSize: in.Chunk})
 	if err != nil {
 		return err
 	}
-	s.log.Info("ui: bucket created", "bucket", b.Name, "copies", b.Copies, "write_copies", b.Writes())
+	s.log.Info("ui: bucket created", "bucket", b.Name, "copies", b.Copying(), "write_copies", b.Writes())
 	reply(w, http.StatusCreated, toBucket(b))
 	return nil
 }
 
 func (s *server) updateBucket(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
-		Copies int `json:"copies"`
-		Writes int `json:"writeCopies"`
+		Copies int    `json:"copies"`
+		Rule   string `json:"rule"` // instead of copies
+		Writes int    `json:"writeCopies"`
+		Idle   *idle  `json:"idle"` // as it is if it isn't given
 	}
 	if err := input(r, &in); err != nil {
+		return err
+	}
+	var groups []meta.Group
+	if in.Rule != "" {
+		var err error
+		if in.Copies, groups, err = meta.ParseCopies(in.Rule); err != nil {
+			return bad("Copies: " + err.Error())
+		}
+	}
+	idling, err := in.Idle.asked()
+	if err != nil {
 		return err
 	}
 	if err := copies(in.Copies, in.Writes); err != nil {
@@ -134,11 +191,11 @@ func (s *server) updateBucket(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
-	b, err := s.c.UpdateBucket(ctx, &meta.UpdateBucket{Name: r.PathValue("bucket"), Copies: in.Copies, WriteCopies: in.Writes})
+	b, err := s.c.UpdateBucket(ctx, &meta.UpdateBucket{Name: r.PathValue("bucket"), Copies: in.Copies, Groups: groups, Idle: idling, WriteCopies: in.Writes})
 	if err != nil {
 		return err
 	}
-	s.log.Info("ui: bucket copies changed", "bucket", b.Name, "copies", b.Copies, "write_copies", b.Writes())
+	s.log.Info("ui: bucket copies changed", "bucket", b.Name, "copies", b.Copying(), "write_copies", b.Writes())
 	reply(w, http.StatusOK, toBucket(b))
 	return nil
 }

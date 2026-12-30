@@ -48,6 +48,15 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 		fmt.Fprintf(w, "too many copies\t%d\n", r.Over)
 		fmt.Fprintf(w, "no copy left\t%d\n", r.Lost)
 		fmt.Fprintf(w, "unused\t%d\n", r.Unused)
+		if r.Misplaced > 0 || r.Placed > 0 {
+			fmt.Fprintf(w, "at the wrong place\t%d (%d copies moved to where they belong since this master became active)\n", r.Misplaced, r.Placed)
+		}
+		if r.Sharing > 0 {
+			fmt.Fprintf(w, "on one server\t%d have copies on several of its disks, as there are too few servers\n", r.Sharing)
+		}
+		if r.Idle > 0 {
+			fmt.Fprintf(w, "idle\t%d\n", r.Idle)
+		}
 	}
 	fmt.Fprintf(w, "just written\t%d get their other copies now\n", r.Waiting)
 	fmt.Fprintf(w, "being repaired\t%d (%d copies made, %d removed since this master became active)\n", r.Repairing, r.CopiesMade, r.CopiesCut)

@@ -131,6 +131,10 @@
                   <button class="btn push" type="button" x-show="canDrain(s)" :disabled="busy || stale()" @click="askDrain(s)" x-text="s.draining ? 'Stop draining' : 'Drain'"></button>
                 </div>
                 <p class="dim any" x-text="s.machine + ' · ' + s.addr"></p>
+                <div class="row">
+                  <span class="dim any" x-text="s.tags.length ? 'Tags: ' + s.tags.join(', ') : 'No tags'"></span>
+                  <button class="btn push" type="button" :disabled="busy || stale()" @click="askTags(s)" :aria-label="'Tags of ' + s.id">Tags</button>
+                </div>
                 <dl class="flows">
                   <div><dt><i class="key key-1"></i>Read</dt><dd x-text="rate(s.read)"></dd></div>
                   <div><dt><i class="key key-2"></i>Written</dt><dd x-text="rate(s.written)"></dd></div>
@@ -143,9 +147,11 @@
                     <progress class="meter" max="100" :value="diskPercent(d)" :class="{ full: diskPercent(d) > 90 }" :aria-label="'Used on ' + d.path"></progress>
                     <span class="dim" x-text="diskText(d) + ' · ' + number(d.chunks) + ' chunks'"></span>
                     <strong class="bad-text" x-show="diskState(d)" x-text="diskState(d)"></strong>
+                    <span class="dim any" x-show="d.tags.length" x-text="'Tags: ' + d.tags.join(', ')"></span>
                     <div class="row disk-drain">
                       <span class="pill pill-warn" x-show="d.draining" x-text="diskDrain(s, d)"></span>
-                      <button class="btn push" type="button" x-show="canDrainDisk(s, d)" :disabled="busy || stale()" @click="askDrainDisk(s, d)" x-text="d.draining ? 'Stop draining' : 'Drain disk'"></button>
+                      <button class="btn push" type="button" :disabled="busy || stale()" @click="askTags(s, d)" :aria-label="'Tags of ' + (d.path || d.id) + ' on ' + s.id">Tags</button>
+                      <button class="btn" type="button" x-show="canDrainDisk(s, d)" :disabled="busy || stale()" @click="askDrainDisk(s, d)" x-text="d.draining ? 'Stop draining' : 'Drain disk'"></button>
                     </div>
                   </div>
                 </template>
@@ -181,6 +187,9 @@
             <div><dt>Lost</dt><dd :class="{ 'bad-text': status.repair.lost > 0 }" x-text="count('lost')"></dd></div>
             <div><dt>Too many copies</dt><dd x-text="count('over')"></dd></div>
             <div><dt>Unused</dt><dd x-text="count('unused')"></dd></div>
+            <div x-show="status.repair.misplaced"><dt>At the wrong place</dt><dd x-text="count('misplaced')"></dd></div>
+            <div x-show="status.repair.sharing"><dt>With copies on one machine</dt><dd x-text="count('sharing')"></dd></div>
+            <div x-show="status.repair.idle"><dt>Idle</dt><dd x-text="count('idle')"></dd></div>
             <div><dt>Repairing now</dt><dd x-text="number(status.repair.repairing)"></dd></div>
           </dl>
           <p class="dim pad" x-text="checkedText()"></p>
@@ -225,11 +234,17 @@
           <label class="field">Name
             <input id="b-name" type="text" required minlength="3" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="bucketForm.name">
           </label>
-          <label class="field">Copies (1 to 9)
-            <input type="number" required min="1" max="9" x-model="bucketForm.copies">
+          <label class="field">Copies, and on which tags
+            <input type="text" required maxlength="500" placeholder="3, or 3 ssd, or 2 dc=mel, 1 dc=syd" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="bucketForm.rule">
           </label>
           <label class="field">A write waits for
             <input type="number" required min="1" max="9" x-model="bucketForm.writeCopies">
+          </label>
+          <label class="field">Copies of idle chunks (optional)
+            <input type="text" maxlength="500" placeholder="3 hdd" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="bucketForm.idleRule">
+          </label>
+          <label class="field">Idle when not read for (days)
+            <input type="number" required min="0.001" step="any" x-model="bucketForm.idleDays">
           </label>
           <label class="field">Owner uid
             <input type="number" required min="0" max="4294967295" x-model="bucketForm.uid">
@@ -253,6 +268,7 @@
             <input type="text" required pattern="[0-7]{3,4}" inputmode="numeric" x-model="bucketForm.dirMode">
           </label>
         </div>
+        <p class="dim" x-text="tagsText()"></p>
         <p class="dim">Names use lower case letters, digits, dots and hyphens. The modes are for files and folders made over S3. The chunk size can't be changed later.</p>
         <div class="row">
           <button class="btn btn-main" type="submit" :disabled="busy">Create</button>
@@ -271,7 +287,7 @@
             <template x-for="b in buckets" :key="b.name">
               <tr>
                 <td data-label="Name"><a class="strong any" :href="bucketLink(b)" x-text="b.name"></a></td>
-                <td class="num" data-label="Copies" x-text="b.writeCopies < b.copies ? b.copies + ' (' + b.writeCopies + ' at once)' : b.copies"></td>
+                <td class="num" data-label="Copies"><span x-text="copiesText(b)"></span><br x-show="b.idle"><span class="dim" x-text="idleText(b)"></span></td>
                 <td class="num" data-label="Items" x-text="number(b.items)"></td>
                 <td class="num" data-label="Size" x-text="bytes(b.bytes)"></td>
                 <td data-label="Owner" x-text="b.uid + ':' + b.gid"></td>
@@ -409,11 +425,7 @@
     <h2 id="ask-title" class="any" x-text="ask.title"></h2>
     <p class="any" x-text="ask.text"></p>
     <label class="field" x-show="asksCopies()">Copies
-      <select x-model="ask.value">
-        <option value="1">1</option><option value="2">2</option><option value="3">3</option>
-        <option value="4">4</option><option value="5">5</option><option value="6">6</option>
-        <option value="7">7</option><option value="8">8</option><option value="9">9</option>
-      </select>
+      <input type="text" maxlength="500" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="ask.value">
     </label>
     <label class="field" x-show="asksCopies()">A write waits for
       <select x-model="ask.writes">
@@ -421,6 +433,16 @@
         <option value="4">4</option><option value="5">5</option><option value="6">6</option>
         <option value="7">7</option><option value="8">8</option><option value="9">9</option>
       </select>
+    </label>
+    <label class="field" x-show="asksCopies()">Copies of idle chunks, empty to leave them where they are
+      <input type="text" maxlength="500" placeholder="3 hdd" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="ask.idleRule">
+    </label>
+    <label class="field" x-show="asksCopies() && ask.idleRule">Idle when not read for (days)
+      <input type="number" min="0.001" step="any" x-model="ask.idleDays">
+    </label>
+    <p class="dim" x-show="asksCopies()" x-text="tagsText()"></p>
+    <label class="field" x-show="asksTags()">Tags
+      <input type="text" maxlength="1000" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="ask.value">
     </label>
     <div class="row end">
       <button class="btn" type="button" autofocus @click="closeAsk">Cancel</button>

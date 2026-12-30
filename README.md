@@ -106,6 +106,49 @@ sennit bucket copies media 3 --write-copies 3
 - **`--chunk-size`** sets what the files of a new bucket are cut in, from 4KiB to 4MiB, and can't be changed later (over S3 `x-sennit-chunk-size`, in bytes). The default, 1 MiB, is right for files. With 64KiB, reading here and there in large files is faster, as databases do, but there is 16 times as much metadata for them.
 - `late_copies` in `[master]`, 32 by default, is how many are made at once.
 
+### On which disks: tags
+
+Give servers and disks tags. A tag is any word you like, Sennit doesn't know what it means. Those of a server count for all its disks:
+
+```bash
+sennit server tag node1 dc=mel rack=1
+sennit server tag node1 /mnt/ssd1 ssd     # only this disk
+sennit server untag node1 rack=1
+```
+
+A bucket's copies can then ask for them:
+
+| `--copies` | Means |
+| --- | --- |
+| `3` | 3 copies on any disks |
+| `"3 ssd"` | on disks with the tag `ssd` |
+| `"2 dc=mel+ssd"` | `+` is and: disks with both |
+| `"3 dc=mel/dc=syd"` | `/` is or: in either place |
+| `"2 dc=mel, 1 dc=syd"` | a comma begins another group: 2 here and 1 there |
+
+```bash
+sennit bucket create --copies "2 dc=mel, 1 dc=syd" media
+sennit bucket copies media "3 ssd"        # what is there moves
+```
+
+- **Copies are always on different servers** if enough of them match. Only if fewer do than there are to be copies, others go on more disks of the same server. `status` counts those chunks as "on one server", and they part once another server matches. One that is only down is no reason to put copies together.
+- **A rule never stops a write.** With no room where a copy belongs it goes to another server, `status` counts it as "at the wrong place", and it moves later.
+- A tag that no disk has is refused in a rule, with a list of those there are.
+- Tags are kept by the masters: no configuration to change and nothing to restart. The UI shows and sets them, and `sennit server list` shows them.
+
+### Chunks that nobody reads: SSD to HDD and back
+
+```bash
+sennit bucket copies media "2 ssd" --idle-copies "3 hdd" --idle-after 7d
+```
+
+Chunks not read for 7 days move to HDD. One that is read twice within 15 minutes moves back (`--wake-reads`, `--wake-within`). `--idle-copies none` ends it.
+
+- **It goes by chunk, not by file.** Of a large file only the parts that are read come back.
+- **Anything that reads all content keeps all of it in use**, such as a daily backup of the files. So does `rsync --checksum`; without that option it reads only what changed.
+- Reads that a client answers from its own memory aren't seen. A file read all the time but never fetched again can go to HDD, and is still read from memory.
+- After it is switched on nothing moves until the time has passed once, as nobody knows what was read before.
+
 ## Disks and servers that come and go
 
 Add a chunk server or a disk, or change a disk's limit, and chunks move by themselves until all disks are about equally full for their size. `sennit status` shows how much is left, and so does the web UI.
@@ -268,6 +311,7 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/locks.sh` | Locks between two mounts, while the active master is killed, and after a mount that has one is |
 | `test/network.sh` | Three machines on two networks: what goes over which, with the second one down, and after a lost disk |
 | `test/balance.sh` | Chunks moving: a server and a disk added, a limit shrunk, a disk drained, with the active master and a chunk server killed meanwhile |
+| `test/place.sh` | Copies by tags: rules change, idle chunks move and come back, copies share a server and part, with the active master and a chunk server killed meanwhile |
 | `test/db.sh` | How fast MariaDB, SQLite and small synced writes are on a mount, and that nothing is lost when they are killed |
 | `test/db-one.sh` | The same in one folder, also on the mount of a real cluster |
 | `test/copies.sh` | Copies made after the write, with a chunk server down and the active master killed |

@@ -35,16 +35,18 @@ type (
 		Chunks uint64 `json:"chunks"`
 		Up     bool   `json:"up"`
 		// Draining: it alone is being emptied.
-		Draining bool `json:"draining"`
+		Draining bool     `json:"draining"`
+		Tags     []string `json:"tags"` // its own, those of the server aside
 	}
 	chunkServer struct {
-		ID       string  `json:"id"`
-		Machine  string  `json:"machine"`
-		Addr     string  `json:"addr"`
-		Up       bool    `json:"up"`
-		DownFor  float64 `json:"downFor"`
-		Draining bool    `json:"draining"`
-		Disks    []disk  `json:"disks"`
+		ID       string   `json:"id"`
+		Machine  string   `json:"machine"`
+		Addr     string   `json:"addr"`
+		Up       bool     `json:"up"`
+		DownFor  float64  `json:"downFor"`
+		Draining bool     `json:"draining"`
+		Disks    []disk   `json:"disks"`
+		Tags     []string `json:"tags"`
 		// Bytes a second, null when not known (yet).
 		Read    *float64 `json:"read"`
 		Written *float64 `json:"written"`
@@ -59,6 +61,9 @@ type (
 		Over         uint64   `json:"over"`
 		Lost         uint64   `json:"lost"`
 		Unused       uint64   `json:"unused"`
+		Misplaced    uint64   `json:"misplaced"` // not where they belong
+		Sharing      uint64   `json:"sharing"`   // with copies on one machine
+		Idle         uint64   `json:"idle"`
 		Waiting      uint64   `json:"waiting"` // just written, getting their other copies
 		Repairing    int      `json:"repairing"`
 		CopiesMade   uint64   `json:"copiesMade"`
@@ -125,7 +130,7 @@ func summarise(st *meta.Status) *overview {
 
 	rp := st.Repair
 	o.Repair = repair{Checked: max(rp.LastRound/1e6, 0), Scanned: rp.Scanned, Under: rp.Under, Over: rp.Over, Lost: rp.Lost,
-		Unused: rp.Unused, Waiting: rp.Waiting, Repairing: rp.Repairing, CopiesMade: rp.CopiesMade, CopiesCut: rp.CopiesCut,
+		Unused: rp.Unused, Misplaced: rp.Misplaced, Sharing: rp.Sharing, Idle: rp.Idle, Waiting: rp.Waiting, Repairing: rp.Repairing, CopiesMade: rp.CopiesMade, CopiesCut: rp.CopiesCut,
 		LostExamples: append([]string{}, rp.LostExamples...)}
 	b := st.Balance
 	o.Balance = balance{Off: b.Off, Asked: b.Asked, Moving: b.Moving, Left: b.Left, Drains: []drain{}}
@@ -161,7 +166,7 @@ func summarise(st *meta.Status) *overview {
 	}
 
 	for _, v := range st.Servers {
-		c := chunkServer{ID: v.ID, Machine: v.Machine, Addr: v.Addr, Up: v.Up, DownFor: v.DownFor, Draining: v.Draining, Disks: []disk{}}
+		c := chunkServer{ID: v.ID, Machine: v.Machine, Addr: v.Addr, Up: v.Up, DownFor: v.DownFor, Draining: v.Draining, Disks: []disk{}, Tags: append([]string{}, v.Tags...)}
 		if !v.Up {
 			say(&bads, "Chunk server %s is down.", v.ID)
 		}
@@ -170,7 +175,7 @@ func summarise(st *meta.Status) *overview {
 		}
 		for _, d := range v.DiskStats {
 			c.Disks = append(c.Disks, disk{ID: d.ID, Path: d.Path, Error: d.Error, Total: d.Total, Free: d.Free,
-				Used: d.Used, Chunks: d.Chunks, Up: d.Up && v.Up, Draining: slices.Contains(v.DrainDisks, d.ID)})
+				Used: d.Used, Chunks: d.Chunks, Up: d.Up && v.Up, Draining: slices.Contains(v.DrainDisks, d.ID), Tags: append([]string{}, v.DiskTags[d.ID]...)})
 			if slices.Contains(v.DrainDisks, d.ID) {
 				say(&warns, "Disk %s on %s is draining.", d.Path, v.ID)
 			}
@@ -217,6 +222,41 @@ func (s *server) balance(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	s.log.Info("ui: evening out disks", "on", *in.On)
+	reply(w, http.StatusOK, struct{}{})
+	return nil
+}
+
+// tag sets the tags of a chunk server, or of one of its disks.
+func (s *server) tag(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Disk string    `json:"disk"` // its id, "" for the whole server
+		Tags *[]string `json:"tags"`
+	}
+	if err := input(r, &in); err != nil {
+		return err
+	}
+	if in.Tags == nil {
+		return bad("tags is missing.")
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
+	st, err := s.c.Status(ctx)
+	if err != nil {
+		return err
+	}
+	q := &meta.TagServer{ID: r.PathValue("id"), Disk: in.Disk, Add: *in.Tags}
+	for _, v := range st.Servers {
+		if v.ID == q.ID {
+			q.Remove = v.Tags
+			if in.Disk != "" {
+				q.Remove = v.DiskTags[in.Disk]
+			}
+		}
+	}
+	if err := s.c.TagServer(ctx, q); err != nil {
+		return err
+	}
+	s.log.Info("ui: tags set", "server", q.ID, "disk", in.Disk, "tags", *in.Tags)
 	reply(w, http.StatusOK, struct{}{})
 	return nil
 }

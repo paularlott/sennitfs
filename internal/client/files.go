@@ -346,6 +346,11 @@ func (c *Client) DrainDisk(ctx context.Context, server, disk string, drain bool)
 	return c.Do(ctx, "server-drain", &meta.DrainServer{ID: server, Disk: disk, Drain: drain}, nil)
 }
 
+// TagServer gives tags to a chunk server, or to one of its disks, and takes some.
+func (c *Client) TagServer(ctx context.Context, r *meta.TagServer) error {
+	return c.Do(ctx, "server-tag", r, nil)
+}
+
 func (c *Client) DrainServer(ctx context.Context, id string, drain bool) error {
 	return c.Do(ctx, "server-drain", &meta.DrainServer{ID: id, Drain: drain}, nil)
 }

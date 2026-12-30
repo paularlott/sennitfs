@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -58,6 +59,30 @@ var serverCommand = &cli.Command{
 			}),
 		},
 		{
+			Name: "tag", Usage: "Give a chunk server tags, or one of its disks if its folder is named: rules for copies choose disks by them",
+			Arguments: []cli.Argument{arg("name", "the chunk server")},
+			MinArgs:   1, MaxArgs: cli.UnlimitedArgs,
+			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
+				disk, tags, err := tagged(cmd)
+				if err != nil {
+					return err
+				}
+				return c.TagServer(ctx, &meta.TagServer{ID: cmd.GetStringArg("name"), Disk: disk, Add: tags})
+			}),
+		},
+		{
+			Name: "untag", Usage: "Take tags from a chunk server or one of its disks",
+			Arguments: []cli.Argument{arg("name", "the chunk server")},
+			MinArgs:   1, MaxArgs: cli.UnlimitedArgs,
+			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
+				disk, tags, err := tagged(cmd)
+				if err != nil {
+					return err
+				}
+				return c.TagServer(ctx, &meta.TagServer{ID: cmd.GetStringArg("name"), Disk: disk, Remove: tags})
+			}),
+		},
+		{
 			Name: "balance", Usage: "Move chunks now until all disks are equally full for their size, also when they are nearly so: status shows how far it is",
 			Flags: []cli.Flag{&cli.BoolFlag{Name: "stop", Usage: "stop what was started with this"}},
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
@@ -72,6 +97,19 @@ var serverCommand = &cli.Command{
 			}),
 		},
 	},
+}
+
+// tagged is what follows the name of a server: a folder perhaps, and tags. No tag
+// has a slash in it.
+func tagged(cmd *cli.Command) (disk string, tags []string, err error) {
+	tags = cmd.GetArgs()
+	if len(tags) > 0 && strings.Contains(tags[0], "/") {
+		disk, tags = tags[0], tags[1:]
+	}
+	if len(tags) == 0 {
+		return "", nil, errors.New("which tags? For all disks: server tag node1 dc=mel rack=1. For one: server tag node1 /mnt/ssd1 ssd")
+	}
+	return disk, tags, nil
 }
 
 // drainQuestion says what would be emptied: with no folder given that is all of
@@ -95,7 +133,7 @@ func drainQuestion(s *meta.Status, name, disk string) (string, error) {
 }
 
 func servers(w *tabwriter.Writer, s *meta.Status) {
-	fmt.Fprintln(w, "CHUNK SERVER\tMACHINE\tSTATE\tDISK\tUSED\tFREE\tCHUNKS")
+	fmt.Fprintln(w, "CHUNK SERVER\tMACHINE\tSTATE\tDISK\tUSED\tFREE\tCHUNKS\tTAGS")
 	for _, x := range s.Servers {
 		state := "up"
 		if !x.Up {
@@ -105,18 +143,18 @@ func servers(w *tabwriter.Writer, s *meta.Status) {
 			state += ", draining"
 		}
 		if len(x.DiskStats) == 0 {
-			fmt.Fprintf(w, "%s\t%s\t%s\t\t\t\t\n", x.ID, x.Machine, state)
+			fmt.Fprintf(w, "%s\t%s\t%s\t\t\t\t\t%s\n", x.ID, x.Machine, state, strings.Join(x.Tags, " "))
 		}
 		for _, d := range x.DiskStats {
-			state := state
+			state, tags := state, strings.Join(x.TagsOf(d.ID), " ")
 			if slices.Contains(x.DrainDisks, d.ID) {
 				state += ", draining"
 			}
 			if d.Error != "" {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\tFAILED: %s\t\t\n", x.ID, x.Machine, state, d.Path, d.Error)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\tFAILED: %s\t\t\t%s\n", x.ID, x.Machine, state, d.Path, d.Error, tags)
 				continue
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%d\n", x.ID, x.Machine, state, d.Path, humanize.IBytes(d.Used), humanize.IBytes(d.Free), d.Chunks)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n", x.ID, x.Machine, state, d.Path, humanize.IBytes(d.Used), humanize.IBytes(d.Free), d.Chunks, tags)
 		}
 	}
 	var on, off []string
