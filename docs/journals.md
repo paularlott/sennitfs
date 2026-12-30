@@ -65,6 +65,29 @@ Before there were journals the masters held the content of small synced changes 
 - One machine changing a file: its journal.
 - Several machines changing the same file: each small change is stored on chunk servers first, and then the masters are told. That is one trip more than before.
 
+## What it gains, and what goes to the disks
+
+One machine with an AMD 4800U and one NVMe disk, all in one container: three machines with master and chunk server and a mount on a fourth, with 0.38 ms there and back between them, 2 copies, one run each. "Before" is `2d39c27`, with chunks of 1 MiB. "ext4" is the same program on the same disk without Sennit, so one copy and no network.
+
+| Each change synced | Unit | Better | Before | With journals | ext4, one copy |
+| --- | --- | --- | --- | --- | --- |
+| 4 KB here and there in 64 MB | a second | higher | 387 | **967** | 1,009 |
+| SQLite in WAL mode | inserts a second | higher | 243 | **601** | 424 |
+| SQLite with a journal of its own | inserts a second | higher | 67 | 63 | **145** |
+| MariaDB, 1 client | inserts a second | higher | 339 | **729** | 682 |
+| MariaDB, 16 clients | inserts a second | higher | 2,617 | **5,495** | 3,573 |
+| **Written to all disks together** | | | | | |
+| 4 KB here and there in 64 MB | KB a change | lower | 54.0 | 34.5 | **4.0** |
+| SQLite in WAL mode | KB an insert | lower | 27.4 | **11.2** | 24.3 |
+| SQLite with a journal of its own | KB an insert | lower | 89.6 | **52.1** | 80.9 |
+| MariaDB, 1 client | KB an insert | lower | 10.4 | 2.9 | **2.6** |
+| MariaDB, 16 clients | KB an insert | lower | 3.5 | **1.4** | 1.7 |
+
+- ext4 flushes the disk for each change, one to six times. Sennit does once a second, as other machines have the change too (see "Writing to disk" in [design.md](design.md)). So it can be faster than the disk alone, and flushes some 100 times less often.
+- With chunks of 64 KiB all of it is much the same.
+- SQLite with a journal of its own makes a file and removes it for each change. That is up to the masters, so journals here don't help it. WAL mode is ten times as fast.
+- What is in a journal is saved after 15 seconds, or 48 MB, or 5 seconds without changes. Saving after 2 seconds wrote 64.8 KB for each change of 4 KB, not 34.4.
+
 ## What it costs
 
 - Another machine that opens the file waits until the journal is taken in: some milliseconds, or about a second if the mount is gone. A file that was *locked* by a mount that is gone can only be locked by others when its session ends, after up to a minute. That was so before.
