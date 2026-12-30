@@ -38,7 +38,8 @@ wait
 one session-ends-unsealed meta/sessions.go '	t.sealAll(id)' '' &
 one owner-not-told meta/journals.go '	t.held = append(t.held, journalKey(j.Ino))' '' &
 wait
-one others-keep-it meta/journals.go '	t.saveInode(i) // as' '	_ = i // as' &
+one others-keep-it meta/journals.go 't.saveInode(i) // as it is: so all' '_ = i // as it is: so all' &
+one owner-keeps-it meta/journals.go 't.saveInode(i) // as it is: the owner' '_ = i // as it is: the owner' &
 one upto-forgotten meta/journals.go '		j.Upto = by.Upto
 ' '' &
 one old-taker meta/journals.go '|| by.Taker && j.Upto != by.After' '' &

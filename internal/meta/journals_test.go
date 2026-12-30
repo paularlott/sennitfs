@@ -56,7 +56,20 @@ func TestJournalRules(t *testing.T) {
 	open := &OpenJournal{Ino: f.Ino, ID: id, Servers: []string{"s1"}}
 	want("one without a session", do(0, "journal-open", open, nil), Invalid)
 	var o JournalOpened
+	touched := map[string]bool{}
+	s.OnChange = func(l []Touched) {
+		clear(touched)
+		for _, x := range l {
+			for _, k := range x.Keys {
+				touched[string(k)] = true
+			}
+		}
+	}
+	inode, own := string(key(kInode, be8(f.Ino))), string(journalKey(f.Ino))
 	want("opening", do(one.ID, "journal-open", open, &o), OK)
+	if !touched[inode] {
+		t.Error("others aren't told to forget the file")
+	}
 	if o.ID != id || len(o.Servers) != 1 || o.Servers[0].Addr != "a" {
 		t.Errorf("opened: %+v", o)
 	}
@@ -113,6 +126,11 @@ func TestJournalRules(t *testing.T) {
 	want("saving", do(one.ID, "patch", size(10, &ByJournal{ID: id, Upto: 5}), nil), OK)
 	want("ending it unsealed", do(0, "journal-taken", &JournalTaken{Ino: f.Ino, ID: id}, nil), Invalid)
 	want("the end of the session", do(0, "session-end", &EndSession{ID: one.ID}, nil), OK)
+	if !touched[inode] || !touched[own] {
+		t.Error("the owner isn't told that it is sealed")
+	}
+	all("the owner, after its session", see(Query{Session: one.ID}), Journaled)
+	want("saving after it", do(two.ID, "patch", size(10, &ByJournal{ID: id, Upto: 6}), nil), JournalGone)
 	var j Journal
 	want("sealing", do(0, "journal-seal", &SealJournal{Ino: f.Ino, ID: id}, &j), OK)
 	if !j.Sealed || j.Upto != 5 {
