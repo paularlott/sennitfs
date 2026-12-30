@@ -104,6 +104,13 @@ func newChunkCache(max int64) *chunkCache {
 	return &chunkCache{max: max, lru: list.New(), m: map[blockOf]*list.Element{}}
 }
 
+// roomy says whether there is room for what nobody asked for yet.
+func (c *chunkCache) roomy() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.size < c.max/2
+}
+
 func (c *chunkCache) get(h meta.Hash) []byte    { return c.block(h, whole) }
 func (c *chunkCache) put(h meta.Hash, b []byte) { c.putBlock(h, whole, b) }
 
@@ -290,12 +297,17 @@ func (c *Client) fill(ctx context.Context, r *meta.PiecesReply, p []byte, off in
 			places = append(places, pl)
 		}
 	}
-	for _, pl := range places {
-		go func() {
+	for k, pl := range places {
+		one := func() {
 			start := int64(pl.Piece.Idx) * int64(cs) // of this piece
 			from, to := max(off, start), min(off+int64(n), start+int64(cs))
 			errs <- c.partOf(ctx, pl, r.Servers, p[from-off:to-off], int(from-start), few)
-		}()
+		}
+		if k == len(places)-1 {
+			one() // nothing else to do meanwhile
+		} else {
+			go one()
+		}
 	}
 	var err error
 	for range places {

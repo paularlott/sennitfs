@@ -21,6 +21,7 @@ const (
 	partFrom  = 16 << 10  // chunks up to this are always got whole
 	wholeFrom = 256 << 10 // after so many bytes read in order, or a chunk, whole ones are got
 	diskAfter = 8         // so many parts of a chunk have it put into the disk cache
+	aroundOne = 4         // blocks: those around one that is wanted come with it, while memory has room
 )
 
 // part puts a piece's content from off on into p, which is all zeros.
@@ -50,11 +51,21 @@ func (c *Client) some(ctx context.Context, h meta.Hash, at []meta.Copy, servers 
 	if miss < 0 {
 		return join(blocks), first, nil
 	}
+	// Four blocks take hardly longer than one. While memory is far from full they
+	// cost nothing there either, and others that are read soon are often near.
 	var p *chunkstore.Part
-	off := first + miss*bs
+	lo, hi := first/bs+miss, first/bs+last+1
+	if c.cache.roomy() {
+		lo, hi = lo-lo%aroundOne, min((hi+aroundOne-1)/aroundOne*aroundOne, (size+bs-1)/bs)
+	}
+	off := lo * bs
 	err := c.from(ctx, h, at, servers, func(a meta.Address) (err error) {
-		defer timing.Of("chunk part get").Since(time.Now())
-		p, err = c.cfg.Cluster.GetPart(ctx, a, h, off, (last-miss+1)*bs)
+		what := "chunk part get, network"
+		if c.here.is(a.Addr) {
+			what = "chunk part get, here"
+		}
+		defer timing.Of(what).Since(time.Now())
+		p, err = c.cfg.Cluster.GetPart(ctx, a, h, off, (hi-lo)*bs)
 		if err == nil && (p.Off != off || !p.Good(h) || len(p.Data) == p.Size && chunkstore.Sum(p.Data) != h) {
 			err = chunkstore.ErrCorrupt
 		}
@@ -78,9 +89,10 @@ func (c *Client) some(ctx context.Context, h meta.Hash, at []meta.Copy, servers 
 		c.cache.putBlock(h, off/bs+n, b)
 	}
 	if miss == 0 && last == len(blocks)-1 {
-		return p.Data, first, nil
+		return p.Data, off, nil
 	}
-	return join(append(append(blocks[:miss:miss], p.Data), blocks[last+1:]...)), first, nil
+	got := p.Data[min(first+miss*bs-off, len(p.Data)):min(first+(last+1)*bs-off, len(p.Data))]
+	return join(append(append(blocks[:miss:miss], got), blocks[last+1:]...)), first, nil
 }
 
 func join(l [][]byte) []byte {

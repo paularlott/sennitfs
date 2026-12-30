@@ -86,7 +86,7 @@ func TestParts(t *testing.T) {
 				x.read(rand.IntN(len(x.data)), 1+rand.IntN(16<<10))
 			}
 			n := x.parts()
-			if whole := int(gets.Load()) - n; n < 900 || whole > 100 {
+			if whole := int(gets.Load()) - n; n < 800 || whole > 100 {
 				t.Errorf("1000 reads fetched %d parts and %d whole chunks", n, whole)
 			}
 			// The same again comes from memory.
@@ -256,5 +256,37 @@ func TestAhead(t *testing.T) {
 		} else {
 			t.Log(readers, "readers:", n, "queries for", folders*files, "files")
 		}
+	}
+}
+
+// With one block those around it come too, but not when memory is needed for others.
+func TestPartsAround(t *testing.T) {
+	x := newParts(t, 1<<20, 20<<20, client.Config{CacheBytes: 4 << 20})
+	x.read(5<<20+20<<10, 4096) // the second of four
+	was := x.parts()
+	for n := range 4 {
+		x.read(5<<20+16<<10+n*4096, 4096)
+	}
+	x.read(5<<20+16<<10+100, 15000)
+	if n := x.parts(); n != was {
+		t.Errorf("%d more were fetched for what is beside it", n-was)
+	}
+	x.read(5<<20+28<<10, 8192) // half of it is there
+	x.read(5<<20+24<<10, 16<<10)
+	if n := x.parts(); n != was+1 {
+		t.Errorf("%d more were fetched for one", n-was)
+	}
+	for range 3000 {
+		x.read(rand.IntN(len(x.data)/4096)*4096, 4096)
+	}
+	was = x.parts()
+	for range 200 { // three of ten are in memory
+		at := rand.IntN(len(x.data)/16384) * 16384
+		x.read(at, 4096)
+		x.read((at+7<<20)%len(x.data)/4096*4096, 4096) // so that it isn't read in order
+		x.read(at+8192, 4096)
+	}
+	if n := x.parts() - was; n < 350 {
+		t.Errorf("%d were fetched for 600 blocks with memory full", n)
 	}
 }
