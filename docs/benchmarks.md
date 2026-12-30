@@ -25,8 +25,8 @@ Middle of the runs, with the lowest and highest in brackets. The best is in bold
 | Clone of the folder ² | seconds | lower | **0.03** (0.03 to 0.04) | 0.14 | has none that can be written to |
 | `rm -rf` of a copy, one run each, just mounted and warm | seconds | lower | **30.9**, **29.5** ² | 46.6, 49.8 | 298, 299 |
 | **One file of 4 GB** | | | | | |
-| Written, content that doesn't compress ³ | seconds | lower | 19.0 (18.9 to 19.8) | **17.7** (16.7 to 19.7) | 18.0 (16.7 to 18.2) |
-| Read, nothing cached ³ | seconds | lower | **7.4** (7.3 to 10.6) | 11.9 (11.8 to 12.2) | 18.5 (17.7 to 18.6) |
+| Written, content that doesn't compress ⁴ | seconds | lower | 18.0 (17.8 to 18.0) | **17.7** (16.7 to 19.7) | 18.0 (16.7 to 18.2) |
+| Read, nothing cached ⁴ | seconds | lower | **7.4** (7.3 to 7.4) | 11.9 (11.8 to 12.2) | 18.5 (17.7 to 18.6) |
 | **20,000 files of 0.3 to 16 KB, 1 process** ² | | | | | |
 | Made | seconds | lower | **8.9** (8.6 to 9.2) | 47.7 (47.3 to 47.8) | 114.8 (114.3 to 118.9) |
 | Read, nothing cached | seconds | lower | **19.7** (19.4 to 20.4) | 25.0 (24.9 to 25.6) | 37.6 (37.1 to 37.8) |
@@ -45,14 +45,14 @@ Middle of the runs, with the lowest and highest in brackets. The best is in bold
 | MariaDB, 1 client ³ | inserts a second | higher | **1,904, 1,746, 1,669, 1,754** | 966, 894 | 923, 1,056 |
 | MariaDB, 16 clients ³ | inserts a second | higher | **7,398, 7,403, 7,552, 7,624** | 4,402, 4,058 | 3,344, 3,462 |
 
-² and ³: with `eddbe0c`, in which files have journals ([journals.md](journals.md)), on 31 December. The others with `54b4b6b`, before that. For ² the version just before journals gave the same within the spread, with 2.2 s for deleting with 8 processes. Why one of the four runs of 4 KB, each synced, gave only 1,224 isn't known.
+² and ³: with `eddbe0c`, in which files have journals ([journals.md](journals.md)), on 31 December. The others with `54b4b6b`, before that. For ² the version just before journals gave the same within the spread, with 2.2 s for deleting with 8 processes. Why one of the four runs of 4 KB, each synced, gave only 1,224 isn't known. ⁴ With a mount of `a69f27b`, which sends the next part of a large file while the one before is recorded, and servers of `eddbe0c`. With both of `eddbe0c` writing took 19.0 s (18.9 to 19.8).
 
-**Where Sennit is ahead:** many small files, copies within the storage, clones, reading a large file, and small synced changes, so databases. **Where it is behind:** reading here and there, and by a little writing a large file. Deleting small files with 8 processes is about even.
+**Where Sennit is ahead:** many small files, copies within the storage, clones, reading a large file, and small synced changes, so databases. **Where it is behind:** reading here and there, while writing a large file and deleting small files with 8 processes are about even.
 
 **What to know about these:**
 
 - **A file closed through Sennit's mount is still on its way** for some 10 ms, unless a program syncs it or the mount has `--sync`. MooseFS and CubeFS wait at each close. That is a large part of the lead with small files, and a mount that dies loses what was on its way. Without that wait MooseFS took 6.0 ms a file instead of 6.9, and CubeFS 15.4 instead of 17.3. Sennit with `--sync` took 6.2 ms a file on these servers with an earlier version.
-- **A 4 GB file that compresses to half** Sennit writes in 11.5 s and reads in 6.0 s. With compression off that is 18.7 and 7.4 s. For content that doesn't compress, turning it off gains next to nothing (18.5, 19.0 and 19.0 s to write, and 18.9, 18.9 and 19.8 s with it on). The other two weren't tried with such a file.
+- **A 4 GB file that compresses to half** Sennit writes in 10.6 s and reads in 6.1 s. With compression off that is 17.5 and 7.5 s. For content that doesn't compress, turning it off gains next to nothing (17.6, 17.7 and 18.7 s to write, and 17.8, 18.0 and 18.0 s with it on). The other two weren't tried with such a file.
 - **Sennit stores the same content once.** So its files had new content for each run, but where a copy within the storage is measured, as that is known content by nature. With known content 4 GB are written in 6 s.
 - **MooseFS moves deleted files to a trash**, for 24 hours by default.
 - **Reading here and there** is mostly a question of how much of the 256 MB file fits in the memory of the mount. With `--content-cache-mb 512` instead of 128 Sennit read 44,600 and 24,200 times a second in the same test. The other two weren't given more memory.
