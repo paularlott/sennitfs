@@ -480,7 +480,7 @@ document.addEventListener('alpine:init', () => {
       if (!this.past || this.tab !== 'overview' || this.asTable) return;
       const p = this.past;
       const whole = x => this.number(Math.round(x));
-      graph('g-traffic', p, [['Read', p.read, 1], ['Written', p.written, 2], ['Copied', p.copied, 3]], x => this.bytes(x) + '/s', 1e6, x => this.clock(x));
+      graph('g-traffic', p, [['Read', p.read, 1], ['Write', p.written, 2], ['Copied', p.copied, 3]], x => this.bytes(x) + '/s', 1e6, x => this.clock(x));
       graph('g-requests', p, [['Questions', p.queries, 1], ['Changes', p.changes, 2]], x => this.perSecond(x), 10, x => this.clock(x));
       graph('g-under', p, [['Too few copies', p.under, 1]], whole, 10, x => this.clock(x));
       strip('g-health', p, h => this.healthName(h), x => this.clock(x));
