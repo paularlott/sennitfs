@@ -24,9 +24,15 @@ func (t *term) scanSoon() {
 // scanning goes through all chunks: now and then, and at once when something
 // changed that matters to them.
 func (t *term) scanning() {
-	// Chunk servers get a moment to report first.
+	// Chunk servers get a moment to report first. One that comes only after the
+	// round has begun counts as away for all of it, and its copies as missing.
 	if !sleep(t.ctx, 3*time.Second) {
 		return
+	}
+	for !t.allHere() {
+		if !sleep(t.ctx, 200*time.Millisecond) {
+			return
+		}
 	}
 	last := ""
 	for {
@@ -53,6 +59,24 @@ func (t *term) scanning() {
 			return
 		}
 	}
+}
+
+// allHere says whether all chunk servers have reported to this master, or had
+// their time to.
+func (t *term) allHere() bool {
+	if time.Since(t.begun) > t.m.cfg.Timing.Up {
+		return true
+	}
+	p, err := t.places()
+	if err != nil {
+		return false
+	}
+	for _, s := range p.servers {
+		if s.where != up {
+			return false
+		}
+	}
+	return true
 }
 
 // signature changes when a chunk server or disk comes or goes, or one's
