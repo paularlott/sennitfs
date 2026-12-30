@@ -57,7 +57,7 @@ func same(t *testing.T, s *Store, m *model) {
 		t.Fatalf("%d entries, not %d", len(got), len(m.entries))
 	}
 	for i, e := range m.entries {
-		if got[i].Index != e.Index || got[i].Epoch != e.Epoch || !bytes.Equal(got[i].Data, e.Data) {
+		if got[i].Index != e.Index || got[i].Epoch != e.Epoch || got[i].Set != e.Set || !bytes.Equal(got[i].Data, e.Data) {
 			t.Fatalf("entry %d is %v, not %v", e.Index, got[i], e)
 		}
 		if ep, ok := s.EpochAt(e.Index); !ok || ep != e.Epoch {
@@ -120,7 +120,7 @@ func TestAgainstModel(t *testing.T) {
 					}
 					var es []mlog.Entry
 					for i := range uint64(r.IntN(8) + 1) {
-						e := mlog.Entry{Index: at + i, Epoch: epoch}
+						e := mlog.Entry{Index: at + i, Epoch: epoch, Set: r.IntN(10) == 0}
 						if r.IntN(5) > 0 {
 							e.Data = []byte(fmt.Sprintf("%d-%d-%d", step, i, r.IntN(1000)))
 						}
@@ -138,7 +138,8 @@ func TestAgainstModel(t *testing.T) {
 					m.base, m.entries = mlog.Position{Epoch: epoch, Index: m.last().Index + uint64(r.IntN(100))}, nil
 					check(s.Reset(m.base))
 				case k == 15:
-					m.hard = mlog.HardState{Promised: epoch, Recovering: r.IntN(2) == 0}
+					m.hard = mlog.HardState{Promised: epoch, Recovering: r.IntN(2) == 0, Disk: r.Uint64(), Numbered: r.IntN(2) == 0,
+						Number: r.Uint32(), Settled: r.Uint64(), Founding: "list"[:r.IntN(5)]}
 					check(s.SaveHard(m.hard))
 				case k == 16:
 					w := mlog.Witness{Promised: epoch, Last: m.last()}
@@ -158,6 +159,37 @@ func TestAgainstModel(t *testing.T) {
 			same(t, s, m)
 			s.Close()
 		})
+	}
+}
+
+// A log of 0.1.0 has no more in its hard state than what was promised.
+func TestOfOldVersion(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir, options(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := s.files[0].f
+	var head [headSize]byte
+	if _, err := f.ReadAt(head[:], 0); err != nil {
+		t.Fatal(err)
+	}
+	f.Truncate(0)
+	s.next, s.end = u64(head[8:]), 0
+	b := append(put(s.begin('S'), 640), 0, 1)
+	b = put(b, 64, 5) // the base
+	b = encodeWitness(append(b, 2, 'm', '2'), mlog.Witness{Promised: 576, Last: mlog.Position{Epoch: 64, Index: 7}})
+	if _, err := s.write(b, true); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = Open(dir, options(true)); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h, exists, err := s.Load()
+	if w, ok := s.Witness("m2"); err != nil || !exists || h != (mlog.HardState{Promised: 640}) || s.Base().Index != 5 || !ok || w.Last.Index != 7 {
+		t.Fatal(h, exists, err, s.Base(), w)
 	}
 }
 
