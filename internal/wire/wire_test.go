@@ -206,7 +206,7 @@ func TestFindsTheActiveMaster(t *testing.T) {
 // Both sides refuse another version, and say so, over either protocol.
 func TestOtherVersion(t *testing.T) {
 	k := NewClusterKey()
-	for ver, ok := range map[string]bool{version.Version: true, "0.1.77": true, "0.0.1": false, "99.0.0": false, "": false} {
+	for ver, ok := range map[string]bool{version.Version: true, version.Version + "77": true, "0.0.1": false, "99.0.0": false, "": false} {
 		sc, _, err := k.tls(ver)
 		if err != nil {
 			t.Fatal(err)

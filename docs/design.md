@@ -444,7 +444,6 @@ Paul left the choice between Badger and files to what is faster, simpler, scales
 
 ## Not in this proof of concept
 
-- Changing the set of masters while running. It is fixed in the configuration.
 - Quotas, versioned objects, lifecycle rules, S3 ACLs and policies beyond read or write for each bucket.
 - NFS with Kerberos. A client's word is taken for who its users are.
 - NFS locks being reclaimed after a server restarts. They are lost, and the client is told.
