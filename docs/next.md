@@ -58,6 +58,7 @@ One trip over the network for a small synced write, instead of two: [journals.md
 
 ## Smaller things that came up
 
+- A mount killed by `kill -9` in the very moment that it tells the kernel of a changed name, while a program makes a file in that folder, could leave both hanging in the kernel. `umount -f` on the mount point frees them. Not seen but with a fault in the mount that is gone, which made that moment last. A small guard process could do it.
 
 - Fair waiting for locks.
 - Right after a bucket's rules by tags change, "at the wrong place" still shows what the last full check found, so 0 can look like
