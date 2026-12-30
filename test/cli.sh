@@ -1,6 +1,6 @@
 #!/bin/sh
 # Uses every command but mount (see mount.sh) on a small cluster of its own,
-# on ports from 17700 and in a temporary folder.
+# on ports from 17700 (or PORT) and in a temporary folder.
 #   test/cli.sh
 set -eu
 cd "$(dirname "$0")/.."
@@ -17,14 +17,14 @@ has() { w=$1 p=$2; shift 2; if out=$("$s" "$@" 2>&1) && echo "$out" | grep -Eq -
 # no WHAT PATTERN COMMAND...: it fails and says so.
 no() { w=$1 p=$2; shift 2; if out=$("$s" "$@" 2>&1); then fail "$w"; elif echo "$out" | grep -Eq -- "$p"; then ok "$w"; else fail "$w"; fi; }
 
-"$s" dev --dir "$tmp/dev" --port 17700 --masters 3 --chunks 3 --disks 1 --s3 1 --nfs=1 >"$tmp/out" 2>&1 & dev=$!
+"$s" dev --dir "$tmp/dev" --port "${PORT:-17700}" --masters 3 --chunks 3 --disks 1 --s3 1 --nfs=1 >"$tmp/out" 2>&1 & dev=$!
 i=0; until grep -q "Sennit is running" "$tmp/out"; do i=$((i + 1)); [ $i -lt 60 ] && kill -0 $dev || { cat "$tmp/out"; exit 1; }; sleep 1; done
 ok "dev"
 unset SENNIT_NAME SENNIT_DATA
 c=$tmp/dev/m1.toml
 
 has "help" "^   bucket " --help
-has "help of a command" "--copies int" bucket create --help
+has "help of a command" "--copies string" bucket create --help
 has "version" "version ." --version
 has "key" "^[A-Za-z0-9+/]{43}=$" key
 has "completion" sennit completion bash
@@ -40,10 +40,10 @@ has "--config last" active status --config "$c"
 has "--config=" active status --config="$c"
 has "-c" active status -c "$c"
 # Without a file, as flags and in the environment.
-m=127.0.0.1:17700; k=$tmp/dev/cluster.key
-has "no file, flags" active status --masters m1=$m --masters m2=127.0.0.1:17702 --masters m3=127.0.0.1:17704 --cluster-key-file "$k"
+port=${PORT:-17700}; m=127.0.0.1:$port; k=$tmp/dev/cluster.key
+has "no file, flags" active status --masters m1=$m --masters m2=127.0.0.1:$((port + 2)) --masters m3=127.0.0.1:$((port + 4)) --cluster-key-file "$k"
 no "no file, no key" "key" status --masters m1=$m
-export SENNIT_MASTERS="m1=$m,m2=127.0.0.1:17702,m3=127.0.0.1:17704" SENNIT_CLUSTER_KEY_FILE="$k"
+export SENNIT_MASTERS="m1=$m,m2=127.0.0.1:$((port + 2)),m3=127.0.0.1:$((port + 4))" SENNIT_CLUSTER_KEY_FILE="$k"
 has "no file, environment" active status
 no "a flag goes before it" "isn't name=host:port" status --masters nonsense
 unset SENNIT_MASTERS SENNIT_CLUSTER_KEY_FILE
@@ -73,12 +73,37 @@ has "bucket copies, write copies" "" bucket copies one 3 --write-copies 1
 has "  changed" "^one +3 +1 " bucket list
 no "bucket copies, 0 to write" "from 1 to the number of copies" bucket copies one 3 --write-copies 0
 has "  changed" "^one +3 " bucket list
-no "bucket copies, no number" "missing required argument: copies" bucket copies one
-no "bucket copies, not a number" "invalid integer" bucket copies one many
+no "bucket copies, nothing to change" "nothing to change" bucket copies one
+no "bucket copies, not a number" "has to begin with the number" bucket copies one many
+disk1=$("$s" server list | awk '$1=="c1"{print $4}')
+has "server tag" "" server tag c1 dc=mel rack=1
+has "server tag, one disk" "" server tag c1 "$disk1" ssd
+has "  in the list" "^c1 .* dc=mel rack=1 ssd$" server list
+has "  in status" "^c1 .* dc=mel rack=1 ssd$" status
+has "server untag" "" server untag c1 rack=1
+has "  no longer there" "^c1 .*[0-9] +dc=mel ssd$" server list
+no "server tag, no tag" "too few arguments|which tags" server tag c1
+no "server tag, only a disk" "which tags" server tag c1 "$disk1"
+no "server tag, not a tag" "can't be a tag" server tag c1 a+b
+no "server tag, no such server" "server c9" server tag c9 ssd
+no "server tag, no such disk" "disk /nowhere on c1" server tag c1 /nowhere ssd
+has "bucket create, a rule" "" bucket create --copies "1 dc=mel+ssd, 1" rule1
+has "  in the list" "^rule1 +1 dc=mel.ssd, 1 +2 +- " bucket list
+no "bucket create, unknown tag" "There are: dc=mel, ssd" bucket create --copies "2 sdd" xyz
+has "bucket copies, idle" "" bucket copies rule1 --idle-copies 2 --idle-after 12h --wake-reads 3 --wake-within 5m
+has "  in the list" "^rule1 .* 2 after 12h" bucket list
+has "bucket copies, idle later" "" bucket copies rule1 --idle-after 3d
+has "  in the list" "^rule1 .* 2 after 3d" bucket list
+no "bucket copies, too few idle" "fewer than the 2 that a write waits for" bucket copies rule1 --idle-copies "1 ssd"
+no "bucket copies, wrong time" "isn't a time" bucket copies rule1 --idle-after soon
+no "bucket copies, idle without where" "idle-copies is missing" bucket copies one --idle-after 3d
+has "bucket copies, no idle ones" "" bucket copies rule1 --idle-copies none
+has "  in the list" "^rule1 .* 2 +- " bucket list
+has "bucket copies, back to any" "" bucket copies rule1 2
 has "bucket for copies" "" bucket create cps
 has "clone, dry run" "would have copied 0 files" clone -n demo: cps:new
 has "clone" "^copied 0 files .* 0 folders" clone demo: cps:new --chown 33:34 --exclude .git --exclude "*.log"
-has "  is there" "^cps +2 +2 +1.0 MiB +1 " bucket list
+has "  is there" "^cps +2 +2 +- +1.0 MiB +1 " bucket list
 has "clone again, verbose" "^copied 0 files" clone -v --delete --all demo: cps:new
 no "clone, into itself" "in the other" clone cps: cps:new/x
 no "clone, no such folder" "isn't there" clone cps:none cps:x

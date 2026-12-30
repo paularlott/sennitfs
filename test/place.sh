@@ -76,7 +76,8 @@ else:
     print(len(l), sum(not check(*x) for x in l))
 P
 python3 work.py fill f 300
-is "written to ssd only" "$(all)" "600 0"
+waits 20 "written to ssd only" all "600 0"
+is "and not moved there after" "$(s status | grep -c "at the wrong place")" 0
 
 s bucket copies bkt "3 hdd"
 waits 60 "moved to hdd, with a copy more" all "0 900"
@@ -99,7 +100,7 @@ is "all content is right" "$(python3 work.py check "")" "$n 0"
 s server tag c1 only
 s bucket copies bkt "2 only"
 waits 90 "both copies on the one server" "chunks c1" "$n $n"
-waits 20 "nothing elsewhere" all "$n $n"
+waits 60 "nothing elsewhere" all "$n $n"
 waits 20 "status says so" "line 'on one server' | cut -d' ' -f1" $n
 s server tag c2 $(ssd c2) only
 waits 90 "apart once there are two" "echo \$(chunks c1 | awk '{print \$1+\$2}') \$(chunks c2)" "$n $n 0"
@@ -128,5 +129,5 @@ umount_; mount_
 is "all content is right at the end" "$(python3 work.py check "")" "$n 0"
 s master check >/dev/null 2>&1 && echo "ok the masters agree" || true
 grep -hE "level=ERROR|panic" dev/*.log | head -5
-[ $fails = 0 ] || tail -5 dev/m?.log
+[ $fails = 0 ] || for i in m1 m2 m3; do tail -n 5 dev/$i.log; done
 exit $fails

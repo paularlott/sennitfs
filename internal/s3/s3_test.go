@@ -436,6 +436,7 @@ func TestBuckets(t *testing.T) {
 		}
 	}
 	a.fails(400, "InvalidArgument", "PUT", "/four", []string{"X-Sennit-Copies: 0"}, nil)
+	a.fails(400, "InvalidArgument", "PUT", "/four", []string{"X-Sennit-Copies: 2 ssd"}, nil) // no such tag
 	a.fails(409, "BucketAlreadyOwnedByYou", "PUT", "/bkt", nil, nil)
 	a.fails(400, "InvalidBucketName", "PUT", "/B_", nil, nil)
 	a.want(200, "HEAD", "/bkt", nil, nil)

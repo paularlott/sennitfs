@@ -409,6 +409,27 @@ func TestBuckets(t *testing.T) {
 	}
 	r.refused(400, "PATCH", "/api/buckets/media", `{"copies":2,"writeCopies":3}`)
 	r.refused(400, "PATCH", "/api/buckets/media", `{"copies":2,"writeCopies":-1}`)
+	r.refused(400, "PATCH", "/api/buckets/media", `{"rule":"3 ssd"}`) // no such tag
+	r.refused(400, "PATCH", "/api/buckets/media", `{"rule":"many"}`)
+	r.refused(400, "POST", "/api/servers/s1/tags", `{}`)
+	r.refused(400, "POST", "/api/servers/s1/tags", `{"tags":["a+b"]}`)
+	r.refused(404, "POST", "/api/servers/s9/tags", `{"tags":["ssd"]}`)
+	r.ok("POST", "/api/servers/s1/tags", `{"tags":["old","hdd"]}`, nil)
+	r.ok("POST", "/api/servers/s1/tags", `{"tags":["hdd","dc=mel"]}`, nil)
+	r.ok("POST", "/api/servers/s1/tags", `{"disk":"disk-s1","tags":["ssd"]}`, nil)
+	var o overview
+	r.ok("GET", "/api/overview", "", &o)
+	if s := o.Servers[0]; !slices.Equal(s.Tags, []string{"dc=mel", "hdd"}) || !slices.Equal(s.Disks[0].Tags, []string{"ssd"}) {
+		t.Errorf("tags %+v", s)
+	}
+	r.ok("PATCH", "/api/buckets/media", `{"rule":"1 ssd+dc=mel, 2","writeCopies":2,"idle":{"rule":"3","after":3600}}`, &b)
+	if b.Rule != "1 ssd+dc=mel, 2" || b.Copies != 3 || b.Idle == nil || b.Idle.Rule != "3" || b.Idle.After != 3600 || b.Idle.Reads != 2 || b.Idle.Within != 900 {
+		t.Errorf("%+v %+v", b, b.Idle)
+	}
+	r.ok("PATCH", "/api/buckets/media", `{"rule":"3","idle":{"rule":""}}`, &b)
+	if b.Rule != "3" || b.Idle != nil {
+		t.Errorf("%+v", b)
+	}
 	r.put("media", "a.txt", []byte("hello"))
 	r.ok("GET", "/api/buckets", "", &l)
 	if len(l) != 1 || l[0].Items != 1 || l[0].Bytes != 5 {

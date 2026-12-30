@@ -453,6 +453,9 @@ func (rq *request) createBucket() error {
 	case meta.Exists:
 		return errOwned
 	case meta.Invalid:
+		if meta.ValidBucket(rq.bucket) { // so it is about the rest, as a tag that no disk has
+			return invalid(err.Error())
+		}
 		return &s3Error{http.StatusBadRequest, "InvalidBucketName", "The specified bucket is not valid: 3 to 63 lower-case letters, digits, dots and dashes"}
 	default:
 		return err

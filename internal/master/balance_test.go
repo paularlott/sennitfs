@@ -29,6 +29,7 @@ type rig struct {
 	term   *term
 	bucket *meta.Bucket
 
+	log     sync.Mutex // held while an entry is applied
 	mu      sync.Mutex
 	stored  map[diskKey]map[meta.Stamp]meta.Hash
 	pulls   int
@@ -188,6 +189,8 @@ func (r *rig) put(c meta.Copy, h meta.Hash) {
 func (r *rig) apply(op string, body any) *meta.Reply {
 	cmd := meta.NewCommand(op, body)
 	cmd.Now = time.Now().UnixNano()
+	r.log.Lock() // one after the other, as in the real one
+	defer r.log.Unlock()
 	res, err := r.state.Apply([]mlog.Entry{{Index: r.index + 1, Epoch: 1, Data: meta.Encode(cmd)}})
 	if err != nil {
 		r.t.Fatal(err)

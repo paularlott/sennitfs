@@ -167,6 +167,9 @@ func setTiming(t *tx, r *SetTiming) (any, *Error) {
 
 // ---- buckets
 
+// ValidBucket says whether a bucket can have this name.
+func ValidBucket(n string) bool { return validBucket(n) }
+
 func validBucket(n string) bool {
 	if len(n) < 3 || len(n) > 63 {
 		return false
