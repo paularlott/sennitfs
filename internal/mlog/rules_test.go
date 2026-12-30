@@ -361,6 +361,20 @@ func TestReadyWithoutAnActiveOne(t *testing.T) {
 	})
 }
 
+// One that was a master before and is to be added again asks the others whether
+// it was, also if it had long stopped asking.
+func TestAsksWhetherItWasAdded(t *testing.T) {
+	n := testNode(t, "m4", newMemStorage(), "m1", "m2", "m3")
+	n.hs.Recovering, n.mode = false, modeFollowing
+	h := Head{From: Member{0, "m1", "m1"}, To: 3, Cluster: "c", Epoch: e1}
+	if _, err := n.HandleAppend(&AppendReq{Head: h, Learner: n.hs.Disk}); err != nil || n.mode != modeOutside {
+		t.Fatal(err, n.mode)
+	}
+	if len(n.rejoin) == 0 {
+		t.Fatal("waits to be told")
+	}
+}
+
 // A change is done when a majority knows it. Else the only one that does could
 // lose its disk, and the others would wait for the master that was removed.
 func TestChangeIsDoneWhenOthersKnow(t *testing.T) {
