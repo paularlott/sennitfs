@@ -177,6 +177,7 @@ type Object struct {
 	Mtime int64  `msgpack:"t"`
 	Tag   string `msgpack:"e"`
 	Ver   uint64 `msgpack:"v,omitempty"` // its version's id
+	inode *Inode
 }
 
 type Listing struct {
@@ -301,7 +302,7 @@ func (v *View) list(bucket, prefix, delimiter, after string, max int, by *Who) (
 						l.Next = last
 						return false
 					}
-					l.Objects = append(l.Objects, Object{Path: path, Size: i.Size, Mtime: i.Mtime, Tag: i.Tag(), Ver: i.Ver})
+					l.Objects = append(l.Objects, Object{Path: path, Size: i.Size, Mtime: i.Mtime, Tag: i.Tag(), Ver: i.Ver, inode: i})
 					last = path
 				}
 				if isDir && by.May(i, MayRead|MayExec) && !walk(e.ino, path) {
@@ -685,6 +686,7 @@ func (v *View) Check() (problems []string) {
 	}
 	v.checkSnapshots(bad)
 	v.checkVersions(bad)
+	v.checkLifecycle(bad)
 	n = 0
 	for _, j := range all[Journal](v, kJournal) {
 		n++

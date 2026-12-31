@@ -240,6 +240,9 @@ func seed(ctx context.Context, cl *client.Client) error {
 	if _, err := cl.SetSnapshots(ctx, &meta.SetSnapshots{Bucket: "media", Rules: &rules}); err != nil {
 		return err
 	}
+	if _, err := cl.SetLifecycle(ctx, "media", []meta.LifeRule{{ID: "rule-1", Prefix: "tmp/", Days: 30, Uploads: 7}, {ID: "rule-2", OldDays: 90, OldKeep: 3}}); err != nil {
+		return err
+	}
 	for name, keep := range map[string]time.Duration{"before-cleanup": 0, time.Now().Format("2006-01-02_1504"): 48 * time.Hour} {
 		if _, err := cl.TakeSnapshot(ctx, &meta.TakeSnapshot{Bucket: "media", Name: name, Keep: int64(keep)}); err != nil {
 			return err

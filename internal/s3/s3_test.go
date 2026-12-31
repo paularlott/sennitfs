@@ -450,7 +450,7 @@ func TestBuckets(t *testing.T) {
 	a.fails(409, "BucketNotEmpty", "DELETE", "/bkt", nil, nil)
 	a.want(204, "DELETE", "/bkt/d/k", nil, nil)
 	// What isn't supported is refused and not taken for something else.
-	for _, x := range []string{"DELETE /bkt?lifecycle", "PUT /bkt?policy", "GET /bkt?acl", "POST /bkt?versions", "PUT /bkt/k?acl", "POST /bkt/k?tagging", "DELETE /bkt/k?retention", "PUT /bkt/k?versionId=null", "GET /bkt/k?attributes", "POST /bkt/k?restore", "POST /bkt/k", "PUT /bkt/k?append", "PATCH /bkt/k", "POST /", "GET /bkt?delimiter=x"} {
+	for _, x := range []string{"POST /bkt?lifecycle", "PUT /bkt?policy", "GET /bkt?acl", "POST /bkt?versions", "PUT /bkt/k?acl", "POST /bkt/k?tagging", "DELETE /bkt/k?retention", "PUT /bkt/k?versionId=null", "GET /bkt/k?attributes", "POST /bkt/k?restore", "POST /bkt/k", "PUT /bkt/k?append", "PATCH /bkt/k", "POST /", "GET /bkt?delimiter=x"} {
 		m, target, _ := strings.Cut(x, " ")
 		a.fails(501, "NotImplemented", m, target, nil, nil)
 	}

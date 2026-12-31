@@ -228,7 +228,10 @@ func markObject(t *tx, r *MarkObject) (any, *Error) {
 	if i.Kind == File {
 		i.ETag = i.Tag() // which would change with it
 	}
+	at := i.Ctime
 	t.changed(i)
+	i.Ctime = at // the days of lifecycle rules go on, and no mount sees tags or locks
+	t.saveInode(i)
 	return &Gone{Version: f.id}, nil
 }
 

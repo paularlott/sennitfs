@@ -14,6 +14,7 @@ It is also in the web UI, under a bucket's settings, and S3's `PutBucketVersioni
 
 - **Deleting puts a delete marker** in the object's place. Deleting that marker, by its version id, brings the object back. Deleting a version by its id is for good.
 - **Listings, mounts, NFS, snapshots, clones and `sennit send`** see only the present files. Old versions are asked for over S3: by `versionId`, or with `ListObjectVersions`. With rclone: `rclone ls --s3-versions`.
+- **[Rules](lifecycle.md#deleting-what-is-old) can delete them** when they are old: `sennit bucket lifecycle photos --old-versions 90d`.
 - **They take room**, and count for the [quota](buckets.md#quota). `sennit bucket list` shows how many there are. Content that several versions share is stored once, by whole [chunks](buckets.md#chunk-size).
 - **A bucket with old versions or delete markers can't be deleted.**
 - **Buckets that don't use it** cost what they did.
@@ -51,7 +52,7 @@ sennit bucket set records --object-lock "governance 30d"      # for new ones, th
 - **Putting another object in its place** and deleting without a version id go on working. The locked version is kept below.
 - **The bucket keeps versions then**, and neither that nor the locks can be switched off again. `--versioning suspended` is refused.
 - **On a mount,** a locked file can't be renamed, get a second name or be written to, and a folder with something in it can't be renamed in such a bucket. **Files made there aren't locked by themselves:** the bucket's rule is for what is put over S3 or in the web UI.
-- **Snapshots** have a file's lock, but can be deleted as a whole. What is locked in the bucket stays there.
+- **Snapshots** aren't locked, and can be deleted. What is locked in the bucket stays there.
 
 ### What it can't stop
 

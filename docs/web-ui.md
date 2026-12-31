@@ -15,7 +15,7 @@ The account in the configuration may do everything. Others are [users](users.md)
 | --- | --- |
 | Overview | Is all well, throughput and IOPS now and over the last day, and how many copies are missing |
 | Servers | Chunk servers with their disks: load, how full, tags, drain, balance. Masters and gateways |
-| Buckets | Make and edit them, with their [quota](buckets.md#quota) and [versions](versions.md), and for each: its files (upload, download, delete) and [snapshots](snapshots.md) |
+| Buckets | Make and edit them, with their [quota](buckets.md#quota), [versions](versions.md) and [what is deleted when old](lifecycle.md), and for each: its files (upload, download, delete) and [snapshots](snapshots.md) |
 | Users | S3 keys, buckets, web UI access and tokens |
 
 - **Who may only read** sees all but the users, opens files only in their own buckets, and changes nothing.

@@ -207,17 +207,20 @@ type operation struct {
 }
 
 var (
-	opListBuckets   = &operation{(*request).listBuckets, anyone, nil}
-	opCreateBucket  = &operation{(*request).createBucket, anyone, nil} // but see there
-	opDeleteBucket  = &operation{(*request).deleteBucket, admin, nil}
-	opHeadBucket    = &operation{(*request).headBucket, read, nil}
-	opLocation      = &operation{(*request).location, read, []string{"location"}}
-	opVersioning    = &operation{(*request).versioning, read, []string{"versioning"}}
-	opSetVersioning = &operation{(*request).setVersioning, admin, []string{"versioning"}}
-	opVersions      = &operation{(*request).listVersions, read, []string{"versions", "prefix", "delimiter", "key-marker", "version-id-marker", "max-keys", "encoding-type"}}
-	opBucketLock    = &operation{(*request).bucketLock, read, []string{"object-lock"}}
-	opSetBucketLock = &operation{(*request).setBucketLock, admin, []string{"object-lock"}}
-	opList          = &operation{(*request).list, read, []string{"list-type", "prefix", "delimiter", "marker", "max-keys",
+	opListBuckets     = &operation{(*request).listBuckets, anyone, nil}
+	opCreateBucket    = &operation{(*request).createBucket, anyone, nil} // but see there
+	opDeleteBucket    = &operation{(*request).deleteBucket, admin, nil}
+	opHeadBucket      = &operation{(*request).headBucket, read, nil}
+	opLocation        = &operation{(*request).location, read, []string{"location"}}
+	opVersioning      = &operation{(*request).versioning, read, []string{"versioning"}}
+	opSetVersioning   = &operation{(*request).setVersioning, admin, []string{"versioning"}}
+	opVersions        = &operation{(*request).listVersions, read, []string{"versions", "prefix", "delimiter", "key-marker", "version-id-marker", "max-keys", "encoding-type"}}
+	opLifecycle       = &operation{(*request).lifecycle, read, []string{"lifecycle"}}
+	opSetLifecycle    = &operation{(*request).setLifecycle, admin, []string{"lifecycle"}}
+	opDeleteLifecycle = &operation{(*request).deleteLifecycle, admin, []string{"lifecycle"}}
+	opBucketLock      = &operation{(*request).bucketLock, read, []string{"object-lock"}}
+	opSetBucketLock   = &operation{(*request).setBucketLock, admin, []string{"object-lock"}}
+	opList            = &operation{(*request).list, read, []string{"list-type", "prefix", "delimiter", "marker", "max-keys",
 		"encoding-type", "continuation-token", "start-after", "fetch-owner"}}
 	opDeleteObjects = &operation{(*request).deleteObjects, write, []string{"delete"}}
 	opGet           = &operation{(*request).get, read, []string{"response-content-type", "response-content-disposition",
@@ -250,6 +253,7 @@ var about = []struct {
 }{
 	{"versioning", false, map[string]*operation{"GET": opVersioning, "PUT": opSetVersioning}},
 	{"versions", false, map[string]*operation{"GET": opVersions}},
+	{"lifecycle", false, map[string]*operation{"GET": opLifecycle, "PUT": opSetLifecycle, "DELETE": opDeleteLifecycle}},
 	{"object-lock", false, map[string]*operation{"GET": opBucketLock, "PUT": opSetBucketLock}},
 	{"tagging", true, map[string]*operation{"GET": opTagging, "PUT": opSetTagging, "DELETE": opDeleteTagging}},
 	{"retention", true, map[string]*operation{"GET": opRetention, "PUT": opSetRetention}},

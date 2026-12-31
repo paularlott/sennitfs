@@ -51,3 +51,13 @@ func (c *Client) DropVersions(ctx context.Context, bucket, prefix string) (delet
 		}
 	}
 }
+
+// Lifecycle returns the rules by which objects of a bucket are deleted in time.
+func (c *Client) Lifecycle(ctx context.Context, bucket string) (*meta.Lifecycle, error) {
+	return ask[meta.Lifecycle](c, ctx, "lifecycle", &meta.QLifecycle{Bucket: bucket})
+}
+
+// SetLifecycle replaces them all.
+func (c *Client) SetLifecycle(ctx context.Context, bucket string, rules []meta.LifeRule) (*meta.Bucket, error) {
+	return do[meta.Bucket](c, ctx, "bucket-lifecycle", &meta.SetLifecycle{Bucket: bucket, Rules: rules})
+}

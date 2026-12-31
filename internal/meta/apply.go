@@ -51,6 +51,7 @@ var ops = map[string]struct {
 	"mark-object":       {op(markObject), false},
 	"versions-drop":     {op(dropVersions), false},
 	"bucket-objects":    {op(setObjects), false},
+	"bucket-lifecycle":  {op(setLifecycle), false},
 	"rename":            {op(rename), false},
 	"copy-pieces":       {op(copyPieces), false},
 	"copy":              {op(copyItems), false},
@@ -88,6 +89,8 @@ var ops = map[string]struct {
 	"condemn-leftovers": {op(condemnLeftovers), true},
 	"deleted":           {op(deleted), true},
 	"purge":             {op(purge), true},
+	"expire":            {op(expire), true},
+	"lifecycle-done":    {op(lifeDone), true},
 }
 
 // FromClients says whether an S3, NFS or UI server may ask for an operation.
@@ -357,6 +360,7 @@ func deleteBucket(t *tx, r *DeleteBucket) (any, *Error) {
 	t.del(key(kBucket, []byte(b.Name)))
 	t.del(key(kBucketID, be8(uint64(b.ID))))
 	t.del(key(kCount, be8(uint64(b.ID))))
+	t.del(lifeKey(b.ID))
 	t.del(key(kInode, be8(b.Root)))
 	return nil, nil
 }

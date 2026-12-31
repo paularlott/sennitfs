@@ -122,6 +122,7 @@ var bucketCommand = &cli.Command{
 			}),
 		},
 		deleteVersions,
+		lifecycleCommand,
 	},
 }
 

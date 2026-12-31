@@ -23,6 +23,7 @@ type aver struct {
 	hold   bool
 	since  int64 // when it became old, or was made as a marker
 	made   int64
+	ctime  int64 // which counts for one without an id
 }
 
 func (v *aver) locked(now int64) bool { return v.hold || v.mode != 0 && v.until > now }
@@ -103,7 +104,7 @@ func (a *apath) push(now int64) {
 		for _, o := range a.old {
 			o.null = false
 		}
-		v.id = "" // it gets one by when it became old
+		v.id, v.made = "", now // it gets one by when it became old
 	}
 	v.since = now
 	a.old, a.cur = append([]*aver{&v}, a.old...), nil
@@ -137,7 +138,7 @@ func (x *versState) put(p string, r *PutObject) Code {
 	if x.suspended {
 		a.dropNull()
 	}
-	v := &aver{id: i.VersionID(), null: i.Ver == 0, hash: x.last, tags: tagsText(r.Tags), made: x.now()}
+	v := &aver{id: i.VersionID(), null: i.Ver == 0, hash: x.last, tags: tagsText(r.Tags), made: x.now(), ctime: x.now()}
 	if v.null != x.suspended {
 		x.t.Fatalf("put %s has id %s", p, v.id)
 	}
@@ -186,6 +187,7 @@ func (x *versState) restore(p string, blocked bool) {
 		return
 	}
 	a.cur, a.old = a.old[0], a.old[1:]
+	a.cur.ctime = x.now()
 }
 
 func (x *versState) deleteVersion(p string, bypass bool) {
@@ -353,13 +355,22 @@ func (x *versState) compare() {
 // simple model has them, chunks are counted right, and other masters that get the
 // same log in other batches have the same state.
 func TestVersionsModel(t *testing.T) {
-	for seed := range uint64(12) {
-		t.Run(fmt.Sprint(seed), func(t *testing.T) { t.Parallel(); versionsModel(t, seed, seed%3 == 0) })
+	before := lifeSeen.Load()
+	t.Run("seeds", func(t *testing.T) {
+		for seed := range uint64(12) {
+			t.Run(fmt.Sprint(seed), func(t *testing.T) { t.Parallel(); versionsModel(t, seed, seed%3 == 0) })
+		}
+	})
+	if n := lifeSeen.Load() - before; n < 200 && !t.Failed() {
+		t.Errorf("lifecycle rules deleted %d, which isn't enough to say anything", n)
+	} else {
+		t.Log("lifecycle rules deleted", n)
 	}
 }
 
 func newVersState(t *testing.T, seed uint64, locks bool) *versState {
 	x := &versState{snapState: newSnapState(t), paths: map[string]*apath{}, r: rand.New(rand.NewPCG(seed, 2))}
+	x.noon(3)
 	on := Versioned
 	x.must("bucket-objects", &SetObjects{Bucket: "demo", Versioning: &on}, nil)
 	if locks {
@@ -378,6 +389,10 @@ func versionsModel(t *testing.T, seed uint64, locks bool) {
 		p := names[r.IntN(len(names))]
 		if r.IntN(10) == 0 {
 			x.ahead += time.Duration(r.IntN(3 * int(time.Hour)))
+		}
+		if r.IntN(50) == 0 {
+			x.life()
+			x.compare()
 		}
 		switch n := r.IntN(100); {
 		case n < 30:
@@ -405,7 +420,7 @@ func versionsModel(t *testing.T, seed uint64, locks bool) {
 				}
 				if c == OK {
 					x.last++
-					a.cur.hash, a.cur.null = x.last, true
+					a.cur.hash, a.cur.null, a.cur.ctime = x.last, true, x.now()
 				}
 			}
 		case n < 78: // or removes it
@@ -439,7 +454,7 @@ func versionsModel(t *testing.T, seed uint64, locks bool) {
 			}
 			if c == OK {
 				into.cur, from.cur = from.cur, nil
-				into.cur.null = true
+				into.cur.null, into.cur.ctime = true, x.now()
 			}
 		case n < 87:
 			if locks {
@@ -596,6 +611,7 @@ func (x *snapState) same() {
 func (x *versState) empty(snaps []string) {
 	no := false
 	x.ahead += 100 * 24 * time.Hour
+	x.must("bucket-lifecycle", &SetLifecycle{Bucket: "demo"}, nil)
 	for p, a := range x.paths {
 		for _, v := range append([]*aver{a.cur}, a.old...) {
 			if v != nil && v.hold {
@@ -628,7 +644,7 @@ func (x *versState) empty(snaps []string) {
 	}
 	x.check()
 	x.view(func(v *View) {
-		for _, k := range []byte{kVersion, kNullVersion, kOldCount, kPiece, kRemoved} {
+		for _, k := range []byte{kVersion, kNullVersion, kOldCount, kLife, kPiece, kRemoved} {
 			v.t.scan(key(k), nil, false, func(k, _ []byte) bool { x.t.Fatalf("%q is left", k); return false })
 		}
 		v.t.scan(key(kChunk), nil, true, func(_, val []byte) bool {

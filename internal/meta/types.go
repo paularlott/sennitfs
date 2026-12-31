@@ -182,6 +182,7 @@ type Bucket struct {
 	// Versioning is Unversioned, Versioned or Suspended.
 	Versioning uint8     `msgpack:"vs,omitempty"`
 	Lock       *LockRule `msgpack:"ol,omitempty"` // set if objects can be locked, which nobody can undo
+	LifeRules  int       `msgpack:"lr,omitempty"` // how many there are: see lifecycle.go
 
 	// Filled when read.
 	Files int64 `msgpack:"f,omitempty"`

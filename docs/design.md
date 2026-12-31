@@ -208,6 +208,10 @@ A bucket can keep what S3 replaces and deletes. **The present version is an ordi
 - **A lock is in the inode**, and the state itself refuses, in the few places where any change of content and any removal ends up. No gateway is trusted with it. In a bucket with locks a folder that has something in it can't be renamed, as that would take what is locked away from its key without looking at each.
 - **Whether a lock is over** is decided by the time in the log entry, which never goes back, and so the same on all masters.
 
+### Lifecycle rules
+
+A bucket's rules are a record of their own, and the active master goes through each such bucket once a day. **What it puts in the log is what to look at, and not what to delete.** Whether something is due is decided when the entry is applied, by the rules, files, locks and time that there are then, so it can't delete what was changed in between, and doing it twice does nothing. A mount that holds the folder in memory hands it over first, as for anybody else's change. An entry has at most 100, so nobody waits long. That a day is done is noted with the rules; what a new active master does again finds nothing.
+
 ### Attributes
 
 Each has uid, gid, mode, size, mtime, ctime, a version, S3 user metadata and content type. The version is the index of the log entry that last changed it, so it only goes up, and never repeats. The time of the last access is what somebody set, or else that of the last change: reading doesn't change it.
@@ -596,7 +600,7 @@ The choice between Badger and files went to what is faster, simpler, scales to 1
 
 ## Not in this proof of concept
 
-- Lifecycle rules, S3 ACLs and policies beyond read or write for each bucket.
+- S3 ACLs and policies beyond read or write for each bucket.
 - NFS with Kerberos. A client's word is taken for who its users are.
 - NFS locks being reclaimed after a server restarts. They are lost, and the client is told.
 - Extended attributes and POSIX ACLs. Zones: it is for one LAN.

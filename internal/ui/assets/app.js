@@ -184,6 +184,8 @@ document.addEventListener('alpine:init', () => {
     bucket: null, // the one that is open, as in buckets
     schedule: null,
     scheduleForm: null,
+    lifeRules: null, // of the bucket that is open
+    lifeForm: null,
     snapshots: null,
     uploads: [],
     dropping: false,
@@ -266,7 +268,7 @@ document.addEventListener('alpine:init', () => {
       document.title = 'Sign in – SennitFS';
       this.status = null;
       this.statusAt = 0;
-      this.buckets = this.entries = this.users = this.bucket = this.schedule = this.scheduleForm = this.snapshots = null;
+      this.buckets = this.entries = this.users = this.bucket = this.schedule = this.scheduleForm = this.snapshots = this.lifeRules = this.lifeForm = null;
       this.uploads.forEach((u) => { if (u.stop) u.stop(); });
       this.uploads = [];
       this.closeForm();
@@ -327,7 +329,7 @@ document.addEventListener('alpine:init', () => {
         if (name !== this.bucketName) this.uploads = this.uploads.filter((u) => u.state === 'sending');
         this.bucketName = name;
         this.path = parts[0] === 'files' ? parts.slice(2).join('/') : '';
-        this.entries = this.snapshots = this.schedule = this.scheduleForm = this.bucket = null;
+        this.entries = this.snapshots = this.schedule = this.scheduleForm = this.bucket = this.lifeRules = this.lifeForm = null;
         this.crumbs = [];
         this.next = this.snapshot = '';
         this.reload();
@@ -836,11 +838,12 @@ document.addEventListener('alpine:init', () => {
     async loadSettings() {
       const name = this.bucketName;
       try {
-        const l = await this.api('GET', 'api/buckets');
+        const [l, rules] = await Promise.all([this.api('GET', 'api/buckets'), this.api('GET', this.bucketURL('/lifecycle'))]);
         if (name !== this.bucketName || this.tab !== 'settings') return;
         const b = l.find((x) => x.name === name);
         if (!b) throw new Error('There is no bucket ' + name + '.');
         this.bucket = b;
+        this.lifeRules = rules;
       } catch (e) {
         this.error = e.message;
       }
@@ -858,6 +861,58 @@ document.addEventListener('alpine:init', () => {
 
     askDeleteBucket() {
       this.open({ kind: 'bucket', target: this.bucketName, danger: true, title: 'Delete bucket ' + this.bucketName + '?', text: 'Only an empty bucket can be deleted. This can’t be undone.', ok: 'Delete bucket' });
+    },
+
+    // ---- one bucket: what is deleted when it is old
+
+    lifeText(r) {
+      const what = r.what.charAt(0).toUpperCase() + r.what.slice(1);
+      return (r.off ? 'Off: ' : '') + what + (r.which === 'all' ? '.' : ', of ' + r.which + '.');
+    },
+
+    // One with what can only be set over S3 or on the command line keeps that.
+    lifeRow(r) {
+      const n = (x) => x || '';
+      const more = [];
+      for (const [k, v] of Object.entries(r.tags || {})) more.push('tag ' + k + '=' + v);
+      if (r.min) more.push('from ' + r.min + ' bytes');
+      if (r.max) more.push('under ' + r.max + ' bytes');
+      if (r.from) more.push('files are deleted from ' + r.from + ' on');
+      if (r.markers) more.push('delete markers go with the last version');
+      if (r.off) more.push('switched off');
+      return { id: 'life-' + (++ids), was: r, more: more.length ? 'Set elsewhere: ' + more.join(', ') + '.' : '', prefix: r.prefix, days: n(r.days), oldDays: n(r.oldDays), oldKeep: n(r.oldKeep), uploads: n(r.uploads) };
+    },
+
+    editLife() {
+      this.lifeForm = { rows: this.lifeRules.map((r) => this.lifeRow(r)) };
+      if (!this.lifeForm.rows.length) this.addLife();
+      this.openForm('life-dialog');
+    },
+
+    addLife() {
+      this.lifeForm.rows.push(this.lifeRow({ name: '', prefix: '' }));
+    },
+
+    dropLife(r) {
+      this.lifeForm.rows = this.lifeForm.rows.filter((x) => x.id !== r.id);
+    },
+
+    lifeNote() {
+      return this.lifeForm.rows.some((r) => r.days) ? 'What is old enough already goes a moment after this is saved.' : '';
+    },
+
+    async saveLife() {
+      const names = new Set(this.lifeForm.rows.map((r) => r.was.name));
+      const rules = this.lifeForm.rows.map((r) => {
+        let name = r.was.name;
+        for (let k = 1; !name; k++) {
+          if (!names.has('rule-' + k)) names.add(name = 'rule-' + k);
+        }
+        return Object.assign({}, r.was, { name, prefix: r.prefix, days: Number(r.days), oldDays: Number(r.oldDays), oldKeep: r.oldDays ? Number(r.oldKeep) : 0, uploads: Number(r.uploads) });
+      });
+      if (!await this.submit(() => this.api('PUT', this.bucketURL('/lifecycle'), rules))) return;
+      this.notice = rules.length ? 'Rules saved.' : 'Nothing is deleted by itself any more.';
+      this.loadSettings();
     },
 
     // ---- one bucket: its snapshots
@@ -1269,7 +1324,7 @@ document.addEventListener('alpine:init', () => {
 
     // Also when it was closed with Escape.
     formClosed() {
-      this.bucketForm = this.userForm = this.scheduleForm = null;
+      this.bucketForm = this.userForm = this.scheduleForm = this.lifeForm = null;
       this.formError = '';
     },
 

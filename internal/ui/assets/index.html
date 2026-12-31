@@ -423,6 +423,15 @@
           </dl>
         </section>
       </template>
+      <template x-if="bucket && lifeRules">
+        <section class="card">
+          <div class="head"><h2>Deleted when old</h2><button class="btn push" type="button" x-show="me.write" @click="editLife" x-text="lifeRules.length ? 'Change' : 'Set up'"></button></div>
+          <div class="pad low-pad">
+            <p class="dim" x-show="!lifeRules.length">Nothing is deleted by itself.</p>
+            <ul><template x-for="r in lifeRules" :key="r.name"><li class="any" x-text="lifeText(r)"></li></template></ul>
+          </div>
+        </section>
+      </template>
       <template x-if="bucket && bucket.oldVersions">
         <section class="card pad row">
           <div class="grow"><h2>Delete old versions</h2><p class="dim">All there are now. Files stay as they are, and so do versions that are locked. This can’t be undone.</p></div>
@@ -658,6 +667,47 @@
       <span class="hint">In the bucket. It begins with a dot, and isn’t listed.</span>
     </label>
     <p class="hint">They are made on the hour or at midnight, by the clock of the active master. A change counts for snapshots made from then on.</p>
+    <div class="row end foot">
+      <button class="btn" type="button" @click="closeForm">Cancel</button>
+      <button class="btn btn-main" type="submit" :disabled="busy">Save</button>
+    </div>
+  </form>
+  </template>
+</dialog>
+
+<dialog id="life-dialog" class="form" aria-labelledby="life-title" @close="formClosed">
+  <template x-if="lifeForm">
+  <form method="post" class="stack" @submit.prevent="saveLife">
+    <h2 id="life-title" class="any" x-text="'Delete what is old in ' + bucketName"></h2>
+    <p class="note note-bad any" role="alert" x-text="formError"></p>
+    <p class="dim" x-show="!lifeForm.rows.length">Nothing is deleted by itself.</p>
+    <template x-for="(r, n) in lifeForm.rows" :key="r.id">
+      <fieldset class="stack part">
+        <legend x-text="'Rule ' + (n + 1)"></legend>
+        <label class="field">For files under
+          <input type="text" maxlength="1024" placeholder="all, or logs/" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="r.prefix">
+        </label>
+        <p class="hint any" x-show="r.more" x-text="r.more"></p>
+        <div class="grid2">
+          <label class="field" x-show="!r.was.from && !r.was.markers">Delete files after (days)
+            <input type="number" min="1" max="36500" step="1" placeholder="never" x-model="r.days">
+          </label>
+          <label class="field">Give up unfinished uploads after (days)
+            <input type="number" min="1" max="36500" step="1" placeholder="never" x-model="r.uploads">
+          </label>
+          <label class="field">Delete old versions after (days)
+            <input type="number" min="1" max="36500" step="1" placeholder="never" x-model="r.oldDays">
+          </label>
+          <label class="field" x-show="r.oldDays">But keep the newest
+            <input type="number" min="1" max="100" step="1" placeholder="none" x-model="r.oldKeep">
+          </label>
+        </div>
+        <div class="row"><button class="btn btn-quiet push" type="button" :aria-label="'Remove rule ' + (n + 1)" @click="dropLife(r)">Remove rule</button></div>
+      </fieldset>
+    </template>
+    <div class="row"><button class="btn" type="button" @click="addLife" x-show="lifeForm.rows.length < 1000">Add a rule</button></div>
+    <p class="hint">Days end at midnight UTC, and count from when a file was put or last changed. Where old versions are kept, files that are deleted become such. Locked ones and snapshots stay.</p>
+    <p class="note" role="status" x-text="lifeNote()"></p>
     <div class="row end foot">
       <button class="btn" type="button" @click="closeForm">Cancel</button>
       <button class="btn btn-main" type="submit" :disabled="busy">Save</button>
