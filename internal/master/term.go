@@ -22,6 +22,7 @@ type term struct {
 	log    *slog.Logger
 	epoch  uint64
 	begun  time.Time
+	ready  time.Time // when leases of the one before are over
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -69,7 +70,7 @@ type live struct {
 }
 
 func (m *Master) startTerm(epoch uint64) {
-	t := &term{m: m, log: m.log.With("epoch", epoch), epoch: epoch, begun: time.Now(), live: map[string]*live{},
+	t := &term{m: m, log: m.log.With("epoch", epoch), epoch: epoch, begun: time.Now(), ready: time.Now().Add(watch.Over), live: map[string]*live{},
 		scan: make(chan struct{}, 1), bad: make(chan wire.Bad, 1000), repairs: make(chan struct{}, m.cfg.Timing.Repairs),
 		jobs: map[meta.Hash]bool{}, late: newLate(m.cfg.Timing.LateCopies), hosts: map[uint64]string{}, pace: pace{rate: float64(m.cfg.Timing.RepairRate)},
 		toPlace: newToPlace(), bal: balance{pace: pace{rate: float64(m.cfg.Timing.BalanceRate)}, refused: map[diskKey]time.Time{}}}
@@ -79,6 +80,7 @@ func (m *Master) startTerm(epoch uint64) {
 	t.hub = watch.NewHub(fill)
 	t.keeper = t.newKeeper()
 	t.hub.TakeIn = t.keeper.TakeIn
+	m.adopt(t)
 	m.term.Store(t)
 	t.wg.Go(t.setup)
 	t.wg.Go(t.sessions)

@@ -236,7 +236,14 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		s := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
 			ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug)}
 		go s.Serve(l)
-		closers = append(closers, func() { s.Close() })
+		closers = append(closers, func() {
+			// What was begun may end, but for what takes long.
+			c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if s.Shutdown(c) != nil {
+				s.Close()
+			}
+		})
 		log.Info(what+" is ready", "addr", l.Addr().String())
 		return nil
 	}
@@ -263,5 +270,9 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 	}
 	log.Info("running", "roles", roles, "addr", advertise)
 	<-ctx.Done()
+	if ms != nil {
+		// While all here still answers, so that nobody has to wait.
+		ms.Leave()
+	}
 	return nil
 }

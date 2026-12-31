@@ -25,7 +25,6 @@ import (
 	"github.com/paularlott/sennitfs/internal/logstore"
 	"github.com/paularlott/sennitfs/internal/meta"
 	"github.com/paularlott/sennitfs/internal/mlog"
-	"github.com/paularlott/sennitfs/internal/watch"
 	"github.com/paularlott/sennitfs/internal/wire"
 )
 
@@ -125,6 +124,9 @@ type Master struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 	poke   chan struct{}
+	leave  chan chan error // asks lead to hand over: see pass.go
+	gate   gate
+	heir   atomic.Pointer[passed]
 
 	term  atomic.Pointer[term] // while active
 	away  atomic.Int64         // until when not to stand for election, in Unix nanoseconds
@@ -150,7 +152,7 @@ func New(cfg Config) (*Master, error) {
 	for _, p := range cfg.Masters {
 		founders = append(founders, mlog.Member{ID: p.ID, Addr: p.Addr})
 	}
-	m := &Master{cfg: cfg, log: cfg.Logger.With("master", cfg.ID), poke: make(chan struct{}, 1), instance: rand.Text(), started: time.Now()}
+	m := &Master{cfg: cfg, log: cfg.Logger.With("master", cfg.ID), poke: make(chan struct{}, 1), leave: make(chan chan error), instance: rand.Text(), started: time.Now()}
 	block, err := aes.NewCipher(cfg.Key.Derive("s3 secrets"))
 	if err != nil {
 		return nil, err
@@ -250,6 +252,8 @@ func (m *Master) lead() {
 	for {
 		select {
 		case <-m.poke:
+		case done := <-m.leave:
+			done <- m.pass()
 		case <-time.After(200 * time.Millisecond):
 		case <-m.ctx.Done():
 			m.stopTerm()
@@ -355,7 +359,7 @@ func (m *Master) Register(mux *http.ServeMux) {
 	wire.Handle(mux, "/master/command", func(ctx context.Context, c *meta.Command) (any, error) { return m.command(ctx, c) })
 	wire.Handle(mux, "/master/query", func(ctx context.Context, q *meta.Query) (any, error) { return m.query(ctx, q) })
 	wire.Handle(mux, "/master/watch", func(ctx context.Context, w *meta.Watch) (any, error) { return m.watch(ctx, w) })
-	wire.Handle(mux, "/master/takeover", func(ctx context.Context, _ *struct{}) (any, error) { return nil, m.takeOver(ctx) })
+	wire.Handle(mux, "/master/takeover", func(ctx context.Context, p *passed) (any, error) { return nil, m.takeOver(ctx, p) })
 	wire.Handle(mux, "/master/ping", func(context.Context, *struct{}) (any, error) { return m.node.Status(), nil })
 	wire.Handle(mux, "/master/check", func(context.Context, *struct{}) (any, error) {
 		c := &wire.Checked{}
@@ -375,6 +379,10 @@ func (m *Master) Register(mux *http.ServeMux) {
 		return t.damaged(q)
 	})
 	wire.Handle(mux, "/master/hello", func(ctx context.Context, h *wire.Hello) (any, error) {
+		if err := m.gate.enter(ctx); err != nil {
+			return nil, err
+		}
+		defer m.gate.left()
 		t := m.term.Load()
 		if t == nil {
 			return nil, m.notActive()
@@ -418,13 +426,17 @@ func (m *Master) willing(ctx context.Context) (*term, error) {
 		return nil, m.notActive()
 	}
 	// Leases that the one before gave may still be good.
-	if d := time.Until(t.begun.Add(watch.Over)); d > 0 && !(sleep(ctx, d) && m.term.Load() == t) {
+	if d := time.Until(t.ready); d > 0 && !(sleep(ctx, d) && m.term.Load() == t) {
 		return nil, m.notActive()
 	}
 	return t, nil
 }
 
 func (m *Master) command(ctx context.Context, c *meta.Command) (rep *meta.Reply, _ error) {
+	if err := m.gate.enter(ctx); err != nil {
+		return nil, err
+	}
+	defer m.gate.left()
 	who := c.Watcher
 	c.Watcher = 0
 	t, err := m.willing(ctx)
@@ -577,6 +589,10 @@ func (m *Master) newUser(c *meta.Command) (*meta.Command, error) {
 }
 
 func (m *Master) query(ctx context.Context, q *meta.Query) (*meta.Answer, error) {
+	if err := m.gate.enter(ctx); err != nil {
+		return nil, err
+	}
+	defer m.gate.left()
 	t, err := m.willing(ctx)
 	if err != nil {
 		return nil, err

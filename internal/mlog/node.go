@@ -55,6 +55,7 @@ func (m mode) String() string {
 
 // Node is one master's part in the log.
 type Node struct {
+	from     Position // see From
 	cfg      Config
 	log      *slog.Logger
 	founding Set // of the configured list, without members if this one isn't in it
@@ -340,6 +341,13 @@ func (n *Node) Active() (epoch uint64, ok bool) {
 		return 0, false
 	}
 	return n.term.epoch, true
+}
+
+// From is where the log ended before this one took over the last time.
+func (n *Node) From() Position {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.from
 }
 
 // Leader is the master whose epoch this one last accepted, "" when unknown.

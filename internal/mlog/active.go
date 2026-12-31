@@ -225,7 +225,7 @@ func (n *Node) takeOver(ctx context.Context, t *term) error {
 		return err
 	}
 	n.meet(t)
-	t.start = first.Index
+	t.start, n.from = first.Index, last
 	for _, p := range t.peers {
 		n.spawn(func() { n.replicate(t, p) })
 	}

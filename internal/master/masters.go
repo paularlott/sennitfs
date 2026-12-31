@@ -1,7 +1,6 @@
 package master
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -48,41 +47,6 @@ func (m *Master) tell() (alone bool) {
 
 // withdraw lets another be chosen.
 func (m *Master) withdraw() { m.away.Store(time.Now().Add(m.cfg.Timing.Withdraw).UnixNano()) }
-
-// handOver has another master take over at once, the one with most of the log
-// first. This one goes on until then. Waiting for an election would do with
-// three masters, but of two both have to stand for one to be chosen.
-func (m *Master) handOver(ctx context.Context) error {
-	m.log.Info("to be removed: handing over to another master")
-	m.withdraw()
-	has := m.node.Status().Match
-	l := m.masters().Masters
-	slices.SortStableFunc(l, func(a, b wire.Peer) int { return cmp.Compare(has[b.ID], has[a.ID]) })
-	for _, p := range l {
-		if p.ID == m.cfg.ID {
-			continue
-		}
-		err := m.cfg.Caller.Call(ctx, p.Addr, "/master/takeover", struct{}{}, nil)
-		if err == nil {
-			return &meta.Error{Code: meta.NotActive, Text: p.ID}
-		}
-		m.log.Warn("handing over", "to", p.ID, "error", err)
-	}
-	m.away.Store(0)
-	return &meta.Error{Code: meta.Unavailable, Text: "no other master could take over"}
-}
-
-// takeOver is asked for by the active master, when it is to go.
-func (m *Master) takeOver(ctx context.Context) error {
-	if err := m.node.Activate(ctx); err != nil {
-		return m.fails(err)
-	}
-	select {
-	case m.poke <- struct{}{}:
-	default:
-	}
-	return nil
-}
 
 // change adds or removes a master. Unavailable means to ask again.
 func (m *Master) change(ctx context.Context, c *wire.ChangeMasters) (*wire.ChangedMasters, error) {

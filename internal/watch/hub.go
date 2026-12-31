@@ -54,7 +54,10 @@ type Hub struct {
 	tickets map[uint64]uint64 // changes being made: number, by whom
 	ticket  uint64
 	quiet   chan struct{} // while a snapshot is made: closed when that is done
+	frozen  bool          // handed over: see pass.go
 }
+
+var errFrozen = &meta.Error{Code: meta.NotActive}
 
 type watcher struct {
 	expires time.Duration
@@ -176,6 +179,10 @@ func (h *Hub) Wait(ctx context.Context, index, but uint64) error {
 func (h *Hub) Poll(ctx context.Context, r *meta.Watch, confirm func(context.Context) error) (*meta.Watched, error) {
 	came := Now()
 	h.mu.Lock()
+	if h.frozen {
+		h.mu.Unlock()
+		return nil, errFrozen
+	}
 	w := h.m[r.ID]
 	if w != nil && w.by != r.By {
 		h.mu.Unlock()
@@ -221,6 +228,10 @@ func (h *Hub) Poll(ctx context.Context, r *meta.Watch, confirm func(context.Cont
 			return nil, err
 		}
 		h.mu.Lock()
+		if h.frozen {
+			h.mu.Unlock()
+			return nil, errFrozen
+		}
 		if w == nil {
 			for id == 0 || h.m[id] != nil {
 				id = rand.Uint64()

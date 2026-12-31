@@ -1,0 +1,76 @@
+package watch
+
+import (
+	"time"
+
+	"github.com/paularlott/sennitfs/internal/meta"
+)
+
+// Passed is a watcher as one master tells the next of it, when it hands over.
+type Passed struct {
+	ID      uint64
+	Left    time.Duration // of its lease
+	Pending []meta.Touched
+	Holds   []meta.Held
+	By      string
+	Session uint64
+	Wanted  []uint64
+}
+
+// fewKeys is up to how many changes a watcher is passed on with. With more it is
+// told to forget everything.
+const fewKeys = 1000
+
+// Freeze ends a hub: nobody gets a lease any more, or anything else. It returns
+// its watchers for Adopt.
+func (h *Hub) Freeze() []Passed {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.frozen = true
+	now, l := Now(), make([]Passed, 0, len(h.m))
+	for id, w := range h.m {
+		p := Passed{ID: id, Left: w.expires - now, Pending: w.pending, By: w.by, Session: w.session}
+		if p.Left <= 0 {
+			continue
+		}
+		if w.keys > fewKeys {
+			p.Pending = []meta.Touched{{Index: h.last, All: true}}
+		}
+		for tag, x := range w.holds {
+			p.Holds = append(p.Holds, meta.Held{Dir: x.dir, Tag: tag})
+		}
+		for ino := range w.wanted {
+			p.Wanted = append(p.Wanted, ino)
+		}
+		l = append(l, p)
+	}
+	return l
+}
+
+// Adopt goes on with the watchers of a hub that was frozen when the newest
+// change was last. Their leases count from now, which is later than they did, so
+// they are waited for at least as long as they may use what they have. It is to
+// be called before anything is published here.
+func (h *Hub) Adopt(l []Passed, last uint64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := Now()
+	// Who was a watcher before is one here, so nobody may claim what it held.
+	h.began, h.last = now-2*Over, last
+	for _, p := range l {
+		w := &watcher{expires: now + p.Left, granted: now - Over, pending: p.Pending, wake: make(chan struct{}, 1), holds: map[uint64]*hold{}, by: p.By, session: p.Session}
+		for _, t := range p.Pending {
+			w.keys += len(t.Keys)
+		}
+		h.m[p.ID] = w
+		for _, x := range p.Holds {
+			h.add(w, p.ID, x.Dir, x.Tag)
+		}
+		for _, ino := range p.Wanted {
+			if w.wanted == nil {
+				w.wanted = map[uint64]bool{}
+			}
+			w.wanted[ino] = true
+		}
+	}
+}
