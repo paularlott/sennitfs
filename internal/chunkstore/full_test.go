@@ -115,7 +115,24 @@ func TestIndexWithoutRoom(t *testing.T) {
 	check(t, os.CopyFS(killed, os.DirFS(dir)))
 	k = open(t, killed, o)
 	m.same(t, k, data)
+	check(t, k.Close())
+	// The index closes by itself once there is room. Until then nobody else can open it.
+	if again, err := Open(dir, o); err == nil {
+		again.Close()
+		t.Fatal("opened while it is still being closed")
+	}
 	disk.full.Store(false)
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		again, err := Open(dir, o)
+		if err == nil {
+			m.same(t, again.(*store), data)
+			check(t, again.Close())
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatal("it never closed:", err)
+		}
+	}
 }
 
 // What is deleted comes back also from the pack that is written to, which on a
