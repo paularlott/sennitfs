@@ -98,10 +98,15 @@ func parseRange(v string, size int64) (off, length int64, ok bool, err error) {
 }
 
 // get answers GET and HEAD for an object.
+// path finds an object that the user may do something with.
+func (rq *request) path(bucket, key string, need uint32) (*meta.Inode, error) {
+	return rq.s.c.PathFor(rq.ctx, &meta.QPath{Bucket: bucket, Path: key, By: rq.user.Who(), Need: need})
+}
+
 func (rq *request) get() error {
 	c, h := rq.s.c, rq.w.Header()
 	for try := 1; ; try++ {
-		i, err := c.Path(rq.ctx, rq.bucket, rq.object)
+		i, err := rq.path(rq.bucket, rq.object, meta.MayRead)
 		if err != nil {
 			return err
 		}
@@ -276,7 +281,7 @@ func oneTag(v string) (string, error) {
 
 // name gives the object's key what was built, and drops that if it can't.
 func (rq *request) name(p *meta.PutObject, b *client.Built) (*meta.Inode, error) {
-	p.Bucket, p.Path, p.Inherit = rq.bucket, rq.object, true
+	p.Bucket, p.Path, p.Inherit, p.By = rq.bucket, rq.object, true, rq.user.Who()
 	i, err := rq.s.c.Put(rq.ctx, p, b)
 	if p.Upload != "" && p.IfMatch == "" && meta.CodeOf(err) == meta.NoEntry {
 		err = errNoSuchUpload // aborted meanwhile
@@ -314,7 +319,7 @@ func (rq *request) put() error {
 	if p.IfAbsent && rq.r.Header.Get("Expect") != "" {
 		// The client waits to hear whether to send it at all. What counts is
 		// still decided at the end.
-		if _, err := rq.s.c.Path(rq.ctx, rq.bucket, rq.object); err == nil {
+		if _, err := rq.path(rq.bucket, rq.object, 0); err == nil {
 			return errPrecondition
 		}
 	}
@@ -353,7 +358,7 @@ func (rq *request) delete() error {
 }
 
 func (rq *request) remove(key, tag string) error {
-	err := rq.s.c.RemoveObject(rq.ctx, &meta.RemoveObject{Bucket: rq.bucket, Path: key, IfMatch: tag})
+	err := rq.s.c.RemoveObject(rq.ctx, &meta.RemoveObject{Bucket: rq.bucket, Path: key, IfMatch: tag, By: rq.user.Who()})
 	if meta.CodeOf(err) == meta.Changed {
 		return errPrecondition
 	}
@@ -444,7 +449,7 @@ func (rq *request) source() (s source, err error) {
 
 // find looks the source up and checks the conditions on it.
 func (rq *request) find(s source) (*meta.Inode, error) {
-	i, err := rq.s.c.Path(rq.ctx, s.bucket, s.key)
+	i, err := rq.path(s.bucket, s.key, meta.MayRead)
 	if err != nil {
 		return nil, err
 	}
@@ -543,7 +548,7 @@ func (rq *request) copyOnce(src source, attrs *meta.Attrs, p meta.PutObject) (*m
 			now := time.Now().UnixNano()
 			p.Attrs.Mtime = &now
 		}
-		return c.SetAttr(rq.ctx, &meta.SetAttr{Ino: si.Ino, Attrs: p.Attrs, IfVersion: si.Version})
+		return c.SetAttr(rq.ctx, &meta.SetAttr{Ino: si.Ino, Attrs: p.Attrs, IfVersion: si.Version, By: rq.user.Who()})
 	}
 
 	b, err := c.Bucket(rq.ctx, rq.bucket)

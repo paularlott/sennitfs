@@ -81,6 +81,11 @@ func (v *View) Lookup(parent uint64, name string) (*Inode, error) {
 // Path finds what an S3 key names. A key ending in "/" names only a folder,
 // one without never does.
 func (v *View) Path(bucket, path string) (*Inode, error) {
+	return v.path(&QPath{Bucket: bucket, Path: path})
+}
+
+func (v *View) path(q *QPath) (*Inode, error) {
+	bucket, path := q.Bucket, q.Path
 	b, ok := v.t.bucket(bucket)
 	if !ok {
 		return nil, errf(NoBucket, "%s", bucket)
@@ -95,6 +100,9 @@ func (v *View) Path(bucket, path string) (*Inode, error) {
 		if i == nil || i.Kind != Dir {
 			return nil, errf(NoEntry, "%s", path)
 		}
+		if !q.By.May(i, MayExec) {
+			return nil, errf(Denied, "%s", path)
+		}
 		parent = i.Ino
 		if i, ok = v.t.lookup(i.Ino, n); !ok {
 			return nil, errf(NoEntry, "%s", path)
@@ -102,6 +110,9 @@ func (v *View) Path(bucket, path string) (*Inode, error) {
 	}
 	if isDir != (i.Kind == Dir) || i.Kind != Dir && i.Kind != File || isDir && i.Implicit {
 		return nil, errf(NoEntry, "%s", path)
+	}
+	if !q.By.May(i, q.Need) {
+		return nil, errf(Denied, "%s", path)
 	}
 	v.t.shows(i.Ino)
 	return i.as(parent, names[len(names)-1]), nil
@@ -166,6 +177,10 @@ type Listing struct {
 // List lists files by path, in order, from after a path on. With delimiter "/"
 // it lists one level, and folders as prefixes. No other delimiter works.
 func (v *View) List(bucket, prefix, delimiter, after string, max int) (*Listing, error) {
+	return v.list(bucket, prefix, delimiter, after, max, nil)
+}
+
+func (v *View) list(bucket, prefix, delimiter, after string, max int, by *Who) (*Listing, error) {
 	b, ok := v.t.bucket(bucket)
 	if !ok {
 		return nil, errf(NoBucket, "%s", bucket)
@@ -179,19 +194,29 @@ func (v *View) List(bucket, prefix, delimiter, after string, max int) (*Listing,
 	}
 	// Start in the folder the prefix leads to.
 	dir, base := b.Root, ""
+	at, ok := v.t.inode(dir)
+	if !ok {
+		return nil, errf(Internal, "bucket %s has no root", bucket)
+	}
 	if n := strings.LastIndexByte(prefix, '/'); n >= 0 {
 		base = prefix[:n+1]
 		for _, name := range strings.Split(prefix[:n], "/") {
+			if !by.May(at, MayExec) {
+				return nil, errf(Denied, "%s", prefix)
+			}
 			i, ok := v.t.lookup(dir, name)
 			if !ok || i.Kind != Dir {
 				return l, nil
 			}
-			dir = i.Ino
+			dir, at = i.Ino, i
 		}
 		// The folder itself is an object, when it was made as one.
 		if i, _ := v.t.inode(dir); i != nil && !i.Implicit && base == prefix && after < base && base != "" {
 			l.Objects = append(l.Objects, Object{Path: base, Mtime: i.Mtime, Tag: i.Tag()})
 		}
+	}
+	if !by.May(at, MayRead|MayExec) {
+		return nil, errf(Denied, "%s", prefix)
 	}
 	last := ""
 	if len(l.Objects) > 0 {
@@ -264,7 +289,7 @@ func (v *View) List(bucket, prefix, delimiter, after string, max int) (*Listing,
 					l.Objects = append(l.Objects, Object{Path: path, Size: i.Size, Mtime: i.Mtime, Tag: i.Tag()})
 					last = path
 				}
-				if isDir && !walk(e.ino, path) {
+				if isDir && by.May(i, MayRead|MayExec) && !walk(e.ino, path) {
 					return false
 				}
 			}

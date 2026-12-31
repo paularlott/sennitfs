@@ -161,6 +161,8 @@ type (
 		Attrs Attrs  `msgpack:"a"`
 		// IfVersion, when not 0, refuses with Changed if the file has another.
 		IfVersion uint64 `msgpack:"v,omitempty"`
+		// By is who puts the file there anew with these, as an S3 copy to itself does.
+		By *Who `msgpack:"by,omitempty"`
 	} // Inode
 
 	// Swap replaces one piece of a file if it still is the one expected.
@@ -250,6 +252,8 @@ type (
 		// Inherit has it, and the folders made for it, belong to whoever the
 		// folder it is put in belongs to, whatever UID and GID are.
 		Inherit bool `msgpack:"in,omitempty"`
+		// By is who it is for. Then what is new is theirs.
+		By *Who `msgpack:"by,omitempty"`
 
 		IfAbsent bool   `msgpack:"ia,omitempty"`
 		IfMatch  string `msgpack:"im,omitempty"` // its Tag
@@ -281,6 +285,7 @@ type (
 		Bucket  string `msgpack:"b"`
 		Path    string `msgpack:"p"`
 		IfMatch string `msgpack:"im,omitempty"`
+		By      *Who   `msgpack:"by,omitempty"`
 	}
 	Rename struct {
 		FromParent uint64 `msgpack:"fp"`
@@ -343,6 +348,8 @@ type (
 		Type   string            `msgpack:"y,omitempty"`
 		Meta   map[string]string `msgpack:"x,omitempty"`
 		User   string            `msgpack:"u,omitempty"`
+		Key    string            `msgpack:"k,omitempty"`
+		By     *Who              `msgpack:"by,omitempty"`
 	}
 	PutPart struct { // replaces an earlier part of that number
 		Upload string `msgpack:"u"`

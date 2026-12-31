@@ -234,6 +234,9 @@ func putUser(t *tx, r *PutUser) (any, *Error) {
 		return nil, errf(Invalid, "user")
 	}
 	k, u := key(kUser, []byte(r.User.Key)), &r.User
+	if err := u.ids(); err != nil {
+		return nil, err
+	}
 	old, had := load[User](t, k)
 	switch u.UI {
 	case "":

@@ -301,7 +301,7 @@ func TestLimitedKey(t *testing.T) {
 		{"inode", func(_ *Bucket, i *Inode, _ string) any { return &QInode{i.Ino} }},
 		{"lookup", func(b *Bucket, i *Inode, _ string) any { return &QLookup{b.Root, i.Name} }},
 		{"lookup", func(b *Bucket, i *Inode, _ string) any { return &QLookup{b.Root, ".."} }},
-		{"path", func(b *Bucket, i *Inode, _ string) any { return &QPath{b.Name, i.Name} }},
+		{"path", func(b *Bucket, i *Inode, _ string) any { return &QPath{Bucket: b.Name, Path: i.Name} }},
 		{"readdir", func(b *Bucket, _ *Inode, _ string) any { return &QReadDir{Ino: b.Root} }},
 		{"list", func(b *Bucket, _ *Inode, _ string) any { return &QList{Bucket: b.Name} }},
 		{"pieces", func(_ *Bucket, i *Inode, _ string) any { return &QPieces{Ino: i.Ino} }},

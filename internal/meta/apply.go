@@ -573,7 +573,11 @@ func setAttr(t *tx, r *SetAttr) (any, *Error) {
 	if r.IfVersion != 0 && r.IfVersion != i.Version {
 		return nil, errf(Changed, "%d", r.Ino)
 	}
-	r.Attrs.apply(i)
+	if !r.By.May(i, MayWrite) {
+		return nil, errf(Denied, "%d", r.Ino)
+	}
+	attrs := r.By.narrow(r.Attrs, i)
+	attrs.apply(i)
 	t.changed(i)
 	return i, nil
 }
@@ -1111,7 +1115,13 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 			return nil, errf(Denied, "%s", r.Path)
 		}
 	}
+	if err := t.mayPut(r.By, p, names, isDir); err != nil {
+		return nil, err
+	}
 	own := func() (uint32, uint32) {
+		if r.By != nil {
+			return r.By.Owner(p)
+		}
 		if r.Inherit {
 			return p.UID, p.GID
 		}
@@ -1127,6 +1137,9 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 		if !ok {
 			uid, gid := own()
 			next = &Inode{Ino: t.newIno(), Bucket: b.ID, Kind: Dir, Mode: b.DirMode, UID: uid, GID: gid, Mtime: t.now, Implicit: true, ChunkSize: b.ChunkSize}
+			if r.By != nil {
+				next.Mode |= p.Mode & 02000
+			}
 			t.link(p, n, next)
 			t.changed(next)
 		} else if next.Kind != Dir {
@@ -1150,7 +1163,8 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 			return nil, errf(Changed, "%s", r.Path)
 		}
 		p.Implicit = false
-		r.Attrs.apply(p)
+		attrs := r.By.narrow(r.Attrs, p)
+		attrs.apply(p)
 		t.changed(p)
 		return p, nil
 	}
@@ -1213,7 +1227,8 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 		}
 		t.unlink(p, name, old)
 	}
-	r.Attrs.apply(i)
+	attrs := r.By.narrow(r.Attrs, i)
+	attrs.apply(i)
 	i.ETag = r.ETag
 	t.link(p, name, i)
 	t.changed(i)
@@ -1239,6 +1254,9 @@ func removeObject(t *tx, r *RemoveObject) (any, *Error) {
 		if i.Kind != Dir {
 			return nil, nil
 		}
+		if !r.By.May(i, MayExec) {
+			return nil, errf(Denied, "%s", r.Path)
+		}
 		if i, ok = t.lookup(i.Ino, n); !ok {
 			if r.IfMatch != "" {
 				return nil, errf(NoEntry, "%s", r.Path)
@@ -1249,6 +1267,9 @@ func removeObject(t *tx, r *RemoveObject) (any, *Error) {
 	if isDir != (i.Kind == Dir) {
 		return nil, nil
 	}
+	if !r.By.mayTake(above[len(above)-1], i) {
+		return nil, errf(Denied, "%s", r.Path)
+	}
 	if r.IfMatch != "" && i.Tag() != r.IfMatch {
 		return nil, errf(Changed, "%s", r.Path)
 	}
@@ -1258,7 +1279,7 @@ func removeObject(t *tx, r *RemoveObject) (any, *Error) {
 		return nil, nil
 	}
 	t.unlink(above[len(above)-1], names[len(names)-1], i)
-	for k := len(above) - 1; k > 0 && above[k].Implicit && t.emptyDir(above[k].Ino); k-- {
+	for k := len(above) - 1; k > 0 && above[k].Implicit && t.emptyDir(above[k].Ino) && r.By.mayTake(above[k-1], above[k]); k-- {
 		t.unlink(above[k-1], above[k].Name, above[k])
 	}
 	return nil, nil
@@ -1271,8 +1292,14 @@ func startUpload(t *tx, r *StartUpload) (any, *Error) {
 	if !ok {
 		return nil, errf(NoBucket, "%s", r.Bucket)
 	}
-	if _, isDir, err := SplitPath(r.Path); err != nil || isDir {
+	names, isDir, err := SplitPath(r.Path)
+	if err != nil || isDir {
 		return nil, errf(Invalid, "path %q", r.Path)
+	}
+	if root, ok := t.inode(b.Root); ok {
+		if err := t.mayPut(r.By, root, names, false); err != nil {
+			return nil, err
+		}
 	}
 	if r.ID == "" || strings.ContainsRune(r.ID, 0) {
 		return nil, errf(Invalid, "upload id")
@@ -1280,7 +1307,7 @@ func startUpload(t *tx, r *StartUpload) (any, *Error) {
 	if _, ok := t.get(key(kUpload, []byte(r.ID))); ok {
 		return nil, errf(Exists, "upload %s", r.ID)
 	}
-	t.save(key(kUpload, []byte(r.ID)), &Upload{ID: r.ID, Bucket: b.ID, Path: r.Path, Type: r.Type, Meta: r.Meta, At: t.now, User: r.User})
+	t.save(key(kUpload, []byte(r.ID)), &Upload{ID: r.ID, Bucket: b.ID, Path: r.Path, Type: r.Type, Meta: r.Meta, At: t.now, User: r.User, Key: r.Key})
 	return nil, nil
 }
 

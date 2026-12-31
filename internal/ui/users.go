@@ -17,6 +17,8 @@ type user struct {
 	Key    string       `json:"key"`
 	Admin  bool         `json:"admin"`
 	Grants []meta.Grant `json:"grants"`
+	UID    uint32       `json:"uid"` // 0 for none
+	GIDs   []uint32     `json:"gids"`
 	UI     string       `json:"ui"`    // "", read or write
 	Token  string       `json:"token"` // "", mount or control
 }
@@ -25,6 +27,8 @@ type userInput struct {
 	Name   string       `json:"name"`
 	Admin  bool         `json:"admin"`
 	Grants []meta.Grant `json:"grants"`
+	UID    uint32       `json:"uid"`
+	GIDs   []uint32     `json:"gids"`
 	UI     string       `json:"ui"`
 	// Password is a new one for the web UI. With none the user keeps their own,
 	// or gets one that is made up.
@@ -32,7 +36,7 @@ type userInput struct {
 }
 
 func toUser(u *meta.User) user {
-	return user{Name: u.Name, Key: u.Key, Admin: u.Admin, Grants: append([]meta.Grant{}, u.Grants...), UI: u.UI, Token: u.Token}
+	return user{Name: u.Name, Key: u.Key, Admin: u.Admin, Grants: append([]meta.Grant{}, u.Grants...), UID: u.UID, GIDs: append([]uint32{}, u.GIDs...), UI: u.UI, Token: u.Token}
 }
 
 func (in *userInput) check() error {
@@ -92,7 +96,7 @@ func (s *server) createUser(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
-	n, err := s.c.PutAccount(ctx, meta.User{Name: in.Name, Admin: in.Admin, Grants: in.Grants, UI: in.UI}, "", in.Password, true)
+	n, err := s.c.PutAccount(ctx, meta.User{Name: in.Name, Admin: in.Admin, Grants: in.Grants, UID: in.UID, GIDs: in.GIDs, UI: in.UI}, "", in.Password, true)
 	if err != nil {
 		return err
 	}
@@ -137,7 +141,7 @@ func (s *server) updateUser(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	u.Name, u.Admin, u.Grants, u.Secret = in.Name, in.Admin, in.Grants, nil
+	u.Name, u.Admin, u.Grants, u.Secret, u.UID, u.GIDs = in.Name, in.Admin, in.Grants, nil, in.UID, in.GIDs
 	fresh := u.UI == ""
 	u.UI = in.UI
 	// With no secret given the user keeps the one it has.

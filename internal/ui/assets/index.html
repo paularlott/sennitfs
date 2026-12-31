@@ -440,12 +440,13 @@
       <p class="empty" x-show="users && !users.length">There are no users. Nobody can sign S3 requests until one is made.</p>
       <template x-if="users && users.length">
         <table class="tbl stacks">
-          <thead><tr><th scope="col">Name</th><th scope="col">Access key</th><th scope="col">Buckets</th><th scope="col">Web UI</th><th scope="col">Token</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+          <thead><tr><th scope="col">Name</th><th scope="col">Access key</th><th scope="col">User and group ids</th><th scope="col">Buckets</th><th scope="col">Web UI</th><th scope="col">Token</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
           <tbody>
             <template x-for="u in users" :key="u.key">
               <tr>
                 <td data-label="Name"><span class="strong name" x-text="u.name"></span></td>
                 <td data-label="Access key" class="mono nowrap" x-text="u.key"></td>
+                <td data-label="User and group ids" class="mono" x-text="idsText(u)"></td>
                 <td data-label="Buckets" x-text="access(u)"></td>
                 <td data-label="Web UI" x-text="uiText(u)"></td>
                 <td data-label="Token" x-text="tokenText(u)"></td>
@@ -561,6 +562,15 @@
       </label>
     </div>
     <label class="row"><input type="checkbox" x-model="userForm.admin"> S3 admin: all buckets, and may make and delete them over S3</label>
+    <div class="grid2">
+      <label class="field">User id (uid)
+        <input type="number" min="0" max="4294967294" step="1" placeholder="none" aria-describedby="u-ids" x-model="userForm.uid">
+      </label>
+      <label class="field">Group ids (gid)
+        <input type="text" inputmode="numeric" autocomplete="off" pattern="\s*[0-9]+(\s*[, ]\s*[0-9]+)*\s*" title="Numbers, by comma" placeholder="the same as the user id" aria-describedby="u-ids" x-model="userForm.gids">
+      </label>
+    </div>
+    <p class="hint" id="u-ids">With a user id, S3 goes by owner, group and mode of files and folders, as a mount does, and new files are theirs. With none, only the buckets below count, and a new file belongs to the owner of its folder. Up to 16 groups; the first is that of new files.</p>
     <fieldset x-show="!userForm.admin">
       <legend class="strong gap">Buckets, over S3 and with the token</legend>
       <div class="grid2">

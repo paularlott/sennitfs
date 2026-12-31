@@ -89,7 +89,12 @@ func (c *Client) Lookup(ctx context.Context, parent uint64, name string) (*meta.
 
 // Path finds what an S3 key names.
 func (c *Client) Path(ctx context.Context, bucket, path string) (*meta.Inode, error) {
-	return ask[meta.Inode](c, ctx, "path", &meta.QPath{Bucket: bucket, Path: path})
+	return c.PathFor(ctx, &meta.QPath{Bucket: bucket, Path: path})
+}
+
+// PathFor is Path for a user, who has to be allowed to get there.
+func (c *Client) PathFor(ctx context.Context, q *meta.QPath) (*meta.Inode, error) {
+	return ask[meta.Inode](c, ctx, "path", q)
 }
 
 // ReadDir lists a folder a page at a time; after is the EntryKey of the last one had.

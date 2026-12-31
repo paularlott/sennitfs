@@ -235,6 +235,29 @@ func TestReadOnly(t *testing.T) {
 		r.ok("PATCH", "/api/users/EVE", body, nil)
 		r.cookie = eve
 	}
+	// With a uid, owner and mode count too.
+	change(`{"name":"eve","ui":"read","uid":1000,"gids":[1000,5],"grants":[{"bucket":"mine"}]}`)
+	mode := func(path string, m uint32) {
+		t.Helper()
+		i, err := r.cl.Path(t.Context(), "mine", path)
+		if err == nil {
+			_, err = r.cl.SetAttr(t.Context(), &meta.SetAttr{Ino: i.Ino, Attrs: meta.Attrs{Mode: &m}})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.ok("GET", "/api/buckets/mine/files", "", nil)
+	r.ok("GET", "/api/buckets/mine/download?path=file", "", nil)
+	mode("file", 0600)
+	if why := r.refused(403, "GET", "/api/buckets/mine/download?path=file", ""); why != shut.text {
+		t.Error(why)
+	}
+	change(`{"name":"eve","ui":"write","uid":1000,"gids":[1000,5]}`)
+	r.cookie = admin
+	r.refused(400, "PATCH", "/api/users/EVE", `{"name":"eve","uid":0,"gids":[5]}`)
+	r.cookie = eve
+
 	change(`{"name":"eve","ui":"write"}`)
 	r.ok("GET", "/api/buckets/other/files", "", nil)
 	r.ok("POST", "/api/buckets", `{"name":"hers","copies":1}`, nil)

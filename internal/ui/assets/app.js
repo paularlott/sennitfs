@@ -1090,6 +1090,7 @@ document.addEventListener('alpine:init', () => {
       for (const n of has.keys()) if (!names.includes(n)) names.push(n);
       this.userForm = {
         key: u ? u.key : '', was: u ? u.name : '', ui: u ? u.ui : '', had: u ? u.ui !== '' : false, password: '', name: u ? u.name : '', admin: u ? u.admin : false,
+        uid: u && u.uid ? String(u.uid) : '', gids: u ? u.gids.join(', ') : '',
         rows: names.map((n, i) => ({ bucket: n, id: 'grant-' + i, label: n === '*' ? 'All buckets' : n, access: has.get(n) || 'none' })),
       };
       this.openForm('user-dialog', 'u-name');
@@ -1107,6 +1108,10 @@ document.addEventListener('alpine:init', () => {
       return this.userForm.had ? 'empty keeps it' : 'empty makes one up';
     },
 
+    idsText(u) {
+      return u.uid ? u.uid + ':' + u.gids.join(',') : '–';
+    },
+
     uiText(u) {
       return { read: 'Read only', write: 'Everything' }[u.ui] || '–';
     },
@@ -1117,8 +1122,10 @@ document.addEventListener('alpine:init', () => {
 
     async saveUser() {
       const f = this.userForm;
+      const uid = Number(f.uid) || 0;
+      const gids = f.gids.split(/[\s,]+/).filter(Boolean).map(Number);
       const body = {
-        name: f.name, admin: f.admin, ui: f.ui, password: f.ui ? f.password : '',
+        name: f.name, admin: f.admin, ui: f.ui, password: f.ui ? f.password : '', uid, gids: gids.length || !uid ? gids : [uid],
         grants: f.rows.filter(r => r.access !== 'none').map(r => ({ bucket: r.bucket, write: r.access === 'write' })),
       };
       let made = null;

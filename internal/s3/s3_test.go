@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1239,4 +1240,109 @@ func TestQuota(t *testing.T) {
 	a.want(200, "PUT", "/bkt/empty", nil, nil)
 	a.want(204, "DELETE", "/bkt/a", nil, nil)
 	a.want(200, "PUT", "/bkt/b", nil, random(10_000))
+}
+
+// TestOwners checks that S3 holds a user with a uid to owner, group and mode.
+func TestOwners(t *testing.T) {
+	g, root := setup(t)
+	ctx := t.Context()
+	make := func(name string, uid uint32, gids ...uint32) *user {
+		return g.user(meta.User{Name: name, UID: uid, GIDs: gids, Grants: []meta.Grant{{Bucket: "bkt", Write: true}}})
+	}
+	set := func(path string, uid, gid, mode uint32) {
+		t.Helper()
+		i, err := g.c.Path(ctx, "bkt", path)
+		if err == nil {
+			_, err = g.c.SetAttr(ctx, &meta.SetAttr{Ino: i.Ino, Attrs: meta.Attrs{UID: &uid, GID: &gid, Mode: &mode}})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	is := func(path string, uid, gid, mode uint32) {
+		t.Helper()
+		if i, err := g.c.Path(ctx, "bkt", path); err != nil || i.UID != uid || i.GID != gid || i.Mode != mode {
+			t.Errorf("%s: %+v %v, want %d:%d %o", path, i, err, uid, gid, mode)
+		}
+	}
+	anna, ben, free := make("anna", 1000, 1000, 50), make("ben", 1001, 1001), make("free", 0, 0)
+
+	for _, d := range []string{"home/", "team/", "tmp/", "read/"} {
+		root.want(200, "PUT", "/bkt/"+d, nil, nil)
+	}
+	root.want(200, "PUT", "/bkt/read/file", nil, []byte("x"))
+	root.want(200, "PUT", "/bkt/read/shut", nil, []byte("x"))
+	set("home/", 1000, 1000, 0700)
+	set("team/", 0, 50, 02770)
+	set("tmp/", 0, 0, 01777)
+	set("read/", 0, 0, 0755)
+	set("read/file", 0, 0, 0644)
+	set("read/shut", 0, 0, 0600)
+
+	// Her own folder, new files and folders in it.
+	anna.want(200, "PUT", "/bkt/home/a/b", nil, []byte("hers"))
+	is("home/a/b", 1000, 1000, 0644)
+	anna.want(200, "GET", "/bkt/home/a/b", nil, nil)
+	free.want(200, "GET", "/bkt/home/a/b", nil, nil) // only the bucket counts
+	ben.fails(403, "AccessDenied", "GET", "/bkt/home/a/b", nil, nil)
+	ben.fails(403, "AccessDenied", "GET", "/bkt/home/none", nil, nil)
+	ben.fails(403, "AccessDenied", "PUT", "/bkt/home/a/b", nil, []byte("x"))
+	ben.fails(403, "AccessDenied", "PUT", "/bkt/home/c", nil, []byte("x"))
+	ben.fails(403, "AccessDenied", "DELETE", "/bkt/home/a/b", nil, nil)
+	ben.fails(403, "AccessDenied", "PUT", "/bkt/tmp/x", []string{"X-Amz-Copy-Source: /bkt/home/a/b"}, nil)
+	ben.fails(403, "AccessDenied", "POST", "/bkt/home/c?uploads", nil, nil)
+	ben.fails(403, "AccessDenied", "GET", "/bkt?prefix=home/", nil, nil)
+
+	// By a group that isn't the first; the folder gives its group on.
+	anna.want(200, "PUT", "/bkt/team/new/f", nil, []byte("x"))
+	is("team/new/f", 1000, 50, 0644)
+	if i, err := g.c.Path(ctx, "bkt", "team/new/f"); err == nil {
+		if d, err := g.c.Inode(ctx, i.Parent); err != nil || d.GID != 50 || d.Mode&02000 == 0 {
+			t.Errorf("%+v %v", d, err)
+		}
+	}
+	ben.fails(403, "AccessDenied", "GET", "/bkt/team/new/f", nil, nil)
+
+	// To read and not to write.
+	anna.want(200, "GET", "/bkt/read/file", nil, nil)
+	anna.fails(403, "AccessDenied", "GET", "/bkt/read/shut", nil, nil)
+	anna.fails(403, "AccessDenied", "PUT", "/bkt/read/file", nil, []byte("x"))
+	anna.fails(403, "AccessDenied", "PUT", "/bkt/read/file", []string{"X-Amz-Copy-Source: /bkt/read/file", "X-Amz-Metadata-Directive: REPLACE"}, nil)
+	anna.fails(403, "AccessDenied", "PUT", "/bkt/read/new", nil, []byte("x"))
+	anna.fails(403, "AccessDenied", "DELETE", "/bkt/read/file", nil, nil)
+
+	// In a sticky folder everybody's own is their own, and nobody gives files away.
+	anna.want(200, "PUT", "/bkt/tmp/a", []string{"X-Amz-Meta-Uid: 0", "X-Amz-Meta-Gid: 50", "X-Amz-Meta-Mode: 0600"}, []byte("x"))
+	is("tmp/a", 1000, 50, 0600)
+	ben.fails(403, "AccessDenied", "DELETE", "/bkt/tmp/a", nil, nil)
+	ben.fails(403, "AccessDenied", "PUT", "/bkt/tmp/a", nil, []byte("x"))
+	anna.want(200, "PUT", "/bkt/tmp/copy", []string{"X-Amz-Copy-Source: /bkt/read/file"}, nil)
+	is("tmp/copy", 1000, 1000, 0644)
+	anna.want(204, "DELETE", "/bkt/tmp/a", nil, nil)
+
+	// Listings leave out what is in folders that are closed.
+	list := func(a *user) string {
+		b := a.want(200, "GET", "/bkt?list-type=2", nil, nil).body
+		var l []string
+		for _, m := range regexp.MustCompile("<Key>([^<]*)</Key>").FindAllStringSubmatch(string(b), -1) {
+			l = append(l, m[1])
+		}
+		return strings.Join(l, " ")
+	}
+	if l, want := list(ben), "home/ read/ read/file read/shut team/ tmp/ tmp/copy"; l != want {
+		t.Errorf("ben sees %s\nwant %s", l, want)
+	}
+	if l, want := list(anna), "home/ home/a/b read/ read/file read/shut team/ team/new/f tmp/ tmp/copy"; l != want {
+		t.Errorf("anna sees %s\nwant %s", l, want)
+	}
+	if l := list(free); l != list(anna) {
+		t.Errorf("free sees %s", l)
+	}
+
+	// An upload in parts is its user's.
+	b := anna.want(200, "POST", "/bkt/tmp/parts?uploads", nil, nil).body
+	id := regexp.MustCompile("<UploadId>([^<]*)<").FindStringSubmatch(string(b))[1]
+	ben.fails(404, "NoSuchUpload", "PUT", "/bkt/tmp/parts?partNumber=1&uploadId="+id, nil, []byte("x"))
+	ben.fails(404, "NoSuchUpload", "DELETE", "/bkt/tmp/parts?uploadId="+id, nil, nil)
+	anna.want(204, "DELETE", "/bkt/tmp/parts?uploadId="+id, nil, nil)
 }

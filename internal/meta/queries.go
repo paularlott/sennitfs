@@ -17,6 +17,9 @@ type (
 	}
 	QPath struct { // "path" -> Inode
 		Bucket, Path string
+		// By is who asks, and Need what they have to be allowed with it.
+		By   *Who
+		Need uint32
 	}
 	QReadDir struct { // "readdir" -> DirPage; After is an Inode.EntryKey
 		Ino   uint64
@@ -30,6 +33,7 @@ type (
 	QList struct { // "list" -> Listing
 		Bucket, Prefix, Delimiter, After string
 		Max                              int
+		By                               *Who // folders they may not read are left out
 	}
 	QPieces struct { // "pieces" -> PiecesReply
 		Ino, First uint64
@@ -334,13 +338,13 @@ const MaxAlso = 16
 var queries = map[string]func(v *View, body []byte) (any, error){
 	"inode":  query(func(v *View, q *QInode) (any, error) { return v.Inode(q.Ino) }),
 	"lookup": query(func(v *View, q *QLookup) (any, error) { return v.Lookup(q.Parent, q.Name) }),
-	"path":   query(func(v *View, q *QPath) (any, error) { return v.Path(q.Bucket, q.Path) }),
+	"path":   query(func(v *View, q *QPath) (any, error) { return v.path(q) }),
 	"readdir": query(func(v *View, q *QReadDir) (any, error) {
 		l, more, err := v.ReadDir(q.Ino, q.After, min(max(q.Max, 1), 2000))
 		return &DirPage{l, more}, err
 	}),
 	"list": query(func(v *View, q *QList) (any, error) {
-		return v.List(q.Bucket, q.Prefix, q.Delimiter, q.After, min(q.Max, 1000))
+		return v.list(q.Bucket, q.Prefix, q.Delimiter, q.After, min(q.Max, 1000), q.By)
 	}),
 	"pieces": query(func(v *View, q *QPieces) (any, error) {
 		i, places, err := v.Pieces(q.Ino, q.First, min(max(q.Count, 1), MaxPieces))

@@ -102,6 +102,18 @@ type person struct {
 // anything here could give themselves any right, so has all.
 func (p *person) opens(bucket string) bool { return p.write || p.user.May(bucket, false) }
 
+// who is whom files take them for, nil if nobody in particular.
+func (p *person) who() *meta.Who {
+	if p.user == nil {
+		return nil
+	}
+	w := p.user.Who()
+	if w != nil && p.write {
+		w.All = true
+	}
+	return w
+}
+
 type personKey struct{}
 
 func whoAsks(r *http.Request) *person { return r.Context().Value(personKey{}).(*person) }

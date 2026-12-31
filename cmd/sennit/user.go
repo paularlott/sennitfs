@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -28,9 +29,9 @@ var userCommand = &cli.Command{
 				if err != nil {
 					return err
 				}
-				fmt.Fprintln(w, "NAME\tACCESS KEY\tWEB UI\tTOKEN\tACCESS")
+				fmt.Fprintln(w, "NAME\tACCESS KEY\tUID:GIDS\tWEB UI\tTOKEN\tACCESS")
 				for _, u := range l {
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", u.Name, u.Key, cmp.Or(u.UI, "-"), cmp.Or(u.Token, "-"), can(u))
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", u.Name, u.Key, ids(u), cmp.Or(u.UI, "-"), cmp.Or(u.Token, "-"), can(u))
 				}
 				return nil
 			}),
@@ -73,7 +74,7 @@ var userCommand = &cli.Command{
 		},
 		{
 			Name: "access", Usage: "Change what a user may do",
-			Description: "The flags say all that the user may do from now on, in S3, with the token and in the web UI. What isn't given is taken away.",
+			Description: "The flags say all that the user may do from now on, in S3, with the token and in the web UI. What isn't given is taken away, but for --uid and --gid, which stay unless given.",
 			Arguments:   []cli.Argument{arg("user", "the user")},
 			Flags:       append(access(), passwordFile()),
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, w *tabwriter.Writer) error {
@@ -170,7 +171,51 @@ func access() []cli.Flag {
 		&cli.StringFlag{Name: "read", Usage: "buckets to read, by comma; \"*\" for all"},
 		&cli.StringFlag{Name: "write", Usage: "buckets to read and write, by comma; \"*\" for all"},
 		&cli.StringFlag{Name: "ui", Usage: "web UI: read for looking only, write for everything there; none unless given"},
+		&cli.StringFlag{Name: "uid", Usage: "uid that S3 and the web UI hold them to, by owner and mode of files and folders, and that owns what they make there; 0 for none, when only the bucket counts"},
+		&cli.StringFlag{Name: "gid", Usage: "their groups, by comma, at most 16; the first is that of new files. The same as --uid unless given with it"},
 	}
+}
+
+// setIDs takes the uid and groups that were given.
+func setIDs(cmd *cli.Command, u *meta.User) error {
+	id := func(flag, v string) (uint32, error) {
+		n, err := strconv.ParseUint(strings.TrimSpace(v), 10, 32)
+		if err != nil {
+			return 0, fmt.Errorf("--%s %q: it is a number from 0 on", flag, v)
+		}
+		return uint32(n), nil
+	}
+	if v := cmd.GetString("uid"); v != "" {
+		n, err := id("uid", v)
+		if err != nil {
+			return err
+		}
+		if u.UID, u.GIDs = n, []uint32{n}; n == 0 {
+			u.GIDs = nil
+		}
+	}
+	if v := cmd.GetString("gid"); v != "" {
+		u.GIDs = nil
+		for _, g := range strings.Split(v, ",") {
+			n, err := id("gid", g)
+			if err != nil {
+				return err
+			}
+			u.GIDs = append(u.GIDs, n)
+		}
+	}
+	return nil
+}
+
+func ids(u *meta.User) string {
+	if u.UID == 0 {
+		return "-"
+	}
+	var l []string
+	for _, g := range u.GIDs {
+		l = append(l, strconv.FormatUint(uint64(g), 10))
+	}
+	return fmt.Sprintf("%d:%s", u.UID, strings.Join(l, ","))
 }
 
 func setAccess(cmd *cli.Command, u *meta.User) error {
@@ -182,7 +227,7 @@ func setAccess(cmd *cli.Command, u *meta.User) error {
 	default:
 		return fmt.Errorf("--ui %q: it is read, write or none", u.UI)
 	}
-	return nil
+	return setIDs(cmd, u)
 }
 
 func passwordFile() cli.Flag {

@@ -78,7 +78,7 @@ func (rq *request) list() error {
 			after = string(b)
 		}
 	}
-	l, err := rq.s.c.List(rq.ctx, &meta.QList{Bucket: rq.bucket, Prefix: prefix, Delimiter: delimiter, After: after, Max: most})
+	l, err := rq.s.c.List(rq.ctx, &meta.QList{Bucket: rq.bucket, Prefix: prefix, Delimiter: delimiter, After: after, Max: most, By: rq.user.Who()})
 	if err != nil {
 		return err
 	}

@@ -35,6 +35,9 @@ type bucket struct {
 	Schedule schedule `json:"schedule"`  // of its snapshots
 }
 
+// shut is for what an owner and mode keep from who asks.
+var shut = &refusal{http.StatusForbidden, "The owner and mode of a folder or file on this path keep it from you."}
+
 var closed = &refusal{http.StatusForbidden, "Your account has no access to the files of this bucket."}
 
 type archive struct {
@@ -296,12 +299,18 @@ func modeString(i *meta.Inode) string {
 }
 
 // walk finds what a path in a bucket names, "" for the bucket's root, and the
-// folder it is in.
-func (s *server) walk(ctx context.Context, name, path string) (b *meta.Bucket, parent, at *meta.Inode, names []string, err error) {
+// folder it is in. Who asks has to be allowed to do with it what they need.
+func (s *server) walk(ctx context.Context, by *meta.Who, need uint32, name, path string) (b *meta.Bucket, parent, at *meta.Inode, names []string, err error) {
 	if b, err = s.c.Bucket(ctx, name); err != nil {
 		return
 	}
-	if at, err = s.c.Inode(ctx, b.Root); err != nil || path == "" {
+	if at, err = s.c.Inode(ctx, b.Root); err != nil {
+		return
+	}
+	if path == "" {
+		if !by.May(at, need) {
+			err = shut
+		}
 		return
 	}
 	names = strings.Split(path, "/")
@@ -314,10 +323,16 @@ func (s *server) walk(ctx context.Context, name, path string) (b *meta.Bucket, p
 			err = notFound("There is no such file or folder.")
 			return
 		}
-		parent = at
+		if parent = at; !by.May(parent, meta.MayExec) {
+			err = shut
+			return
+		}
 		if at, err = s.c.Lookup(ctx, parent.Ino, n); err != nil {
 			return
 		}
+	}
+	if !by.May(at, need) {
+		err = shut
 	}
 	return
 }
@@ -329,7 +344,7 @@ func (s *server) files(w http.ResponseWriter, r *http.Request) error {
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
 	q := r.URL.Query()
-	_, _, at, names, err := s.walk(ctx, r.PathValue("bucket"), q.Get("path"))
+	_, _, at, names, err := s.walk(ctx, whoAsks(r).who(), meta.MayRead|meta.MayExec, r.PathValue("bucket"), q.Get("path"))
 	if err != nil {
 		return err
 	}
@@ -379,7 +394,7 @@ func (s *server) deleteFile(w http.ResponseWriter, r *http.Request) error {
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
 	path := r.URL.Query().Get("path")
-	b, parent, at, names, err := s.walk(ctx, r.PathValue("bucket"), path)
+	b, parent, at, names, err := s.walk(ctx, nil, 0, r.PathValue("bucket"), path)
 	if err != nil {
 		return err
 	}
@@ -417,7 +432,7 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
-	_, parent, at, names, err := s.walk(ctx, r.PathValue("bucket"), r.URL.Query().Get("path"))
+	_, parent, at, names, err := s.walk(ctx, whoAsks(r).who(), meta.MayRead, r.PathValue("bucket"), r.URL.Query().Get("path"))
 	if err != nil {
 		return err
 	}
@@ -469,7 +484,7 @@ func disposition(name string) string {
 
 // into is the folder that something is to be put in, and its name.
 func (s *server) into(ctx context.Context, r *http.Request) (*meta.Bucket, *meta.Inode, string, error) {
-	b, _, at, _, err := s.walk(ctx, r.PathValue("bucket"), r.URL.Query().Get("path"))
+	b, _, at, _, err := s.walk(ctx, nil, 0, r.PathValue("bucket"), r.URL.Query().Get("path"))
 	name := r.URL.Query().Get("name")
 	switch {
 	case err != nil:
@@ -492,7 +507,7 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	req := &meta.PutObject{Bucket: b.Name, Parent: at.Ino, Path: name, Inherit: true}
+	req := &meta.PutObject{Bucket: b.Name, Parent: at.Ino, Path: name, Inherit: true, By: whoAsks(r).who()}
 	switch old, err := s.c.Lookup(ctx, at.Ino, name); {
 	case errors.Is(err, meta.Err(meta.NoEntry)):
 	case err != nil:
@@ -526,7 +541,12 @@ func (s *server) makeFolder(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if _, err := s.c.Make(ctx, &meta.Make{Parent: at.Ino, Name: name, Kind: meta.Dir, Mode: b.DirMode, UID: at.UID, GID: at.GID}); err != nil {
+	uid, gid, mode := at.UID, at.GID, b.DirMode
+	if w := whoAsks(r).who(); w != nil {
+		uid, gid = w.Owner(at)
+		mode |= at.Mode & 02000
+	}
+	if _, err := s.c.Make(ctx, &meta.Make{Parent: at.Ino, Name: name, Kind: meta.Dir, Mode: mode, UID: uid, GID: gid}); err != nil {
 		if errors.Is(err, meta.Err(meta.Exists)) {
 			return &refusal{http.StatusConflict, "There is something with that name already."}
 		}

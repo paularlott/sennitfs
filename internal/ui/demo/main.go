@@ -250,7 +250,7 @@ func seed(ctx context.Context, cl *client.Client) error {
 	}
 	users := []meta.User{
 		{Name: "admin", Admin: true},
-		{Name: "backup job", Grants: []meta.Grant{{Bucket: "backups", Write: true}}},
+		{Name: "backup job", UID: 1000, GIDs: []uint32{1000, 50}, Grants: []meta.Grant{{Bucket: "backups", Write: true}}},
 		{Name: "viewer", UI: meta.UIRead, Grants: []meta.Grant{{Bucket: "media"}}},
 		{Name: "media player", Grants: []meta.Grant{{Bucket: "media"}, {Bucket: "scratch", Write: true}}},
 	}

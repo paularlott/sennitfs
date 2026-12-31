@@ -41,7 +41,7 @@ func (rq *request) startUpload() error {
 	b := make([]byte, 16)
 	rand.Read(b)
 	id := hex.EncodeToString(b)
-	if err := rq.s.c.StartUpload(rq.ctx, &meta.StartUpload{ID: id, Bucket: rq.bucket, Path: rq.object, Type: typ, Meta: m, User: rq.user.Name}); err != nil {
+	if err := rq.s.c.StartUpload(rq.ctx, &meta.StartUpload{ID: id, Bucket: rq.bucket, Path: rq.object, Type: typ, Meta: m, User: rq.user.Name, Key: rq.user.Key, By: rq.user.Who()}); err != nil {
 		return err
 	}
 	for _, k := range []string{"X-Amz-Checksum-Algorithm", "X-Amz-Checksum-Type"} {
@@ -63,10 +63,17 @@ func (rq *request) upload() (*meta.UploadReply, error) {
 	if err != nil {
 		return nil, noUpload(err)
 	}
-	if u.Bucket != rq.bucket || u.Upload.Path != rq.object {
+	if u.Bucket != rq.bucket || u.Upload.Path != rq.object || !rq.sees(u.Upload) {
 		return nil, errNoSuchUpload
 	}
 	return u, nil
+}
+
+// sees says whether an upload is the user's business: one with a uid has only
+// their own, as the folders of the others may be closed to them.
+func (rq *request) sees(u *meta.Upload) bool {
+	w := rq.user.Who()
+	return w == nil || w.All || u.Key == rq.user.Key
 }
 
 func noUpload(err error) error {
@@ -241,7 +248,7 @@ func (rq *request) completeUpload() error {
 	u, err := rq.upload()
 	if err == errNoSuchUpload {
 		// Asked again by a client that didn't get the answer?
-		if i, err := rq.s.c.Path(rq.ctx, rq.bucket, rq.object); err == nil && i.ETag == tag {
+		if i, err := rq.path(rq.bucket, rq.object, meta.MayRead); err == nil && i.ETag == tag {
 			return rq.xml(http.StatusOK, result(tag))
 		}
 	}
@@ -430,7 +437,7 @@ func (rq *request) listUploads() error {
 		Uploads            []upload `xml:"Upload"`
 	}{Xmlns: xmlns, Bucket: rq.bucket, KeyMarker: enc(key), UploadIdMarker: id, Prefix: enc(prefix), EncodingType: encoding, MaxUploads: most}
 	for _, u := range l {
-		if !strings.HasPrefix(u.Path, prefix) || u.Path < key || u.Path == key && key != "" && (id == "" || u.ID <= id) {
+		if !rq.sees(u) || !strings.HasPrefix(u.Path, prefix) || u.Path < key || u.Path == key && key != "" && (id == "" || u.ID <= id) {
 			continue
 		}
 		if len(out.Uploads) == most {

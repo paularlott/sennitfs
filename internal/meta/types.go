@@ -262,6 +262,10 @@ type User struct {
 	Admin  bool    `msgpack:"a"` // may do anything, and make and delete buckets
 	Grants []Grant `msgpack:"r"`
 
+	// UID and GIDs are who they are to files, see Who. Neither is needed.
+	UID  uint32   `msgpack:"id,omitempty"`
+	GIDs []uint32 `msgpack:"gs,omitempty"`
+
 	// UI is what they may do in the web UI: nothing, UIRead or UIWrite. For that
 	// they need a password, and a name that is nobody else's.
 	UI       string `msgpack:"w,omitempty"`
@@ -346,6 +350,7 @@ type Upload struct {
 	Meta   map[string]string `msgpack:"x,omitempty"`
 	At     int64             `msgpack:"t"`
 	User   string            `msgpack:"u,omitempty"`
+	Key    string            `msgpack:"k,omitempty"` // of that user
 }
 
 // Piece is a chunk at its place in a file. A piece missing from a file reads as

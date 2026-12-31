@@ -159,12 +159,12 @@ func (s *server) restore(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	name := r.PathValue("bucket")
-	_, _, src, names, err := s.walk(ctx, name, from)
+	_, _, src, names, err := s.walk(ctx, nil, 0, name, from)
 	if err != nil {
 		return err
 	}
 	last := to[len(to)-1]
-	switch _, _, _, _, err := s.walk(ctx, name, strings.Join(to, "/")); {
+	switch _, _, _, _, err := s.walk(ctx, nil, 0, name, strings.Join(to, "/")); {
 	case err == nil:
 		return &refusal{http.StatusConflict, "There is something with that name already. Choose another."}
 	case !errors.Is(err, meta.Err(meta.NoEntry)):
@@ -174,7 +174,7 @@ func (s *server) restore(w http.ResponseWriter, r *http.Request) error {
 		_, err = tree.Copy(ctx, s.c, strings.Join(append([]string{name}, names...), "/"), name+"/"+strings.Join(to, "/"), tree.Options{})
 	} else {
 		var into *meta.Inode
-		if _, _, into, _, err = s.walk(ctx, name, strings.Join(to[:len(to)-1], "/")); err != nil {
+		if _, _, into, _, err = s.walk(ctx, nil, 0, name, strings.Join(to[:len(to)-1], "/")); err != nil {
 			if errors.Is(err, meta.Err(meta.NoEntry)) {
 				return notFound("There is no such folder to put it in.")
 			}
