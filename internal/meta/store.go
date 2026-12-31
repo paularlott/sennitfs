@@ -6,19 +6,7 @@ import (
 	"errors"
 
 	"github.com/cockroachdb/pebble/v2"
-	"github.com/vmihailenco/msgpack/v5"
 )
-
-func marshal(v any) ([]byte, error) {
-	var b bytes.Buffer
-	e := msgpack.NewEncoder(&b)
-	e.SetSortMapKeys(true) // the same bytes on every master
-	e.UseCompactInts(true)
-	if err := e.Encode(v); err != nil {
-		return nil, err
-	}
-	return b.Bytes(), nil
-}
 
 // The keys. Each kind of record has a letter; numbers are big endian so they
 // sort. Folder entries sort as S3 lists them, a folder's name ending in "/".
@@ -194,7 +182,7 @@ func load[T any](t *tx, k []byte) (*T, bool) {
 
 func unpack[T any](b []byte) *T {
 	v := new(T)
-	if err := msgpack.Unmarshal(b, v); err != nil {
+	if err := unmarshal(b, v); err != nil {
 		panic(storeError{err})
 	}
 	return v

@@ -40,10 +40,10 @@ type LifeRule struct {
 	Off bool   `msgpack:"o,omitempty"`
 
 	// Which ones: all these have to be so.
-	Prefix string            `msgpack:"p,omitempty"`
-	Tags   map[string]string `msgpack:"t,omitempty"`
-	Min    uint64            `msgpack:"mi,omitempty"` // bytes, this many or more
-	Max    uint64            `msgpack:"ma,omitempty"` // fewer than this many, 0 for any
+	Prefix string `msgpack:"p,omitempty"`
+	Tags   Texts  `msgpack:"t,omitempty"`
+	Min    uint64 `msgpack:"mi,omitempty"` // bytes, this many or more
+	Max    uint64 `msgpack:"ma,omitempty"` // fewer than this many, 0 for any
 
 	// Objects are deleted after so many days, or all from a day on. In a bucket
 	// with versions that adds a delete marker.

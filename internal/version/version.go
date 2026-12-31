@@ -25,11 +25,11 @@ import (
 // Version is raised in its second number, or the first, when anything changes in
 // what is stored or in what the parts say to each other, and else in the third.
 // It is a variable for test/upgrade.sh, which builds a next one.
-var Version = "0.7.4"
+var Version = "0.8.0"
 
-// first is the oldest second number that works with others: those before don't
-// work with this one.
-const first = 6
+// first is the oldest second number that works with others. What those before
+// stored can't be read.
+const first = 8
 
 func parse(v string) (n [3]int, ok bool) {
 	l := strings.Split(v, ".")
@@ -78,6 +78,8 @@ func reads(mine, other string) error {
 		return fmt.Errorf("%q is no version", other)
 	case x[0] > y[0] || x[0] == y[0] && x[1] > y[1]:
 		return fmt.Errorf("it is of SennitFS %s, and this is %s: going back isn't possible", other, mine)
+	case x[0] == y[0] && x[1] < first && y[1] >= first:
+		return fmt.Errorf("it is of SennitFS %s, and this is %s, which can't read that: it needs an empty folder and a new cluster", other, mine)
 	case x[0] == y[0] && x[1] < y[1]-1 && y[1] > first:
 		return fmt.Errorf("it is of SennitFS %s, and this is %s: no version can be left out, so go on with %d.%d first", other, mine, x[0], x[1]+1)
 	}

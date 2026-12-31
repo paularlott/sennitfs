@@ -35,8 +35,8 @@ type Retention struct {
 
 // ObjectLock is on one version.
 type ObjectLock struct {
-	Retention `msgpack:",inline"`
-	Hold      bool `msgpack:"h,omitempty"`
+	Retention
+	Hold bool `msgpack:"h,omitempty"`
 }
 
 // LockRule is what a bucket has new objects get, if they don't say: nothing

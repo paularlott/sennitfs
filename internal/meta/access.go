@@ -2,8 +2,6 @@ package meta
 
 import (
 	"slices"
-
-	"github.com/vmihailenco/msgpack/v5"
 )
 
 // Who may ask what of the active master. Every command and query is in one of
@@ -62,7 +60,7 @@ var (
 func in[T any](fn func(s *scope, r *T) *Error) func(*scope, []byte) *Error {
 	return func(s *scope, body []byte) *Error {
 		var r T
-		if err := msgpack.Unmarshal(body, &r); err != nil {
+		if err := unmarshal(body, &r); err != nil {
 			return errf(Invalid, "request: %v", err)
 		}
 		return fn(s, &r)
@@ -355,7 +353,7 @@ var storing = map[string]func(a *Asker, body []byte) ([]byte, error){
 func without[T any](in func(*T) *[]Receipt) func(*Asker, []byte) ([]byte, error) {
 	return func(a *Asker, body []byte) ([]byte, error) {
 		r := new(T)
-		if err := msgpack.Unmarshal(body, r); err != nil {
+		if err := unmarshal(body, r); err != nil {
 			return nil, errf(Invalid, "request: %v", err)
 		}
 		l := in(r)
@@ -454,7 +452,7 @@ func (s *State) MayCommand(a *Asker, c *Command, owner Owners) error {
 	}
 	if !a.Key.Limited && storing[c.Op] != nil { // a limited key's are looked at with all the rest
 		var r stored
-		if err := msgpack.Unmarshal(c.Body, &r); err != nil {
+		if err := unmarshal(c.Body, &r); err != nil {
 			return errf(Invalid, "request: %v", err)
 		}
 		if err := a.receipts(r.Receipts); err != nil {

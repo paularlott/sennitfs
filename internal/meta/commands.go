@@ -1,7 +1,5 @@
 package meta
 
-import "github.com/vmihailenco/msgpack/v5"
-
 // Command is one entry of the log. Requests from S3, NFS and UI servers have a
 // session and a number, by which asking again returns the first answer.
 type Command struct {
@@ -20,10 +18,8 @@ type Command struct {
 	Hold uint64 `msgpack:"h,omitempty"`
 	// Again says that it may have been made before, and only the answer be missing.
 	// Then it isn't refused for lack of room. Not in the log.
-	Again bool               `msgpack:"g,omitempty"`
-	Body  msgpack.RawMessage `msgpack:"b"`
-	// Carry is only in logs of before journals: see Info.Carried.
-	Carry msgpack.RawMessage `msgpack:"a,omitempty"`
+	Again bool   `msgpack:"g,omitempty"`
+	Body  []byte `msgpack:"b"`
 }
 
 type Rely struct {
@@ -33,8 +29,8 @@ type Rely struct {
 
 // Reply is what applying a command returned.
 type Reply struct {
-	Err  *Error             `msgpack:"e,omitempty"`
-	Body msgpack.RawMessage `msgpack:"b,omitempty"`
+	Err  *Error `msgpack:"e,omitempty"`
+	Body []byte `msgpack:"b,omitempty"`
 	// Index is the entry that made the change, 0 when that was at an earlier
 	// attempt. Changes is what it changed of what gateways keep in memory.
 	Index   uint64   `msgpack:"n,omitempty"`
@@ -81,13 +77,13 @@ type Receipt struct {
 
 // Attrs are changes to a file's attributes; nil leaves one as it is.
 type Attrs struct {
-	Mode  *uint32           `msgpack:"m,omitempty"`
-	UID   *uint32           `msgpack:"u,omitempty"`
-	GID   *uint32           `msgpack:"g,omitempty"`
-	Mtime *int64            `msgpack:"t,omitempty"`
-	Atime *int64            `msgpack:"at,omitempty"`
-	Type  *string           `msgpack:"y,omitempty"`
-	Meta  map[string]string `msgpack:"x"` // replaces all, when not nil
+	Mode  *uint32 `msgpack:"m,omitempty"`
+	UID   *uint32 `msgpack:"u,omitempty"`
+	GID   *uint32 `msgpack:"g,omitempty"`
+	Mtime *int64  `msgpack:"t,omitempty"`
+	Atime *int64  `msgpack:"at,omitempty"`
+	Type  *string `msgpack:"y,omitempty"`
+	Meta  Texts   `msgpack:"x"` // replaces all, when not nil
 }
 
 type (
@@ -282,9 +278,9 @@ type (
 
 		// With Parent it is as a mount puts it, and no version of what was there is
 		// kept, unless Keep is set.
-		Keep bool              `msgpack:"kp,omitempty"`
-		Tags map[string]string `msgpack:"tg,omitempty"`
-		Lock *ObjectLock       `msgpack:"ol,omitempty"` // nil for what the bucket has as its rule
+		Keep bool        `msgpack:"kp,omitempty"`
+		Tags Texts       `msgpack:"tg,omitempty"`
+		Lock *ObjectLock `msgpack:"ol,omitempty"` // nil for what the bucket has as its rule
 	} // Inode
 
 	Remove struct { // by name, as NFS does
@@ -346,8 +342,8 @@ type (
 		Version string `msgpack:"v,omitempty"` // "" for the one that counts
 		By      *Who   `msgpack:"by,omitempty"`
 		// Tags replace all there are, if SetTags is set.
-		SetTags bool              `msgpack:"st,omitempty"`
-		Tags    map[string]string `msgpack:"tg,omitempty"`
+		SetTags bool  `msgpack:"st,omitempty"`
+		Tags    Texts `msgpack:"tg,omitempty"`
 		// Retain is until when, and how, or with neither for not any more.
 		Retain *Retention `msgpack:"rt,omitempty"`
 		Hold   *bool      `msgpack:"h,omitempty"`
@@ -408,16 +404,16 @@ type (
 	}
 
 	StartUpload struct {
-		ID     string            `msgpack:"i"`
-		Bucket string            `msgpack:"b"`
-		Path   string            `msgpack:"p"`
-		Type   string            `msgpack:"y,omitempty"`
-		Meta   map[string]string `msgpack:"x,omitempty"`
-		User   string            `msgpack:"u,omitempty"`
-		Key    string            `msgpack:"k,omitempty"`
-		By     *Who              `msgpack:"by,omitempty"`
-		Tags   map[string]string `msgpack:"tg,omitempty"`
-		Lock   *ObjectLock       `msgpack:"ol,omitempty"`
+		ID     string      `msgpack:"i"`
+		Bucket string      `msgpack:"b"`
+		Path   string      `msgpack:"p"`
+		Type   string      `msgpack:"y,omitempty"`
+		Meta   Texts       `msgpack:"x,omitempty"`
+		User   string      `msgpack:"u,omitempty"`
+		Key    string      `msgpack:"k,omitempty"`
+		By     *Who        `msgpack:"by,omitempty"`
+		Tags   Texts       `msgpack:"tg,omitempty"`
+		Lock   *ObjectLock `msgpack:"ol,omitempty"`
 	}
 	PutPart struct { // replaces an earlier part of that number
 		Upload string `msgpack:"u"`
@@ -591,7 +587,7 @@ func Encode(v any) []byte {
 	return b
 }
 
-func Decode(b []byte, v any) error { return msgpack.Unmarshal(b, v) }
+func Decode(b []byte, v any) error { return unmarshal(b, v) }
 
 // NewCommand makes a command of a body, whose type names the operation.
 func NewCommand(op string, body any) *Command { return &Command{Op: op, Body: Encode(body)} }

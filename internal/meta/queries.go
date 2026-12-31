@@ -6,8 +6,6 @@ import (
 	"net"
 	"slices"
 	"strings"
-
-	"github.com/vmihailenco/msgpack/v5"
 )
 
 // Queries read the state. Those marked "master" are answered by the active
@@ -494,7 +492,7 @@ var queries = map[string]func(v *View, body []byte) (any, error){
 func query[Q any](fn func(*View, *Q) (any, error)) func(*View, []byte) (any, error) {
 	return func(v *View, body []byte) (any, error) {
 		var q Q
-		if err := msgpack.Unmarshal(body, &q); err != nil {
+		if err := unmarshal(body, &q); err != nil {
 			return nil, errf(Invalid, "query: %v", err)
 		}
 		return fn(v, &q)

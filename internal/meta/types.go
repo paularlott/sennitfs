@@ -100,24 +100,24 @@ const MaxLinks = 1_000_000
 
 // Inode is a file, folder, symbolic link or special file. Times are Unix nanoseconds.
 type Inode struct {
-	Ino     uint64            `msgpack:"i"`
-	Bucket  uint32            `msgpack:"b"`
-	Kind    Kind              `msgpack:"k"`
-	Mode    uint32            `msgpack:"m"` // permission bits, with setuid, setgid and sticky as on disk (07777)
-	UID     uint32            `msgpack:"u"`
-	GID     uint32            `msgpack:"g"`
-	Size    uint64            `msgpack:"s"`
-	Mtime   int64             `msgpack:"mt"`
-	Ctime   int64             `msgpack:"ct"`
-	Version uint64            `msgpack:"v"`            // index of the log entry that last changed it
-	Data    uint64            `msgpack:"da"`           // the same for its content alone
-	Verf    string            `msgpack:"vf,omitempty"` // of the request that made it
-	Parent  uint64            `msgpack:"p"`            // 0 for a bucket's root and what is in no folder
-	Name    string            `msgpack:"n"`
-	Target  string            `msgpack:"t,omitempty"` // of a symbolic link
-	ETag    string            `msgpack:"e,omitempty"` // as S3 stored it, "" once changed another way
-	Type    string            `msgpack:"y,omitempty"` // content type
-	Meta    map[string]string `msgpack:"x,omitempty"` // S3 user metadata
+	Ino     uint64 `msgpack:"i"`
+	Bucket  uint32 `msgpack:"b"`
+	Kind    Kind   `msgpack:"k"`
+	Mode    uint32 `msgpack:"m"` // permission bits, with setuid, setgid and sticky as on disk (07777)
+	UID     uint32 `msgpack:"u"`
+	GID     uint32 `msgpack:"g"`
+	Size    uint64 `msgpack:"s"`
+	Mtime   int64  `msgpack:"mt"`
+	Ctime   int64  `msgpack:"ct"`
+	Version uint64 `msgpack:"v"`            // index of the log entry that last changed it
+	Data    uint64 `msgpack:"da"`           // the same for its content alone
+	Verf    string `msgpack:"vf,omitempty"` // of the request that made it
+	Parent  uint64 `msgpack:"p"`            // 0 for a bucket's root and what is in no folder
+	Name    string `msgpack:"n"`
+	Target  string `msgpack:"t,omitempty"` // of a symbolic link
+	ETag    string `msgpack:"e,omitempty"` // as S3 stored it, "" once changed another way
+	Type    string `msgpack:"y,omitempty"` // content type
+	Meta    Texts  `msgpack:"x,omitempty"` // S3 user metadata
 	// Implicit marks a folder made only to hold an S3 object. It goes when the
 	// last thing in it is deleted over S3.
 	Implicit bool `msgpack:"im,omitempty"`
@@ -134,9 +134,9 @@ type Inode struct {
 	// Snap marks what belongs to snapshots, which nobody can change.
 	Snap uint8 `msgpack:"sn,omitempty"`
 	// Ver is the version's id, 0 for the one called "null": see versions.go.
-	Ver  uint64            `msgpack:"vi,omitempty"`
-	Lock *ObjectLock       `msgpack:"ol,omitempty"`
-	Tags map[string]string `msgpack:"tg,omitempty"` // of S3, by which rules and policies go
+	Ver  uint64      `msgpack:"vi,omitempty"`
+	Lock *ObjectLock `msgpack:"ol,omitempty"`
+	Tags Texts       `msgpack:"tg,omitempty"` // of S3, by which rules and policies go
 }
 
 const (
@@ -266,8 +266,8 @@ type Server struct {
 	// that get no new ones.
 	DrainDisks []string `msgpack:"dd,omitempty"`
 	// Tags of all its disks, and of single ones by id.
-	Tags     []string            `msgpack:"tg,omitempty"`
-	DiskTags map[string][]string `msgpack:"dt,omitempty"`
+	Tags     []string `msgpack:"tg,omitempty"`
+	DiskTags Lists    `msgpack:"dt,omitempty"`
 }
 
 type Grant struct {
@@ -370,16 +370,16 @@ type Part struct {
 
 // Upload is an S3 multipart upload.
 type Upload struct {
-	ID     string            `msgpack:"i"`
-	Bucket uint32            `msgpack:"b"`
-	Path   string            `msgpack:"p"`
-	Type   string            `msgpack:"y,omitempty"`
-	Meta   map[string]string `msgpack:"x,omitempty"`
-	At     int64             `msgpack:"t"`
-	User   string            `msgpack:"u,omitempty"`
-	Key    string            `msgpack:"k,omitempty"` // of that user
-	Tags   map[string]string `msgpack:"tg,omitempty"`
-	Lock   *ObjectLock       `msgpack:"ol,omitempty"`
+	ID     string      `msgpack:"i"`
+	Bucket uint32      `msgpack:"b"`
+	Path   string      `msgpack:"p"`
+	Type   string      `msgpack:"y,omitempty"`
+	Meta   Texts       `msgpack:"x,omitempty"`
+	At     int64       `msgpack:"t"`
+	User   string      `msgpack:"u,omitempty"`
+	Key    string      `msgpack:"k,omitempty"` // of that user
+	Tags   Texts       `msgpack:"tg,omitempty"`
+	Lock   *ObjectLock `msgpack:"ol,omitempty"`
 }
 
 // Piece is a chunk at its place in a file. A piece missing from a file reads as
@@ -412,10 +412,6 @@ type Info struct {
 	Unfilled uint64 `msgpack:"uf,omitempty"`
 	// Kept is how many of them are in snapshots, and are left like that.
 	Kept uint64 `msgpack:"uk,omitempty"`
-	// Carried is how much content of files the masters have: masters of before
-	// journals did for some seconds. It has to be 0 to go on from their state.
-	// To be removed after the next deployment, with all that uses it.
-	Carried uint64 `msgpack:"a,omitempty"`
 	// Journals is how many files have one.
 	Journals uint64 `msgpack:"j,omitempty"`
 	// Level is the version (its second number) that all masters and chunk servers

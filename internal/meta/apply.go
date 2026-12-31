@@ -5,8 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/vmihailenco/msgpack/v5"
-
 	"github.com/paularlott/sennitfs/internal/version"
 )
 
@@ -15,7 +13,7 @@ type handler func(t *tx, body []byte) (any, *Error)
 func op[T any](fn func(*tx, *T) (any, *Error)) handler {
 	return func(t *tx, body []byte) (any, *Error) {
 		var r T
-		if err := msgpack.Unmarshal(body, &r); err != nil {
+		if err := unmarshal(body, &r); err != nil {
 			return nil, errf(Invalid, "request: %v", err)
 		}
 		return fn(t, &r)
@@ -153,9 +151,6 @@ func (t *tx) run(c *Command) *Reply {
 		}
 	}
 
-	if len(c.Carry) > 0 {
-		panic(storeError{errCarried})
-	}
 	o, ok := ops[c.Op]
 	var rep Reply
 	if !ok {
@@ -392,7 +387,7 @@ func deleteBucket(t *tx, r *DeleteBucket) (any, *Error) {
 	var uploads []string
 	t.scan(key(kUpload), nil, true, func(k, v []byte) bool {
 		var u Upload
-		if msgpack.Unmarshal(v, &u) == nil && u.Bucket == b.ID {
+		if unmarshal(v, &u) == nil && u.Bucket == b.ID {
 			uploads = append(uploads, u.ID)
 		}
 		return true
@@ -1509,7 +1504,7 @@ func (t *tx) endUpload(id string) {
 	var keys [][]byte
 	t.scan(partKey(id, 0)[:len(id)+2], nil, true, func(k, v []byte) bool {
 		var p Part
-		if err := msgpack.Unmarshal(v, &p); err != nil {
+		if err := unmarshal(v, &p); err != nil {
 			panic(storeError{err})
 		}
 		inos, keys = append(inos, p.Ino), append(keys, k)

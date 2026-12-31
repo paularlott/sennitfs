@@ -55,8 +55,8 @@ func rotate(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwrite
 		return fmt.Errorf("%s has a new cluster key already. \"sennit status\" says what is left to do before \"sennit key rotate --finish\"", path)
 	case s.KeyChange != nil || len(s.ClusterKeys) == 1 && s.ClusterKeys[0] != ring[0].ID():
 		return errors.New("the cluster key is being changed already: copy the cluster key file from a machine that has the new one")
-	case s.Info.Level < 7 || len(s.Behind) > 0:
-		return errors.New("all masters and chunk servers have to run, with version 0.7 or newer. Not so: " + strings.Join(s.Behind, ", "))
+	case len(s.Behind) > 0:
+		return errors.New("all masters and chunk servers have to run, with the same version. Not so: " + strings.Join(s.Behind, ", "))
 	}
 	if err := app.Replace(path, []byte(wire.Ring{wire.NewClusterKey(), ring[0]}.String())); err != nil {
 		return err

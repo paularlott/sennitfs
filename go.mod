@@ -12,7 +12,7 @@ require (
 	github.com/paularlott/cli v0.11.0
 	github.com/paularlott/gossip v0.34.0
 	github.com/paularlott/logger v0.4.0
-	github.com/vmihailenco/msgpack/v5 v5.4.1
+	github.com/shamaton/msgpack/v3 v3.3.1
 	github.com/willscott/go-nfs v0.1.1
 	github.com/willscott/go-nfs-client v0.0.1
 	golang.org/x/sys v0.51.0
@@ -48,8 +48,6 @@ require (
 	github.com/prometheus/procfs v0.23.0 // indirect
 	github.com/rasky/go-xdr v0.0.0-20170124162913-1a41d1a06c93 // indirect
 	github.com/rogpeppe/go-internal v1.16.0 // indirect
-	github.com/shamaton/msgpack/v3 v3.3.1 // indirect
-	github.com/vmihailenco/tagparser/v2 v2.0.0 // indirect
 	github.com/zeebo/xxh3 v1.2.1 // indirect
 	golang.org/x/exp v0.0.0-20261221221335-b60be12c2001 // indirect
 	golang.org/x/text v0.45.0 // indirect

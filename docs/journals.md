@@ -61,8 +61,6 @@ A mount whose journal was taken away waits 2 seconds before it asks for the next
 
 ## The masters keep metadata only
 
-Before there were journals the masters held the content of small synced changes for some seconds, as that saved a trip over the network. All of that is gone, with the settings `carry_mb` and `no_carry`.
-
 - One machine changing a file: its journal.
 - Several machines changing the same file: each small change is stored on chunk servers first, and then the masters are told. That is one trip more than before.
 
