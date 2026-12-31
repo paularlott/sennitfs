@@ -8,7 +8,7 @@ On 30 December 2026, on the same three servers with the same scripts, one system
 
 - **Servers:** 30, 30 and 61 GB of memory, a SATA SSD with ext4 each, a storage network of 2.5 Gbit/s with a ping of 0.40 to 0.47 ms. They run other things too, so this is no clean laboratory.
 - **Client:** a mount on the one with 61 GB, which stores chunks as well.
-- **Versions:** SennitFS 0.4.0 (`3466af0`), MooseFS Community Edition 4.59.3, CubeFS 3.6.0.
+- **Versions:** SennitFS 0.6.0 (`b1316ca`), MooseFS Community Edition 4.59.3, CubeFS 3.6.0.
 - **Copies:** two of the content with each. SennitFS and CubeFS have the metadata on three machines, MooseFS on one, with a log of it sent to the other two.
 - **Files:** a PHP project of 123,407 files in 19,428 folders, 1.98 GB.
 
@@ -17,35 +17,37 @@ Middle of the runs, with the lowest and highest in brackets. The best is in bold
 | Test | Unit | Better | SennitFS | MooseFS | CubeFS |
 | --- | --- | --- | --- | --- | --- |
 | **The PHP project** | | | | | |
-| Copied in from a local SSD, `rsync` | seconds | lower | **97, 100**, two runs | 709 (696 to 712) | 1,910, one run |
-| From one folder to another, just mounted | seconds | lower | **106** (105 to 122) | 718 (711 to 725) | 1,944, one run |
-| The same, warm | seconds | lower | **107** (106 to 111) | 724, one run | stopped after 1,500 |
-| `rsync` with nothing to copy, just mounted | seconds | lower | **36.5** (35.7 to 36.9) | 46 (46 to 47) | 134 (134 to 135) |
-| The same, warm | seconds | lower | **9.4** (8.8 to 9.7) | 46 (46 to 49) | 133 (133 to 134) |
+| Copied in from a local SSD, `rsync` | seconds | lower | **98, 99**, two runs | 709 (696 to 712) | 1,910, one run |
+| From one folder to another, just mounted | seconds | lower | **108** (108 to 120) | 718 (711 to 725) | 1,944, one run |
+| The same, warm | seconds | lower | **110** (109 to 115) | 724, one run | stopped after 1,500 |
+| `rsync` with nothing to copy, just mounted | seconds | lower | **37.0** (35.5 to 37.1) | 46 (46 to 47) | 134 (134 to 135) |
+| The same, warm | seconds | lower | **9.3** (9.3 to 9.6) | 46 (46 to 49) | 133 (133 to 134) |
 | Clone of the folder | seconds | lower | **0.03** (0.03 to 0.04) | 0.14 | has none that can be written to |
-| `rm -rf` of a copy, one run each, just mounted and warm | seconds | lower | **30.5**, **28.5** | 46.6, 49.8 | 298, 299 |
+| `rm -rf` of a copy, one run each, just mounted and warm | seconds | lower | **29.9**, **28.9** | 46.6, 49.8 | 298, 299 |
 | **One file of 4 GB** | | | | | |
-| Written, content that doesn't compress | seconds | lower | 18.2 (18.1 to 18.4) | **17.7** (16.7 to 19.7) | 18.0 (16.7 to 18.2) |
-| Read, nothing cached | seconds | lower | **7.4** (7.3 to 7.5) | 11.9 (11.8 to 12.2) | 18.5 (17.7 to 18.6) |
+| Written, content that doesn't compress | seconds | lower | 18.3 (18.0 to 18.3) | **17.7** (16.7 to 19.7) | 18.0 (16.7 to 18.2) |
+| Read, nothing cached | seconds | lower | **7.4** (7.3 to 11.8) | 11.9 (11.8 to 12.2) | 18.5 (17.7 to 18.6) |
 | **20,000 files of 0.3 to 16 KB, 1 process** | | | | | |
-| Made | seconds | lower | **9.8** (9.5 to 9.9) | 47.7 (47.3 to 47.8) | 114.8 (114.3 to 118.9) |
-| Read, nothing cached | seconds | lower | **18.9** (18.0 to 19.3) | 25.0 (24.9 to 25.6) | 37.6 (37.1 to 37.8) |
-| Deleted | seconds | lower | **6.8** (6.7 to 7.0) | 13.5 (13.4 to 13.7) | 59.6 (57.5 to 59.9) |
+| Made | seconds | lower | **9.4** (9.2 to 9.6) | 47.7 (47.3 to 47.8) | 114.8 (114.3 to 118.9) |
+| Read, nothing cached | seconds | lower | **18.6** (18.6 to 18.8) | 25.0 (24.9 to 25.6) | 37.6 (37.1 to 37.8) |
+| Deleted | seconds | lower | **6.8** (6.7 to 6.8) | 13.5 (13.4 to 13.7) | 59.6 (57.5 to 59.9) |
 | **The same, 8 processes** | | | | | |
-| Made | seconds | lower | **6.4** (6.3 to 6.5) | 9.2 (8.8 to 9.6) | 36.6 (36.5 to 37.5) |
-| Read, nothing cached | seconds | lower | **4.2** (4.1 to 4.2) | 4.6 (4.2 to 4.7) | 9.5 (9.4 to 9.5) |
-| Deleted | seconds | lower | **2.3** (2.2 to 2.5) | **2.3** (2.2 to 2.4) | 17.2 (17.1 to 17.2) |
-| **Small changes and databases, two runs** | | | | | |
-| 4 KB written, each synced | writes a second | higher | **2,370, 2,305** | 995, 1,001 | 520, 1,144 |
-| The same, 8 at once in one file | writes a second | higher | **1,952, 1,903** | 1,337, 1,286 | 624, 1,021 |
-| 4 KB read here and there, 4 at once | reads a second | higher | **22,492, 22,044** | 14,379, 12,429 | 13,337, 6,808 |
-| SQLite in WAL mode | inserts a second | higher | **1,103, 1,223** | 411, 416 | 450, 390 |
-| SQLite with a journal file, its default | inserts a second | higher | **166, 160** | 110, 108 | 77, 71 |
-| SQLite in WAL mode, alone | inserts a second | higher | **1,622, 1,687** | 884, 904 | 501, 417 |
-| MariaDB, 1 client | inserts a second | higher | **1,921, 1,856** | 966, 894 | 923, 1,056 |
-| MariaDB, 16 clients | inserts a second | higher | **7,571, 7,403** | 4,402, 4,058 | 3,344, 3,462 |
+| Made | seconds | lower | **6.5** (6.4 to 6.6) | 9.2 (8.8 to 9.6) | 36.6 (36.5 to 37.5) |
+| Read, nothing cached | seconds | lower | **4.1** (4.1 to 4.3) | 4.6 (4.2 to 4.7) | 9.5 (9.4 to 9.5) |
+| Deleted | seconds | lower | **2.2** (2.2 to 2.3) | **2.3** (2.2 to 2.4) | 17.2 (17.1 to 17.2) |
+| **Small changes and databases**, SennitFS six runs, the others two | | | | | |
+| 4 KB written, each synced | writes a second | higher | **2,216** (2,054 to 2,430) | 995, 1,001 | 520, 1,144 |
+| The same, 8 at once in one file | writes a second | higher | **1,841** (1,699 to 1,977) | 1,337, 1,286 | 624, 1,021 |
+| 4 KB read here and there, 4 at once | reads a second | higher | **23,094** (22,453 to 24,736) | 14,379, 12,429 | 13,337, 6,808 |
+| SQLite in WAL mode | inserts a second | higher | **1,197** (1,027 to 1,301) | 411, 416 | 450, 390 |
+| SQLite with a journal file, its default | inserts a second | higher | **163** (162 to 167) | 110, 108 | 77, 71 |
+| SQLite in WAL mode, alone | inserts a second | higher | **1,571** (1,508 to 1,794) | 884, 904 | 501, 417 |
+| MariaDB, 1 client | inserts a second | higher | **1,634** (1,429 to 2,203) | 966, 894 | 923, 1,056 |
+| MariaDB, 16 clients | inserts a second | higher | **6,884** (6,561 to 7,619) | 4,402, 4,058 | 3,344, 3,462 |
 
-SennitFS was measured again with `3466af0` on 31 December, all of it in one run and an hour, with nothing being moved between disks. The other two are from the day before.
+SennitFS was measured again with 0.6.0 on 31 December, in one run of 50 minutes on a new, empty cluster with nothing being moved between disks. The other two are from the day before. All nine copies of the project were compared at the end and had no differences.
+
+**Against 0.4.0** (`3466af0`), which was in this table before, on a cluster that held some 1.9 million files and folders already: the same within what runs differ by. MariaDB did 1,856 to 1,921 and 7,403 to 7,571 then, in two runs. The middle is 7 to 14% lower now and the ranges overlap, so it may have become a little slower.
 
 **Where SennitFS is ahead:** many small files, copies within the storage, clones, reading, and small synced changes, so databases. **Where it is even:** writing a large file, for which the network sets the time, and deleting small files with 8 processes.
 
@@ -53,14 +55,15 @@ SennitFS was measured again with `3466af0` on 31 December, all of it in one run 
 
 | Chunks of | One at a time, 3 runs | 16 at once, 8 runs |
 | --- | --- | --- |
-| 1 MiB, the default | 2,672 to 2,826 reads and 1,143 to 1,209 writes a second | 5,865 to 6,049 and 2,503 to 2,574 |
-| 64 KiB | 2,631 to 2,669 and 1,125 to 1,141 | 5,806 to 6,254 and 2,480 to 2,660 |
+| 1 MiB, the default | 2,657 to 2,715 reads and 1,135 to 1,163 writes a second | 5,906 to 6,233 and 2,517 to 2,652 |
+| 64 KiB | 2,560 to 2,616 and 1,096 to 1,118 | 5,957 to 6,524 and 2,538 to 2,774 |
 
 **What to know about these:**
 
 - **A file closed through SennitFS's mount is still on its way** for some 10 ms, unless a program syncs it or the mount has `--sync`. MooseFS and CubeFS wait at each close. That is a large part of the lead with small files, and a mount that dies loses what was on its way. Without that wait MooseFS took 6.0 ms a file instead of 6.9, and CubeFS 15.4 instead of 17.3. SennitFS with `--sync` took 6.2 ms a file on these servers with an earlier version.
 - **A 4 GB file that compresses to half** SennitFS writes in 10.6 s and reads in 6.1 s. With compression off that is 17.5 and 7.5 s. For content that doesn't compress, turning it off gains next to nothing (17.6, 17.7 and 18.7 s to write, and 17.8, 18.0 and 18.0 s with it on). The other two weren't tried with such a file.
 - **SennitFS stores the same content once.** So its files had new content for each run, but where a copy within the storage is measured, as that is known content by nature. Copying the project in when its content is there already took 92 and 95 s with `eddbe0c`, which was in the table before by mistake. With known content 4 GB are written in 6 s.
+- **One of three reads of 4 GB took 11.8 s**, not 7.4: one server's disk was slower at that moment. The first copy from folder to folder after loading is slower too, 120 s and not 108. Why isn't known: nothing was read from a disk then.
 - **MooseFS moves deleted files to a trash**, for 24 hours by default.
 - **Reading here and there** is mostly a question of how much of the 256 MB file fits in the memory of the mount, which is 128 MB for content unless set (`--content-cache-mb`). The other two weren't given more memory than they take by themselves.
 - **The client stores chunks as well**, with all three systems. With 2 copies on 3 machines two of three reads find one on their own machine, which needs no network. **With many servers, or a client that stores nothing, that is rare or never so.** For SennitFS that was measured with `a3eef21`, by emptying the client's own disk first. The other two weren't tried like that:
@@ -82,7 +85,7 @@ SennitFS was measured again with `3466af0` on 31 December, all of it in one run 
 - **Synced means on two machines, for SennitFS, but not on their disks at that moment.** How long that takes, and what it means if all lose power at once, is in [journals.md](journals.md).
 - **The network** carried 295 MB/s from the client to the other two in a bare test, so 4 GB can't be written there in under 14.6 s.
 - **With chunks of 64 KiB**, before files had journals, SennitFS read 13,224 times a second here and there, and did 558 and 3,403 inserts in MariaDB, one run.
-- **A clone can be used at once.** The masters make the records of its files in the background, which took 9 s, and do those that are asked for first.
+- **A clone can be used at once.** The masters make the records of its files in the background, which took 8 s, and do those that are asked for first.
 - CubeFS's two runs of small changes differ a lot, and why wasn't looked into. Neither it nor MooseFS was tuned beyond what is said here.
 
 ### How safe the data is
