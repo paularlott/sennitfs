@@ -285,6 +285,7 @@ Asking the master for every name and attribute made small files slow. So gateway
 
 - A gateway has a **lease** of a second from the active master, renewed all the time.
 - The master tells it of every change to what it may have, and **acknowledges a change only once every gateway has forgotten the old state**, or that gateway's lease is over.
+- For a gateway that is more than 100,000 keys behind, the list of what it hasn't heard is replaced by one word: forget everything. Changes wait for it as before, from the oldest it hadn't heard of, until it says that it has.
 - A new active master answers nobody until all leases given before are over (1.1 s).
 - After a new master took over, a gateway has another number there. A change that is on its way is sent again with the new one. Under the old one the master would take it for somebody else's, and ask the gateway to give up the very folder it is saving to.
 

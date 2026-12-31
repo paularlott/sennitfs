@@ -11,6 +11,7 @@ type Passed struct {
 	ID      uint64
 	Left    time.Duration // of its lease
 	Pending []meta.Touched
+	Since   uint64 // see watcher
 	Holds   []meta.Held
 	By      string
 	Session uint64
@@ -33,13 +34,14 @@ func (h *Hub) Freeze() []Passed {
 		case w.wake <- struct{}{}: // who waits here is to ask the next one
 		default:
 		}
-		p := Passed{ID: id, Left: w.expires - now, Pending: w.pending, By: w.by, Session: w.session}
+		p := Passed{ID: id, Left: w.expires - now, By: w.by, Session: w.session}
 		if p.Left <= 0 {
 			continue
 		}
 		if w.keys > fewKeys {
-			p.Pending = []meta.Touched{{Index: h.last, All: true}}
+			w.tooMuch(h.last)
 		}
+		p.Pending, p.Since = w.pending, w.since
 		for tag, x := range w.holds {
 			p.Holds = append(p.Holds, meta.Held{Dir: x.dir, Tag: tag})
 		}
@@ -62,7 +64,7 @@ func (h *Hub) Adopt(l []Passed, last uint64) {
 	// Who was a watcher before is one here, so nobody may claim what it held.
 	h.began, h.last = now-2*Over, last
 	for _, p := range l {
-		w := &watcher{expires: now + p.Left, granted: now - Over, pending: p.Pending, wake: make(chan struct{}, 1), holds: map[uint64]*hold{}, by: p.By, session: p.Session}
+		w := &watcher{expires: now + p.Left, granted: now - Over, pending: p.Pending, since: p.Since, wake: make(chan struct{}, 1), holds: map[uint64]*hold{}, by: p.By, session: p.Session}
 		for _, t := range p.Pending {
 			w.keys += len(t.Keys)
 		}

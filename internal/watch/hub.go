@@ -64,11 +64,53 @@ type watcher struct {
 	granted time.Duration
 	pending []meta.Touched // not known to be dealt with, oldest first
 	keys    int
+	// since is set while the first of pending is to forget everything in place of
+	// more than is kept: the oldest change not known to be dealt with. That one is
+	// waited for as before, until the watcher says that it has forgotten.
+	since   uint64
 	wake    chan struct{}
 	holds   map[uint64]*hold // by tag
 	by      string           // the key it came with. With another nobody is this watcher
 	session uint64           // its own, once it has one
 	wanted  map[uint64]bool  // files whose locks others want: see locks.go
+}
+
+// oldest is the first change that a watcher isn't known to have dealt with, 0
+// for none.
+func (w *watcher) oldest() uint64 {
+	if len(w.pending) == 0 {
+		return 0
+	}
+	if w.since != 0 {
+		return w.since
+	}
+	return w.pending[0].Index
+}
+
+// tooMuch replaces all that is pending by one: to forget everything.
+func (w *watcher) tooMuch(last uint64) {
+	w.since = w.oldest()
+	w.pending, w.keys = []meta.Touched{{Index: last, All: true}}, 0
+}
+
+// knows takes in that a watcher dealt with the changes up to ack, and says
+// whether that is news.
+func (w *watcher) knows(ack uint64) bool {
+	n := 0
+	for n < len(w.pending) && w.pending[n].Index <= ack {
+		w.keys -= len(w.pending[n].Keys)
+		n++
+	}
+	if n > 0 {
+		w.keys, w.since = max(w.keys, 0), 0
+		w.pending = append([]meta.Touched(nil), w.pending[n:]...)
+		return true
+	}
+	if w.since != 0 && ack >= w.since { // it was told these before there were too many
+		w.since = ack + 1
+		return true
+	}
+	return false
 }
 
 // NewHub makes one that has unfilled folders filled by f, when they are in the
@@ -96,22 +138,25 @@ func (h *Hub) Publish(l []meta.Touched) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.last = l[len(l)-1].Index
-	n := 0
-	for _, x := range l {
-		n += len(x.Keys)
-	}
 	plain := l
 	if slices.ContainsFunc(l, func(x meta.Touched) bool { return x.Keyed }) {
 		plain = slices.DeleteFunc(slices.Clone(l), func(x meta.Touched) bool { return x.Keyed })
 	}
+	count := func(l []meta.Touched) (n int) {
+		for _, x := range l {
+			n += len(x.Keys)
+		}
+		return n
+	}
+	all, some := count(l), count(plain)
 	for _, w := range h.m {
 		if w.by == "" {
-			w.pending = append(w.pending, plain...)
+			w.pending, w.keys = append(w.pending, plain...), w.keys+some
 		} else {
-			w.pending = append(w.pending, l...)
+			w.pending, w.keys = append(w.pending, l...), w.keys+all
 		}
-		if w.keys += n; w.keys > most {
-			w.pending, w.keys = []meta.Touched{{Index: h.last, All: true}}, 0
+		if w.keys > most {
+			w.tooMuch(h.last)
 		}
 	}
 }
@@ -142,7 +187,7 @@ func (h *Hub) Wait(ctx context.Context, index, but uint64) error {
 		h.mu.Lock()
 		now, next := Now(), time.Duration(0)
 		for id, w := range h.m {
-			if id == but || len(w.pending) == 0 || w.pending[0].Index > index {
+			if o := w.oldest(); id == but || o == 0 || o > index {
 				continue
 			}
 			if now >= w.expires {
@@ -209,14 +254,7 @@ func (h *Hub) Poll(ctx context.Context, r *meta.Watch, confirm func(context.Cont
 			h.mu.Unlock()
 			return &meta.Watched{ID: r.ID}, nil
 		}
-		n := 0
-		for n < len(w.pending) && w.pending[n].Index <= r.Ack {
-			w.keys -= len(w.pending[n].Keys)
-			n++
-		}
-		if n > 0 {
-			w.keys = max(w.keys, 0)
-			w.pending = append([]meta.Touched(nil), w.pending[n:]...)
+		if w.knows(r.Ack) {
 			h.step()
 		}
 	}
