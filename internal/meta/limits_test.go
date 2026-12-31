@@ -79,7 +79,11 @@ func TestLongNames(t *testing.T) {
 	h.must(0, "init", &Init{ChunkSize: 1 << 20, Timing: Timing{Session: 1 << 40}}, nil)
 	h.must(0, "bucket-create", &CreateBucket{Name: "files", Copies: 1}, nil)
 	fits, long := strings.Repeat("x", 128), strings.Repeat("x", 129)
-	for n, want := range map[string]Code{fits: OK, long: Invalid} {
+	for _, n := range []string{fits, long} {
+		want := OK
+		if n == long {
+			want = Invalid
+		}
 		if err := h.apply(0, "upload-start", &StartUpload{ID: n, Bucket: "files", Path: "x"}, nil); errCode(err) != want {
 			t.Errorf("an upload id of %d bytes: %v", len(n), err)
 		}

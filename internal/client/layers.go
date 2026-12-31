@@ -67,7 +67,17 @@ func (c *Client) cut(ctx context.Context, ino uint64) (int, error) {
 
 // partOf puts a piece's content from off on into p, which is all zeros. It gets
 // only the chunks that show there, and with few only the blocks of them.
-func (c *Client) partOf(ctx context.Context, pl meta.Place, servers map[string]string, p []byte, off int, few bool) error {
+func (c *Client) partOf(ctx context.Context, pl *meta.Place, servers map[string]string, p []byte, off int, few bool) error {
+	if len(pl.Piece.Layers) == 0 { // as nearly always
+		if int(pl.Piece.Size) <= off || len(p) == 0 {
+			return nil
+		}
+		b, at, err := c.some(ctx, pl.Piece.Hash, pl.Copies, servers, off, min(off+len(p), int(pl.Piece.Size)), int(pl.Piece.Size), few)
+		if err == nil && off-at < len(b) {
+			copy(p, b[off-at:])
+		}
+		return err
+	}
 	type get struct {
 		h              meta.Hash
 		copies         []meta.Copy
@@ -90,7 +100,7 @@ func (c *Client) partOf(ctx context.Context, pl meta.Place, servers map[string]s
 	for n, l := range piece.Layers {
 		from, to := max(int(l.Off), off), min(int(l.Off)+int(l.Len), off+len(p))
 		if from < to {
-			over = append(over, Span{int64(from - off), p[from-off : to-off]})
+			over = append(over, Span{Off: int64(from - off), Data: p[from-off : to-off]})
 			var copies []meta.Copy
 			if n < len(pl.Layers) {
 				copies = pl.Layers[n]

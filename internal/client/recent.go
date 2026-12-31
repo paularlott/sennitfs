@@ -34,6 +34,7 @@ const (
 	nameSize   = 56
 	placesSize = 112
 	placeSize  = 160
+	layerSize  = 180
 )
 
 // weigh is to be called when what is known of a file has changed. m.mu is held.
@@ -45,6 +46,12 @@ func (m *memory) weigh(k *known) {
 	}
 	if k.places != nil {
 		n += placesSize + placeSize*len(k.places.Places)
+		for x := range k.places.Places {
+			n += layerSize * len(k.places.Places[x].Piece.Layers)
+		}
+	}
+	for a, b := range i.Tags {
+		n += nameSize + len(a) + len(b)
 	}
 	k.size = int64(n)
 	m.size += k.size - was

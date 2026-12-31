@@ -22,8 +22,9 @@ func TestSizes(t *testing.T) {
 	for _, x := range []struct {
 		name             string
 		dirs, files, has int // has pieces known
-	}{{"few in each folder", 40_000, 3, 0}, {"as in a project", 10_000, 10, 0}, {"with where the content is", 10_000, 10, 1},
-		{"large files", 5000, 5, 4}, {"many in each folder", 20, 5000, 0}} {
+		layers           int // on each
+	}{{"few in each folder", 40_000, 3, 0, 0}, {"as in a project", 10_000, 10, 0, 0}, {"with where the content is", 10_000, 10, 1, 0},
+		{"large files", 5000, 5, 4, 0}, {"changed files", 2000, 5, 1, 20}, {"many in each folder", 20, 5000, 0, 0}} {
 		before := heap()
 		m := &memory{c: &Client{cfg: Config{Remember: 1 << 40}}, seen: map[string]uint64{}, older: map[string]uint64{}}
 		m.forget()
@@ -40,6 +41,11 @@ func TestSizes(t *testing.T) {
 				r := &meta.PiecesReply{Inode: i, Places: make([]meta.Place, x.has)}
 				for n := range r.Places {
 					r.Places[n].Copies = make([]meta.Copy, 2)
+					r.Places[n].Piece.Layers = make([]meta.Layer, x.layers)
+					r.Places[n].Layers = make([][]meta.Copy, x.layers)
+					for l := range x.layers {
+						r.Places[n].Layers[l] = make([]meta.Copy, 2)
+					}
 				}
 				m.putPlaces(r, 1)
 			}

@@ -28,7 +28,7 @@ const (
 
 // part puts a piece's content from off on into p, which is all zeros.
 func (c *Client) part(ctx context.Context, pl meta.Place, servers map[string]string, p []byte, off int) error {
-	return c.partOf(ctx, pl, servers, p, off, false)
+	return c.partOf(ctx, &pl, servers, p, off, false)
 }
 
 // some returns the content of a chunk between two places at least, and where in

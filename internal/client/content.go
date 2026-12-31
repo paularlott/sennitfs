@@ -333,25 +333,27 @@ func (c *Client) fill(ctx context.Context, r *meta.PiecesReply, p []byte, off in
 		return 0, nil
 	}
 	places := within(r.Places, uint64(off)/uint64(cs), uint64(off+int64(n)-1)/uint64(cs)) // r may have more than was asked for
-	errs := make(chan error, len(places))
-	for k, pl := range places {
-		one := func() {
-			start := int64(pl.Piece.Idx) * int64(cs) // of this piece
-			from, to := max(off, start), min(off+int64(n), start+int64(cs))
-			if start+int64(pl.Piece.End()) <= from {
-				errs <- nil // nothing but zeros
-				return
-			}
-			errs <- c.partOf(ctx, pl, r.Servers, p[from-off:to-off], int(from-start), few)
+	one := func(pl *meta.Place) error {
+		start := int64(pl.Piece.Idx) * int64(cs) // of this piece
+		from, to := max(off, start), min(off+int64(n), start+int64(cs))
+		if start+int64(pl.Piece.End()) <= from {
+			return nil // nothing but zeros
 		}
-		if k == len(places)-1 {
-			one() // nothing else to do meanwhile
-		} else {
-			go one()
-		}
+		return c.partOf(ctx, pl, r.Servers, p[from-off:to-off], int(from-start), few)
 	}
-	var err error
-	for range places {
+	last := len(places) - 1
+	if last < 0 {
+		return n, nil
+	}
+	if last == 0 {
+		return n, one(&places[0])
+	}
+	errs := make(chan error, last)
+	for k := range last {
+		go func() { errs <- one(&places[k]) }()
+	}
+	err := one(&places[last])
+	for range last {
 		if e := <-errs; e != nil {
 			err = e
 		}
@@ -792,6 +794,7 @@ func (c *Client) commit(ctx context.Context, bucket uint32, blocks []block, chan
 type Span struct {
 	Off  int64
 	Data []byte
+	room int // of the buffer that Data is a part of, once it is split
 }
 
 // WriteAt writes parts of a file, together if they are within 1000 chunks. When
@@ -814,16 +817,7 @@ func (c *Client) WriteAttrs(ctx context.Context, ino uint64, spans []Span, mtime
 	if err != nil {
 		return nil, err
 	}
-	byPiece := map[uint64][]Span{} // offsets within the piece, in the order given
-	for _, s := range spans {
-		for off, data := s.Off, s.Data; len(data) > 0; {
-			idx := uint64(off) / uint64(cs)
-			in := off % int64(cs)
-			n := min(int64(len(data)), int64(cs)-in)
-			byPiece[idx] = append(byPiece[idx], Span{in, data[:n]})
-			off, data = off+n, data[n:]
-		}
-	}
+	byPiece := split(spans, int64(cs))
 	idxs := make([]uint64, 0, len(byPiece))
 	for i := range byPiece {
 		idxs = append(idxs, i)
@@ -1121,11 +1115,27 @@ func (ch *change) on(r *meta.PiecesReply) *meta.PiecesReply {
 // errRemembered means that a copy wasn't where it was remembered to be.
 var errRemembered = errors.New("a chunk isn't where it was")
 
+// split says what of spans goes to which piece, with offsets in that, in the order
+// given.
+func split(spans []Span, cs int64) map[uint64][]Span {
+	of := map[uint64][]Span{}
+	for _, s := range spans {
+		for off, data := s.Off, s.Data; len(data) > 0; {
+			idx, in := uint64(off/cs), off%cs
+			n := min(int64(len(data)), cs-in)
+			of[idx] = append(of[idx], Span{in, data[:n], cap(s.Data)})
+			off, data = off+n, data[n:]
+		}
+	}
+	return of
+}
+
 // uncopied returns the one span that is all of a piece of size bytes, which then needs
 // no copy, or nil. A small part of a large buffer is copied all the same, as the
-// caches would keep all of that.
+// caches would keep all of that. The part itself doesn't tell: the last one ends
+// where the buffer does.
 func uncopied(spans []Span, size int64) []byte {
-	if len(spans) != 1 || spans[0].Off != 0 || int64(len(spans[0].Data)) != size || int64(cap(spans[0].Data)) > 2*size {
+	if len(spans) != 1 || spans[0].Off != 0 || int64(len(spans[0].Data)) != size || int64(spans[0].room) > 2*size {
 		return nil
 	}
 	return spans[0].Data
