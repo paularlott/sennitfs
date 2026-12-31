@@ -28,7 +28,7 @@ func main() {
 			devCommand, runCommand, connecting(mountCommand), connecting(statusCommand),
 			connecting(bucketCommand), connecting(snapshotCommand), connecting(cloneCommand), connecting(sendCommand), connecting(promoteCommand),
 			connecting(userCommand), keyCommand,
-			connecting(serverCommand), connecting(masterCommand), connecting(repairCommand),
+			connecting(serverCommand), connecting(masterCommand), connecting(repairCommand), connecting(alertCommand),
 			cli.GenerateCompletionCommand(),
 		},
 	}

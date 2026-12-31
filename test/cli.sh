@@ -54,6 +54,16 @@ no "run, no unit" "invalid duration" run --config "$c" --master-flush-every 3
 no "run, never flushing" "can't be negative" run --config "$c" --master-flush-every=-1s
 no "run, for a role that isn't there" "no \[chunks\] section" run --config "$c" --chunks-flush-every 3s
 
+# A disk of this machine may be nearly full, which is a warning.
+out=$("$s" status --check --config "$c" 2>&1) && code=0 || code=$?
+case "$code $out" in "0 SENNITFS OK: "*" | masters_up=3;"* | "1 SENNITFS WARNING: "*) ok "status --check" ;; *) fail "status --check ($code)" ;; esac
+out=$("$s" status --check --config /nowhere.toml 2>&1) && code=0 || code=$?
+case "$code $out" in "3 SENNITFS UNKNOWN: "*) ok "  without a configuration" ;; *) fail "  without a configuration ($code)" ;; esac
+out=$("$s" status --check --timeout 2s --masters m1=127.0.0.1:1 --cluster-key-file "$k" 2>&1) && code=0 || code=$?
+case "$code $out" in "2 SENNITFS CRITICAL: "*) ok "  nobody there" ;; *) fail "  nobody there ($code)" ;; esac
+no "alert test, nobody to tell" "tells nobody" alert test --config "$c"
+no "  by all of them" "m3: tells nobody" alert test --all --config "$c"
+
 export SENNIT_CONFIG="$c"
 has "SENNIT_CONFIG" active status
 

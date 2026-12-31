@@ -3,6 +3,7 @@ package command
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -13,12 +14,20 @@ import (
 	"github.com/paularlott/sennitfs/internal/version"
 )
 
+// Exit ends the program with a code, without a word: all was said.
+type Exit int
+
+func (e Exit) Error() string { return fmt.Sprintf("exit code %d", int(e)) }
+
 // Main runs the command that the arguments name, and ends the program if that
 // fails.
 func Main(ctx context.Context, root *cli.Command) {
 	root.Version = number()
 	root.Suggestions = true
 	if err := root.Execute(ctx); err != nil {
+		if e, ok := errors.AsType[Exit](err); ok {
+			os.Exit(int(e))
+		}
 		fmt.Fprintf(os.Stderr, "%s: %v\n", root.Name, err)
 		if old := oneDash(os.Args[1:]); old != "" {
 			fmt.Fprintf(os.Stderr, "Long flags take two dashes: -%s\n", old)

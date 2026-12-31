@@ -18,9 +18,20 @@ import (
 var statusCommand = &cli.Command{
 	Name:  "status",
 	Usage: "Show masters, chunk servers and chunks",
-	Run: ask(func(ctx context.Context, _ *cli.Command, c *client.Client, w *tabwriter.Writer) error {
-		return status(ctx, c, w)
-	}),
+	Description: "With --check it says in one line whether all is well, for programs such as Nagios. The exit code is 0 if it is, 1 for a warning, " +
+		"2 for a problem or when no active master answers, and 3 when that can't be told, such as without a key.",
+	Flags: []cli.Flag{
+		&cli.BoolFlag{Name: "check", Usage: "one line, and an exit code: 0 all is well, 1 warning, 2 critical, 3 unknown"},
+		&cli.DurationFlag{Name: "timeout", DefaultValue: 15 * time.Second, Usage: "how long --check waits for an answer"},
+	},
+	Run: func(ctx context.Context, cmd *cli.Command) error {
+		if cmd.GetBool("check") {
+			return check(ctx, cmd)
+		}
+		return ask(func(ctx context.Context, _ *cli.Command, c *client.Client, w *tabwriter.Writer) error {
+			return status(ctx, c, w)
+		})(ctx, cmd)
+	},
 }
 
 func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
@@ -30,6 +41,19 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 	}
 	for _, l := range s.Single() {
 		fmt.Fprintln(w, "NO REDUNDANCY: "+l)
+	}
+	for _, a := range s.Alerts {
+		if a.Raised == 0 {
+			continue
+		}
+		word := "WARNING"
+		if a.Level == meta.AlertBad {
+			word = "PROBLEM"
+		}
+		if a.Ending {
+			word = "PASSING " + word
+		}
+		fmt.Fprintf(w, "%s since %s: %s\n", word, time.Unix(0, a.Since).Format("2006-01-02 15:04"), a.Text)
 	}
 	fmt.Fprintln(w, "MASTER\tADDRESS\tSTATE\tEPOCH\tLAST ENTRY\tAPPLIED")
 	for _, m := range s.Masters {
