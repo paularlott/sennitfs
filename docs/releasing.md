@@ -23,9 +23,9 @@ Apple's ticket can't be attached to a program that isn't an app, so macOS asks A
 
 1. Raise `Version` in `internal/version`: the second number if anything changed in what is stored or sent, else the third.
 2. Commit, and have `../homebrew-tap` up to date.
-3. `task release LICENSE_ID=...`, with the licence's SPDX name for Homebrew.
+3. `task release`
 4. Commit and push the formula in `../homebrew-tap`.
 
 `REPO`, `REGISTRY`, `HUB` and `TAP` can be given in the same way if they are others than `paularlott/sennit`, `paularlott`, Docker Hub and `../homebrew-tap`. `BUILD_WITH` is `docker`, `podman` or `apple`.
 
-Nothing is tagged or pushed before Apple has accepted the binaries. **`task release` refuses as long as there is no `LICENSE.txt`**: see [NOTICE.md](../NOTICE.md).
+Nothing is tagged or pushed before Apple has accepted the binaries.

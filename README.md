@@ -55,4 +55,4 @@ That is a whole cluster on this machine, with a web UI at http://127.0.0.1:7780 
 
 ## Licence
 
-None chosen yet. Some of the S3 code comes from Knot Pro, whose licence is commercial. See [NOTICE.md](NOTICE.md).
+[Apache 2.0](LICENSE.txt). What comes from others is listed in [NOTICE.md](NOTICE.md).

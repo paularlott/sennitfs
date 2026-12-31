@@ -7,6 +7,6 @@
 !/third_party
 !/web/ALPINE-LICENSE
 !/NOTICE.md
-!/LICENSE*
+!/LICENSE.txt
 **/.DS_Store
 **/*_test.go

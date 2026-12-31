@@ -1,14 +1,17 @@
 # Notices
 
-**SennitFS itself has no licence yet.** That is for Paul Arlott to choose.
+SennitFS
+Copyright 2026 Paul Arlott
 
-## From Knot Pro (commercial licence, copyright Paul Arlott)
+Licensed under the Apache License, Version 2.0. The full text is in `LICENSE.txt`.
+
+## From Knot Pro (copyright Paul Arlott)
 
 The S3 server started from Knot Pro's `internal/filestore/s3`. It was changed a lot, but these files are derived from it and say so at the top:
 
 - `internal/s3/server.go`, `list.go`, `multipart.go`, `sigv4.go`, `chunked.go`, `objects.go`
 
-Before SennitFS gets an open licence, Paul has to decide that this code may be under it.
+Knot Pro itself has a commercial licence. What is in these files is under the Apache License 2.0 here, by decision of its owner.
 
 ## From knot (Apache 2.0)
 

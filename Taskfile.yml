@@ -9,7 +9,7 @@ vars:
     sh: go run ./scripts/getversion
   # Each can be given: task container REGISTRY=me
   REPO: '{{.REPO | default "paularlott/sennit"}}' # on GitHub, for releases
-  LICENSE_ID: '{{.LICENSE_ID | default ""}}' # SPDX name for Homebrew, such as Apache-2.0
+  LICENSE_ID: Apache-2.0
   REGISTRY: '{{.REGISTRY | default "paularlott"}}'
   HUB: '{{.HUB | default "registry-1.docker.io/"}}'
   IMAGE: "{{.REGISTRY}}/{{.PROJECT_NAME}}"
@@ -77,8 +77,7 @@ tasks:
         else
           echo "no codesign here: {{.GOOS}}/{{.GOARCH}} is left as Go made it" >&2
         fi
-      - cp NOTICE.md "{{.OUTPUT_DIR}}/THIRD_PARTY_LICENSES.txt" "{{.STAGE}}/"
-      - if [ -f LICENSE.txt ]; then cp LICENSE.txt "{{.STAGE}}/"; fi
+      - cp LICENSE.txt NOTICE.md "{{.OUTPUT_DIR}}/THIRD_PARTY_LICENSES.txt" "{{.STAGE}}/"
       - zip -q -j -X "{{.ZIP}}" "{{.STAGE}}"/*
       - rm -rf "{{.STAGE}}"
 
@@ -186,8 +185,6 @@ tasks:
       - |
         bad=0
         no() { echo "not ready: $1" >&2; bad=1; }
-        [ -f LICENSE.txt ] || no "there is no LICENSE.txt. See NOTICE.md: a licence has to be chosen, also for what came from Knot Pro"
-        [ -n "{{.LICENSE_ID}}" ] || no "LICENSE_ID isn't set, which Homebrew shows"
         [ -z "$(git status --porcelain)" ] || no "there are changes that aren't committed"
         git remote get-url origin >/dev/null 2>&1 || no "there is no remote called origin"
         [ -d "{{.TAP | default "../homebrew-tap"}}" ] || no "there is no ../homebrew-tap"

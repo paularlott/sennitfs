@@ -12,10 +12,9 @@ What others would need before they trust it with files they care about:
 4. **A full cluster.** What programs, masters and compaction do when all disks are full, and that deleting gets it going again, needs a test of its own.
 5. **Losing a disk, a server and power on real machines**, not only in containers: pull the plug on one and on all, and compare all content after.
 6. **A failed disk replaced**, step by step in the docs, by somebody who hasn't built this.
-7. **Packages:** a systemd unit, `.deb` and an image, with defaults that suit three small machines, and releases that are signed.
-8. **A licence**, and what is to become of the parts that came from elsewhere.
-9. **A new cluster key for a running cluster.** There is no way yet.
-10. **Two masters:** with one of them dead nothing can be written. [Getting started](getting-started.md) says so.
+7. **Packages:** a systemd unit and a `.deb`, with defaults that suit three small machines. [Zips, an image and Homebrew](releasing.md) are ready, but nothing is published yet.
+8. **A new cluster key for a running cluster.** There is no way yet.
+9. **Two masters:** with one of them dead nothing can be written. [Getting started](getting-started.md) says so.
 
 ## 1. More for tags
 

@@ -10,7 +10,7 @@ COPY . ./
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/sennit ./cmd/sennit \
  && go run ./scripts/licenses -out /out/licenses/THIRD_PARTY_LICENSES.txt -platforms "${TARGETOS}/${TARGETARCH}" \
- && cp NOTICE.md /out/licenses/ && if [ -f LICENSE.txt ]; then cp LICENSE.txt /out/licenses/; fi
+ && cp LICENSE.txt NOTICE.md /out/licenses/
 
 FROM ${DOCKER_HUB}library/alpine:3.22
 ARG VERSION=0.0.0
@@ -33,4 +33,5 @@ CMD ["run", "--config", "/etc/sennitfs/sennit.toml"]
 LABEL org.opencontainers.image.version=v${VERSION} \
       org.opencontainers.image.title=SennitFS \
       org.opencontainers.image.description="A distributed filesystem built for performance and resilience" \
+      org.opencontainers.image.licenses=Apache-2.0 \
       org.opencontainers.image.source="https://github.com/paularlott/sennit"

@@ -16,9 +16,7 @@ import (
 const formula = `class Sennit < Formula
 	desc "Distributed filesystem with S3, NFS and a mount for Linux"
 	homepage "https://github.com/{{ .Repo }}"
-	{{- if .License }}
 	license "{{ .License }}"
-	{{- end }}
 	version "{{ .Version }}"
 
 	on_macos do
@@ -57,7 +55,7 @@ func main() {
 	bin := flag.String("bin", "bin", "folder with the zips")
 	out := flag.String("out", "../homebrew-tap", "the tap's folder")
 	repo := flag.String("repo", "paularlott/sennit", "GitHub repository with the releases")
-	license := flag.String("license", "", "SPDX name of the licence")
+	license := flag.String("license", "Apache-2.0", "SPDX name of the licence")
 	flag.Parse()
 	if err := run(*bin, *out, *repo, *license); err != nil {
 		fmt.Fprintln(os.Stderr, "homebrew-formula:", err)
