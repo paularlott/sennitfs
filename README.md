@@ -53,6 +53,10 @@ That is a whole cluster on this machine, with a web UI at http://127.0.0.1:7780 
 
 **The name:** *sennit* is a sailors' word for cord braided by hand from several strands. None of them is the rope, and it holds when one parts. Here the strands are your machines.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md).
+
 ## Licence
 
 [Apache 2.0](LICENSE.txt). What comes from others is listed in [NOTICE.md](NOTICE.md).
