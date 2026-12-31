@@ -384,8 +384,9 @@ func (c *Client) EndUpload(ctx context.Context, id string) error {
 	return c.Do(ctx, "upload-end", &meta.EndUpload{ID: id}, nil)
 }
 
-func (c *Client) Upload(ctx context.Context, id string) (*meta.UploadReply, error) {
-	return ask[meta.UploadReply](c, ctx, "upload", &meta.QUpload{ID: id})
+// Upload returns an upload, with the parts it has so far if they are wanted.
+func (c *Client) Upload(ctx context.Context, id string, parts bool) (*meta.UploadReply, error) {
+	return ask[meta.UploadReply](c, ctx, "upload", &meta.QUpload{ID: id, NoParts: !parts})
 }
 
 func (c *Client) Uploads(ctx context.Context, bucket string) ([]*meta.Upload, error) {

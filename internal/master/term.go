@@ -415,14 +415,10 @@ func (t *term) allocate(q *meta.QAllocate) (*meta.Allocation, error) {
 
 // reachable leaves the addresses of chunk servers that are down out of an
 // answer, so nobody waits for them, except for chunks that are nowhere else.
-func (t *term) reachable(b []byte) ([]byte, error) {
-	var r meta.PiecesReply
-	if err := meta.Decode(b, &r); err != nil {
-		return nil, err
-	}
+func (t *term) reachable(r *meta.PiecesReply) error {
 	p, err := t.places()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	all := r.Servers
 	r.Servers = map[string]string{}
@@ -446,7 +442,7 @@ func (t *term) reachable(b []byte) ([]byte, error) {
 			}
 		})
 	}
-	return meta.Encode(&r), nil
+	return nil
 }
 
 // pace spreads bytes over time.
@@ -529,32 +525,55 @@ func (t *term) purge() {
 // deleting has chunk servers delete what was condemned long enough ago.
 func (t *term) deleting() {
 	every := min(max(t.m.cfg.Timing.DeleteWait/10, time.Second), 30*time.Second)
+	next := map[string]int64{} // when there can be something for a server again
 	for sleep(t.ctx, every) {
 		p, err := t.places()
 		if err != nil {
 			continue
 		}
-		for _, s := range p.servers {
-			if s.where == up {
-				t.deleteOn(s)
+		var now int64
+		if t.view(func(v *meta.View) error { now = logNow(v); return nil }) != nil {
+			continue
+		}
+		for id, s := range p.servers {
+			if s.where == up && now >= next[id] {
+				next[id] = t.deleteOn(s)
 			}
 		}
 	}
 }
 
-func (t *term) deleteOn(s *server) {
+// deleteOn does it on one server, and returns before when there is nothing else
+// to delete on it: going through hundreds of thousands takes a while. The time of
+// the log never goes back, so nothing condemned later can be due before.
+func (t *term) deleteOn(s *server) (next int64) {
+	wait := int64(t.m.cfg.Timing.DeleteWait)
+	if t.view(func(v *meta.View) error { next = v.Info().Now + wait; return nil }) != nil {
+		return 0
+	}
+	again := false // some that are due are still there
+	defer func() {
+		if again {
+			next = 0
+		}
+	}()
 	var after *meta.Stamp
 	for t.ctx.Err() == nil {
 		var list []meta.Condemned
 		var now int64
-		if t.view(func(v *meta.View) error { list, now = v.CondemnedOn(s.ID, after, 200), logNow(v); return nil }) != nil || len(list) == 0 {
-			return
+		if t.view(func(v *meta.View) error { list, now = v.CondemnedOn(s.ID, after, 200), logNow(v); return nil }) != nil {
+			return 0
+		}
+		if len(list) == 0 {
+			return next
 		}
 		after = &list[len(list)-1].Stamp
 		req := &wire.DeleteChunks{Epoch: t.epoch}
 		sizes := map[meta.Stamp]uint32{}
 		for _, c := range list {
-			if now-c.At >= int64(t.m.cfg.Timing.DeleteWait) {
+			if now-c.At < wait {
+				next = min(next, c.At+wait)
+			} else {
 				sizes[c.Stamp] = c.Size
 				req.Items = append(req.Items, wire.Item{Hash: c.Hash, Copy: meta.Copy{Server: s.ID, Disk: c.Disk, Stamp: c.Stamp}})
 			}
@@ -565,7 +584,7 @@ func (t *term) deleteOn(s *server) {
 		var v wire.Verified
 		if err := t.call(s.Addr, "/chunks/delete", time.Minute, req, &v); err != nil || len(v.States) != len(req.Items) {
 			t.log.Warn("deleting condemned chunks", "server", s.ID, "error", err)
-			return
+			return 0
 		}
 		done := &meta.Deleted{}
 		for i, x := range req.Items {
@@ -573,9 +592,10 @@ func (t *term) deleteOn(s *server) {
 				done.Copies = append(done.Copies, meta.Receipt{Hash: x.Hash, Copy: x.Copy})
 			}
 		}
+		again = again || len(done.Copies) < len(req.Items)
 		if len(done.Copies) > 0 {
 			if err := t.m.own(t.ctx, "deleted", done, nil); err != nil {
-				return
+				return 0
 			}
 			t.bal.mu.Lock()
 			for _, x := range done.Copies {
@@ -588,4 +608,5 @@ func (t *term) deleteOn(s *server) {
 			t.bal.mu.Unlock()
 		}
 	}
+	return 0
 }

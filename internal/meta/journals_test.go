@@ -92,7 +92,7 @@ func TestJournalRules(t *testing.T) {
 	ask := func(q *Query, name string, body any) Code {
 		t.Helper()
 		q.Name, q.Body = name, Encode(body)
-		a, err := s.ReadQuery(q, nil)
+		a, err := s.ReadQuery(q, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -394,10 +394,7 @@ func (v *View) Chunks(after *Hash, max int) (list []*Chunk) {
 		start = append(chunkKey(*after), 0)
 	}
 	v.t.scan(key(kChunk), start, true, func(k, val []byte) bool {
-		c := &Chunk{}
-		if err := Decode(val, c); err != nil {
-			panic(storeError{err})
-		}
+		c := unpackChunk(val)
 		copy(c.Hash[:], k[1:])
 		list = append(list, c)
 		return len(list) < max
@@ -463,9 +460,16 @@ func (v *View) Bucket(name string) (*Bucket, error) {
 }
 
 func (v *View) BucketByID(id uint32) (*Bucket, bool) { return v.t.bucketByID(id) }
-func (v *View) Servers() []*Server                   { return all[Server](v, kServer) }
-func (v *View) Users() []*User                       { return all[User](v, kUser) }
-func (v *View) Sessions() []*Session                 { return all[Session](v, kSession) }
+func (v *View) Servers() (list []*Server) {
+	v.t.scan(key(kServer), nil, true, func(_, val []byte) bool {
+		list = append(list, serverOf(val).clone())
+		return true
+	})
+	return list
+}
+
+func (v *View) Users() []*User       { return all[User](v, kUser) }
+func (v *View) Sessions() []*Session { return all[Session](v, kSession) }
 
 func (v *View) User(accessKey string) (*User, bool) {
 	return load[User](v.t, key(kUser, []byte(accessKey)))
@@ -488,10 +492,13 @@ func (v *View) KeptBy(ino uint64) uint64 { by, _ := v.t.keptBy(ino); return by }
 // TestLock returns the lock in the way of l, nil for none.
 func (v *View) TestLock(ino uint64, l *Lock) *Lock { return Conflict(v.t.locks(ino), l) }
 
-func (v *View) Upload(id string) (*Upload, []Part, error) {
+func (v *View) Upload(id string, withParts bool) (*Upload, []Part, error) {
 	u, ok := load[Upload](v.t, key(kUpload, []byte(id)))
 	if !ok {
 		return nil, nil, errf(NoEntry, "upload %s", id)
+	}
+	if !withParts {
+		return u, nil, nil
 	}
 	var parts []Part
 	v.t.scan(partKey(id, 0)[:len(id)+2], nil, true, func(_, val []byte) bool {

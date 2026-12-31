@@ -481,7 +481,7 @@ func TestMultipart(t *testing.T) {
 			want(t, cl.PutPart(ctx, "u1", meta.Part{N: n + 1, Ino: x.Ino, Size: uint64(x.Size), ETag: x.ETag()}), meta.OK)
 			all = append(all, data...)
 		}
-		u, err := cl.Upload(ctx, "u1")
+		u, err := cl.Upload(ctx, "u1", true)
 		want(t, err, meta.OK)
 		var inos []uint64
 		for _, p := range u.Parts {
@@ -494,7 +494,7 @@ func TestMultipart(t *testing.T) {
 		if !bytes.Equal(content(t, cl, i), all) {
 			t.Fatalf("parts of %v came back different", sizes)
 		}
-		_, err = cl.Upload(ctx, "u1")
+		_, err = cl.Upload(ctx, "u1", true)
 		want(t, err, meta.NoEntry)
 	}
 }

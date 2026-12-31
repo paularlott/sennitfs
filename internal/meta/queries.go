@@ -59,9 +59,12 @@ type (
 	// QDifferences compares a folder in two snapshots: see Differences.
 	QDifferences struct{ Bucket, Old, New, Path, After string } // "differences"
 	QUsers       struct{}                                       // "users" -> []*User, without secrets
-	QUpload      struct{ ID string }                            // "upload" -> UploadReply
-	QUploads     struct{ Bucket string }                        // "uploads" -> []*Upload
-	UploadReply  struct {
+	QUpload      struct {                                       // "upload" -> UploadReply
+		ID      string
+		NoParts bool // they aren't needed
+	}
+	QUploads    struct{ Bucket string } // "uploads" -> []*Upload
+	UploadReply struct {
 		Upload *Upload
 		Bucket string // its name
 		Parts  []Part
@@ -390,7 +393,7 @@ var queries = map[string]func(v *View, body []byte) (any, error){
 	}),
 	"keys": query(func(v *View, q *QKeys) (any, error) { return v.Keys(), nil }),
 	"upload": query(func(v *View, q *QUpload) (any, error) {
-		u, parts, err := v.Upload(q.ID)
+		u, parts, err := v.Upload(q.ID, !q.NoParts)
 		if err != nil {
 			return nil, err
 		}
@@ -424,17 +427,19 @@ func query[Q any](fn func(*View, *Q) (any, error)) func(*View, []byte) (any, err
 // RunQuery answers a query from the state, or returns nil for one that isn't
 // answered from it.
 func (s *State) RunQuery(name string, body []byte) (*Answer, error) {
-	return s.ReadQuery(&Query{Name: name, Body: body}, nil)
+	return s.ReadQuery(&Query{Name: name, Body: body}, nil, nil)
 }
 
 // ReadQuery is RunQuery for somebody, and tells saw, if it isn't nil, which folders
-// it looked at.
-func (s *State) ReadQuery(q *Query, saw func(dir uint64)) (*Answer, error) {
+// it looked at. The answer to one about pieces is given to pieces, if that isn't
+// nil, before it is encoded.
+func (s *State) ReadQuery(q *Query, saw func(dir uint64), pieces func(*PiecesReply) error) (*Answer, error) {
 	fn, known := queries[q.Name]
 	if !known {
 		return nil, nil
 	}
 	a := &Answer{}
+	var r *PiecesReply
 	err := s.View(func(v *View) error {
 		v.t.saw, v.t.asker = saw, &asker{q.Session, q.Taking}
 		if q.Taking != (JournalID{}) {
@@ -449,9 +454,19 @@ func (s *State) ReadQuery(q *Query, saw func(dir uint64)) (*Answer, error) {
 		if err != nil {
 			return err
 		}
+		if p, ok := x.(*PiecesReply); ok && pieces != nil {
+			r = p // nothing in it is the store's or anybody else's
+			return nil
+		}
 		a.Body = Encode(x)
 		return nil
 	})
+	if err == nil && r != nil {
+		if err := pieces(r); err != nil {
+			return nil, err
+		}
+		a.Body = Encode(r)
+	}
 	var e *Error
 	if errors.As(err, &e) && e.Code != Internal {
 		a.Err, err = e, nil

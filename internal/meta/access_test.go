@@ -308,7 +308,7 @@ func TestLimitedKey(t *testing.T) {
 		{"bucket", func(b *Bucket, _ *Inode, _ string) any { return &QBucket{b.Name} }},
 		{"uploads", func(b *Bucket, _ *Inode, _ string) any { return &QUploads{b.Name} }},
 		{"test-lock", func(_ *Bucket, i *Inode, _ string) any { return &QTestLock{Ino: i.Ino} }},
-		{"upload", func(_ *Bucket, _ *Inode, up string) any { return &QUpload{up} }},
+		{"upload", func(_ *Bucket, _ *Inode, up string) any { return &QUpload{ID: up} }},
 	} {
 		ask := func(b *Bucket, i *Inode, up string) error {
 			return s.MayQuery(limited, &Query{Name: x.q, Body: Encode(x.body(b, i, up))})

@@ -654,17 +654,12 @@ func (m *Master) query(ctx context.Context, q *meta.Query) (*meta.Answer, error)
 	if err := t.hub.Tested(ctx, q, m.state); err != nil {
 		return nil, err
 	}
-	r, err := t.hub.Query(ctx, q.Watcher, func(saw func(uint64)) (*meta.Answer, error) { return m.state.ReadQuery(q, saw) })
+	r, err := t.hub.Query(ctx, q.Watcher, func(saw func(uint64)) (*meta.Answer, error) { return m.state.ReadQuery(q, saw, t.reachable) })
 	if err != nil {
 		return nil, err
 	}
 	if r == nil {
 		return nil, &meta.Error{Code: meta.Invalid, Text: "unknown query " + q.Name}
-	}
-	if q.Name == "pieces" && r.Err == nil {
-		if r.Body, err = t.reachable(r.Body); err != nil {
-			return nil, err
-		}
 	}
 	if r.Body, err = a.Trim(q.Name, r.Body); err != nil {
 		return nil, err

@@ -2,8 +2,10 @@ package client
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/paularlott/sennit/internal/meta"
 )
@@ -18,7 +20,22 @@ type large struct {
 	mu      sync.Mutex
 	files   map[uint64]*largeFile
 	windows map[window]*largePlaces
+	weight  int // of all windows
+	asked   map[askedFor]*asking
 	clock   uint64
+}
+
+// askedFor is a window of a file as it was when Data was this.
+type askedFor struct {
+	window
+	data uint64
+}
+
+// asking is somebody asking for a window, for all who want it.
+type asking struct {
+	done chan struct{}
+	r    *meta.PiecesReply
+	err  error
 }
 
 // largeFile is how a file is being read, by several at once perhaps.
@@ -60,8 +77,73 @@ type window struct{ ino, n uint64 }
 // largePlaces is where a window's pieces are, for the content that r.Inode.Data
 // names. That number changes with every change of the content.
 type largePlaces struct {
-	used uint64
-	r    *meta.PiecesReply
+	used   uint64
+	at     time.Time // when that was
+	r      *meta.PiecesReply
+	weight int // about how many bytes it takes
+}
+
+// weigh is about how many bytes r takes.
+func weigh(r *meta.PiecesReply) int {
+	n := len(r.Places)
+	for k := range r.Places {
+		n += len(r.Places[k].Piece.Layers)
+	}
+	return n * placeBytes
+}
+
+// put keeps where a window's pieces are, unless something newer is known. Those
+// not used for the longest go when all of them take too much. l.mu is held.
+func (l *large) put(w window, r *meta.PiecesReply) {
+	x := l.windows[w]
+	if x == nil {
+		x = &largePlaces{}
+		if len(l.windows) >= largeWindows {
+			l.dropOldest()
+		}
+		l.windows[w] = x
+	} else if x.r.Inode.Data > r.Inode.Data {
+		return
+	}
+	n := weigh(r)
+	l.weight += n - x.weight
+	l.clock++
+	x.used, x.at, x.r, x.weight = l.clock, time.Now(), r, n
+	for l.weight > l.most() && len(l.windows) > 1 {
+		l.dropOldest()
+	}
+}
+
+// most is how many bytes all windows may take.
+func (l *large) most() int { return int(max(l.c.cfg.Remember/4, 16<<20)) }
+
+func (l *large) dropOldest() {
+	var oldest window
+	least := ^uint64(0)
+	for w, x := range l.windows {
+		if x.used < least {
+			oldest, least = w, x.used
+		}
+	}
+	l.drop(oldest)
+}
+
+func (l *large) drop(w window) {
+	if x := l.windows[w]; x != nil {
+		l.weight -= x.weight
+		delete(l.windows, w)
+	}
+}
+
+// tidy drops what wasn't used for so long.
+func (l *large) tidy(age time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for w, x := range l.windows {
+		if time.Since(x.at) >= age {
+			l.drop(w)
+		}
+	}
 }
 
 const (
@@ -73,12 +155,13 @@ const (
 	largeAhead   = 16       // chunks, or
 	largeBytes   = 16 << 20 // if that is more
 	largeAtOnce  = 32
-	largeStart   = 4 // for every quarter of a chunk read in order one is fetched ahead
-	largeShuffle = 2 // chunks: so far out of order reads can come, as several are on their way at once
+	largeStart   = 4   // for every quarter of a chunk read in order one is fetched ahead
+	placeBytes   = 230 // about what a piece or a layer takes, with where its copies are
+	largeShuffle = 2   // chunks: so far out of order reads can come, as several are on their way at once
 )
 
 func newLarge(c *Client) *large {
-	return &large{c: c, slots: make(chan struct{}, largeAtOnce), files: map[uint64]*largeFile{}, windows: map[window]*largePlaces{}}
+	return &large{c: c, slots: make(chan struct{}, largeAtOnce), files: map[uint64]*largeFile{}, windows: map[window]*largePlaces{}, asked: map[askedFor]*asking{}}
 }
 
 // file is with l.mu held.
@@ -122,26 +205,54 @@ func (l *large) places(ctx context.Context, ino, first uint64, count, cs int, fr
 		return c.pieces(ctx, ino, first, count, fresh)
 	}
 	w := window{ino, n}
+	var mine *asking
 	if !fresh {
+		// The file was as i says when this read began, so what is newer than that is
+		// as right to read. It is there when a change was made just now.
 		l.mu.Lock()
-		if x := l.windows[w]; x != nil && x.r.Inode.Data == i.Data {
+		if x := l.windows[w]; x != nil && x.r.Inode.Data >= i.Data {
 			l.clock++
-			x.used = l.clock
+			x.used, x.at = l.clock, time.Now()
 			r := *x.r
 			l.mu.Unlock()
-			r.Inode = i
+			if r.Inode.Data == i.Data {
+				r.Inode = i // its attributes may be newer
+			}
 			return &r, true, nil
 		}
-		l.mu.Unlock()
+		// An answer that somebody waits for already does for this content too. If
+		// they don't get one, this asks for itself.
+		k := askedFor{w, i.Data}
+		if a := l.asked[k]; a != nil {
+			l.mu.Unlock()
+			select {
+			case <-a.done:
+			case <-ctx.Done():
+				return nil, false, ctx.Err()
+			}
+			if a.err == nil && a.r.Inode.Data >= i.Data {
+				r := *a.r
+				return &r, true, nil
+			}
+		} else {
+			mine = &asking{done: make(chan struct{}), err: errors.New("not answered")}
+			l.asked[k] = mine
+			l.mu.Unlock()
+			defer func() {
+				l.mu.Lock()
+				delete(l.asked, k)
+				l.mu.Unlock()
+				close(mine.done)
+			}()
+		}
 	}
 	r, remembered, err := c.pieces(ctx, ino, n*largeWindow, largeWindow, fresh)
+	if mine != nil {
+		mine.r, mine.err = r, err
+	}
 	if err == nil && !remembered {
 		l.mu.Lock()
-		if l.windows[w] == nil {
-			dropOldest(l.windows, largeWindows, func(x *largePlaces) uint64 { return x.used })
-		}
-		l.clock++
-		l.windows[w] = &largePlaces{l.clock, r}
+		l.put(w, r)
 		l.mu.Unlock()
 	}
 	return r, remembered, err
@@ -149,33 +260,44 @@ func (l *large) places(ctx context.Context, ino, first uint64, count, cs int, fr
 
 // changed brings what is known of a file up to date with a change made here.
 func (l *large) changed(ch *change) {
+	parts := map[uint64]*change{} // by window
+	part := func(idx uint64) *change {
+		p := parts[idx/largeWindow]
+		if p == nil {
+			p = &change{i: ch.i, was: ch.was, s: ch.s}
+			parts[idx/largeWindow] = p
+		}
+		return p
+	}
+	for _, b := range ch.blocks {
+		p := part(b.idx)
+		p.blocks = append(p.blocks, b)
+	}
+	for _, a := range ch.adds {
+		p := part(a.Idx)
+		p.adds = append(p.adds, a)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for w, x := range l.windows {
 		if w.ino != ch.i.Ino || x.r.Inode.Data != ch.was {
 			continue
 		}
-		in := func(idx uint64) bool { return idx/largeWindow == w.n }
-		here := *ch
-		here.blocks, here.adds = nil, nil
-		for _, b := range ch.blocks {
-			if in(b.idx) {
-				here.blocks = append(here.blocks, b)
-			}
-		}
-		for _, a := range ch.adds {
-			if in(a.Idx) {
-				here.adds = append(here.adds, a)
-			}
-		}
-		if len(here.blocks)+len(here.adds) == 0 {
+		if p := parts[w.n]; p != nil {
+			l.replace(x, p.on(x.r))
+		} else {
 			r := *x.r
 			r.Inode = ch.i
 			x.r = &r
-			continue
 		}
-		x.r = here.on(x.r)
 	}
+}
+
+// replace is for a window whose places changed without being used. l.mu is held.
+func (l *large) replace(x *largePlaces, r *meta.PiecesReply) {
+	n := weigh(r)
+	l.weight += n - x.weight
+	x.r, x.weight = r, n
 }
 
 // folded brings it up to date after one chunk was made of a piece. Asking for the
@@ -190,10 +312,10 @@ func (l *large) folded(ino uint64, f *foldedPiece) {
 	}
 	r, ok := f.on(x.r)
 	if !ok {
-		delete(l.windows, w)
+		l.drop(w)
 		return
 	}
-	x.r = r
+	l.replace(x, r)
 }
 
 // read notes a read, and fetches what comes next when the file is read in order.

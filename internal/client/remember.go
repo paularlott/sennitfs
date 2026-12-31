@@ -833,5 +833,6 @@ func (m *memory) run() {
 		}
 		m.mu.Unlock()
 		m.c.ahead.tidy(m.c.cfg.RememberAge)
+		m.c.large.tidy(m.c.cfg.RememberAge)
 	}
 }

@@ -10,11 +10,13 @@ func be8u(b []byte) uint64 { return binary.BigEndian.Uint64(b) }
 func chunkKey(h Hash) []byte { return key(kChunk, h[:]) }
 
 func (t *tx) chunk(h Hash) (*Chunk, bool) {
-	c, ok := load[Chunk](t, chunkKey(h))
-	if ok {
-		c.Hash = h
+	b, ok := t.get(chunkKey(h))
+	if !ok {
+		return nil, false
 	}
-	return c, ok
+	c := unpackChunk(b)
+	c.Hash = h
+	return c, true
 }
 
 // uses keeps the count of what uses each chunk while an entry changes files.
@@ -168,8 +170,8 @@ func (t *tx) machine(server string) string {
 	if ok {
 		return m
 	}
-	if s, ok := load[Server](t, key(kServer, []byte(server))); ok {
-		m = s.Machine
+	if b, ok := t.get(key(kServer, []byte(server))); ok {
+		m = serverOf(b).Machine
 	}
 	if t.dirty != nil { // others can be read by several at once
 		if t.on == nil {

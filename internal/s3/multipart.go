@@ -58,8 +58,8 @@ func (rq *request) startUpload() error {
 
 // upload finds the upload a request names. Its id alone doesn't give access: it
 // has to be one for this bucket and key.
-func (rq *request) upload() (*meta.UploadReply, error) {
-	u, err := rq.s.c.Upload(rq.ctx, rq.q.Get("uploadId"))
+func (rq *request) upload(parts bool) (*meta.UploadReply, error) {
+	u, err := rq.s.c.Upload(rq.ctx, rq.q.Get("uploadId"), parts)
 	if err != nil {
 		return nil, noUpload(err)
 	}
@@ -115,7 +115,7 @@ func (rq *request) putPart() error {
 	if err != nil {
 		return err
 	}
-	if _, err := rq.upload(); err != nil {
+	if _, err := rq.upload(false); err != nil {
 		return err
 	}
 	b, err := rq.s.c.Bucket(rq.ctx, rq.bucket)
@@ -144,7 +144,7 @@ func (rq *request) copyPart() error {
 	if err != nil {
 		return err
 	}
-	if _, err := rq.upload(); err != nil {
+	if _, err := rq.upload(false); err != nil {
 		return err
 	}
 	b, err := rq.s.c.Bucket(rq.ctx, rq.bucket)
@@ -248,7 +248,7 @@ func (rq *request) completeUpload() error {
 			Location, Bucket, Key, ETag string
 		}{Xmlns: xmlns, Location: rq.r.URL.EscapedPath(), Bucket: rq.bucket, Key: rq.object, ETag: quote(tag)}
 	}
-	u, err := rq.upload()
+	u, err := rq.upload(true)
 	if err == errNoSuchUpload {
 		// Asked again by a client that didn't get the answer?
 		if i, err := rq.path(rq.bucket, rq.object, meta.MayRead); err == nil && i.ETag == tag {
@@ -347,7 +347,7 @@ func (rq *request) verify(b *client.Built, sums []*check) error {
 }
 
 func (rq *request) abortUpload() error {
-	if _, err := rq.upload(); err != nil {
+	if _, err := rq.upload(false); err != nil {
 		return err
 	}
 	if err := rq.s.c.EndUpload(rq.ctx, rq.q.Get("uploadId")); err != nil {
@@ -369,7 +369,7 @@ func (rq *request) listParts() error {
 	if rq.q.Get("part-number-marker") == "" {
 		after = 0
 	}
-	u, err := rq.upload()
+	u, err := rq.upload(true)
 	if err != nil {
 		return err
 	}

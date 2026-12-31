@@ -368,7 +368,7 @@ func (c *Cluster) query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 	if err := c.hub.Load().Tested(ctx, q, c.State); err != nil {
 		return nil, err
 	}
-	a, err := c.hub.Load().Query(ctx, q.Watcher, func(saw func(uint64)) (*meta.Answer, error) { return c.State.ReadQuery(q, saw) })
+	a, err := c.hub.Load().Query(ctx, q.Watcher, func(saw func(uint64)) (*meta.Answer, error) { return c.State.ReadQuery(q, saw, nil) })
 	if err != nil {
 		return nil, err
 	}

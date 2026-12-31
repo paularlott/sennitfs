@@ -210,17 +210,17 @@ func (p *Place) Chunks(fn func(h Hash, copies []Copy)) {
 	}
 }
 
-// Add is Piece.Add, with where the layer's chunk is.
-func (p *Place) Add(l Layer, copies []Copy) {
-	at := map[Hash][]Copy{l.Hash: copies}
-	p.Chunks(func(h Hash, c []Copy) {
-		if h != l.Hash {
-			at[h] = c
-		}
-	})
-	p.Piece.Add(l)
-	if p.Piece.Size == 0 {
-		p.Copies = nil
+// Add is Piece.Add for one layer after the other, with where their chunks are.
+func (p *Place) Add(l []Layer, copies func(Hash) []Copy) {
+	at := map[Hash][]Copy{}
+	p.Chunks(func(h Hash, c []Copy) { at[h] = c })
+	for _, x := range l {
+		at[x.Hash] = copies(x.Hash)
+		p.Piece.Add(x)
+	}
+	p.Copies = nil
+	if p.Piece.Size > 0 {
+		p.Copies = at[p.Piece.Hash] // it can be a layer's by now
 	}
 	p.Layers = make([][]Copy, len(p.Piece.Layers))
 	for n, x := range p.Piece.Layers {

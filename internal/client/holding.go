@@ -556,6 +556,8 @@ type extra struct {
 	held bool       // it was given
 	who  uint64     // to this watcher
 	sess uint64     // the session it was made in
+	// done is called when it is made, before memory knows of it.
+	done func()
 }
 
 // SaveDraft makes a draft a file in the cluster, with this content and these
@@ -599,20 +601,28 @@ func (c *Client) SaveDraft(ctx context.Context, ino uint64, spans []Span, mtime 
 		r.Replace = old
 	}
 	if !rest {
+		ends := map[uint64]int{} // of each piece, as making them longer with each write is slow
+		for _, s := range spans {
+			for off, to := s.Off, s.Off+int64(len(s.Data)); off < to; {
+				idx, in := uint64(off/int64(cs)), off%int64(cs)
+				n := min(to-off, int64(cs)-in)
+				ends[idx] = max(ends[idx], int(in+n))
+				off += n
+			}
+		}
+		own := map[uint64]bool{} // not a part of spans
 		for _, s := range spans {
 			for off, data := s.Off, s.Data; len(data) > 0; {
 				idx, in := uint64(off/int64(cs)), int(off%int64(cs))
 				n := min(len(data), cs-in)
 				p := pieces[idx]
-				if len(p) == 0 && in == 0 {
+				if p == nil && in == 0 && n == ends[idx] {
 					p = data[:n:n] // most often all there is
 				} else {
-					if len(p) < in+n {
-						q := make([]byte, in+n)
+					if !own[idx] {
+						q := make([]byte, ends[idx])
 						copy(q, p)
-						p = q
-					} else {
-						p = slices.Clone(p)
+						p, own[idx] = q, true
 					}
 					copy(p[in:], data[:n])
 				}

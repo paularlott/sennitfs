@@ -60,7 +60,13 @@ func (t *term) balancing() {
 		if sig == idle && time.Now().Before(until) && !t.askedFor() {
 			continue
 		}
+		began := time.Now()
 		moved, again, walked := t.even(&evening)
+		if !walked && moved == 0 {
+			// To find that takes a while when much waits to be deleted.
+			idle, until = sig, time.Now().Add(min(50*time.Since(began), t.m.cfg.Timing.ScanEvery))
+			continue
+		}
 		if !walked || moved > 0 {
 			idle = ""
 			continue

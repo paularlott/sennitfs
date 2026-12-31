@@ -319,6 +319,9 @@ func (c *Client) do(ctx context.Context, op string, body, out any, x *extra) (to
 		c.mu.Unlock()
 
 		t, r, err := c.command(ctx, cmd, out)
+		if err == nil && x.done != nil {
+			x.done()
+		}
 		c.mem.changed(t, r)
 		if e := (*meta.Error)(nil); r != nil && errors.As(err, &e) && e.Code == meta.JournalGone {
 			c.mem.gone(e.Ino, r.Index)

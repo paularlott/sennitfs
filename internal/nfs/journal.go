@@ -137,6 +137,7 @@ func (s *store) trim(f *file, upto uint64) {
 		f.bytes -= int64(len(f.spans[0].Data))
 		f.spans = f.spans[1:]
 	}
+	f.removed()
 	s.freed(n)
 }
 
@@ -162,15 +163,9 @@ func (s *store) journal(ctx context.Context, f *file) bool {
 	upto := f.jn.base + uint64(len(f.saving)+len(f.spans))
 	var l []client.Span
 	n := 0
-	for k, x := range f.saving {
-		if uint64(k) >= from {
-			l, n = append(l, x), n+len(x.Data)
-		}
-	}
-	for k, x := range f.spans {
-		if uint64(k+len(f.saving)) >= from {
-			l, n = append(l, x), n+len(x.Data)
-		}
+	for k := from; k < uint64(len(f.saving)+len(f.spans)); k++ {
+		x := f.nth(int(k))
+		l, n = append(l, x), n+len(x.Data)
 	}
 	if len(l) == 0 || n > journalStep {
 		s.mu.Unlock()

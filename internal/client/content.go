@@ -321,17 +321,19 @@ func (c *Client) ReadAt(ctx context.Context, ino uint64, p []byte, off int64) (i
 func (c *Client) fill(ctx context.Context, r *meta.PiecesReply, p []byte, off int64, cs int, few bool) (int, error) {
 	n := int(min(int64(len(p)), max(int64(r.Inode.Size)-off, 0)))
 	clear(p[:n])
-	errs := make(chan error, len(r.Places))
-	places := make([]meta.Place, 0, len(r.Places)) // r may have more than was asked for
-	for _, pl := range r.Places {
-		if at := int64(pl.Piece.Idx) * int64(cs); at < off+int64(n) && at+int64(pl.Piece.End()) > off {
-			places = append(places, pl)
-		}
+	if n == 0 {
+		return 0, nil
 	}
+	places := within(r.Places, uint64(off)/uint64(cs), uint64(off+int64(n)-1)/uint64(cs)) // r may have more than was asked for
+	errs := make(chan error, len(places))
 	for k, pl := range places {
 		one := func() {
 			start := int64(pl.Piece.Idx) * int64(cs) // of this piece
 			from, to := max(off, start), min(off+int64(n), start+int64(cs))
+			if start+int64(pl.Piece.End()) <= from {
+				errs <- nil // nothing but zeros
+				return
+			}
 			errs <- c.partOf(ctx, pl, r.Servers, p[from-off:to-off], int(from-start), few)
 		}
 		if k == len(places)-1 {
@@ -347,6 +349,15 @@ func (c *Client) fill(ctx context.Context, r *meta.PiecesReply, p []byte, off in
 		}
 	}
 	return n, err
+}
+
+// within is what there is of the pieces from first to last. l is in order.
+func within(l []meta.Place, first, last uint64) []meta.Place {
+	at := func(idx uint64) int {
+		n, _ := slices.BinarySearchFunc(l, idx, func(p meta.Place, idx uint64) int { return cmp.Compare(p.Piece.Idx, idx) })
+		return n
+	}
+	return l[at(first):at(last+1)]
 }
 
 // Reader reads length bytes of a file from off on, some chunks ahead. It fails
@@ -379,9 +390,35 @@ func (c *Client) stream(ctx context.Context, i *meta.Inode, off, length int64, w
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	end := off + length
+	// Without a memory of files each chunk would ask where it is. This asks for
+	// many at once, and if one isn't there any more, ReadAt finds it.
+	type places struct {
+		once sync.Once
+		r    *meta.PiecesReply
+	}
+	read := func(l *places, first uint64, b []byte, at int64) (int, *meta.Inode, error) {
+		l.once.Do(func() {
+			n := min(uint64(end-1)/uint64(cs)-first+1, largeWindow)
+			if r, _, err := c.pieces(ctx, i.Ino, first, int(n), false); err == nil {
+				l.r = r
+			}
+		})
+		if l.r != nil && l.r.Inode.Data == i.Data {
+			if n, err := c.fill(ctx, l.r, b, at, cs, false); err == nil {
+				return n, l.r.Inode, nil
+			}
+		}
+		return c.ReadAt(ctx, i.Ino, b, at)
+	}
 	go func() {
 		defer close(blocks)
+		var l *places
+		first := uint64(off / int64(cs))
 		for at := off - off%int64(cs); at < end; at += int64(cs) {
+			if idx := uint64(at / int64(cs)); l == nil || idx == first+largeWindow {
+				l, first = &places{}, idx
+			}
+			l, first := l, first
 			ch := make(chan block, 1)
 			select {
 			case blocks <- ch:
@@ -390,7 +427,14 @@ func (c *Client) stream(ctx context.Context, i *meta.Inode, off, length int64, w
 			}
 			go func() {
 				b := make([]byte, min(int64(cs), int64(i.Size)-at))
-				n, now, err := c.ReadAt(ctx, i.Ino, b, at)
+				var n int
+				var now *meta.Inode
+				var err error
+				if c.mem == nil {
+					n, now, err = read(l, first, b, at)
+				} else {
+					n, now, err = c.ReadAt(ctx, i.Ino, b, at)
+				}
 				if err == io.EOF {
 					err = nil
 				}
@@ -899,15 +943,21 @@ func (c *Client) writePieces(ctx context.Context, now *meta.Inode, cs int, idxs 
 		}
 		before := c.mem.places(ino)
 		done = meta.Patched{}
-		t, at, err := c.do(ctx, "patch", &meta.Patch{Ino: ino, Swaps: swaps, Adds: adds, Receipts: s.receipts, Ticket: s.ticket, Mtime: mtime, Attrs: attrs, By: byOf(ctx)}, &done, &extra{rely: s.rely})
+		i := &done.Inode
+		var ch *change
+		known := func() {
+			for n := range adds {
+				adds[n].Seq = i.Data
+			}
+			ch = &change{i: i, was: done.Was, blocks: blocks, adds: adds, s: s}
+			// Before the file itself: who reads it meanwhile finds places that are as
+			// new as the file or newer, and doesn't have to ask for them.
+			c.large.changed(ch)
+		}
+		t, at, err := c.do(ctx, "patch", &meta.Patch{Ino: ino, Swaps: swaps, Adds: adds, Receipts: s.receipts, Ticket: s.ticket, Mtime: mtime, Attrs: attrs, By: byOf(ctx)}, &done, &extra{rely: s.rely, done: known})
 		if err != nil {
 			return err
 		}
-		i := &done.Inode
-		for n := range adds {
-			adds[n].Seq = i.Data
-		}
-		ch := &change{i: i, was: done.Was, blocks: blocks, adds: adds, s: s}
 		c.mem.got(t, at, func() {
 			if before != nil && before.Inode.Data == done.Was {
 				c.mem.putPlaces(ch.on(before), at)
@@ -915,7 +965,6 @@ func (c *Client) writePieces(ctx context.Context, now *meta.Inode, cs int, idxs 
 				c.mem.putInode(i, at)
 			}
 		})
-		c.large.changed(ch)
 		return nil
 	})
 	if err != nil {
@@ -958,8 +1007,23 @@ func (ch *change) on(r *meta.PiecesReply) *meta.PiecesReply {
 			*at(b.idx) = meta.Place{Piece: meta.Piece{Idx: b.idx, Hash: b.hash, Size: uint32(len(b.data))}, Copies: copies(b.hash)}
 		}
 	}
+	adds, order := map[uint64][]meta.Layer{}, []uint64{}
 	for _, a := range ch.adds {
-		at(a.Idx).Add(a.Layer, copies(a.Hash))
+		if adds[a.Idx] == nil {
+			order = append(order, a.Idx)
+		}
+		adds[a.Idx] = append(adds[a.Idx], a.Layer)
+	}
+	of := map[meta.Hash][]meta.Copy{} // many layers are in one chunk
+	for _, idx := range order {
+		at(idx).Add(adds[idx], func(h meta.Hash) []meta.Copy {
+			c, ok := of[h]
+			if !ok {
+				c = copies(h)
+				of[h] = c
+			}
+			return c
+		})
 	}
 	return &out
 }

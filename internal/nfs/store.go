@@ -103,6 +103,8 @@ type file struct {
 	attrsAt     time.Time   // when they were set
 	lost        bool        // data was dropped: to be told
 	jn          journaled   // see journal.go
+
+	near near // see near.go
 }
 
 func newStore(ctx context.Context, c *client.Client, log *slog.Logger, max int64, locked func(uint64) bool) *store {
@@ -147,17 +149,6 @@ func over(a, b *meta.Attrs) *meta.Attrs {
 	x.Mode, x.UID, x.GID, x.Mtime = cmp.Or(b.Mode, a.Mode), cmp.Or(b.UID, a.UID), cmp.Or(b.GID, a.GID), cmp.Or(b.Mtime, a.Mtime)
 	x.Atime = cmp.Or(b.Atime, a.Atime)
 	return &x
-}
-
-// end is where the data held ends.
-func (f *file) end() uint64 {
-	var e int64
-	for _, l := range [][]client.Span{f.saving, f.spans} {
-		for _, x := range l {
-			e = max(e, x.Off+int64(len(x.Data)))
-		}
-	}
-	return uint64(e)
 }
 
 func (s *store) currentEpoch() uint64 {
@@ -282,7 +273,7 @@ func (s *store) write(ctx context.Context, r *gonfs.WriteRequest) (*meta.Inode, 
 			f.jn.loose = now
 		}
 		f.locked = f.locked || s.locked(f.ino)
-		f.spans = append(f.spans, client.Span{Off: int64(r.Off), Data: r.Data})
+		f.append(client.Span{Off: int64(r.Off), Data: r.Data})
 		f.bytes += n
 		s.total += n
 		f.mtime = now
@@ -452,6 +443,7 @@ func (s *store) saveHeld(f *file) error {
 		s.freed(f.saveN)
 		f.jn.base += uint64(len(f.saving))
 		f.saving, f.saveN, f.retry = nil, 0, time.Time{}
+		f.removed()
 		f.saw(i)
 		return nil
 	}
@@ -508,6 +500,7 @@ func (s *store) drop(f *file) {
 	f.jn.base += uint64(len(f.saving) + len(f.spans))
 	f.lost = f.lost || n > 0
 	f.spans, f.bytes, f.saving, f.saveN = nil, 0, nil, 0
+	f.removed()
 	s.freed(n)
 }
 
@@ -582,14 +575,12 @@ func (s *store) held(ino, off, n uint64) (l []client.Span, end uint64, ok bool) 
 	if f.draft || f.jn.doubt > 0 || !s.c.Leased() { // see sure
 		return nil, 0, false
 	}
-	for _, from := range [][]client.Span{f.saving, f.spans} {
-		for _, x := range from {
-			a, b := max(uint64(x.Off), off), min(uint64(x.Off)+uint64(len(x.Data)), off+n)
-			if a < b {
-				l = append(l, client.Span{Off: int64(a - off), Data: x.Data[a-uint64(x.Off) : b-uint64(x.Off)]})
-			}
+	f.at(off, n, func(x client.Span) {
+		a, b := max(uint64(x.Off), off), min(uint64(x.Off)+uint64(len(x.Data)), off+n)
+		if a < b {
+			l = append(l, client.Span{Off: int64(a - off), Data: x.Data[a-uint64(x.Off) : b-uint64(x.Off)]})
 		}
-	}
+	})
 	return l, f.end(), true
 }
 
@@ -700,10 +691,17 @@ func (s *store) lost(was func(ino uint64) bool) {
 func (s *store) run(ctx context.Context) {
 	t := time.NewTicker(250 * time.Millisecond)
 	defer t.Stop()
+	took := time.Duration(0)
 	for {
 		select {
 		case <-t.C:
 		case <-s.kick:
+			// With many files waiting, each write of another would go through all.
+			select {
+			case <-time.After(4 * took):
+			case <-ctx.Done():
+				return
+			}
 		case <-ctx.Done():
 			return
 		}
@@ -732,6 +730,7 @@ func (s *store) run(ctx context.Context) {
 			f.users++
 			go s.background(f)
 		}
+		took = time.Since(now)
 		s.mu.Unlock()
 	}
 }
