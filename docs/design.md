@@ -378,13 +378,6 @@ Chunks are never changed in place.
 - A client relies on the chunk server for what a block's checksum is. When it gets a whole chunk it relies on nobody.
 - With a disk cache, a chunk of which 8 parts were read is fetched whole, as that cache has only whole ones.
 
-**What is on the same machine is read without asking for each block.** The client asks the chunk server once how a chunk is stored: in which pack and where, its checksums, and where each 16 KiB begin. With that comes the pack, as an open file that can only be read. From then on the client reads the blocks from there itself and checks them against the checksums. That takes some 30 µs instead of 500, and the network and the chunk server have nothing to do with it.
-
-- **A block that isn't right is never used.** The chunk may have been moved, deleted or damaged since. Then the client asks again, and if that doesn't help it reads as from any other machine, which reports the damage too.
-- These blocks aren't kept in the client's memory unless more than half of that is free, as the kernel has them. So there is more room for those from other machines.
-- **Only who could read the file anyway gets it:** root or the user the chunk server runs as, and without the cluster key only with the same file systems, so not from within a container. The question goes the usual way, so the key has to be good, and the file is only given for a ticket from the answer that lasts 10 seconds. All others read as before. It is for Linux only.
-- An open pack that was deleted would go on taking room, so clients look every second and close it. They also tell the server every second what they read, for its counts and for which chunks are idle.
-
 **Small files are fetched ahead** when a program reads the files of a folder in the order they were listed in: up to 64 files, also in the folders listed after that one. Where they are is asked of the master for up to 17 at once. It goes by folder, so several programs, or one with several threads, can each read in another one.
 
 ### Where chunk locations live

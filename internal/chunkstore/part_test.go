@@ -103,22 +103,6 @@ func wantPart(t *testing.T, s Store, h Hash, data []byte, off, n int) {
 	if p.Off != from || p.Size != len(data) || !p.Good(h) || !bytes.Equal(p.Data, data[from:to]) {
 		t.Fatalf("%d bytes from %d of %d aren't right: %d from %d", n, off, len(data), len(p.Data), p.Off)
 	}
-	// The same read by another process.
-	d, err := s.Direct(h)
-	check(t, err)
-	f, err := s.OpenPack(d.Pack)
-	check(t, err)
-	defer f.Close()
-	if !d.Good() {
-		t.Fatal("how it is stored isn't good")
-	}
-	q := d.Part(h, f, off, n)
-	if q == nil || q.Off != p.Off || q.Size != p.Size || !bytes.Equal(q.Data, p.Data) || !slices.Equal(q.Sums, p.Sums) {
-		t.Fatalf("%d bytes from %d aren't the same when read directly", n, off)
-	}
-	if _, err := f.Write([]byte{0}); err == nil {
-		t.Fatal("whoever reads directly can write")
-	}
 }
 
 func TestParts(t *testing.T) {
@@ -236,19 +220,9 @@ func TestDamagedParts(t *testing.T) {
 		}
 		put()
 		wantPart(t, s, h, c.data, 0, 1) // makes them
-		d, err := s.Direct(h)
-		check(t, err)
-		pack, err := s.OpenPack(d.Pack)
-		check(t, err)
-		defer pack.Close()
 		damage(t, s, h, int64(size/2))
-		bad, badDirect := 0, 0
+		bad := 0
 		for off := 0; off < len(c.data); off += BlockSize {
-			if p := d.Part(h, pack, off, BlockSize); p == nil {
-				badDirect++
-			} else if !bytes.Equal(p.Data, c.data[off:off+BlockSize]) {
-				t.Fatalf("%s: damaged content was read directly", c.what)
-			}
 			p, err := s.GetPart(h, off, BlockSize)
 			if errors.Is(err, ErrCorrupt) {
 				bad++
@@ -257,9 +231,6 @@ func TestDamagedParts(t *testing.T) {
 			} else if !p.Good(h) || !bytes.Equal(p.Data, c.data[off:off+BlockSize]) {
 				t.Fatalf("%s: damaged content was returned", c.what)
 			}
-		}
-		if badDirect == 0 {
-			t.Errorf("%s: read directly nothing is damaged", c.what)
 		}
 		if bad == 0 || c.stored == nil && bad != 1 {
 			t.Errorf("%s: %d blocks are damaged", c.what, bad)
@@ -348,29 +319,5 @@ func BenchmarkGetPart(b *testing.B) {
 				}
 			}
 		})
-	}
-}
-
-// What was deleted is good or nothing to one who has its file open.
-func TestDirectDeleted(t *testing.T) {
-	s := open(t, t.TempDir(), options())
-	data, h := random(100_000)
-	st := put(t, s, data)
-	d, err := s.Direct(h)
-	check(t, err)
-	f, err := s.OpenPack(d.Pack)
-	check(t, err)
-	defer f.Close()
-	check(t, s.Delete(h, st))
-	for range 10 {
-		b, _ := random(100_000)
-		put(t, s, b)
-	}
-	check(t, s.Reclaim(context.Background()))
-	if p := d.Part(h, f, 5000, 5000); p != nil && !bytes.Equal(p.Data, data[4096:12288]) {
-		t.Fatal("something else was read")
-	}
-	if _, err := s.Direct(h); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("it is still told where it was: %v", err)
 	}
 }

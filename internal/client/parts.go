@@ -22,8 +22,6 @@ const (
 	wholeFrom = 256 << 10 // after so many bytes read in order, or a chunk, whole ones are got
 	diskAfter = 8         // so many parts of a chunk have it put into the disk cache
 	aroundOne = 4         // blocks: those around one that is wanted come with it, while memory has room
-	// The same for a chunk on this machine: so much is unpacked anyway.
-	aroundHere = 16
 )
 
 // part puts a piece's content from off on into p, which is all zeros.
@@ -55,22 +53,13 @@ func (c *Client) some(ctx context.Context, h meta.Hash, at []meta.Copy, servers 
 	}
 	// Four blocks take hardly longer than one. While memory is far from full they
 	// cost nothing there either, and others that are read soon are often near.
+	var p *chunkstore.Part
 	lo, hi := first/bs+miss, first/bs+last+1
-	roomy, around := c.cache.roomy(), func(n int) (int, int) {
-		return lo - lo%n, min((hi+n-1)/n*n, (size+bs-1)/bs)
+	if c.cache.roomy() {
+		lo, hi = lo-lo%aroundOne, min((hi+aroundOne-1)/aroundOne*aroundOne, (size+bs-1)/bs)
 	}
-	from, to = lo, hi
-	if roomy {
-		from, to = around(aroundHere)
-	}
-	p := c.direct(ctx, h, at, servers, from*bs, (to-from)*bs)
-	if p != nil {
-		lo, hi = from, to
-	} else if roomy {
-		lo, hi = around(aroundOne)
-	}
-	off, here := lo*bs, p != nil
-	get := func(a meta.Address) (err error) {
+	off := lo * bs
+	err := c.from(ctx, h, at, servers, func(a meta.Address) (err error) {
 		what := "chunk part get, network"
 		if c.here.is(a.Addr) {
 			what = "chunk part get, here"
@@ -81,23 +70,18 @@ func (c *Client) some(ctx context.Context, h meta.Hash, at []meta.Copy, servers 
 			err = chunkstore.ErrCorrupt
 		}
 		return err
+	})
+	if err != nil {
+		return nil, 0, err
 	}
-	if !here {
-		if err := c.from(ctx, h, at, servers, get); err != nil {
-			return nil, 0, err
-		}
-		if c.disk != nil {
-			c.often(h, at, servers)
-		}
+	if c.disk != nil {
+		c.often(h, at, servers)
 	}
-	keep := !here || roomy     // the kernel has those from here
 	if len(p.Data) == p.Size { // it is a small one
-		if keep {
-			c.keep(h, p.Data)
-		}
+		c.keep(h, p.Data)
 		return p.Data, 0, nil
 	}
-	for n := 0; keep && n*bs < len(p.Data); n++ {
+	for n := 0; n*bs < len(p.Data); n++ {
 		b := p.Data[n*bs : min((n+1)*bs, len(p.Data))]
 		if len(p.Data) > bs {
 			b = slices.Clone(b) // or one block would hold on to all of them
@@ -109,19 +93,6 @@ func (c *Client) some(ctx context.Context, h meta.Hash, at []meta.Copy, servers 
 	}
 	got := p.Data[min(first+miss*bs-off, len(p.Data)):min(first+(last+1)*bs-off, len(p.Data))]
 	return join(append(append(blocks[:miss:miss], got), blocks[last+1:]...)), first, nil
-}
-
-// direct reads blocks of a chunk that is on this machine without asking for each.
-// It returns nil if that can't be done.
-func (c *Client) direct(ctx context.Context, h meta.Hash, at []meta.Copy, servers map[string]string, off, n int) *chunkstore.Part {
-	for _, cp := range at {
-		if addr := servers[cp.Server]; c.here.is(addr) {
-			if p := c.near.part(ctx, meta.Address{ID: cp.Server, Addr: addr}, h, off, n); p != nil {
-				return p
-			}
-		}
-	}
-	return nil
 }
 
 func join(l [][]byte) []byte {

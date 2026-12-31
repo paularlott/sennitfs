@@ -102,7 +102,6 @@ type Client struct {
 	folds *folds
 	slots chan struct{} // for uploads
 	here  here
-	near  *direct
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -177,7 +176,7 @@ func New(cfg Config) *Client {
 			c.log.Error("there is no disk cache", "error", err)
 		}
 	}
-	c.large, c.folds, c.near = newLarge(c), newFolds(c), newDirect(c)
+	c.large, c.folds = newLarge(c), newFolds(c)
 	if cfg.Remember > 0 {
 		c.ahead = newAhead(c) // before the memory, which tidies it
 		c.mem = newMemory(c)

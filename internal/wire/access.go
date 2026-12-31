@@ -60,9 +60,6 @@ var rules = map[string]rule{
 	// What one of those stored on a chunk server, which passes it on to the next.
 	"PUT /passed/": {chunkServers, []Role{RoleChunks}},
 
-	// What was read without asking, see direct.go.
-	"POST /chunks/used": {chunkServers, gateways},
-
 	"POST /chunks/list":   {chunkServers, onlyThey},
 	"POST /chunks/verify": {chunkServers, onlyThey},
 	"POST /chunks/delete": {chunkServers, onlyThey},

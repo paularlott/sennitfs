@@ -56,16 +56,21 @@ Middle of the runs, with the lowest and highest in brackets. The best is in bold
 - **Sennit stores the same content once.** So its files had new content for each run, but where a copy within the storage is measured, as that is known content by nature. With known content 4 GB are written in 6 s.
 - **MooseFS moves deleted files to a trash**, for 24 hours by default.
 - **Reading here and there** is mostly a question of how much of the 256 MB file fits in the memory of the mount. With `--content-cache-mb 512` instead of 128 Sennit read 44,600 and 24,200 times a second in the same test. The other two weren't given more memory.
-- **Reading here and there is faster since then**, but that wasn't measured on these servers yet. What is on the same machine is read without asking the chunk server for each block, and less has to be unpacked ([design.md](design.md#reading)). On another server, with three servers of Sennit and a mount in one container, a link of 2.5 Gbit/s with a ping of 0.51 ms simulated, a file of 256 MB and 4 readers, in reads a second, two runs for 4 KB and one for 16 KB:
+- **The client stores chunks as well**, with all three systems. With 2 copies on 3 machines two of three reads find one on their own machine, which needs no network. **With many servers, or a client that stores nothing, that is rare or never so.** Then all three would be slower, and in what order wasn't measured.
+- **Reading here and there is somewhat faster since then**, which wasn't measured on these servers yet: 16 KiB are compressed by themselves instead of 64, and a block is found and sent with less waiting ([design.md](design.md#reading)). On another server, with three servers of Sennit and a mount in one container, a link of 2.5 Gbit/s with a ping of 0.51 ms simulated, a file of 256 MB, blocks of 4 KB and 4 readers, in reads a second:
 
   | | Better | Before | Now |
   | --- | --- | --- | --- |
-  | 4 KB, new file | higher | 9,338, 8,633 | **16,577, 15,617** |
-  | 4 KB, right after many small writes | higher | 5,736, 5,751 | **9,601, 9,718** |
-  | 4 KB, some 15 s later | higher | 6,244, 6,674 | **13,687, 14,140** |
-  | 16 KB, new file | higher | 7,489 | **13,833** |
-  | One block from the same machine | lower | some 510 µs | **some 30 µs** |
-  | One from another machine | lower | some 950 µs | **some 820 µs** |
+  | **Client that stores nothing**, two runs | | | |
+  | New file | higher | 6,366, 6,331 | **7,176, 7,187** |
+  | Right after many small writes | higher | 4,148, 3,758 | 4,116, 3,956 |
+  | Some 15 s later | higher | 3,860, 4,363 | **5,554, 5,654** |
+  | **Client that is one of the three**, two runs and three | | | |
+  | New file | higher | 9,338, 8,633 | **10,638, 10,796, 10,896** |
+  | Right after many small writes | higher | 5,736, 5,751 | **6,231, 6,714, 6,884** |
+  | Some 15 s later | higher | 6,244, 6,674 | **8,683, 8,862, 9,361** |
+
+- **Letting a client read the chunk server's files itself** was tried and taken out again. It gave 15,114 to 15,501 reads a second in the row "new file" of a client that is one of the three, and nothing at all to others, so it mostly made this benchmark look better.
 
 - **Synced means on two machines, for Sennit, but not on their disks at that moment.** How long that takes, and what it means if all lose power at once, is in [journals.md](journals.md).
 - **The network** carried 295 MB/s from the client to the other two in a bare test, so 4 GB can't be written there in under 14.6 s.
