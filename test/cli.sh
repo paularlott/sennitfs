@@ -196,7 +196,12 @@ has "user password, made up" "^web UI password +[a-z2-7]{20}" user password ben
 has "user token" "is in $tmp/ben.token" user token ben --out "$tmp/ben.token"
 has "  is listed" "^ben .* read +mount +two" user list
 no "  never over a file" "exists" user token ben --out "$tmp/ben.token"
-has "  shown" "^sennit-token-1\." user token ben --control --out -
+has "  with control" "" user access ben --read two --ui read --control
+has "  shown" "^sennit-token-1\." user token ben --out -
+has "  has it" "^ben .* read +control +two" user list
+has "  control taken away" "" user access ben --read two --ui read
+has "  ends that token" "^ben .* read +- +two" user list
+has "  a new one" "^sennit-token-1\." user token ben --out -
 has "  revoked" "" user token ben --revoke
 has "  and gone" "^ben .* read +- +two" user list
 has "user delete" "" user delete SENNITCLITEST

@@ -101,7 +101,7 @@ To see a failover, find the active master with `status`, pause its process with 
 
    ```bash
    export SENNIT_CONFIG=/etc/sennitfs/sennit.toml
-   sennit user create admin --admin --ui write
+   sennit user create admin --admin --ui write --control
    ```
 
 5. **Look at it**, make a bucket and somebody who may use it:

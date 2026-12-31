@@ -245,12 +245,16 @@ func (c *Cluster) command(ctx context.Context, cmd *meta.Command) (*meta.Reply, 
 		if err := meta.Decode(cmd.Body, &n); err != nil {
 			return nil, err
 		}
-		p := &meta.PutKey{Key: meta.Key{Name: meta.TokenName(n.User), Roles: meta.TokenRoles(n.Control), User: n.User, ID: wire.KeyID(n.Public)}}
+		k, err := c.State.TokenKey(n.User)
+		if err != nil {
+			return nil, err
+		}
+		k.ID = wire.KeyID(n.Public)
+		p := &meta.PutKey{Key: k}
 		var roles []wire.Role
 		for _, r := range p.Key.Roles {
 			roles = append(roles, wire.Role(r))
 		}
-		var err error
 		if p.Made.Cert, p.Made.Authority, err = c.key.Sign(n.Public, p.Key.Name, roles); err != nil {
 			return nil, err
 		}

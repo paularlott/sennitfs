@@ -271,7 +271,12 @@ func putUser(t *tx, r *PutUser) (any, *Error) {
 	}
 	u.Token = ""
 	t.save(k, u)
-	t.rights = t.rights || t.tokenOf(u.Key) != nil
+	if x := t.tokenOf(u.Key); x != nil && x.User == u.Key {
+		t.rights = true
+		if x.controls() && !u.Control {
+			t.dropKey(x)
+		}
+	}
 	return nil, nil
 }
 

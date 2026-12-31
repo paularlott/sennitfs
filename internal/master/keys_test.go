@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -357,11 +358,19 @@ func TestToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	u := n.User
+	made := 0
 	token := func(control bool) *client.Client {
 		t.Helper()
+		made++
+		if u.Control != control {
+			u.Control = control
+			if _, err := root.PutUser(ctx, u, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
 		// Made with the key of a web UI, and read back from the text.
-		ui := l.clientAs("ui", l.newKey("ui-"+map[bool]string{true: "c", false: "m"}[control], wire.RoleUI, false))
-		p, err := wire.NewToken(ctx, u.Key, control, ui.Do)
+		ui := l.clientAs("ui", l.newKey(fmt.Sprint("ui-", made), wire.RoleUI, false))
+		p, err := wire.NewToken(ctx, u.Key, ui.Do)
 		if err == nil {
 			p, err = wire.ParsePartKey([]byte(p.Token()))
 		}
@@ -396,7 +405,7 @@ func TestToken(t *testing.T) {
 		t.Helper()
 		_, err1 := c.Users(ctx)
 		err2 := c.Do(ctx, "server-drain", &meta.DrainServer{ID: "c1", Drain: true}, nil)
-		_, err3 := wire.NewToken(ctx, u.Key, true, c.Do)
+		_, err3 := wire.NewToken(ctx, u.Key, c.Do)
 		_, err4 := c.CreateBucket(ctx, &meta.CreateBucket{Name: "made", Copies: 1})
 		_, err5 := c.Login(ctx, "ann", n.Password)
 		for _, err := range []error{err1, err2, err3, err4, err5} {
@@ -456,6 +465,21 @@ func TestToken(t *testing.T) {
 	}
 	if err := root.Do(ctx, "key-allow", &meta.AllowKey{Name: meta.TokenName(u.Key)}, nil); meta.CodeOf(err) != meta.Invalid {
 		t.Error("its buckets are the user's:", err)
+	}
+	// Without the right the token is over, not only less.
+	u.Control = false
+	if _, err := root.PutUser(ctx, u, ""); err != nil {
+		t.Fatal(err)
+	}
+	if s := all(x); s != "nothing nothing nothing" {
+		t.Error("control was taken away:", s)
+	}
+	x = token(false)
+	if s := all(x); s != "read nothing nothing" {
+		t.Error(s)
+	}
+	if _, err := x.CreateBucket(ctx, &meta.CreateBucket{Name: "made2", Copies: 1}); meta.CodeOf(err) != meta.Denied {
+		t.Error("a token without control makes buckets:", err)
 	}
 	if err := root.DeleteUser(ctx, u.Key); err != nil {
 		t.Fatal(err)

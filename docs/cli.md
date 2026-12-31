@@ -5,7 +5,7 @@ export SENNIT_CONFIG=/etc/sennitfs/admin.toml    # its masters, and a key for th
 sennit status
 ```
 
-`--help` after any command says what it takes. A user's token with `--control` will do as a key: `sennit status --masters node1=10.0.0.1:7700 --key-file anna.token`.
+`--help` after any command says what it takes. The token of a user with `--control` will do as a key: `sennit status --masters node1=10.0.0.1:7700 --key-file anna.token`.
 
 | Command | What it is for | Guide |
 | --- | --- | --- |

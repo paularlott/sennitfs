@@ -12,14 +12,14 @@ sennit user access anna --write photos       # from now on this and nothing else
 | --- | --- | --- |
 | Buckets | `--read`, `--write`, `--admin` | Which ones the user can read, or read and write, over S3 and with the token. None unless given. `--admin` is all, and making and deleting them over S3 |
 | Web UI | `--ui read` or `--ui write` | `read` sees the state of the cluster and all buckets, and opens files only in the user's own. It changes nothing. `write` may do everything there, also give rights. None unless given |
-| Token | `sennit user token` | A `key_file` for `sennit mount` and NFS servers, for the user's buckets |
-| Control | `--control` with `token` | The token may also look after the cluster on the command line. **That includes making users and keys, so in effect it is everything** |
+| Token | `sennit user token` | Their key for `sennit mount` and NFS servers, for the user's buckets. In the web UI, Token creates it, and later replaces or revokes it |
+| Command line | `--control` | With their token they can manage the whole cluster with `sennit`, as much as `--ui write` can in the web UI. A token has it if it was made after this was given. Taking it away ends the token |
 
 - **All of it is in the web UI too**, under Users.
 - **Which files:** all in their buckets, unless the bucket has [POSIX permissions](buckets.md#permissions). Then owner, group and mode count too, and the user needs a uid.
 - **Rights change at once** for tokens, within 2 seconds in the web UI and within 30 over S3, without a new token or signing in again. Deleting a user ends the token as well.
 - **Secret key, made up password and token are shown once.** A user has one token: a new one ends the one before. For machines that should be shut out one by one, make a user for each, or [keys](keys.md).
-- **The first user** is made with `sennit user create admin --admin --ui write`, or by the [web UI](web-ui.md) with a password in its configuration. It is a user like any other.
+- **The first user** is made with `sennit user create admin --admin --ui write --control`, or by the [web UI](web-ui.md) with a password in its configuration. It is a user like any other.
 
 ## Uid and groups
 

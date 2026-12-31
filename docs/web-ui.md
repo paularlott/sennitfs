@@ -9,7 +9,7 @@ listen = "10.0.0.1:8080"
 Who signs in is a [user](users.md) with `--ui read` or `--ui write`. The first is made on the command line, and the others there or here:
 
 ```bash
-sennit user create admin --admin --ui write
+sennit user create admin --admin --ui write --control
 ```
 
 This prints the password. There is no special account: `admin` can be renamed, get another password, or be deleted once somebody else may do everything.

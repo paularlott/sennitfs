@@ -304,7 +304,7 @@ func (s *server) first(ctx context.Context, name, password string) (bool, error)
 	if err != nil || slices.ContainsFunc(l, mayAll) {
 		return false, err
 	}
-	n, err := s.c.PutAccount(ctx, meta.User{Name: name, Admin: true, UI: meta.UIWrite}, "", password, false)
+	n, err := s.c.PutAccount(ctx, meta.User{Name: name, Admin: true, UI: meta.UIWrite, Control: true}, "", password, false)
 	if err != nil {
 		return false, err
 	}

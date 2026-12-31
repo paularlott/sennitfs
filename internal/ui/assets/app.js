@@ -1102,7 +1102,7 @@ document.addEventListener('alpine:init', () => {
       const names = ['*'].concat((this.buckets || []).map(b => b.name));
       for (const n of has.keys()) if (!names.includes(n)) names.push(n);
       this.userForm = {
-        key: u ? u.key : '', was: u ? u.name : '', ui: u ? u.ui : '', had: u ? u.ui !== '' : false, password: '', newSecret: false, name: u ? u.name : '', admin: u ? u.admin : false,
+        key: u ? u.key : '', was: u ? u.name : '', ui: u ? u.ui : '', had: u ? u.ui !== '' : false, password: '', newSecret: false, control: u ? u.control : false, token: u ? u.token : '', name: u ? u.name : '', admin: u ? u.admin : false,
         uid: u && u.uid ? String(u.uid) : '', gids: u ? u.gids.join(', ') : '',
         rows: names.map((n, i) => ({ bucket: n, id: 'grant-' + i, label: n === '*' ? 'All buckets' : n, access: has.get(n) || 'none' })),
       };
@@ -1135,6 +1135,13 @@ document.addEventListener('alpine:init', () => {
       return this.userForm.had ? 'empty keeps it' : 'empty makes one up';
     },
 
+    controlHint() {
+      const f = this.userForm;
+      if (f.token === 'control' && !f.control) return 'Saving this revokes the token they have now.';
+      if (f.token === 'mount' && f.control) return 'The token they have now stays as it is. Replace it to have this.';
+      return 'As much as “Everything” in the web UI, but with the sennit command.';
+    },
+
     idsText(u) {
       return 'uid ' + u.uid + ', gid ' + u.gids.join(', ');
     },
@@ -1144,7 +1151,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     tokenText(u) {
-      return { mount: 'Mounts', control: 'Mounts, control' }[u.token] || '–';
+      return u.token ? 'Yes' : '–';
     },
 
     async saveUser() {
@@ -1152,7 +1159,7 @@ document.addEventListener('alpine:init', () => {
       const uid = Number(f.uid) || 0;
       const gids = f.gids.split(/[\s,]+/).filter(Boolean).map(Number);
       const body = {
-        name: f.name, admin: f.admin, ui: f.ui, password: f.ui ? f.password : '', newSecret: f.newSecret, uid, gids: gids.length || !uid ? gids : [uid],
+        name: f.name, admin: f.admin, ui: f.ui, password: f.ui ? f.password : '', newSecret: f.newSecret, control: f.control, uid, gids: gids.length || !uid ? gids : [uid],
         grants: f.rows.filter(r => r.access !== 'none').map(r => ({ bucket: r.bucket, write: r.access === 'write' })),
       };
       let made = null;
@@ -1171,8 +1178,10 @@ document.addEventListener('alpine:init', () => {
     },
 
     askToken(u) {
-      const text = 'It mounts the buckets of ' + u.name + ', for reading only where they may only read.' + (u.token ? ' There is a token now, which ends when a new one is made.' : '');
-      this.open({ kind: 'token', target: u.key, title: 'Token of ' + u.name, text, ok: u.token ? 'Make a new token' : 'Make token', value: u.token === 'control', had: u.token !== '' });
+      const had = u.token !== '';
+      this.open({ kind: 'token', target: u.key, value: u.control, had, title: 'Token of ' + u.name, ok: had ? 'Replace' : 'Create',
+        text: had ? u.name + ' has a token. If you replace or revoke it, everything that uses it stops working until it gets a new one.'
+          : 'With a token, a mount or an NFS server can use the buckets of ' + u.name + '. There is none yet.' });
     },
 
     asksToken() {
@@ -1323,8 +1332,8 @@ document.addEventListener('alpine:init', () => {
           await this.api('DELETE', 'api/users/' + encodeURIComponent(target));
           this.notice = 'User deleted.';
         } else if (kind === 'token') {
-          const made = await this.api('POST', 'api/users/' + encodeURIComponent(target) + '/token', { control: !!value });
-          this.showSecret({ title: 'Token made', token: made.token });
+          const made = await this.api('POST', 'api/users/' + encodeURIComponent(target) + '/token');
+          this.showSecret({ title: 'New token', token: made.token });
         }
       });
       if (kind === 'drain' || kind === 'balance' || kind === 'tags') this.poll();

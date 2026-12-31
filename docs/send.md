@@ -25,4 +25,4 @@ sennit send photos: photos-copy: --to-masters backup1=10.1.0.1:7700 --to-key-fil
 - **What others change in `TO` isn't noticed.** `--all` compares everything by size and time.
 - **A `TO` that has something else in it is refused**, unless you give `--replace`: what isn't in `FROM` is then deleted.
 - **Neither cluster depends on the other.** They can have different versions, copies and chunk sizes only as far as the [versions](servers-and-disks.md) work together.
-- The other cluster keeps its snapshots for as long as it is told, also when this one deletes everything. **So give the token of a user there, not the cluster key**, and know that a token with `--control` can delete snapshots too. Without it, have the other cluster make them by [a schedule](snapshots.md) of its own.
+- The other cluster keeps its snapshots for as long as it is told, also when this one deletes everything. **So give the token of a user there, not the cluster key**, and know that a user with `--control` can delete snapshots too. Without it, have the other cluster make them by [a schedule](snapshots.md) of its own.

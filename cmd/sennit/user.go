@@ -118,7 +118,6 @@ var userCommand = &cli.Command{
 			Description: "The file is a key_file for \"sennit mount\" and for NFS servers. It gives access to the user's buckets, for reading only where the user may only read, and follows every change of that. A user has one token: a new one ends the one before.",
 			Arguments:   []cli.Argument{arg("user", "the user")},
 			Flags: []cli.Flag{
-				&cli.BoolFlag{Name: "control", Usage: "the token may also look after the cluster on the command line. That includes making users and keys, so give it only to who may do everything"},
 				&cli.StringFlag{Name: "out", Usage: "file to write, which can't be there yet; - shows the token instead", DefaultText: "ACCESSKEY.token"},
 				&cli.BoolFlag{Name: "revoke", Usage: "end the token, and make no new one"}},
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
@@ -130,7 +129,7 @@ var userCommand = &cli.Command{
 					return c.RevokeToken(ctx, u.Key)
 				}
 				make := func() ([]byte, error) {
-					p, err := wire.NewToken(ctx, u.Key, cmd.GetBool("control"), c.Do)
+					p, err := wire.NewToken(ctx, u.Key, c.Do)
 					if err != nil {
 						return nil, err
 					}
@@ -170,6 +169,7 @@ func access() []cli.Flag {
 		&cli.BoolFlag{Name: "admin", Usage: "may use all buckets, and make and delete them over S3"},
 		&cli.StringFlag{Name: "read", Usage: "buckets to read, by comma; \"*\" for all"},
 		&cli.StringFlag{Name: "write", Usage: "buckets to read and write, by comma; \"*\" for all"},
+		&cli.BoolFlag{Name: "control", Usage: "manage the cluster with this command: their token then does for all of it, as much as --ui write. It counts from the next token on, and taking it away ends the token"},
 		&cli.StringFlag{Name: "ui", Usage: "web UI: read for looking only, write for everything there; none unless given"},
 		&cli.StringFlag{Name: "uid", Usage: "uid in buckets with POSIX permissions: S3 and the web UI go by it there, and it owns what they make; 0 for none"},
 		&cli.StringFlag{Name: "gid", Usage: "their groups, by comma, at most 16; the first is that of new files. The same as --uid unless given with it"},
@@ -219,7 +219,7 @@ func ids(u *meta.User) string {
 }
 
 func setAccess(cmd *cli.Command, u *meta.User) error {
-	u.Admin, u.Grants, u.UI = cmd.GetBool("admin"), grants(cmd), cmd.GetString("ui")
+	u.Admin, u.Grants, u.UI, u.Control = cmd.GetBool("admin"), grants(cmd), cmd.GetString("ui"), cmd.GetBool("control")
 	switch u.UI {
 	case "none":
 		u.UI = ""

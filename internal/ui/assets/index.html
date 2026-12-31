@@ -572,6 +572,8 @@
       </label>
     </div>
     <label class="row"><input type="checkbox" x-model="userForm.admin"> S3 admin: all buckets, and may make and delete them over S3</label>
+    <label class="row"><input type="checkbox" aria-describedby="u-control" x-model="userForm.control"> Command line: manage the cluster with their token</label>
+    <p class="hint" id="u-control" x-text="controlHint()"></p>
     <label class="row" x-show="userForm.key"><input type="checkbox" x-model="userForm.newSecret"> Make a new S3 secret key. The one before stops working</label>
     <div class="grid2">
       <label class="field">User id (uid)
@@ -583,7 +585,7 @@
     </div>
     <p class="hint" id="u-ids">Only for buckets with POSIX permissions, and needed there: S3 then goes by owner, group and mode of files, and new files are theirs. Up to 16 groups; the first is that of new files.</p>
     <fieldset x-show="!userForm.admin">
-      <legend class="strong gap">Buckets, over S3 and with the token</legend>
+      <legend class="strong gap">Buckets, over S3 and with their token</legend>
       <div class="grid2">
         <template x-for="r in userForm.rows" :key="r.id">
           <div class="row">
@@ -677,10 +679,8 @@
     <label class="field" x-show="asksTags()">Tags
       <input type="text" maxlength="1000" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="ask.value">
     </label>
-    <label class="row" x-show="asksToken()"><input type="checkbox" x-model="ask.value"> May also control the cluster on the command line</label>
-    <p class="dim" x-show="asksToken() && ask.value">That includes making users and keys, so it is for somebody who may do everything.</p>
     <div class="row end">
-      <button class="btn btn-danger" type="button" x-show="asksToken() && ask.had" @click="revokeToken">Revoke token</button>
+      <button class="btn btn-danger" type="button" x-show="asksToken() && ask.had" @click="revokeToken">Revoke</button>
       <button class="btn" type="button" autofocus @click="closeAsk">Cancel</button>
       <button class="btn" :class="ask.danger ? 'btn-danger' : 'btn-main'" type="submit" x-text="ask.ok"></button>
     </div>

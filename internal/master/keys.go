@@ -86,7 +86,11 @@ func (m *Master) newToken(c *meta.Command) (*meta.Command, error) {
 	if err != nil {
 		return nil, &meta.Error{Code: meta.Invalid, Text: err.Error()}
 	}
-	return m.sign(c, meta.Key{Name: meta.TokenName(n.User), Roles: meta.TokenRoles(n.Control), User: n.User}, n.Public)
+	k, err := m.state.TokenKey(n.User)
+	if err != nil {
+		return nil, err
+	}
+	return m.sign(c, k, n.Public)
 }
 
 // owners has the keys that sessions were opened with, of those that asked since

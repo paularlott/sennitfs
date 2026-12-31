@@ -20,8 +20,11 @@ type user struct {
 	Grants []meta.Grant `json:"grants"`
 	UID    uint32       `json:"uid"` // 0 for none
 	GIDs   []uint32     `json:"gids"`
-	UI     string       `json:"ui"`    // "", read or write
-	Token  string       `json:"token"` // "", mount or control
+	UI     string       `json:"ui"` // "", read or write
+	// Control is what the next token will have. Token is what the one there is
+	// has: "" for none, mount or control.
+	Control bool   `json:"control"`
+	Token   string `json:"token"`
 }
 
 type userInput struct {
@@ -31,6 +34,8 @@ type userInput struct {
 	UID    uint32       `json:"uid"`
 	GIDs   []uint32     `json:"gids"`
 	UI     string       `json:"ui"`
+	// Control is whether their token may look after the cluster.
+	Control bool `json:"control"`
 	// Password is a new one for the web UI. With none the user keeps their own,
 	// or gets one that is made up.
 	Password string `json:"password"`
@@ -39,7 +44,7 @@ type userInput struct {
 }
 
 func toUser(u *meta.User) user {
-	return user{Name: u.Name, Key: u.Key, Admin: u.Admin, Grants: append([]meta.Grant{}, u.Grants...), UID: u.UID, GIDs: append([]uint32{}, u.GIDs...), UI: u.UI, Token: u.Token}
+	return user{Name: u.Name, Key: u.Key, Admin: u.Admin, Grants: append([]meta.Grant{}, u.Grants...), UID: u.UID, GIDs: append([]uint32{}, u.GIDs...), UI: u.UI, Control: u.Control, Token: u.Token}
 }
 
 func (in *userInput) check() error {
@@ -99,7 +104,7 @@ func (s *server) createUser(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
-	n, err := s.c.PutAccount(ctx, meta.User{Name: in.Name, Admin: in.Admin, Grants: in.Grants, UID: in.UID, GIDs: in.GIDs, UI: in.UI}, "", in.Password, true)
+	n, err := s.c.PutAccount(ctx, meta.User{Name: in.Name, Admin: in.Admin, Grants: in.Grants, UID: in.UID, GIDs: in.GIDs, UI: in.UI, Control: in.Control}, "", in.Password, true)
 	if err != nil {
 		return err
 	}
@@ -159,7 +164,7 @@ func (s *server) updateUser(w http.ResponseWriter, r *http.Request) error {
 	}
 	u.Name, u.Admin, u.Grants, u.Secret, u.UID, u.GIDs = in.Name, in.Admin, in.Grants, nil, in.UID, in.GIDs
 	fresh := u.UI == ""
-	u.UI = in.UI
+	u.UI, u.Control = in.UI, in.Control
 	if !mayAll(u) {
 		if err := s.staysOne(ctx, u.Key); err != nil {
 			return err
@@ -203,19 +208,13 @@ func (s *server) deleteUser(w http.ResponseWriter, r *http.Request) error {
 // createToken makes a user's token and shows it, this once. One that the user had
 // stops working.
 func (s *server) createToken(w http.ResponseWriter, r *http.Request) error {
-	var in struct {
-		Control bool `json:"control"`
-	}
-	if err := input(r, &in); err != nil {
-		return err
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
-	p, err := wire.NewToken(ctx, r.PathValue("key"), in.Control, s.c.Do)
+	p, err := wire.NewToken(ctx, r.PathValue("key"), s.c.Do)
 	if err != nil {
 		return err
 	}
-	s.log.Info("ui: token made", "key", r.PathValue("key"), "control", in.Control)
+	s.log.Info("ui: token made", "key", r.PathValue("key"))
 	reply(w, http.StatusCreated, map[string]string{"token": p.Token()})
 	return nil
 }

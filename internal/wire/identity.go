@@ -394,9 +394,9 @@ func NewKey(ctx context.Context, n *meta.NewKey, do Doer) (*PartKey, error) {
 }
 
 // NewToken does so for the token of a user, and ends the one the user has.
-func NewToken(ctx context.Context, user string, control bool, do Doer) (*PartKey, error) {
+func NewToken(ctx context.Context, user string, do Doer) (*PartKey, error) {
 	return newKey(func(pub []byte, made *meta.KeyMade) error {
-		return do(ctx, "token-new", &meta.NewToken{User: user, Control: control, Public: pub}, made)
+		return do(ctx, "token-new", &meta.NewToken{User: user, Public: pub}, made)
 	})
 }
 

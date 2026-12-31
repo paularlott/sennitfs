@@ -483,7 +483,7 @@ Secrets are stored encrypted (AES-256-GCM) with a key derived from the cluster k
 
 **Read only is enforced on the web UI server**, for every request that isn't a `GET` and in one place, so a new page can't forget it. The page hides the buttons as well.
 
-**A token is a key** as in the next section, with the roles `mount` and `nfs`, and `admin` if it is for control. Its record names the user in place of buckets, and the masters read the user's when either changes. So nothing has to be kept the same by hand. For control it is held to the user's buckets with files all the same. That guards against mistakes, not against its holder, who could make a user with more.
+**A token is a key** as in the next section, with the roles `mount` and `nfs`, and `admin` if the user has control when it is made. When that is taken away the token ends, as its certificate can't be changed. Its record names the user in place of buckets, and the masters read the user's when either changes. So nothing has to be kept the same by hand. For control it is held to the user's buckets with files all the same. That guards against mistakes, not against its holder, who could make a user with more.
 
 ## Between the parts
 

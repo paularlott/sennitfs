@@ -331,7 +331,8 @@ func TestPasswordsAndTokens(t *testing.T) {
 	tokens := map[string]bool{}
 	for _, control := range []string{"false", "true"} {
 		made.Token = ""
-		r.ok("POST", "/api/users/"+made.Key+"/token", `{"control":`+control+`}`, &made)
+		r.ok("PATCH", "/api/users/"+made.Key, `{"name":"ann","ui":"read","grants":[{"bucket":"mine","write":true}],"control":`+control+`}`, nil)
+		r.ok("POST", "/api/users/"+made.Key+"/token", "", &made)
 		p, err := wire.ParsePartKey([]byte(made.Token + "\n"))
 		if err != nil || !p.Is(wire.RoleMount) || !p.Is(wire.RoleNFS) || p.Is(wire.RoleAdmin) != (control == "true") {
 			t.Fatalf("%v %v", p, err)
@@ -346,7 +347,7 @@ func TestPasswordsAndTokens(t *testing.T) {
 	if i := slices.IndexFunc(l, func(u user) bool { return u.Key == made.Key }); i < 0 || l[i].Token != meta.TokenControl || l[i].UI != "read" {
 		t.Errorf("%+v", l)
 	}
-	r.refused(404, "POST", "/api/users/nobody/token", `{"control":false}`)
+	r.refused(404, "POST", "/api/users/nobody/token", "")
 	r.ok("DELETE", "/api/users/"+made.Key+"/token", "", nil)
 	r.refused(404, "DELETE", "/api/users/"+made.Key+"/token", "")
 	for x := range tokens {

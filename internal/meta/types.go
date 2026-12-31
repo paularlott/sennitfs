@@ -275,6 +275,11 @@ type User struct {
 	Password []byte `msgpack:"p,omitempty"` // see HashPassword
 	Since    int64  `msgpack:"c,omitempty"` // when it was set, which ends what was signed in before
 
+	// Control is whether their token may also look after the cluster, on the
+	// command line. A token has it from when it is made, and ends when it is taken
+	// away.
+	Control bool `msgpack:"ct,omitempty"`
+
 	// Token is only in answers: what the user's token is for, TokenMount or
 	// TokenControl, or "" if there is none.
 	Token string `msgpack:"t,omitempty"`

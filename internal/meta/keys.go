@@ -65,13 +65,20 @@ func (t *tx) follow(k *Key) bool {
 // TokenName is what the key is called that is a user's token.
 func TokenName(user string) string { return "user-" + user }
 
-// TokenRoles are those of a token.
-func TokenRoles(control bool) []string {
-	l := []string{"mount", "nfs"}
-	if control {
-		l = append(l, "admin")
-	}
-	return l
+// TokenKey is the key that a user's token is, without its id. The master makes it
+// from what the user may do now.
+func (s *State) TokenKey(user string) (Key, error) {
+	k := Key{Name: TokenName(user), Roles: []string{"mount", "nfs"}, User: user}
+	return k, s.View(func(v *View) error {
+		u, ok := v.User(user)
+		if !ok {
+			return errf(NoEntry, "user %s", user)
+		}
+		if u.Control {
+			k.Roles = append(k.Roles, "admin")
+		}
+		return nil
+	})
 }
 
 func (t *tx) tokenOf(user string) *Key {
@@ -99,9 +106,8 @@ type (
 	// NewToken is the command "token-new", which becomes "key-put" as well. The new
 	// one takes the place of one that the user has.
 	NewToken struct {
-		User    string // access key
-		Control bool   // it may look after the cluster too, on the command line
-		Public  []byte
+		User   string // access key
+		Public []byte
 	} // KeyMade
 	RevokeToken struct { // command "token-revoke"
 		User string `msgpack:"u"`
@@ -172,8 +178,12 @@ func putKey(t *tx, r *PutKey) (any, *Error) {
 		return nil, err
 	}
 	if r.Key.User != "" {
-		if _, ok := t.get(key(kUser, []byte(r.Key.User))); !ok {
+		u, ok := load[User](t, key(kUser, []byte(r.Key.User)))
+		if !ok {
 			return nil, errf(NoEntry, "user %s", r.Key.User)
+		}
+		if r.Key.controls() && !u.Control {
+			return nil, errf(Changed, "user %s was changed meanwhile", u.Name)
 		}
 	}
 	// A new token takes the place of the old. No other key does.

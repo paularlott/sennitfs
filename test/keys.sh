@@ -228,7 +228,7 @@ is "  sees the cluster" "$(api tom GET overview)" 200
 is "  files of the user's bucket" "$(api tom GET 'buckets/readonly/files')" 200
 is "  not of others" "$(api tom GET 'buckets/other/files')" 403
 is "  and changes nothing" "$(api tom POST buckets '{"name":"toms","copies":1}')" 403
-s user token tom --control --out tom2.key 2>/dev/null; with tom2
+s user access tom --read readonly --ui read --control; s user token tom --out tom2.key 2>/dev/null; with tom2
 fails_ "a new token ends the one before" ls /tom/readonly/d
 is "one for control looks after the cluster" "$(/t/sennit bucket create --copies 1 toms --config tom2.toml && s bucket list | grep -c ^toms)" 1
 s user delete tom; fails_ "without the user it is good for nothing" timeout 8 /t/sennit status --config tom2.toml
