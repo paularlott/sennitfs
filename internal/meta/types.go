@@ -39,6 +39,7 @@ const (
 	Unavailable Code = "unavailable"  // not enough masters or chunk servers now
 	TooBig      Code = "too-big"      //
 	Quota       Code = "quota"        // the bucket may not get any larger
+	Full        Code = "full"         // no room on the disks: nothing was done, and asking again soon is in vain
 	TooMany     Code = "too-many"     // names of one file
 	Internal    Code = "internal"     //
 	NoWatcher   Code = "no-watcher"   // begin anew, knowing nothing

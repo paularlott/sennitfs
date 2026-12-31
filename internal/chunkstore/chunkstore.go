@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/cockroachdb/pebble/v2/vfs"
 )
 
 // CopiesDir is a folder for files that aren't chunks but count towards a limit.
@@ -104,7 +106,9 @@ type Options struct {
 	Logger     *slog.Logger
 
 	// MinFree is the space to leave free: Put returns ErrFull rather than go
-	// below it. 0 means 1 GiB, or 2% of the filesystem if that is less.
+	// below it. Deleting, compacting and the index need some of it. 0 means 2% of
+	// the filesystem, but not more than 1 GiB, and on a small one not less than
+	// 256 MiB or a tenth.
 	MinFree uint64
 	// Limit is the most space to take of the filesystem, with all that is needed
 	// besides chunks, 0 for no limit. Put returns ErrFull a little below it, so
@@ -116,8 +120,11 @@ type Options struct {
 	// CacheBytes is how much memory to use for what is read of the index, which
 	// says where each chunk is (128 MiB).
 	CacheBytes int64
-	// PackSize is about how large each pack gets (512 MiB).
+	// PackSize is about how large each pack gets: 512 MiB, or what there is always
+	// room for to compact one, on a small disk.
 	PackSize int64
+
+	files vfs.FS // of the index, for tests
 }
 
 // Store keeps chunks on one disk. All methods can be used concurrently.
@@ -148,6 +155,8 @@ type Store interface {
 	// result means the end.
 	List(after Hash, max int) ([]Info, error)
 	Usage() (Usage, error)
+	// Room returns ErrFull if there is none for another n bytes.
+	Room(n int) error
 	// Sync returns once all that was stored before is on the disk.
 	Sync() error
 	// Reclaim compacts the packs it is worth it for. Other calls can go on

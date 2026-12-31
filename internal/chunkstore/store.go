@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/cockroachdb/pebble/v2"
+	"github.com/cockroachdb/pebble/v2/vfs"
+	"github.com/paularlott/sennitfs/internal/room"
 )
 
 type pack struct {
@@ -90,6 +92,11 @@ type store struct {
 	spaceF  uint64
 	spaceI  uint64 // that the index takes
 
+	files    *room.FS      // of the index
+	reserve  *room.Reserve // nil for none
+	reserved uint64        // its size
+	noRoom   time.Time     // when that compacting lacks room was last said
+
 	coming atomic.Int64 // bytes of chunks on their way to the writer
 
 	sums *sums // for reading parts of chunks
@@ -116,24 +123,20 @@ const (
 	opMove = 'm' // to the current pack, if it still is at from
 	opLose = 'l' // its content can't be read
 	opGone = 'g' // the pack in from has nothing needed any more
+	opRoll = 'r' // go on in a new pack
 )
 
 func Open(dir string, o Options) (Store, error) {
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.DiscardHandler)
 	}
-	if o.PackSize == 0 {
-		o.PackSize = 512 << 20
-		// What is deleted from the pack being written to comes back only once
-		// that is full, so on a small disk it has to fill soon.
-		if o.Limit > 0 {
-			o.PackSize = min(o.PackSize, int64(o.Limit/10))
-		}
-	}
 	if o.PackSize > 3<<30 {
 		return nil, errors.New("chunkstore: packs can't be larger than 3 GiB")
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := o.sizes(dir); err != nil {
 		return nil, err
 	}
 	lock, err := lockDir(dir)
@@ -159,6 +162,26 @@ func Open(dir string, o Options) (Store, error) {
 	return s, nil
 }
 
+// sizes works out what isn't given from how large the disk is.
+func (o *Options) sizes(dir string) error {
+	total, _, err := diskSpace(dir)
+	if err != nil {
+		return err
+	}
+	if o.MinFree == 0 {
+		o.MinFree = min(1<<30, max(total/50, min(256<<20, total/10)))
+	}
+	if o.PackSize == 0 {
+		// To compact a pack takes room for nearly all of it, and that has to come
+		// from what is left free. But there shouldn't be thousands of them.
+		o.PackSize = min(512<<20, max(int64(o.MinFree/2), int64(total/1000), 8<<20))
+		if o.Limit > 0 {
+			o.PackSize = min(o.PackSize, int64(o.Limit/10))
+		}
+	}
+	return nil
+}
+
 func (s *store) packPath(id uint32) string {
 	return filepath.Join(s.dir, packsName, fmt.Sprintf("%08x.pack", id))
 }
@@ -167,12 +190,15 @@ func (s *store) open() (err error) {
 	if s.id, err = diskID(s.dir); err != nil {
 		return err
 	}
-	if s.o.MinFree == 0 {
-		total, _, err := diskSpace(s.dir)
-		if err != nil {
-			return err
-		}
-		s.o.MinFree = min(1<<30, total/50)
+	if n := min(s.o.MinFree/8, 16<<20); n >= 1<<20 && s.o.MinFree < 1<<40 {
+		s.reserve, s.reserved = room.NewReserve(s.dir, int64(n)), n
+	}
+	s.files = room.NewFS(cmp.Or(s.o.files, vfs.Default), s.dir, s.reserve, s.log)
+	// The index can't be opened without writing a little.
+	if free, err := room.Free(s.dir); err != nil {
+		return err
+	} else if free < openNeeds && !s.reserve.Release() {
+		return fmt.Errorf("%w: %s has %d KiB left, and opening it takes a little more", ErrFull, s.dir, free>>10)
 	}
 	if err := os.MkdirAll(filepath.Join(s.dir, packsName), 0o700); err != nil {
 		return err
@@ -201,7 +227,7 @@ func (s *store) open() (err error) {
 	index := filepath.Join(s.dir, indexName)
 	_, err = os.Stat(index)
 	anew := errors.Is(err, fs.ErrNotExist)
-	if s.db, err = openIndex(index, cmp.Or(s.o.CacheBytes, indexCache), s.log); err != nil {
+	if s.db, err = openIndex(index, cmp.Or(s.o.CacheBytes, indexCache), s.files, s.log); err != nil {
 		if !pebble.IsCorruptionError(err) && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("chunkstore: opening the index: %w", err)
 		}
@@ -210,7 +236,7 @@ func (s *store) open() (err error) {
 			return err
 		}
 		anew = true
-		if s.db, err = openIndex(index, cmp.Or(s.o.CacheBytes, indexCache), s.log); err != nil {
+		if s.db, err = openIndex(index, cmp.Or(s.o.CacheBytes, indexCache), s.files, s.log); err != nil {
 			return err
 		}
 	}
@@ -219,6 +245,10 @@ func (s *store) open() (err error) {
 	}
 	return s.recover()
 }
+
+// openNeeds is much more than opening an index writes, but for one that is made
+// again.
+const openNeeds = 1 << 20
 
 // recover brings the index up to date with the packs.
 func (s *store) recover() error {
@@ -354,7 +384,9 @@ func (s *store) recover() error {
 	}
 	if records > 0 || damaged {
 		s.log.Info("read what the index lacked", "disk", s.dir, "records", records, "took", time.Since(begun).Round(time.Millisecond))
-		return s.db.Flush()
+		if err := s.files.Do(s.db.Flush); err != nil && !room.Lacks(err) {
+			return err // without room it is only read again next time
+		}
 	}
 	return nil
 }
@@ -566,8 +598,7 @@ func (s *store) roll() error {
 		return err
 	}
 	if err := syncDir(filepath.Join(s.dir, packsName)); err != nil {
-		f.Close()
-		return err
+		return errors.Join(err, f.Close(), os.Remove(s.packPath(id)))
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -576,6 +607,10 @@ func (s *store) roll() error {
 	s.safe = place{id, 0}
 	return nil
 }
+
+// group is how much is written together at most. All of it goes to one pack, and
+// one much larger than others would need more room to be compacted than is kept.
+func (s *store) group(most int) int { return min(most, int(s.o.PackSize/8)) }
 
 // writer does all writing, many requests at a time.
 func (s *store) writer() {
@@ -589,7 +624,7 @@ func (s *store) writer() {
 		}
 		size := len(ops[0].data)
 	more:
-		for size < 8<<20 && len(ops) < 1000 {
+		for size < s.group(8<<20) && len(ops) < 1000 {
 			select {
 			case o := <-s.ops:
 				ops = append(ops, o)
@@ -599,6 +634,10 @@ func (s *store) writer() {
 			}
 		}
 		err := s.write(ops)
+		// Nothing can be deleted without writing that down.
+		if errors.Is(err, ErrFull) && !slices.ContainsFunc(ops, func(o *op) bool { return o.kind == opPut }) && s.reserve.Release() {
+			err = s.write(ops)
+		}
 		for _, o := range ops {
 			if err != nil {
 				o.err = err
@@ -615,9 +654,14 @@ func (s *store) write(ops []*op) error {
 	if broken != nil {
 		return broken
 	}
-	if s.cur.size >= s.o.PackSize {
+	is := func(kind byte) bool { return slices.ContainsFunc(ops, func(o *op) bool { return o.kind == kind }) }
+	// The index has room in memory only for so much.
+	if s.files.Waiting() && !is(opGone) {
+		return ErrFull
+	}
+	if s.cur.size >= s.o.PackSize || is(opRoll) && s.cur.size > 0 {
 		if err := s.roll(); err != nil {
-			if errors.Is(err, syscall.ENOSPC) {
+			if room.Lacks(err) {
 				return ErrFull
 			}
 			return s.breaks(err)
@@ -656,8 +700,8 @@ func (s *store) write(ops []*op) error {
 		return err
 	}
 	do := func(o *op) error {
-		if o.kind == opGone {
-			return nil // at the end
+		if o.kind == opGone || o.kind == opRoll {
+			return nil // at the end, and before
 		}
 		e, err := b.get(o.hash)
 		if err != nil {
@@ -1028,6 +1072,9 @@ func (s *store) space() (total uint64, free int64, err error) {
 		}
 		if s.o.Limit > 0 {
 			s.spaceI = s.db.Metrics().DiskSpaceUsage()
+			if s.reserve.There() {
+				s.spaceI += s.reserved
+			}
 			l, _ := os.ReadDir(filepath.Join(s.dir, CopiesDir))
 			for _, e := range l {
 				if fi, err := e.Info(); err == nil {
@@ -1038,6 +1085,12 @@ func (s *store) space() (total uint64, free int64, err error) {
 		s.spaceAt = time.Now()
 	}
 	total, free = s.spaceT, int64(s.spaceF)-int64(s.o.MinFree)
+	if s.reserve.There() {
+		free += int64(s.reserved)
+	}
+	if s.files.Waiting() {
+		free = min(free, -1)
+	}
 	if limit := s.o.Limit; limit > 0 {
 		used := int64(s.spaceI)
 		s.mu.RLock()
@@ -1049,6 +1102,19 @@ func (s *store) space() (total uint64, free int64, err error) {
 		total, free = min(total, limit), min(free, int64(limit-min(uint64(s.o.PackSize), limit/10))-used)
 	}
 	return total, free, nil
+}
+
+func (s *store) Room(n int) error {
+	if err := s.enter(); err != nil {
+		return err
+	}
+	defer s.closeM.RUnlock()
+	if _, free, err := s.space(); err != nil {
+		return err
+	} else if free < int64(n)+s.coming.Load() {
+		return ErrFull
+	}
+	return nil
 }
 
 func (s *store) Usage() (u Usage, err error) {
@@ -1073,7 +1139,10 @@ func (s *store) Usage() (u Usage, err error) {
 	if now := time.Now(); !now.Before(s.slackTo) {
 		s.slack = 0
 		for _, p := range s.packs {
-			s.slack += max(p.size-s.needed(p), 0)
+			// Of a pack with less, nothing would come.
+			if d := p.size - s.needed(p); d > 0 && (p == s.cur || float64(d) >= worthLast*float64(p.size)) {
+				s.slack += d
+			}
 		}
 		took := time.Since(now)
 		s.slackTo = now
@@ -1104,7 +1173,11 @@ func (s *store) Close() error {
 			err = s.newBatch().commit(s.safe, s.safe)
 		}
 	}
-	err = errors.Join(err, s.db.Flush(), s.db.Close())
+	err = errors.Join(err, s.files.Do(func() error { return errors.Join(s.db.Flush(), s.db.Close()) }))
+	if errors.Is(err, room.ErrNone) {
+		// All that is in the packs too. It is read again at the next start.
+		s.log.Warn("the index couldn't be written, as the disk is full", "disk", s.dir)
+	}
 	for _, p := range s.packs {
 		p.f.Close()
 	}
@@ -1115,41 +1188,87 @@ func (s *store) Close() error {
 // and less when the disk is filling up.
 func (s *store) worth() float64 {
 	total, free, err := s.space()
-	switch {
-	case err != nil || total == 0 || float64(free)/float64(total) > 0.2:
+	if err != nil || total == 0 {
 		return 0.5
-	case float64(free)/float64(total) > 0.1:
-		return 0.25
 	}
-	return 0.1
+	switch left := float64(free) / float64(total); {
+	case left > 0.2:
+		return 0.5
+	case left > 0.1:
+		return 0.25
+	case left > 0.03:
+		return 0.1
+	}
+	return worthLast
+}
+
+// worthLast is for a disk that is full. To get a byte back then takes writing 20.
+const worthLast = 0.05
+
+// spare is how much compacting can write. What is always left free is for that.
+func (s *store) spare() int64 {
+	_, free, err := diskSpace(s.dir)
+	if err != nil || s.files.Waiting() {
+		return 0
+	}
+	n := int64(free)
+	if s.o.Limit > 0 {
+		if _, f, err := s.space(); err == nil {
+			// A pack, and as the index may have grown over the limit since, some more.
+			n = min(n, f+int64(min(uint64(s.o.PackSize), s.o.Limit/10))*5/4)
+		}
+	}
+	return max(n, 0)
 }
 
 func (s *store) Reclaim(ctx context.Context) error {
 	s.reclM.Lock()
 	defer s.reclM.Unlock()
+	rolled := false
 	for {
 		if err := s.enter(); err != nil {
 			return err
 		}
-		worth := s.worth()
+		worth, spare := s.worth(), s.spare()
 		var p *pack
-		most := 0.0
+		most, tight := 0.0, int64(0)
 		s.mu.RLock()
 		for _, x := range s.packs {
 			if x == s.cur || x.size == 0 {
 				continue
 			}
-			if d := 1 - float64(s.needed(x))/float64(x.size); d >= worth && d > most {
+			need := s.needed(x)
+			d := 1 - float64(need)/float64(x.size)
+			switch {
+			case d < worth:
+			case need > spare:
+				// Another one that fits makes room for it.
+				tight += x.size - need
+			case d > most:
 				p, most = x, d
 			}
 		}
+		// The pack being written to may never fill on a disk that is full, and
+		// what is deleted from it wouldn't come back.
+		dead := s.cur.size - s.needed(s.cur)
+		roll := p == nil && !rolled && spare > 0 && worth < 0.5 && dead > s.o.PackSize/16 && float64(dead) >= worth*float64(s.cur.size)
 		s.mu.RUnlock()
 		var err error
-		if p != nil {
+		switch {
+		case p != nil:
 			err = s.compact(ctx, p)
+		case roll:
+			rolled = true
+			err = s.do(&op{kind: opRoll})
+		case tight > 0 && time.Since(s.noRoom) > 10*time.Minute:
+			s.noRoom = time.Now()
+			s.log.Warn("there isn't room to compact, which would free some", "disk", s.dir, "would_free", tight, "free", spare)
 		}
 		s.closeM.RUnlock()
-		if p == nil || err != nil {
+		if p == nil && !roll || err != nil {
+			if s.reserve != nil && err == nil {
+				err = s.reserve.Restore(s.o.MinFree)
+			}
 			return err
 		}
 	}
@@ -1213,7 +1332,7 @@ func (s *store) compact(ctx context.Context, p *pack) error {
 				ops = append(ops, &op{kind: kindDelete, hash: r.hash, stamp: r.stamps[0].stamp, from: place{r.size, 0}})
 			}
 		}
-		if size >= 4<<20 || len(ops) >= 200 {
+		if size >= s.group(4<<20) || len(ops) >= 200 {
 			return send()
 		}
 		return nil
@@ -1250,7 +1369,9 @@ func (s *store) compact(ctx context.Context, p *pack) error {
 	if err := s.flushNow(); err != nil {
 		return s.breaks(err)
 	}
-	if err := s.db.Flush(); err != nil {
+	// With what is moved in the index on the disk, a start needn't look for it.
+	// Without room for that it has to wait: this pack going may be what makes some.
+	if err := s.files.Do(s.db.Flush); err != nil && !room.Lacks(err) {
 		return err
 	}
 	ops = []*op{{kind: opGone, from: place{p.id, 0}}}

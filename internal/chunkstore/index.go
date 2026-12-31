@@ -9,6 +9,7 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/bloom"
+	"github.com/cockroachdb/pebble/v2/vfs"
 )
 
 // The index is in Pebble without a log of its own: after a crash it is as it
@@ -82,9 +83,9 @@ func decodeEntry(b []byte) (*entry, error) {
 // indexCache is the default of Options.CacheBytes.
 const indexCache = 128 << 20
 
-func openIndex(dir string, cache int64, log *slog.Logger) (*pebble.DB, error) {
+func openIndex(dir string, cache int64, files vfs.FS, log *slog.Logger) (*pebble.DB, error) {
 	o := &pebble.Options{
-		DisableWAL: true, FormatMajorVersion: pebble.FormatNewest, Logger: pebbleLog{log},
+		FS: files, DisableWAL: true, FormatMajorVersion: pebble.FormatNewest, Logger: pebbleLog{log},
 		CacheSize: cache, MemTableSize: 32 << 20, MemTableStopWritesThreshold: 4,
 		L0CompactionThreshold: 4, LBaseMaxBytes: 128 << 20, BytesPerSync: 1 << 20,
 		CompactionConcurrencyRange: func() (int, int) { return 1, 2 },
