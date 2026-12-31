@@ -81,6 +81,9 @@
             <template x-for="t in status.single" :key="t">
               <p><strong>No redundancy:</strong> <span x-text="t"></span></p>
             </template>
+            <template x-for="t in status.oneHost" :key="t">
+              <p><strong>One machine?</strong> <span x-text="t"></span></p>
+            </template>
           </div>
         </section>
 
