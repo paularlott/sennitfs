@@ -111,6 +111,9 @@ The script sets the waits before deleting to 8 s, and writing worked again 26 to
 - **Each safety rule was left out once** and a test failed: reading the new copy back, reading the kept copies, flushing before the old one goes, one copy a machine, counting what is condemned and what arrived, waiting for a restarting server, not filling a drained disk, keeping a drain when a server says hello, leaving a failed target alone, the off switch, and never moving so that the two disks only swap places.
 - **`test/balance.sh`** passed: a real cluster in a container with disks of 1 and 2 GB, files written and read all along. A server added while the active master was killed, a disk added while its server was killed, a limit shrunk, evened out when asked, a disk drained while the master was killed and then removed. No write or read failed, all content was right when read anew, and no chunk was left with too few or too many copies.
 
+- **After a restart of a chunk server** (`-run AfterRestart`): what it lost is made again, and if it lost nothing, nothing is copied.
+- **With a million copies condemned**, a new plan took 260 ms on a laptop and 2.4 s on a small server, every 5 seconds. Since how much is condemned on each disk is kept, it takes 0.02 ms on the laptop (lower is better; `-bench PlanCondemned`). `go test ./internal/meta -run Leaving`, and the check at the end of many tests, compare what is kept with the sum.
+
 Not tried: large clusters, how long a walk over 100 million chunks takes, and disks of real different sizes without a limit.
 
 ## Keys
@@ -121,6 +124,8 @@ Not tried: large clusters, how long a walk over 100 million chunks takes, and di
 - **The failure test** runs with keys of their own for the chunk servers and one for the clients that is held to their bucket (`-keys=false` for the cluster key everywhere).
 
 - **Users and tokens**: `go test ./internal/master -run TestToken`, what a token can do while the user's rights change, over TLS; `go test ./internal/ui`, that who may only look is refused every request that changes something, and what a change does to who is signed in; `test/keys.sh` with a real mount, an NFS server and a web UI.
+
+- **Receipts:** `go test ./internal/meta -run Receipts` makes sure that each request that can bring receipts is looked at, with a limited and an unlimited key. `go test ./internal/master -run Receipts`: copies that repair orders aren't recorded without a chunk server's own receipt.
 
 Not tried: many keys (each chunk server gets the list of all ids whenever one changes), and moving a real cluster from the cluster key.
 
@@ -190,6 +195,15 @@ On one Mac, with the cluster in memory unless it says otherwise.
 - **`internal/nfs/linuxtest/run.sh`**: 336 checks passed over NFSv3, NFSv4.0 and the mount, against the cluster in memory. Create, rename, partial writes, chown, chmod, locks between servers, `git`, `fio`, and what ordinary users may not do.
 
 Not tried: the mount on another kernel than OrbStack's, the AWS command line and SDKs, macOS and Windows as NFS clients, Kerberos.
+
+## Limits
+
+Each of these failed before the limit was there or was put right.
+
+- **`go test ./internal/wire -run Mux`**: a connection with more requests than may run at once still answers pings, cancels and what has a lane of its own. One that sends more than was agreed is ended, and memory and goroutines stay bounded.
+- **`go test ./internal/watch -run TooFarBehind`**: a gateway too far behind is told to forget everything. A change is acknowledged only once it has, although more changes come meanwhile, and also when another master takes over.
+- **`go test ./internal/mlog -run SlowPromises`**: taking over works when each master takes almost as long to answer as it may.
+- **`go test ./internal/meta -run 'Limited|LongNames'`** and **`./internal/client -run WithoutAnswer`**: how many answers are kept for a session, and that a client with one request unanswered waits before it gets there.
 
 ## Tags, idle data, disk cache and keys (0.3.0)
 
