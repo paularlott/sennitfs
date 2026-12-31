@@ -1,6 +1,6 @@
 #!/bin/sh
 # Copies on disks with tags, with a real cluster in a container of its own:
-# rules change, chunks nobody reads move away and come back, copies share a
+# rules change, old chunks move away and come back, copies share a
 # server where there is only one, while files are written and the active master
 # and a chunk server are killed. All content is read back at the end.
 #   test/place.sh
@@ -42,7 +42,7 @@ mount_() { mkdir -p /a; /t/sennit mount --config /data/dev/m1.toml --sync /a 2>>
 
 umount_() { umount /a 2>/dev/null || umount -l /a; while grep -q " /a fuse" /proc/mounts; do sleep 0.1; done; }
 # chunks SERVER: how many are on its ssd and on its hdd
-chunks() { s server list | awk -v d1="$(ssd $1)" -v d2="$(hdd $1)" '{for(i=1;i<=NF;i++){if($i==d1)a=$(i+6);if($i==d2)b=$(i+6)}} END{print a+0, b+0}'; }
+chunks() { s server list | awk -v d1="$(ssd $1)" -v d2="$(hdd $1)" '{for(i=1;i<=NF;i++){if($i==d1)a=$(i+8);if($i==d2)b=$(i+8)}} END{print a+0, b+0}'; }
 all() { for i in c1 c2 c3; do chunks $i; done | awk '{a+=$1;b+=$2} END{print a, b}'; }
 # waits SECONDS WHAT COMMAND WANT
 waits() { for i in $(seq $(($1*2))); do [ "$(eval "$3")" = "$4" ] && break; sleep 0.5; done; is "$2" "$(eval "$3")" "$4"; }
@@ -109,21 +109,21 @@ waits 20 "status says so" "line 'on one server' | cut -d' ' -f1" $n
 s server tag c2 $(ssd c2) only
 waits 90 "apart once there are two" "echo \$(chunks c1 | awk '{print \$1+\$2}') \$(chunks c2)" "$n $n 0"
 
-# Idle ones go to hdd, and come back when they are read.
+# What wasn't written for a while goes to hdd, read or not, and comes back when it
+# is written or promoted.
 s bucket copies bkt "2 ssd"
 waits 90 "back on ssd" all "$((2*n)) 0"
-s bucket copies bkt --idle-copies "3 hdd" --idle-after 30s --wake-within 1m
-is "the rule is shown" "$(s bucket list | grep -c "2 ssd.*3 hdd after 30s")" 1
-sleep 10; is "none is idle yet" "$(all)" "$((2*n)) 0"
-for i in 1 2 3; do umount_; mount_; python3 work.py check f1 >/dev/null; sleep 9; done
-k=$(grep -c "^f1" sums)
-for i in $(seq 20); do umount_; mount_; python3 work.py check f1 >/dev/null; [ "$(all)" = "$((2*k)) $((3*(n-k)))" ] && break; sleep 4; done
-is "only what is read stayed on ssd" "$(all)" "$((2*k)) $((3*(n-k)))"
-for i in 1 2; do umount_; mount_; python3 work.py check f2 >/dev/null; sleep 11; done
-j=$(grep -c "^f2" sums)
-back() { [ "$(all | cut -d' ' -f1)" -ge $((2*j)) ] && echo yes; }
-waits 15 "what is read twice comes back" back yes
-s bucket copies bkt --idle-copies none
+s bucket copies bkt --archive-copies "3 hdd" --archive-after 20m
+is "the rule is shown" "$(s bucket list | grep -c "2 ssd.*3 hdd after 20m")" 1
+sleep 10; is "none is archived yet" "$(all)" "$((2*n)) 0"
+s bucket copies bkt --archive-after 45s
+waits 90 "all are archived" all "0 $((3*n))"
+is "promote says how many go back" "$(s promote bkt: | grep -o "[0-9,]* chunks" | tr -d ,)" "$n chunks"
+waits 40 "all are back once promoted" all "$((2*n)) 0"
+for i in $(seq 8); do umount_; mount_; python3 work.py check f1 >/dev/null; sleep 4; done
+waits 90 "archived again, although they are read" all "0 $((3*n))"
+is "all content is right there" "$(python3 work.py check "")" "$n 0"
+s bucket copies bkt --archive-copies none
 waits 60 "all on ssd without the rule" all "$((2*n)) 0"
 
 # A disk is emptied within the rule.
