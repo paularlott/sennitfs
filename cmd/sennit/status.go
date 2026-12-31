@@ -49,6 +49,13 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 	if s.Info.Level < s.Level && len(s.Behind) > 0 {
 		fmt.Fprintf(w, "UPGRADE TO 0.%d not complete: %s\n", s.Level, strings.Join(s.Behind, ", "))
 	}
+	if k := s.KeyChange; k != nil && k.Done() {
+		fmt.Fprintln(w, "NEW CLUSTER KEY: all have it, so the old one can go: sennit key rotate --finish")
+	} else if k != nil {
+		for _, l := range k.Left() {
+			fmt.Fprintln(w, "NEW CLUSTER KEY, not complete: "+l)
+		}
+	}
 	if len(s.Guests) > 0 {
 		fmt.Fprintln(w, "OTHER VERSION, to be updated before the next one: "+strings.Join(s.Guests, ", "))
 	}

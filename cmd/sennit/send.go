@@ -65,6 +65,11 @@ var sendCommand = &cli.Command{
 		}
 		there := client.New(client.Config{Cluster: remote, Gateway: fmt.Sprintf("send-%d-%d", os.Getpid(), time.Now().UnixNano()), Kind: "cli", Patience: 30 * time.Second})
 		defer there.Close()
+		defer func() {
+			if conf.StaleKey() { // the other cluster's
+				renew(conf, remote)
+			}
+		}()
 		o := send.Options{Replace: cmd.GetBool("replace"), All: cmd.GetBool("all")}
 		if s := cmd.GetString("keep"); s != "" {
 			if o.Keep, err = meta.ParseSpan(s); err != nil {

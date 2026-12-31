@@ -15,6 +15,7 @@ import (
 
 	"github.com/paularlott/sennitfs/internal/app"
 	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/wire"
 )
 
 // load reads the configuration that --config names, and what flags and the
@@ -50,7 +51,22 @@ func ask(fn func(ctx context.Context, cmd *cli.Command, c *client.Client, w *tab
 		defer c.Close()
 		w := tabwriter.NewWriter(os.Stdout, 0, 8, 2, ' ', 0)
 		defer w.Flush()
-		return fn(ctx, cmd, c, w)
+		err = fn(ctx, cmd, c, w)
+		if conf.StaleKey() {
+			renew(conf, remote)
+		}
+		return err
+	}
+}
+
+// renew brings the key file up to date that a command was run with, as nothing
+// else may ever do that.
+func renew(conf *app.Config, r *wire.Remote) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var u *app.UnsavedKey
+	if _, err := conf.RenewKey(ctx, r); errors.As(err, &u) {
+		fmt.Fprintf(os.Stderr, "sennit: warning: the cluster key is being changed, and this key file has to be brought up to date: %s\n", err)
 	}
 }
 

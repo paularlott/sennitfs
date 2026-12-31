@@ -29,9 +29,10 @@ type term struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	hub    *watch.Hub // those told of changes
-	owners owners
-	keeper *journal.Keeper
+	hub     *watch.Hub // those told of changes
+	owners  owners
+	unsaved unsaved // parts that couldn't write their key files
+	keeper  *journal.Keeper
 	// own makes a change as the active master: m.own, but for tests.
 	own func(ctx context.Context, op string, body, out any) error
 
@@ -97,6 +98,7 @@ func (m *Master) startTerm(epoch uint64) {
 	t.wg.Go(t.finishing)
 	t.wg.Go(t.recording)
 	t.wg.Go(t.leveling)
+	t.wg.Go(t.rekeying)
 	t.wg.Go(t.balancing)
 	t.wg.Go(t.placing)
 	t.wg.Go(t.alerting)

@@ -308,11 +308,12 @@ type result struct {
 
 // link is one connection to one address.
 type link struct {
-	f    *framed
-	who  *Identity    // at the other end
-	busy atomic.Int32 // requests with no answer yet
-	next atomic.Uint64
-	last atomic.Int64 // when something came in, by the clock of links
+	f       *framed
+	who     *Identity    // at the other end
+	busy    atomic.Int32 // requests with no answer yet
+	next    atomic.Uint64
+	last    atomic.Int64 // when something came in, by the clock of links
+	changes int64        // see pool
 
 	mu      sync.Mutex
 	waiting map[uint64]asked
@@ -483,8 +484,10 @@ const bulkLinks = 4
 type pool struct {
 	dial func(ctx context.Context, addr string) (net.Conn, error)
 	idle time.Duration // then an unused connection is closed
-	mu   sync.Mutex
-	m    map[string]*links
+	// changes goes up when this part shows other certificates than before.
+	changes func() int64
+	mu      sync.Mutex
+	m       map[string]*links
 }
 
 func (p *pool) to(addr string) *links {
@@ -540,6 +543,10 @@ func (p *pool) link(ctx context.Context, addr string, bulk bool) (*link, error) 
 			l.mu.Lock()
 			ok := l.err == nil
 			l.mu.Unlock()
+			if ok && l.changes != p.changes() {
+				go l.retire()
+				ok = false
+			}
 			if ok {
 				l.busy.Add(1)
 				ls.mu.Unlock()
@@ -556,10 +563,11 @@ func (p *pool) link(ctx context.Context, addr string, bulk bool) (*link, error) 
 			go func() {
 				dctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
+				changes := p.changes()
 				c, err := p.dial(dctx, addr)
 				ls.mu.Lock()
 				if ls.failed[at] = err; err == nil {
-					l := &link{f: &framed{Conn: c, w: bufio.NewWriterSize(c, 64<<10)}, waiting: map[uint64]asked{}}
+					l := &link{f: &framed{Conn: c, w: bufio.NewWriterSize(c, 64<<10)}, waiting: map[uint64]asked{}, changes: changes}
 					if t, ok := c.(*tls.Conn); ok {
 						cs := t.ConnectionState()
 						l.who = peerOf(&cs)
@@ -586,6 +594,15 @@ func (p *pool) link(ctx context.Context, addr string, bulk bool) (*link, error) 
 			return nil, err
 		}
 	}
+}
+
+// retire closes a connection that nothing new is asked over, once all that was
+// asked has its answer.
+func (l *link) retire() {
+	for l.busy.Load() > 0 {
+		time.Sleep(50 * time.Millisecond)
+	}
+	l.fail(net.ErrClosed)
 }
 
 // ask sends a request and returns the status and body of the answer.

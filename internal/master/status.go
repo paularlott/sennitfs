@@ -125,6 +125,10 @@ func (t *term) status() (*meta.Status, error) {
 		return nil, err
 	}
 	s.Level, s.Behind, s.Guests = version.Level(), t.behind(), t.m.guests.list()
+	s.ClusterKeys = t.m.cfg.Keys.IDs()
+	if s.KeyChange, err = t.keyChange(s); err != nil {
+		return nil, err
+	}
 	t.told(s)
 	return s, nil
 }

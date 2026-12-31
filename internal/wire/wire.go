@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/paularlott/sennitfs/internal/meta"
@@ -54,38 +55,104 @@ const serverName = "sennit"
 
 // Caller makes requests.
 type Caller struct {
-	http    map[service]*http.Client // by who has to answer
-	pool    *pool                    // for what fits in memory
+	http    *clients
+	pool    *pool // for what fits in memory
 	headers map[string]string
 }
 
+// sessions is the session cache of a part's client settings, and tells a Caller
+// whose they are. When the part shows other certificates than before, sessions and
+// connections from then are no longer used, as they stand for the old ones: once
+// the other side has dropped the old cluster key it refuses them.
+type sessions struct {
+	key *PartKey
+	mu  sync.Mutex
+	of  int64 // changes of the key's trust
+	now tls.ClientSessionCache
+}
+
+func (s *sessions) current() tls.ClientSessionCache {
+	of := s.key.changes.Load()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.now == nil || s.of != of {
+		s.of, s.now = of, tls.NewLRUClientSessionCache(256)
+	}
+	return s.now
+}
+
+func (s *sessions) Get(k string) (*tls.ClientSessionState, bool) { return s.current().Get(k) }
+func (s *sessions) Put(k string, x *tls.ClientSessionState)      { s.current().Put(k, x) }
+
+// clients are for requests whose bodies don't fit in memory.
+type clients struct {
+	conf    *tls.Config
+	dial    func(ctx context.Context, network, addr string) (net.Conn, error)
+	changes func() int64
+	mu      sync.Mutex
+	of      int64
+	m       map[service]*http.Client // by who has to answer
+}
+
+// to returns the client for what one of these answers.
+func (c *clients) to(by service) *http.Client {
+	of := c.changes()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil || c.of != of {
+		c.close() // those in use close when they have been idle for a while
+		c.of, c.m = of, map[service]*http.Client{masters: c.make(masters), chunkServers: c.make(chunkServers)}
+	}
+	return c.m[by]
+}
+
+func (c *clients) close() {
+	for _, h := range c.m {
+		h.CloseIdleConnections()
+	}
+}
+
+func (c *clients) make(by service) *http.Client {
+	conf := fresh(c.conf)
+	// A request is sent as soon as there is a connection, so who is there has to be
+	// known before.
+	conf.VerifyConnection = func(cs tls.ConnectionState) error {
+		if err := c.conf.VerifyConnection(cs); err != nil {
+			return err
+		}
+		if i := identity(cs.PeerCertificates[1]); !i.Cluster && (by != chunkServers || !i.Is(RoleChunks)) {
+			return imposter(i)
+		}
+		return nil
+	}
+	return &http.Client{Transport: &http.Transport{DialContext: c.dial, TLSClientConfig: conf,
+		TLSHandshakeTimeout: 3 * time.Second, MaxIdleConns: 512, MaxIdleConnsPerHost: 64, IdleConnTimeout: 60 * time.Second,
+		DisableCompression: true, ReadBufferSize: 64 << 10, WriteBufferSize: 64 << 10}}
+}
+
+// fresh returns the settings with the session cache of now, for as long as the
+// part shows what it does now.
+func fresh(conf *tls.Config) *tls.Config {
+	conf = conf.Clone()
+	if s, ok := conf.ClientSessionCache.(*sessions); ok {
+		conf.ClientSessionCache = s.current()
+	}
+	return conf
+}
+
+// NewCaller takes the client's settings of PartKey.TLS.
 func NewCaller(tlsConf *tls.Config) *Caller {
 	d := &net.Dialer{Timeout: 2 * time.Second, KeepAlive: 10 * time.Second}
+	changes := func() int64 { return 0 }
+	if s, ok := tlsConf.ClientSessionCache.(*sessions); ok {
+		changes = s.key.changes.Load
+	}
 	conf := tlsConf.Clone()
 	conf.NextProtos = []string{protoMux}
-	td := &tls.Dialer{NetDialer: d, Config: conf}
-	p := &pool{idle: 5 * time.Minute, m: map[string]*links{}, dial: func(ctx context.Context, addr string) (net.Conn, error) {
-		return td.DialContext(ctx, "tcp", addr)
+	p := &pool{idle: 5 * time.Minute, m: map[string]*links{}, changes: changes, dial: func(ctx context.Context, addr string) (net.Conn, error) {
+		return (&tls.Dialer{NetDialer: d, Config: fresh(conf)}).DialContext(ctx, "tcp", addr)
 	}}
-	c := &Caller{pool: p, http: map[service]*http.Client{}}
-	for _, by := range []service{masters, chunkServers} {
-		// A request is sent as soon as there is a connection, so who is there has to
-		// be known before.
-		conf := tlsConf.Clone()
-		conf.VerifyConnection = func(cs tls.ConnectionState) error {
-			if err := tlsConf.VerifyConnection(cs); err != nil {
-				return err
-			}
-			if i := identity(cs.PeerCertificates[1]); !i.Cluster && (by != chunkServers || !i.Is(RoleChunks)) {
-				return imposter(i)
-			}
-			return nil
-		}
-		c.http[by] = &http.Client{Transport: &http.Transport{DialContext: d.DialContext, TLSClientConfig: conf,
-			TLSHandshakeTimeout: 3 * time.Second, MaxIdleConns: 512, MaxIdleConnsPerHost: 64, IdleConnTimeout: 60 * time.Second,
-			DisableCompression: true, ReadBufferSize: 64 << 10, WriteBufferSize: 64 << 10}}
-	}
-	return c
+	return &Caller{pool: p, http: &clients{conf: tlsConf, dial: d.DialContext, changes: changes}}
 }
 
 func imposter(i *Identity) error {
@@ -111,9 +178,9 @@ func (c *Caller) With(name, value string) *Caller {
 }
 
 func (c *Caller) Close() {
-	for _, h := range c.http {
-		h.CloseIdleConnections()
-	}
+	c.http.mu.Lock()
+	c.http.close()
+	c.http.mu.Unlock()
 	c.pool.close()
 }
 
@@ -138,7 +205,7 @@ func (c *Caller) Send(ctx context.Context, method, addr, path string, body io.Re
 	if r, ok := ruleOf(method, req.URL.Path); ok && r.by == chunkServers {
 		by = chunkServers
 	}
-	r, err := c.http[by].Do(req)
+	r, err := c.http.to(by).Do(req)
 	if err != nil {
 		return nil, err
 	}

@@ -5,13 +5,12 @@ Not built, unless it says so.
 ## Before a beta
 
 1. **Time under real use.** It has run on real machines for days, not months. A few weeks as the storage of something with a backup elsewhere tells more than another test.
-2. **Upgrading between two versions that really differ.** It works while in use ([servers and disks](servers-and-disks.md#a-new-version)), but was only tried with a next one that does nothing new.
+2. **Upgrading real machines while they are in use.** From 0.6 to 0.7 it works in a container ([testing](testing.md#a-new-version-one-machine-at-a-time)).
 3. **A full cluster on real machines.** With small disks in a container it says so at once, loses nothing, and goes on after deleting ([testing](testing.md#full-disks)). Large disks that were in use for months may still be different.
 4. **Losing a disk, a server and power on real machines**, not only in containers: pull the plug on one and on all, and compare all content after.
 5. **A failed disk replaced**, step by step in the docs, by somebody who hasn't built this.
 6. **Packages:** a systemd unit and a `.deb`, with defaults that suit three small machines. [Zips, an image and Homebrew](releasing.md) are ready, but nothing is published yet.
-7. **A new cluster key for a running cluster.** There is no way yet.
-8. **Samba with real Windows and Mac clients** ([mount](mount.md#windows)).
+7. **Samba with real Windows and Mac clients** ([mount](mount.md#windows)).
 
 ## Disks for virtual machines
 

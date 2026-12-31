@@ -66,7 +66,7 @@ func TestOnlyWithTheKey(t *testing.T) {
 	}
 	// Without a certificate at all.
 	_, conf, _ := k.TLS()
-	conf.Certificates = nil
+	conf.GetClientCertificate = nil
 	if err := NewCaller(conf).Call(t.Context(), addr, "/x", "hello", &out); err == nil {
 		t.Fatal("served somebody without a certificate")
 	}

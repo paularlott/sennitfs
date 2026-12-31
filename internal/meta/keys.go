@@ -1,6 +1,7 @@
 package meta
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -28,6 +29,9 @@ type Key struct {
 	// part. A token is for the user's buckets, whatever they are at the time, so
 	// its record has none.
 	User string `msgpack:"u,omitempty"`
+	// By is the newest cluster key it is known to have a certificate from, "" for
+	// the one the cluster had first.
+	By string `msgpack:"b,omitempty"`
 }
 
 // sees says whether it has any right to a bucket.
@@ -101,6 +105,21 @@ type (
 	KeyMade struct {
 		Cert      []byte `msgpack:"c"`
 		Authority []byte `msgpack:"a"`
+		// Old is by the cluster key that is being replaced, if one is.
+		Old *KeyMade `msgpack:"o,omitempty"`
+	}
+	// KeyRenewed is the command "key-renewed", by the active master: a part has
+	// what it needs for the newest cluster key, on disk.
+	KeyRenewed struct {
+		ID string `msgpack:"i"`
+		By string `msgpack:"b"` // id of the cluster key
+	}
+	// UserRekey is the command "user-rekey", by the active master: a user's secret,
+	// encrypted with another cluster key.
+	UserRekey struct {
+		Key string `msgpack:"k"`
+		Was []byte `msgpack:"w"`
+		Is  []byte `msgpack:"s"`
 	}
 	// NewToken is the command "token-new", which becomes "key-put" as well. The new
 	// one takes the place of one that the user has.
@@ -206,6 +225,29 @@ func revokeKey(t *tx, r *RevokeKey) (any, *Error) {
 		return nil, errf(NoEntry, "no key is named %s", r.Name)
 	}
 	t.dropKey(k)
+	return nil, nil
+}
+
+func keyRenewed(t *tx, r *KeyRenewed) (any, *Error) {
+	at := key(kKey, []byte(r.ID))
+	k, ok := load[Key](t, at)
+	if !ok {
+		return nil, errf(NoEntry, "the key was revoked")
+	}
+	k.By = r.By
+	t.save(at, k)
+	t.rights = true
+	return nil, nil
+}
+
+func userRekey(t *tx, r *UserRekey) (any, *Error) {
+	at := key(kUser, []byte(r.Key))
+	u, ok := load[User](t, at)
+	if !ok || !bytes.Equal(u.Secret, r.Was) || len(r.Is) == 0 {
+		return nil, errf(Changed, "user %s was changed meanwhile", r.Key)
+	}
+	u.Secret = r.Is
+	t.save(at, u)
 	return nil, nil
 }
 

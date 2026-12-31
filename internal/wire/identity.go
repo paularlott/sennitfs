@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"math/big"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/paularlott/sennitfs/internal/meta"
@@ -29,6 +31,8 @@ import (
 //   - The second was signed by the cluster's authority, a key made from the
 //     cluster key. It has the part's name and roles, is made once and is in the
 //     part's key file, or is made at each start by who holds the cluster key.
+//     While the cluster key is being changed there is one more, signed by the
+//     other key's authority, which says the same.
 //   - The first is made at each start by the part itself, for the same key as the
 //     second. It has the version of the program that runs, which the authority
 //     can't know. TLS sees to it that the part holds the private key.
@@ -62,6 +66,9 @@ type Identity struct {
 	Roles   []Role
 	Cluster bool // holds the cluster key, and may do anything
 	Version string
+
+	certs   [][]byte     // from authorities
+	checked atomic.Int64 // see PartKey.believes
 }
 
 func (i *Identity) Is(r Role) bool { return slices.Contains(i.Roles, r) }
@@ -149,45 +156,52 @@ var never = time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC)
 // PartKey is what one part shows the others: a private key, and what the
 // authority says of it.
 type PartKey struct {
-	Identity
-	priv      ed25519.PrivateKey
-	cert      []byte
-	authority ed25519.PublicKey
+	ID    string
+	Name  string
+	Roles []Role
+
+	priv    ed25519.PrivateKey
+	trust   atomic.Pointer[trust]
+	changes atomic.Int64 // of trust
+	stale   atomic.Bool
 }
 
-// Part returns the key of a part that holds the cluster key.
-func (k ClusterKey) Part() (*PartKey, error) {
-	priv := ed25519.NewKeyFromSeed(k.Derive("tls"))
-	cert, _, err := k.sign(priv.Public().(ed25519.PublicKey), "", []Role{roleCluster})
+// Is says whether it has a role.
+func (k *PartKey) Is(r Role) bool { return slices.Contains(k.Roles, r) }
+
+// Part returns the key of a part that holds this cluster key alone.
+func (k ClusterKey) Part() (*PartKey, error) { return Ring{k}.Part() }
+
+// NewPartKey puts together a new private key and what Ring.Sign gave for it.
+func NewPartKey(priv ed25519.PrivateKey, m *meta.KeyMade) (*PartKey, error) {
+	t, err := trustOf(m)
 	if err != nil {
 		return nil, err
 	}
-	return newPartKey(priv, cert, k.authority().Public().(ed25519.PublicKey))
+	return newPartKey(priv, t)
 }
 
-// NewPartKey puts together a new private key and what Sign gave for it.
-func NewPartKey(priv ed25519.PrivateKey, cert, authority []byte) (*PartKey, error) {
-	a, err := x509.ParsePKIXPublicKey(authority)
-	if err != nil {
-		return nil, err
+func newPartKey(priv ed25519.PrivateKey, t trust) (*PartKey, error) {
+	if len(t.certs) == 0 || len(t.certs) != len(t.authorities) {
+		return nil, errors.New("the key isn't whole")
 	}
-	pub, ok := a.(ed25519.PublicKey)
-	if !ok {
-		return nil, errors.New("the authority has another kind of key")
+	k := &PartKey{priv: priv}
+	for n, cert := range t.certs {
+		c, err := x509.ParseCertificate(cert)
+		if err != nil {
+			return nil, err
+		}
+		i, err := signed(c, priv.Public().(ed25519.PublicKey), t.authorities[n])
+		if err != nil {
+			return nil, err
+		}
+		if n > 0 && (i.Name != k.Name || !slices.Equal(i.Roles, k.Roles)) {
+			return nil, errors.New("its certificates contradict each other")
+		}
+		k.ID, k.Name, k.Roles = i.ID, i.Name, i.Roles
 	}
-	return newPartKey(priv, cert, pub)
-}
-
-func newPartKey(priv ed25519.PrivateKey, cert []byte, authority ed25519.PublicKey) (*PartKey, error) {
-	c, err := x509.ParseCertificate(cert)
-	if err != nil {
-		return nil, err
-	}
-	i, err := signed(c, priv.Public().(ed25519.PublicKey), authority)
-	if err != nil {
-		return nil, err
-	}
-	return &PartKey{Identity: *i, priv: priv, cert: cert, authority: authority}, nil
+	k.trust.Store(&t)
+	return k, nil
 }
 
 // signed returns what a certificate says, if it is the authority's and for pub.
@@ -225,10 +239,10 @@ func (k *PartKey) peer(cs tls.ConnectionState) (*Identity, error) {
 		return nil, version.Refusal(v)
 	}
 	pub, ok := l[0].PublicKey.(ed25519.PublicKey)
-	if !ok || len(l) != 2 {
+	if !ok || len(l) < 2 || len(l) > 3 {
 		return nil, errors.New("the other side has no certificate from a cluster's authority")
 	}
-	i, err := signed(l[1], pub, k.authority)
+	i, err := k.shown(l[1:], pub)
 	if err != nil {
 		return nil, fmt.Errorf("the other side: %w", err)
 	}
@@ -248,8 +262,12 @@ func (k *PartKey) tls(ver string) (server, client *tls.Config, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	own := func() *tls.Certificate {
+		return &tls.Certificate{Certificate: append([][]byte{der}, k.trust.Load().certs...), PrivateKey: k.priv}
+	}
 	base := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{protoHTTP},
-		Certificates: []tls.Certificate{{Certificate: [][]byte{der, k.cert}, PrivateKey: k.priv}}}
+		GetCertificate:       func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return own(), nil },
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return own(), nil }}
 	server = base.Clone()
 	server.ClientAuth = tls.RequireAnyClientCert
 	server.NextProtos = []string{protoMux, protoHTTP}
@@ -257,7 +275,7 @@ func (k *PartKey) tls(ver string) (server, client *tls.Config, err error) {
 	client = base.Clone()
 	client.ServerName = serverName
 	client.InsecureSkipVerify = true // VerifyConnection checks the certificates itself
-	client.ClientSessionCache = tls.NewLRUClientSessionCache(256)
+	client.ClientSessionCache = &sessions{key: k}
 	// Whoever has a key of some part mustn't be taken for a master or a chunk
 	// server. Which of the two it has to be depends on what is asked: see Caller.
 	client.VerifyConnection = func(cs tls.ConnectionState) error {
@@ -271,7 +289,7 @@ func (k *PartKey) tls(ver string) (server, client *tls.Config, err error) {
 }
 
 // TLS is that of a part with the cluster key.
-func (k ClusterKey) TLS() (server, client *tls.Config, err error) { return k.tls(version.Version) }
+func (k ClusterKey) TLS() (server, client *tls.Config, err error) { return Ring{k}.TLS() }
 
 func (k ClusterKey) tls(ver string) (server, client *tls.Config, err error) {
 	p, err := k.Part()
@@ -302,55 +320,93 @@ func (k *PartKey) File() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	authority, err := x509.MarshalPKIXPublicKey(k.authority)
-	if err != nil {
-		return nil, err
-	}
 	b := fmt.Appendf(nil, "# SennitFS key %q for: %s\n# Whoever has this file can do what the key may, until \"sennit key revoke %s\".\n", k.Name, JoinRoles(k.Roles), k.Name)
-	for _, x := range []pem.Block{{Type: pemKey, Bytes: priv}, {Type: pemCert, Bytes: k.cert}, {Type: pemAuthority, Bytes: authority}} {
-		b = append(b, pem.EncodeToMemory(&x)...)
+	add := func(kind string, x []byte) { b = append(b, pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: x})...) }
+	add(pemKey, priv)
+	t := k.trust.Load()
+	for n, cert := range t.certs {
+		authority, err := x509.MarshalPKIXPublicKey(t.authorities[n])
+		if err != nil {
+			return nil, err
+		}
+		add(pemCert, cert)
+		add(pemAuthority, authority)
 	}
 	return b, nil
 }
 
-// tokenStart is what a key in one line starts with.
-const tokenStart = "sennit-token-1."
+// tokenStart is what a key in one line starts with, and tokenTwo one that has the
+// certificates of two authorities: the first of them and its length come before
+// what else there would be.
+const (
+	tokenStart = "sennit-token-1."
+	tokenTwo   = "sennit-token-2."
+)
 
 // Token is the same as File in one line, to be copied and pasted.
 func (k *PartKey) Token() string {
-	b := slices.Concat(k.priv.Seed(), k.authority, k.cert)
-	return tokenStart + base64.RawURLEncoding.EncodeToString(b)
+	t := k.trust.Load()
+	b, start := k.priv.Seed(), tokenStart
+	for n := range t.certs[1:] {
+		start = tokenTwo
+		b = append(binary.BigEndian.AppendUint16(append(b, t.authorities[n]...), uint16(len(t.certs[n]))), t.certs[n]...)
+	}
+	last := len(t.certs) - 1
+	return start + base64.RawURLEncoding.EncodeToString(slices.Concat(b, t.authorities[last], t.certs[last]))
 }
 
-func parseToken(s string) (*PartKey, error) {
+func parseToken(s string, two bool) (*PartKey, error) {
+	broken := errors.New("the token isn't whole")
 	b, err := base64.RawURLEncoding.DecodeString(s)
 	if err != nil || len(b) <= ed25519.SeedSize+ed25519.PublicKeySize {
-		return nil, errors.New("the token isn't whole")
+		return nil, broken
 	}
-	authority := b[ed25519.SeedSize:][:ed25519.PublicKeySize]
-	return newPartKey(ed25519.NewKeyFromSeed(b[:ed25519.SeedSize]), b[ed25519.SeedSize+ed25519.PublicKeySize:], authority)
+	priv, b := ed25519.NewKeyFromSeed(b[:ed25519.SeedSize]), b[ed25519.SeedSize:]
+	var t trust
+	if two {
+		a, rest := b[:ed25519.PublicKeySize], b[ed25519.PublicKeySize:]
+		if len(rest) < 2 {
+			return nil, broken
+		}
+		n := int(binary.BigEndian.Uint16(rest))
+		if rest = rest[2:]; len(rest) <= n+ed25519.PublicKeySize {
+			return nil, broken
+		}
+		t.authorities, t.certs, b = append(t.authorities, a), append(t.certs, rest[:n]), rest[n:]
+	}
+	t.authorities, t.certs = append(t.authorities, b[:ed25519.PublicKeySize]), append(t.certs, b[ed25519.PublicKeySize:])
+	return newPartKey(priv, t)
+}
+
+// IsToken says whether a key file has a key in one line.
+func IsToken(b []byte) bool {
+	s := strings.TrimSpace(string(b))
+	return strings.HasPrefix(s, tokenStart) || strings.HasPrefix(s, tokenTwo)
 }
 
 // ParsePartKey reads a key file, which has what File or Token gave.
 func ParsePartKey(b []byte) (*PartKey, error) {
 	if s, ok := strings.CutPrefix(strings.TrimSpace(string(b)), tokenStart); ok {
-		return parseToken(s)
+		return parseToken(s, false)
 	}
-	if _, err := ParseClusterKey(string(b)); err == nil {
+	if s, ok := strings.CutPrefix(strings.TrimSpace(string(b)), tokenTwo); ok {
+		return parseToken(s, true)
+	}
+	if _, err := ParseRing(string(b)); err == nil {
 		return nil, errors.New("this is a cluster key, not that of a part: it belongs in cluster_key_file")
 	}
-	got := map[string][]byte{}
+	got := map[string][][]byte{}
 	for rest := bytes.TrimSpace(b); len(rest) > 0; {
 		var x *pem.Block
 		if x, rest = pem.Decode(rest); x == nil {
 			break
 		}
-		got[x.Type] = x.Bytes
+		got[x.Type] = append(got[x.Type], x.Bytes)
 	}
-	if got[pemKey] == nil || got[pemCert] == nil || got[pemAuthority] == nil {
+	if n := len(got[pemCert]); len(got[pemKey]) != 1 || n == 0 || n > 2 || n != len(got[pemAuthority]) {
 		return nil, errors.New("this isn't a key made by \"sennit key create\"")
 	}
-	p, err := x509.ParsePKCS8PrivateKey(got[pemKey])
+	p, err := x509.ParsePKCS8PrivateKey(got[pemKey][0])
 	if err != nil {
 		return nil, err
 	}
@@ -358,7 +414,11 @@ func ParsePartKey(b []byte) (*PartKey, error) {
 	if !ok {
 		return nil, errors.New("the key is of another kind")
 	}
-	return NewPartKey(priv, got[pemCert], got[pemAuthority])
+	m := &meta.KeyMade{Cert: got[pemCert][0], Authority: got[pemAuthority][0]}
+	if len(got[pemCert]) > 1 {
+		m.Old = &meta.KeyMade{Cert: got[pemCert][1], Authority: got[pemAuthority][1]}
+	}
+	return NewPartKey(priv, m)
 }
 
 type whoKey struct{}
@@ -376,11 +436,14 @@ func As(ctx context.Context, i *Identity) context.Context { return context.WithV
 // peerOf is who is at the other end of a connection whose handshake succeeded,
 // and so was checked.
 func peerOf(cs *tls.ConnectionState) *Identity {
-	if cs == nil || !cs.HandshakeComplete || len(cs.PeerCertificates) != 2 {
+	if cs == nil || !cs.HandshakeComplete || len(cs.PeerCertificates) < 2 {
 		return nil
 	}
 	i := identity(cs.PeerCertificates[1])
 	i.Version = cs.PeerCertificates[0].Subject.SerialNumber
+	for _, c := range cs.PeerCertificates[1:] { // which all say the same: see PartKey.shown
+		i.certs = append(i.certs, c.Raw)
+	}
 	return i
 }
 
@@ -412,5 +475,5 @@ func newKey(ask func(pub []byte, made *meta.KeyMade) error) (*PartKey, error) {
 	if err := ask(pub, &made); err != nil {
 		return nil, err
 	}
-	return NewPartKey(priv, made.Cert, made.Authority)
+	return NewPartKey(priv, &made)
 }

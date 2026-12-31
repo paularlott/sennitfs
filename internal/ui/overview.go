@@ -105,6 +105,7 @@ type (
 		Alerts  []alert       `json:"alerts"`
 		Single  []string      `json:"single"` // what there is only one of: no fault, but good to know
 		OneHost []string      `json:"oneHost"`
+		NewKey  []string      `json:"newKey"` // what is left to do before the old cluster key can go
 		Masters []master      `json:"masters"`
 		Servers []chunkServer `json:"servers"`
 		Repair  repair        `json:"repair"`
@@ -241,6 +242,11 @@ func summarise(st *meta.Status) *overview {
 		say(&warns, "", "No chunk server has joined, so no file can be stored.")
 	}
 	o.Single, o.OneHost = append([]string{}, st.Single()...), append([]string{}, st.OneHost()...)
+	if o.NewKey = []string{}; st.KeyChange != nil {
+		if o.NewKey = append(o.NewKey, st.KeyChange.Left()...); st.KeyChange.Done() {
+			o.NewKey = append(o.NewKey, "all have it, so the old one can go: sennit key rotate --finish")
+		}
+	}
 	for _, m := range st.Members {
 		o.Members = append(o.Members, member{m.ID, m.Role, m.Addr, m.State})
 	}

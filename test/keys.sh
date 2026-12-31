@@ -21,7 +21,13 @@ fi
 fails=0
 is() { if [ "$2" = "$3" ]; then echo "ok $1"; else echo "FAIL $1: got '$2', want '$3'"; fails=1; fi; }
 has() { case $2 in *"$3"*) echo "ok $1" ;; *) echo "FAIL $1: '$3' isn't in '$2'"; fails=1 ;; esac; }
-fails_() { w=$1; shift; if out=$(timeout 20 "$@" 2>&1); then echo "FAIL $w: it worked"; fails=1; elif [ $? = 124 ]; then echo "FAIL $w: it hangs"; fails=1; else echo "ok $w"; fi; }
+# limited runs a command, or a function of this script, which timeout can't.
+limited() {
+	case $(type "$1") in *function*) ;; *) timeout 20 "$@"; return ;; esac
+	"$@" & l=$!; (sleep 20; kill $l) >/dev/null 2>&1 & w8=$!
+	r=0; wait $l || r=$?; kill $w8 2>/dev/null; return $r
+}
+fails_() { w=$1; shift; if out=$(limited "$@" 2>&1); then echo "FAIL $w: it worked"; fails=1; elif [ $? = 124 ]; then echo "FAIL $w: it hangs"; fails=1; else echo "ok $w"; fi; }
 # soon SECONDS WHAT COMMAND...
 soon() {
 	n=$1 what=$2; shift 2
@@ -125,7 +131,7 @@ is "  writes" "$(at 7960 anna copyto big S:mine/s3big && md5sum </all/mine/s3big
 is "a user of all buckets is served elsewhere" "$(at 7790 ben cat S:other/top)" top
 fails_ "  but not there" at 7960 ben cat S:mine/top
 fails_ "it makes no buckets" at 7960 anna mkdir S:fresh
-fails_ "  nor deletes any" at 7960 anna purge S:mine
+fails_ "  nor deletes any" at 7960 anna rmdir S:mine; has "    as they may not" "$out" "AccessDenied"
 is "  which is still there" "$(cat /all/mine/top)" top
 
 # A web UI with its own key does all that one can do.

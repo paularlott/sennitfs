@@ -148,7 +148,7 @@ func TestSettingsKeyFile(t *testing.T) {
 	if err := os.WriteFile(k, []byte(key.String()), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := load(t, f, "--cluster-key-file", k); err != nil || *c.key != key {
+	if c, err := load(t, f, "--cluster-key-file", k); err != nil || len(c.keys) != 1 || c.keys[0] != key {
 		t.Error("another key", err)
 	}
 	if _, err := load(t, "", "--masters", "n=h:1", "--cluster-key-file", k); err != nil {
@@ -172,11 +172,11 @@ func TestSettingsOwnKey(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cert, authority, err := root.Sign(pub, name, roles)
+		made, err := wire.Ring{root}.Sign(pub, name, roles)
 		if err != nil {
 			t.Fatal(err)
 		}
-		k, err := wire.NewPartKey(priv, cert, authority)
+		k, err := wire.NewPartKey(priv, &made)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -212,7 +212,7 @@ func TestSettingsOwnKey(t *testing.T) {
 		if err := c.mayRun(); (err == nil) != (x.want == "") || err != nil && !strings.Contains(err.Error(), x.want) {
 			t.Errorf("%q with %s: %v", x.more, filepath.Base(x.key), err)
 		}
-		if _, err := c.Key(); err == nil || !c.OwnKey() {
+		if _, err := c.Keys(); err == nil || !c.OwnKey() {
 			t.Error("it has the cluster key")
 		}
 	}

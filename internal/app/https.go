@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -113,16 +114,16 @@ func (a *authority) config(names []string) (*tls.Config, error) {
 	}}, nil
 }
 
-// save writes what clients are to trust, unless the same authority is there.
-func (a *authority) save(path string) error {
-	if b, err := os.ReadFile(path); err == nil {
-		if p, _ := pem.Decode(b); p != nil {
-			if c, err := x509.ParseCertificate(p.Bytes); err == nil && a.key.PublicKey.Equal(c.PublicKey) {
-				return nil
-			}
-		}
+func (a *authority) pem() []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: a.cert.Raw})
+}
+
+// saveAuthorities writes what clients are to trust, unless that is there.
+func saveAuthorities(path string, b []byte) error {
+	if was, err := os.ReadFile(path); err == nil && bytes.Equal(was, b) {
+		return nil
 	}
-	return os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: a.cert.Raw}), 0o644)
+	return os.WriteFile(path, b, 0o644)
 }
 
 // certNames are those a server is reached by, as far as can be known here: what is
@@ -195,15 +196,25 @@ func (c *Config) tls(t *TLSConfig, listen string) (*tls.Config, error) {
 		}
 		return &tls.Config{Certificates: []tls.Certificate{p}, MinVersion: tls.VersionTLS12}, nil
 	case t.TLS:
-		secret := c.part.Derive("https authority")
-		if c.key != nil {
-			secret = c.key.Derive("https authority")
+		// While the cluster key is being changed it is still the old one's, and the
+		// file has both, so that clients can be told of the new one before.
+		secrets := [][]byte{c.part.Derive("https authority")}
+		if c.keys != nil {
+			secrets = nil
+			for _, k := range c.keys {
+				secrets = append(secrets, k.Derive("https authority"))
+			}
 		}
-		a, err := newAuthority(secret)
-		if err != nil {
-			return nil, err
+		var a *authority
+		var all []byte
+		for _, x := range secrets {
+			var err error
+			if a, err = newAuthority(x); err != nil {
+				return nil, err
+			}
+			all = append(all, a.pem()...)
 		}
-		if err := a.save(filepath.Join(c.Data, authorityFile)); err != nil {
+		if err := saveAuthorities(filepath.Join(c.Data, authorityFile), all); err != nil {
 			return nil, err
 		}
 		return a.config(certNames(t.TLSNames, listen, or(c.Advertise, c.Listen)))

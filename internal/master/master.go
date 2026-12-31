@@ -6,8 +6,6 @@ package master
 import (
 	"bytes"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -41,7 +39,7 @@ type Config struct {
 	// FlushEvery is how often the log is flushed, 0 for before each answer.
 	FlushEvery time.Duration
 	Cache      int64 // bytes, for reading the state
-	Key        wire.ClusterKey
+	Keys       wire.Ring
 	Caller     *wire.Caller
 	Logger     *slog.Logger
 	// Recover starts this master as one whose data may be old, whatever it
@@ -121,11 +119,11 @@ type Master struct {
 	store *logstore.Store
 
 	receiptMu   sync.RWMutex
-	receiptKeys map[string][]byte // by chunk server
+	receiptKeys map[string][][]byte // by chunk server, as in the ring
 	state       *meta.State
 	node        *mlog.Node
 	elect       Election
-	gcm         cipher.AEAD
+	secrets     secrets
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -168,11 +166,8 @@ func New(cfg Config) (*Master, error) {
 		founders = append(founders, mlog.Member{ID: p.ID, Addr: p.Addr})
 	}
 	m := &Master{cfg: cfg, log: cfg.Logger.With("master", cfg.ID), poke: make(chan struct{}, 1), leave: make(chan chan error), instance: rand.Text(), started: time.Now()}
-	block, err := aes.NewCipher(cfg.Key.Derive("s3 secrets"))
-	if err != nil {
-		return nil, err
-	}
-	if m.gcm, err = cipher.NewGCM(block); err != nil {
+	var err error
+	if m.secrets, err = newSecrets(cfg.Keys); err != nil {
 		return nil, err
 	}
 	reserve, start := room.NewReserve(cfg.Dir, "reserve", reserved), room.NewReserve(cfg.Dir, "reserve-start", 4<<20)
@@ -385,9 +380,10 @@ func (m *Master) Register(mux *http.ServeMux) {
 	wire.Handle(mux, "/master/takeover", func(ctx context.Context, p *passed) (any, error) { return nil, m.takeOver(ctx, p) })
 	wire.Handle(mux, "/master/ping", func(context.Context, *struct{}) (any, error) {
 		s := m.node.Status()
-		s.Version = version.Version
+		s.Version, s.Keys = version.Version, m.cfg.Keys.IDs()
 		return s, nil
 	})
+	wire.Handle(mux, "/master/renew", func(ctx context.Context, q *wire.Renew) (any, error) { return m.renew(ctx, q) })
 	wire.Handle(mux, "/master/alerts", func(_ context.Context, q *wire.AlertBook) (any, error) { return m.takeBook(q) })
 	wire.Handle(mux, "/master/alert-test", func(ctx context.Context, _ *struct{}) (any, error) { return m.testAlerts(ctx), nil })
 	wire.Handle(mux, "/master/check", func(context.Context, *struct{}) (any, error) {
@@ -425,7 +421,7 @@ func (m *Master) Register(mux *http.ServeMux) {
 			return nil, err
 		}
 		w := &wire.Welcome{Epoch: t.epoch, Draining: draining}
-		w.ReceiptKey, w.Now = m.receiptKey(h.Server.ID), time.Now().UnixNano()
+		w.ReceiptKey, w.Now = m.agreed().Derive(meta.ReceiptPurpose(h.Server.ID)), time.Now().UnixNano()
 		if k := m.state.Keys(); !bytes.Equal(k.Sum, h.KeysSum) {
 			w.Keys = &wire.GoodKeys{IDs: k.IDs}
 		}
@@ -641,9 +637,7 @@ func (m *Master) newUser(ctx context.Context, c *meta.Command) (*meta.Command, e
 		}
 	}
 	if n.Secret != "" {
-		nonce := make([]byte, m.gcm.NonceSize())
-		rand.Read(nonce)
-		n.User.Secret = m.gcm.Seal(nonce, nonce, []byte(n.Secret), []byte(n.User.Key))
+		n.User.Secret = m.secrets.seal(m.sealBy(), n.User.Key, n.Secret)
 	}
 	x := *c
 	x.Op, x.Body = "user-put", meta.Encode(&meta.PutUser{User: n.User})
@@ -764,13 +758,9 @@ func (m *Master) signingKey(a *meta.Asker, q *meta.QSigningKey) ([]byte, error) 
 	}); err != nil {
 		return nil, err
 	}
-	n := m.gcm.NonceSize()
-	if len(u.Secret) < n {
-		return nil, &meta.Error{Code: meta.Internal, Text: "the user's secret is damaged"}
-	}
-	secret, err := m.gcm.Open(nil, u.Secret[:n], u.Secret[n:], []byte(u.Key))
+	secret, _, err := m.secrets.open(u)
 	if err != nil {
-		return nil, &meta.Error{Code: meta.Internal, Text: "the user's secret can't be decrypted with this cluster key"}
+		return nil, err
 	}
 	k := append([]byte("AWS4"), secret...)
 	for _, s := range []string{q.Date, q.Region, q.Service, "aws4_request"} {

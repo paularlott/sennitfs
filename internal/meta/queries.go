@@ -163,7 +163,11 @@ type (
 		// than this master, which work as they are.
 		Level  int
 		Behind []string
-		Guests []string
+		// ClusterKeys are the ids of those that the active master has, and
+		// KeyChange is set while the cluster key is being changed.
+		ClusterKeys []string   `msgpack:",omitempty"`
+		KeyChange   *KeyChange `msgpack:",omitempty"`
+		Guests      []string
 		// Alerts are what is wrong, and AlertsAt when the active master looked last,
 		// Unix ns: 0 when it only just became active.
 		Alerts   []Alert `msgpack:",omitempty"`
@@ -271,7 +275,21 @@ type (
 		// Damaged copies were found since this master became active.
 		Damaged uint64 `msgpack:",omitempty"`
 	}
-	MemberStatus struct{ ID, Role, Addr, State string }
+	MemberStatus struct {
+		ID, Role, Addr, State string
+		// InGossip is one that has the cluster key, and Keys are the ids of those
+		// it has.
+		InGossip bool     `msgpack:",omitempty"`
+		Keys     []string `msgpack:",omitempty"`
+	}
+	// KeyChange is how far the change to another cluster key is.
+	KeyChange struct {
+		New, Old string   // ids
+		Without  []string // who has the cluster key, and not the new one
+		Parts    []string // keys that would no longer be good without the old one
+		Secrets  int      // of S3 users, encrypted with the old one
+		Level    bool     // all have the version that this needs
+	}
 
 	// NewUser is the command "user-new", which the active master turns into
 	// "user-put" by encrypting the secret. With none, the user keeps its own.
@@ -610,11 +628,52 @@ func OneHost(l []*Server) (out []string) {
 	return out
 }
 
+// Done says whether the old cluster key can go.
+func (c *KeyChange) Done() bool {
+	return c.Level && len(c.Without) == 0 && len(c.Parts) == 0 && c.Secrets == 0
+}
+
+// Left says what has to be done before that, in lines.
+func (c *KeyChange) Left() (l []string) {
+	if !c.Level {
+		l = append(l, "not all masters and chunk servers have the version for this yet")
+	}
+	if len(c.Without) > 0 {
+		l = append(l, "without the new key: "+strings.Join(c.Without, ", ")+". Give each the new cluster key file and restart it")
+	}
+	if c.Secrets > 0 && len(c.Without) == 0 {
+		l = append(l, fmt.Sprintf("%d S3 secrets are still to be encrypted with the new key, which is done by itself", c.Secrets))
+	}
+	if len(c.Parts) > 0 {
+		l = append(l, "would be shut out: "+strings.Join(c.Parts, ", ")+". Each takes the new key by itself when it runs. If one doesn't run, run \"sennit key renew\" with its configuration, or make it a new one")
+	}
+	return l
+}
+
 // OneHost is that for all chunk servers.
 func (s *Status) OneHost() []string {
 	var l []*Server
 	for i := range s.Servers {
 		l = append(l, &s.Servers[i].Server)
 	}
-	return OneHost(l)
+	out := OneHost(l)
+	// Masters on one machine are lost together too, and with them the majority.
+	by := map[string][]string{}
+	var hosts []string
+	for _, m := range s.Masters {
+		h, _, err := net.SplitHostPort(m.Addr)
+		if err != nil || h == "localhost" || net.ParseIP(h).IsLoopback() {
+			continue
+		}
+		if by[h] == nil {
+			hosts = append(hosts, h)
+		}
+		by[h] = append(by[h], m.ID)
+	}
+	for _, h := range hosts {
+		if l := by[h]; len(l) > 1 {
+			out = append(out, fmt.Sprintf("the masters %s have the same address, %s. If that machine is lost, so are all of them", strings.Join(l, ", "), h))
+		}
+	}
+	return out
 }

@@ -81,6 +81,8 @@ var ops = map[string]struct {
 	"user-delete":       {op(deleteUser), false},
 	"key-put":           {op(putKey), true},
 	"key-revoke":        {op(revokeKey), false},
+	"key-renewed":       {op(keyRenewed), true},
+	"user-rekey":        {op(userRekey), true},
 	"key-allow":         {op(allowKey), false},
 	"token-revoke":      {op(revokeToken), false},
 	"server-put":        {op(putServer), true},

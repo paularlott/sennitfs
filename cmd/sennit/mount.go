@@ -101,6 +101,7 @@ func mount(ctx context.Context, cmd *cli.Command) error {
 	defer cl.Close()
 	if c.OwnKey() {
 		go cl.Stay(ctx)
+		go c.KeepKey(ctx, remote, log)
 	}
 	if f := os.Getenv("SENNIT_TIMES"); f != "" { // SIGUSR1 writes there what took how long
 		sig := make(chan os.Signal, 1)

@@ -39,7 +39,7 @@ func TestAuthority(t *testing.T) {
 
 	// A client that trusts what one machine wrote reaches another.
 	file := filepath.Join(t.TempDir(), authorityFile)
-	if err := a.save(file); err != nil {
+	if err := saveAuthorities(file, a.pem()); err != nil {
 		t.Fatal(err)
 	}
 	pem, _ := os.ReadFile(file)
@@ -79,7 +79,7 @@ func TestAuthority(t *testing.T) {
 	}
 
 	// It stays as it is, but not when the key is another.
-	if err := other.save(file); err != nil {
+	if err := saveAuthorities(file, other.pem()); err != nil {
 		t.Fatal(err)
 	}
 	if now, _ := os.ReadFile(file); bytes.Equal(now, pem) {

@@ -47,6 +47,7 @@ var rules = map[string]rule{
 	"POST /master/watch":    {masters, gateways},
 	"POST /master/takeover": {masters, onlyThey},
 	"POST /master/ping":     {masters, []Role{RoleAdmin}},
+	"POST /master/renew":    {masters, anyRole},
 
 	"POST /master/alerts":     {masters, onlyThey},
 	"POST /master/alert-test": {masters, []Role{RoleAdmin}},
@@ -95,6 +96,7 @@ func ruleOf(method, p string) (rule, bool) {
 type Door struct {
 	Masters func(*Identity) error // for what this process answers as a master
 	Chunks  func(*Identity) error // and as a chunk server
+	Key     *PartKey              // this process's, for whom it believes now
 }
 
 func denied(text string) error { return &meta.Error{Code: meta.Denied, Text: text} }
@@ -102,6 +104,9 @@ func denied(text string) error { return &meta.Error{Code: meta.Denied, Text: tex
 func (d *Door) admit(i *Identity, method, p string) error {
 	if i == nil {
 		return denied("who are you?")
+	}
+	if d != nil && d.Key != nil && !d.Key.believes(i) {
+		return denied(i.String() + " is from before the cluster key was changed")
 	}
 	if i.Cluster {
 		return nil

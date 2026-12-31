@@ -229,10 +229,12 @@ var commands = map[string]access{
 	"token-new":    {forPeople, nil}, // becomes key-put
 	"token-revoke": {forPeople, nil},
 
-	"key-new":    {forAdmin, nil}, // becomes key-put
-	"key-put":    {forMaster, nil},
-	"key-revoke": {forAdmin, nil},
-	"key-allow":  {forAdmin, nil},
+	"key-new":     {forAdmin, nil}, // becomes key-put
+	"key-put":     {forMaster, nil},
+	"key-renewed": {forMaster, nil},
+	"user-rekey":  {forMaster, nil},
+	"key-revoke":  {forAdmin, nil},
+	"key-allow":   {forAdmin, nil},
 
 	"init":              {forMaster, nil},
 	"timing":            {forMaster, nil},

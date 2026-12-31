@@ -21,15 +21,20 @@ import (
 
 func partKey(t *testing.T, k ClusterKey, name string, roles ...Role) *PartKey {
 	t.Helper()
+	return ringKey(t, Ring{k}, name, roles...)
+}
+
+func ringKey(t *testing.T, k Ring, name string, roles ...Role) *PartKey {
+	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert, authority, err := k.Sign(pub, name, roles)
+	made, err := k.Sign(pub, name, roles)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := NewPartKey(priv, cert, authority)
+	p, err := NewPartKey(priv, &made)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +94,7 @@ func TestKeyFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	q, err := ParsePartKey(b)
-	if err != nil || q.ID != p.ID || q.ID == "" || q.Name != "gate-1" || !slices.Equal(q.Roles, p.Roles) || q.Cluster {
+	if err != nil || q.ID != p.ID || q.ID == "" || q.Name != "gate-1" || !slices.Equal(q.Roles, p.Roles) {
 		t.Fatalf("%+v, %v", q, err)
 	}
 	if strings.Contains(string(b), k.String()) {
@@ -144,19 +149,24 @@ func TestIdentity(t *testing.T) {
 
 	// Whatever a holder of a mount's key changes of its certificates, it isn't let in.
 	foreign := partKey(t, NewClusterKey(), "laptop", RoleMount)
-	stolen := *mount // a master's certificate, seen on the network, without its key
-	stolen.cert = root.cert
-	own := *mount // signed by itself
+	// showing is the mount's key with other certificates. It does believe the cluster.
+	showing := func(certs ...[]byte) *PartKey {
+		p := &PartKey{ID: mount.ID, Name: mount.Name, Roles: mount.Roles, priv: mount.priv}
+		p.trust.Store(&trust{certs, mount.trust.Load().authorities})
+		return p
+	}
+	good := mount.trust.Load().certs[0]
 	self := ClusterKey(mount.priv.Seed())
 	pub := mount.priv.Public().(ed25519.PublicKey)
-	if own.cert, _, err = self.sign(pub, "", []Role{roleCluster}); err != nil {
+	own, _, err := self.sign(pub, "", []Role{roleCluster})
+	if err != nil {
 		t.Fatal(err)
 	}
-	for what, p := range map[string]*PartKey{"of another cluster": foreign, "a master's": &stolen, "its own": &own} {
+	master := root.trust.Load().certs[0]
+	for what, p := range map[string]*PartKey{"of another cluster": foreign, "a master's, seen on the network": showing(master), "its own": showing(own), "none": showing(),
+		"its own and the good one": showing(own, good), "the good one and its own": showing(good, own), "the good one and a master's": showing(good, master),
+		"a master's and the good one": showing(master, good), "too many": showing(good, good, good)} {
 		c := calling(t, p)
-		if what != "of another cluster" {
-			c = calling(t, p) // it does believe the server
-		}
 		if s, err := both(t, c, "POST", addr, "/master/query"); err == nil {
 			t.Errorf("let in with a certificate %s, as %s", what, s)
 		}
@@ -214,8 +224,8 @@ func TestDoor(t *testing.T) {
 // meant.
 func TestRules(t *testing.T) {
 	may := map[Role]string{
-		RoleChunks: "GET / | POST /master/masters | POST /master/hello | POST /master/bad | POST /master/journals | GET /chunk/ | PUT /passed/",
-		RoleS3:     "GET / | POST /master/masters | POST /master/command | POST /master/query | POST /master/watch | POST /master/bad | GET /chunk/ | PUT /chunk/",
+		RoleChunks: "GET / | POST /master/masters | POST /master/renew | POST /master/hello | POST /master/bad | POST /master/journals | GET /chunk/ | PUT /passed/",
+		RoleS3:     "GET / | POST /master/masters | POST /master/renew | POST /master/command | POST /master/query | POST /master/watch | POST /master/bad | GET /chunk/ | PUT /chunk/",
 	}
 	may[RoleNFS], may[RoleMount], may[RoleUI] = may[RoleS3], may[RoleS3], may[RoleS3]
 	may[RoleAdmin] = may[RoleS3] + " | POST /master/change | POST /master/ping | POST /master/check | GET /master/copy | POST /master/damaged | POST /master/alert-test | GET /copies | PUT /copies/"

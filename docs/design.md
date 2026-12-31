@@ -563,6 +563,25 @@ Who may ask what is in two tables, and what isn't in them is refused:
 
 NFS clients aren't authenticated. NFS servers accept only listed addresses, loopback by default, and believe the uid a client gives.
 
+### Another cluster key
+
+The key can be changed while the cluster runs: [how](keys.md#another-cluster-key). A `cluster_key_file` may have two, the new one above the old one. Who has both shows a certificate from each one's authority, both for the same public key and saying the same, and believes either. So during the first round everybody can talk to everybody, whichever they have.
+
+**Parts with keys of their own** ask the active master every minute, and within seconds when they are shown a certificate they don't know, whether they have all authorities there are. If not they get a certificate from each, for the same private key, and the list signed by all of them. A part takes a list only if
+
+- each authority in it signed it, for this very key, and
+- the newest that the part knows is in it, and what comes after that one in the list was known before.
+
+So an answer from before the change can't bring the old key back, and who has only the old one can't add another once a part knows the new. It writes its key file first, whole or not at all, and only then says so. The masters note in the log which key was the newest for it.
+
+**What is made with the key** changes over when all masters have the new one, which they tell each other: receipts of chunk servers (masters take both meanwhile), and S3 secrets, which the active master encrypts anew. Gossip goes over when all in it have the new key, and back if somebody comes who hasn't. Copies of the metadata are made with the newest, and can be read with either.
+
+**When the old one goes**, open connections of who shows only that are refused too: each request is checked against what is believed now, not what was at the handshake. So a part that has taken a new certificate opens new connections, and lets those from before end with what was asked over them. `sennit key rotate --finish` refuses while a master, a part or a secret still depends on the old one.
+
+**What it doesn't undo:** while the old key is good, its holder is as good as a master. They can make keys, read secrets, and mislead a part that hasn't heard of the new one yet. So it shuts them out from the end of the change on, and what they did before has to be looked for.
+
+### Connections, versions and alerts
+
 **Connections are kept.** Between two processes there is one for short requests and up to four for content, each carrying many requests at once, so no request waits for a new connection. One that wasn't used for 5 minutes is closed (`idle_time`), and one that gives no sign of life for 4 seconds while an answer is due is given up.
 
 At most 1024 requests, with 256 MB in them, are worked on at once over one. Who asks keeps to that and has the rest wait on its own side, so the other side always goes on reading: pings are answered and what was given up ends, however busy it is. What others may be waiting for has places of its own: the log, and a gateway's word that it has forgotten something. A side that sends more than was agreed is cut off.

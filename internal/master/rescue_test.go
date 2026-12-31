@@ -28,6 +28,7 @@ type lab struct {
 	t       testing.TB
 	dir     string
 	key     wire.ClusterKey
+	rings   map[int]wire.Ring // of masters that have others than key
 	peers   []wire.Peer
 	mu      sync.Mutex
 	masters []*running
@@ -74,8 +75,10 @@ func (r *running) List() []meta.MemberStatus { return nil }
 
 func (l *lab) remote() *wire.Remote { return l.remoteAs(l.root()) }
 
-func (l *lab) root() *wire.PartKey {
-	p, err := l.key.Part()
+func (l *lab) root() *wire.PartKey { return l.holder(wire.Ring{l.key}) }
+
+func (l *lab) holder(r wire.Ring) *wire.PartKey {
+	p, err := r.Part()
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -167,7 +170,7 @@ func (l *lab) chunk(name string, p *wire.PartKey) (addr string, stop func()) {
 	}
 	mux := http.NewServeMux()
 	s.Register(mux)
-	srv := l.serve(addr, mux, p, &wire.Door{Chunks: s.Admit})
+	srv := l.serve(addr, mux, p, &wire.Door{Chunks: s.Admit, Key: p})
 	s.Start()
 	l.chunks = append(l.chunks, s)
 	stop = sync.OnceFunc(func() { srv.Close(); s.Close() })
@@ -178,7 +181,12 @@ func (l *lab) chunk(name string, p *wire.PartKey) (addr string, stop func()) {
 func (l *lab) data(i int) string { return filepath.Join(l.dir, l.peers[i].ID) }
 
 func (l *lab) start(i int) {
-	conf := master.Config{ID: l.peers[i].ID, Addr: l.peers[i].Addr, Masters: l.peers, Dir: l.data(i), FlushEvery: time.Second, Key: l.key, Caller: l.caller(), Logger: l.log,
+	ring := l.rings[i]
+	if ring == nil {
+		ring = wire.Ring{l.key}
+	}
+	own := l.holder(ring)
+	conf := master.Config{ID: l.peers[i].ID, Addr: l.peers[i].Addr, Masters: l.peers, Dir: l.data(i), FlushEvery: time.Second, Keys: ring, Caller: l.callerAs(own), Logger: l.log,
 		Init: meta.Init{ChunkSize: 1 << 20, Timing: l.timing}, Timing: master.Timing{ScanEvery: time.Second, LeftoverWait: 2 * time.Second, DeleteWait: l.delete}}
 	if l.change != nil {
 		l.change(&conf)
@@ -190,7 +198,7 @@ func (l *lab) start(i int) {
 	r := &running{id: l.peers[i].ID, lab: l, m: m}
 	mux := http.NewServeMux()
 	m.Register(mux)
-	r.srv = l.serve(l.peers[i].Addr, mux, l.root(), &wire.Door{Masters: m.Admit})
+	r.srv = l.serve(l.peers[i].Addr, mux, own, &wire.Door{Masters: m.Admit, Key: own})
 	l.mu.Lock()
 	l.masters[i] = r
 	l.mu.Unlock()
@@ -210,7 +218,7 @@ func (l *lab) stop(i int) {
 func (l *lab) client(name string) *client.Client { return l.clientAs(name, l.root()) }
 
 func (l *lab) clientAs(name string, p *wire.PartKey) *client.Client {
-	c := client.New(client.Config{Cluster: l.remoteAs(p), Gateway: name, Kind: "test", Patience: 40 * time.Second})
+	c := client.New(client.Config{Cluster: l.remoteAs(p), Gateway: name, Kind: "test", Patience: 40 * time.Second, Logger: l.log})
 	l.t.Cleanup(func() { c.Close() })
 	return c
 }
@@ -348,10 +356,10 @@ func TestRescue(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := master.Rescue(l.data(0), "m1", l.peers[0].Addr, f, l.key, l.log); err != nil {
+	if err := master.Rescue(l.data(0), "m1", l.peers[0].Addr, f, wire.Ring{l.key}, l.log); err != nil {
 		t.Fatal(err)
 	}
-	if err := master.Rescue(l.data(0), "m1", l.peers[0].Addr, f, l.key, l.log); err == nil {
+	if err := master.Rescue(l.data(0), "m1", l.peers[0].Addr, f, wire.Ring{l.key}, l.log); err == nil {
 		t.Fatal("wrote over a master's data")
 	}
 	for i := range l.masters {
@@ -456,7 +464,7 @@ func TestRescueDamaged(t *testing.T) {
 	})
 	l.stop(0)
 	os.RemoveAll(l.data(0))
-	if err := master.Rescue(l.data(0), "m1", l.peers[0].Addr, f, l.key, l.log); err != nil {
+	if err := master.Rescue(l.data(0), "m1", l.peers[0].Addr, f, wire.Ring{l.key}, l.log); err != nil {
 		t.Fatal(err)
 	}
 	l.start(0)
@@ -478,10 +486,10 @@ func TestCopyChecked(t *testing.T) {
 	l := newLab(t, 1, 0)
 	l.wait("a master", func() bool { return l.damagedOK() })
 	f := l.copy(0)
-	if _, err := master.CheckCopy(f, l.key); err != nil {
+	if _, err := master.CheckCopy(f, wire.Ring{l.key}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := master.CheckCopy(f, wire.NewClusterKey()); err == nil {
+	if _, err := master.CheckCopy(f, wire.Ring{wire.NewClusterKey()}); err == nil {
 		t.Error("another cluster's")
 	}
 	whole, err := os.ReadFile(f.Name())
@@ -495,7 +503,7 @@ func TestCopyChecked(t *testing.T) {
 		}
 		defer g.Close()
 		g.Write(b)
-		if _, err := master.CheckCopy(g, l.key); err == nil {
+		if _, err := master.CheckCopy(g, wire.Ring{l.key}); err == nil {
 			t.Error(what, "wasn't noticed")
 		}
 	}

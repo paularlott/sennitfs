@@ -34,7 +34,7 @@ type Config struct {
 	// it. Masters need it. Another part works with it too, and may then do
 	// anything.
 	ClusterKey     string `toml:"cluster_key,omitempty"`
-	ClusterKeyFile string `toml:"cluster_key_file,omitempty" usage:"file with the cluster key, for masters" path:"yes"`
+	ClusterKeyFile string `toml:"cluster_key_file,omitempty" usage:"file with the cluster key, for masters. While it is being changed, the new one and below it the old" path:"yes"`
 	// Masters lists masters as "name=host:port". Those of a new cluster begin it
 	// with this list, which has to be the same for each. After that it is only
 	// whom to ask: the cluster itself knows who its masters are.
@@ -68,8 +68,10 @@ type Config struct {
 	Alerts  *AlertsConfig  `toml:"alerts,omitempty"`
 
 	path string
-	key  *wire.ClusterKey // nil without
+	keys wire.Ring // nil without the cluster key
 	part *wire.PartKey
+	// savedKeys are the cluster keys that the key file is known to be good for.
+	savedKeys string
 }
 
 type Duration time.Duration
@@ -420,12 +422,10 @@ func (c *Config) readKey() error {
 		if err != nil {
 			return err
 		}
-		k, err := wire.ParseClusterKey(s)
-		if err != nil {
+		if c.keys, err = wire.ParseRing(s); err != nil {
 			return err
 		}
-		c.key = &k
-		if c.part, err = k.Part(); err != nil {
+		if c.part, err = c.keys.Part(); err != nil {
 			return err
 		}
 	default:
@@ -435,19 +435,28 @@ func (c *Config) readKey() error {
 }
 
 // OwnKey says whether there is a key of this part's own, and not the cluster key.
-func (c *Config) OwnKey() bool { return c.key == nil }
+func (c *Config) OwnKey() bool { return c.keys == nil }
 
-// Key returns the cluster key, if this configuration has it.
-func (c *Config) Key() (wire.ClusterKey, error) {
-	if c.key == nil {
-		return wire.ClusterKey{}, errors.New("this needs the cluster key: the configuration has only the key " + c.part.Name)
+// KeyPath is the file with the cluster key, "" if it isn't in one.
+func (c *Config) KeyPath() string {
+	if c.ClusterKeyFile == "" {
+		return ""
 	}
-	return *c.key, nil
+	return c.file(c.ClusterKeyFile)
+}
+
+// Keys returns the cluster key, and the one before if there still is one, if this
+// configuration has them.
+func (c *Config) Keys() (wire.Ring, error) {
+	if c.keys == nil {
+		return nil, errors.New("this needs the cluster key: the configuration has only the key " + c.part.Name)
+	}
+	return c.keys, nil
 }
 
 // mayRun says why the key isn't one for what this process is to run.
 func (c *Config) mayRun() error {
-	if c.key != nil {
+	if c.keys != nil {
 		return nil
 	}
 	if c.Master != nil {

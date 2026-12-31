@@ -129,6 +129,10 @@ Not tried: large clusters, how long a walk over 100 million chunks takes, and di
 
 - **Receipts:** `go test ./internal/meta -run Receipts` makes sure that each request that can bring receipts is looked at, with a limited and an unlimited key. `go test ./internal/master -run Receipts`: copies that repair orders aren't recorded without a chunk server's own receipt.
 
+- **Another cluster key:** `go test ./internal/wire -run "Change|Take"`: who reaches whom at each step, that the old key opens nothing at the end, also not on open connections, that a part which is never idle goes on over new ones, and that a part believes no list of authorities that is old, forged or put together from two. `go test ./internal/master -run ChangeClusterKey` goes through all of it with 3 masters, 2 chunk servers and S3 secrets while files are written. **`test/rotate.sh`** does it as an operator would, in a container: the file copied from machine to machine, each restarted twice, a mount that writes all the time and can't save its key, a key that was away, and gossip going over. 6,700 files were written meanwhile, all right afterwards, and the longest wait of a write was 0.06 s.
+
+**Until 0.7 seven checks in `test/keys.sh` tested nothing**: they expected a command to fail, and it failed because the script called it wrongly. Called rightly, all seven are refused as they should be. (One had to be written anew: it deleted the files of a bucket first, which that user may do.)
+
 Not tried: many keys (each chunk server gets the list of all ids whenever one changes), and moving a real cluster from the cluster key.
 
 ## sennit clone
@@ -251,6 +255,7 @@ All but the first four need Docker. They use containers of their own and remove 
 | `go test -race ./...` | Unit tests, a simulation of the masters' log, S3 with rclone if it is installed |
 | `test/cli.sh` | Every command but `mount`, on a small cluster of its own |
 | `test/keys.sh` | A key for each part: what mounts and S3 servers held to some buckets can't do, also with requests made by hand, and what is left of a revoked key |
+| `test/rotate.sh` | Another cluster key for a running cluster |
 | `test/mutate-mlog.sh` | Breaks each safety rule of the log in turn, to see that a test notices |
 | `test/journal.sh` | Kills the mount that SQLite and MariaDB write on, alone and with a chunk server or master, and has them checked on another |
 | `test/mutate-journal.sh` | Breaks each rule of files' journals, to see that the tests notice |
@@ -315,7 +320,7 @@ All but the first four need Docker. They use containers of their own and remove 
 
 - **From 0.5 to 0.6, with everything stopped in between**, as those two don't work together: 1,200 files of up to 60 KB, a 60 MB file with small changes in it, a hard link and a symbolic link had the same content, owners, modes and times. 0.5 then refused to start on the data of 0.6.
 
-**Not tested:** two versions that really differ and work together, as there are none yet.
+- **From 0.6.0 to 0.7.0**, the first two versions that work together and really differ (0.7 has new entries in the log): `test/upgrade.sh` with the 0.6.0 binary. Nothing failed, all of 1,405 files, 4,003 changed places and 3,391 database rows were right afterwards, and the longest that anything waited was 0.56 s. The mount stayed on 0.6 and went on. 0.6 then refused to start on the data of 0.7.
 
 ## macOS as an NFS client
 

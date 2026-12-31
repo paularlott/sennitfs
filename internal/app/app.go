@@ -99,7 +99,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 	}
 
 	mux := http.NewServeMux()
-	door := &wire.Door{}
+	door := &wire.Door{Key: c.part}
 	var roles []string
 	var closers []func()
 	defer func() {
@@ -129,7 +129,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 			return err
 		}
 		mcfg := master.Config{Alerts: alerts, ID: c.Name, Addr: addr, Masters: peers, Directory: dir, Dir: filepath.Join(c.Data, "master"),
-			FlushEvery: flushEvery(mc.FlushEvery), Cache: int64(mc.CacheMB) << 20, Key: *c.key, Caller: caller, Logger: log, Recover: f.RecoverMaster, TrustData: f.TrustData,
+			FlushEvery: flushEvery(mc.FlushEvery), Cache: int64(mc.CacheMB) << 20, Keys: c.keys, Caller: caller, Logger: log, Recover: f.RecoverMaster, TrustData: f.TrustData,
 			Init: meta.Init{ChunkSize: uint32(or(mc.ChunkSize, 1<<20)), Timing: meta.Timing{
 				Ticket: int64(or(mc.TicketTime, Duration(time.Hour))), Unused: int64(or(mc.UnusedTime, Duration(10*time.Minute))),
 				Session: int64(or(mc.SessionTime, Duration(time.Minute))), Removed: int64(or(mc.RemovedTime, Duration(time.Hour))),
@@ -184,7 +184,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 			}
 			own := http.NewServeMux()
 			cs.Register(own)
-			srv := wire.Serve(l, own, serverTLS, &wire.Door{Chunks: cs.Admit}, log)
+			srv := wire.Serve(l, own, serverTLS, &wire.Door{Chunks: cs.Admit, Key: c.part}, log)
 			closers = append(closers, func() { srv.Close() })
 		}
 	}
@@ -206,7 +206,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 	}
 	// Gossip is encrypted with the cluster key. Of a part without it the masters
 	// know by what it asks them.
-	if c.key != nil {
+	if c.keys != nil {
 		join := c.Join
 		if len(join) == 0 {
 			known, _ := dir.Masters()
@@ -214,7 +214,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 				join = append(join, next(p.Addr))
 			}
 		}
-		mc := members.Config{Name: c.Name, Roles: roles, Addr: advertise, Listen: gossip, Advertise: gossipAdv, Join: join, Key: *c.key, Logger: log}
+		mc := members.Config{Name: c.Name, Roles: roles, Addr: advertise, Listen: gossip, Advertise: gossipAdv, Join: join, Keys: c.keys, Logger: log}
 		mc.Master = ms != nil
 		mem, err := members.Start(mc)
 		if err != nil {
@@ -287,8 +287,8 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		// Those who are logged in stay so when it starts again, and with the cluster
 		// key at any other UI.
 		session := c.part.Derive("ui")
-		if c.key != nil {
-			session = c.key.Derive("ui")
+		if c.keys != nil {
+			session = c.keys[0].Derive("ui")
 		}
 		if err := serve("ui", u.Listen, u.https(), ui.New(gateway("ui", nil), ui.Options{Context: ctx, Logger: log, Name: u.User, Password: pw, SessionKey: session})); err != nil {
 			return err
@@ -297,7 +297,8 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 	if err := gateways(c, log, gateway, serve, &closers); err != nil {
 		return err
 	}
-	if c.key == nil {
+	if c.keys == nil {
+		go c.KeepKey(ctx, wire.NewRemote(caller, dir), log)
 		log = log.With("key", c.part.Name)
 	}
 	mon.running(roles, ms, cs, func() *wire.Remote { return wire.NewRemote(caller, dir) })

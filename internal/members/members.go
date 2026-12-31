@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/paularlott/gossip"
@@ -28,7 +29,7 @@ type Config struct {
 	Listen    string
 	Advertise string
 	Join      []string
-	Key       wire.ClusterKey
+	Keys      wire.Ring
 	Logger    *slog.Logger
 	// Master says whether this process has a master.
 	Master bool
@@ -37,17 +38,22 @@ type Config struct {
 type Members struct {
 	cluster *gossip.Cluster
 	leader  *leader.LeaderElection
+	keys    wire.Ring
+	stop    chan struct{}
 }
 
 const (
-	mName, mRoles, mAddr, mStand = "name", "roles", "addr", "stand"
+	mName, mRoles, mAddr, mStand, mKeys = "name", "roles", "addr", "stand", "keys"
 )
 
 func Start(c Config) (*Members, error) {
 	gc := gossip.DefaultConfig()
 	gc.NodeID = nodeID(c.Name).String()
 	gc.BindAddr, gc.AdvertiseAddr = c.Listen, c.Advertise
-	gc.EncryptionKey, gc.Cipher = c.Key.Derive("gossip"), aes.New()
+	gc.EncryptionKey, gc.Cipher = c.Keys.Old().Derive("gossip"), aes.New()
+	for _, k := range c.Keys[:len(c.Keys)-1] {
+		gc.PreviousEncryptionKeys = append(gc.PreviousEncryptionKeys, k.Derive("gossip"))
+	}
 	gc.ApplicationVersion, gc.ApplicationVersionCheck = version.Version, version.Works
 	gc.MsgCodec = shamaton.New()
 	gc.Logger = logAdapter{c.Logger.With("part", "gossip")}
@@ -56,8 +62,8 @@ func Start(c Config) (*Members, error) {
 	if err != nil {
 		return nil, err
 	}
-	cl.LocalMetadata().SetString(mName, c.Name).SetString(mRoles, strings.Join(c.Roles, ",")).SetString(mAddr, c.Addr).SetString(mStand, "no")
-	m := &Members{cluster: cl}
+	cl.LocalMetadata().SetString(mName, c.Name).SetString(mRoles, strings.Join(c.Roles, ",")).SetString(mAddr, c.Addr).SetString(mStand, "no").SetString(mKeys, strings.Join(c.Keys.IDs(), ","))
+	m := &Members{cluster: cl, keys: c.Keys, stop: make(chan struct{})}
 	if c.Master {
 		lc := leader.DefaultConfig()
 		// Masters that may lead, and vote, are those that say so: one that is
@@ -77,7 +83,62 @@ func Start(c Config) (*Members, error) {
 			c.Logger.Warn("joining the gossip cluster", "error", err)
 		}
 	}
+	if len(c.Keys) > 1 {
+		go m.changeKey(join, c.Logger)
+	}
 	return m, nil
+}
+
+// changeKey has gossip encrypted with the new cluster key once all that are around
+// have it, and with the old one again if somebody comes who doesn't. With nobody
+// around it tries one after the other, as the others may have only one of them.
+func (m *Members) changeKey(join []string, log *slog.Logger) {
+	keys := [2][]byte{m.keys[0].Derive("gossip"), m.keys[1].Derive("gossip")}
+	id, now := m.keys[0].ID(), 1
+	use := func(n int) {
+		if n == now {
+			return
+		}
+		if err := m.cluster.SetEncryptionKeys(keys[n], keys[1-n]); err != nil {
+			log.Warn("changing the key of gossip", "error", err)
+			return
+		}
+		now = n
+		log.Info("gossip is encrypted with another key now", "key", m.keys[n].ID())
+	}
+	alone := 0
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+		case <-m.stop:
+			return
+		}
+		others, without := 0, 0
+		self := m.cluster.LocalNode().ID
+		for _, n := range m.cluster.AliveNodes() {
+			if n.ID != self {
+				others++
+				if !slices.Contains(strings.Split(n.Metadata.GetString(mKeys), ","), id) {
+					without++
+				}
+			}
+		}
+		switch {
+		case others > 0 && without == 0:
+			alone = 0
+			use(0)
+		case others > 0:
+			alone = 0
+			use(1)
+		case len(join) > 0:
+			if alone++; alone%5 == 0 {
+				use(1 - now)
+				m.cluster.Join(join)
+			}
+		}
+	}
 }
 
 // Size says how many masters there are.
@@ -128,13 +189,15 @@ func (m *Members) OnChange(fn func()) { m.leader.WatchLeadership(func(bool, uint
 func (m *Members) List() (out []meta.MemberStatus) {
 	for _, n := range m.cluster.Nodes() {
 		out = append(out, meta.MemberStatus{ID: n.Metadata.GetString(mName), Role: n.Metadata.GetString(mRoles),
-			Addr: n.Metadata.GetString(mAddr), State: n.GetObservedState().String()})
+			Addr: n.Metadata.GetString(mAddr), State: n.GetObservedState().String(),
+			InGossip: true, Keys: strings.Split(n.Metadata.GetString(mKeys), ",")})
 	}
 	slices.SortFunc(out, func(a, b meta.MemberStatus) int { return strings.Compare(a.ID, b.ID) })
 	return out
 }
 
 func (m *Members) Stop() {
+	close(m.stop)
 	if m.leader != nil {
 		m.leader.Stop()
 	}

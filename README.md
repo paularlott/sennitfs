@@ -83,17 +83,18 @@ sennit mount --path photos /mnt/photos
 | To use it | To run it | How and why |
 | --- | --- | --- |
 | [Getting started](docs/getting-started.md) | [Configuration](docs/configuration.md) | [Design](docs/design.md) |
-| [Buckets](docs/buckets.md) | [Servers and disks](docs/servers-and-disks.md) | [Journals for databases](docs/journals.md) |
-| [S3](docs/s3.md) | [Masters](docs/masters.md) | [Benchmarks](docs/benchmarks.md) |
-| [Mount](docs/mount.md) | [Keys](docs/keys.md) | [What was tested](docs/testing.md) |
-| [NFS](docs/nfs.md) | [Backup](docs/backup.md) | [What could be next](docs/next.md) |
-| [Users](docs/users.md) | [Tags and archiving](docs/tags-and-archiving.md) | |
-| [Snapshots](docs/snapshots.md) | [Web UI](docs/web-ui.md) | |
-| [Old versions and locked objects](docs/versions.md) | [Monitoring and alerts](docs/monitoring.md) | |
-| [Copying within the storage](docs/clone.md) | [Deleting what is old](docs/lifecycle.md) | |
-| [Sending to another cluster](docs/send.md) | [Bucket policies](docs/policies.md) | |
-| [Databases and virtual machines](docs/databases.md) | [In a container](docs/docker.md) | |
-| [Command line](docs/cli.md) | [Building and releasing](docs/releasing.md) | |
+| [Buckets](docs/buckets.md) | [For production](docs/production.md) | [Journals for databases](docs/journals.md) |
+| [S3](docs/s3.md) | [Servers and disks](docs/servers-and-disks.md) | [Benchmarks](docs/benchmarks.md) |
+| [Mount](docs/mount.md) | [Masters](docs/masters.md) | [What was tested](docs/testing.md) |
+| [NFS](docs/nfs.md) | [Keys](docs/keys.md) | [What could be next](docs/next.md) |
+| [Users](docs/users.md) | [Backup](docs/backup.md) | |
+| [Snapshots](docs/snapshots.md) | [Tags and archiving](docs/tags-and-archiving.md) | |
+| [Old versions and locked objects](docs/versions.md) | [Web UI](docs/web-ui.md) | |
+| [Copying within the storage](docs/clone.md) | [Monitoring and alerts](docs/monitoring.md) | |
+| [Sending to another cluster](docs/send.md) | [Deleting what is old](docs/lifecycle.md) | |
+| [Databases and virtual machines](docs/databases.md) | [Bucket policies](docs/policies.md) | |
+| [Command line](docs/cli.md) | [In a container](docs/docker.md) | |
+| | [Building and releasing](docs/releasing.md) | |
 
 **The name:** *sennit* is a sailors' word for cord braided by hand from several strands. None of them is the rope, and it holds when one parts. Here the strands are your machines.
 

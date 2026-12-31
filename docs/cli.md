@@ -20,7 +20,7 @@ sennit status
 | `sennit send` | Keep a folder of another cluster the same | [Sending](send.md) |
 | `sennit promote` | Bring archived files back | [Tags and archiving](tags-and-archiving.md) |
 | `sennit user` `create`, `list`, `access`, `password`, `token`, `delete` | Who may use it | [Users](users.md) |
-| `sennit key` `cluster`, `create`, `list`, `allow`, `revoke` | Keys for its parts | [Keys](keys.md) |
+| `sennit key` `cluster`, `create`, `list`, `allow`, `revoke`, `rotate`, `renew` | Keys for its parts, and another cluster key | [Keys](keys.md) |
 | `sennit server` `list`, `tag`, `untag`, `drain`, `undrain`, `balance`, `forget` | Chunk servers and disks | [Servers and disks](servers-and-disks.md) |
 | `sennit master` `list`, `add`, `remove`, `backup`, `rescue` | Masters and their metadata | [Masters](masters.md), [backup](backup.md) |
 | `sennit repair` `damaged`, `give-up-journal` | After machines were lost for good | [Servers and disks](servers-and-disks.md) |

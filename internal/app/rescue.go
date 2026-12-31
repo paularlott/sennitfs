@@ -68,7 +68,7 @@ func Rescue(c *Config, copy *os.File, log *slog.Logger) error {
 	if err := version.Keep(c.Data); err != nil {
 		return err
 	}
-	key, err := c.Key()
+	key, err := c.Keys()
 	if err != nil {
 		return err
 	}

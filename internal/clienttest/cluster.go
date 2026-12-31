@@ -258,7 +258,7 @@ func (c *Cluster) command(ctx context.Context, cmd *meta.Command) (*meta.Reply, 
 		for _, r := range p.Key.Roles {
 			roles = append(roles, wire.Role(r))
 		}
-		if p.Made.Cert, p.Made.Authority, err = c.key.Sign(n.Public, p.Key.Name, roles); err != nil {
+		if p.Made, err = (wire.Ring{c.key}).Sign(n.Public, p.Key.Name, roles); err != nil {
 			return nil, err
 		}
 		x := *cmd

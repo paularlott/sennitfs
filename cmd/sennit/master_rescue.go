@@ -33,7 +33,7 @@ func rescue(ctx context.Context, cmd *cli.Command) error {
 	if err := conf.CanRescue(); err != nil {
 		return err
 	}
-	key, err := conf.Key()
+	key, err := conf.Keys()
 	if err != nil {
 		return err
 	}
@@ -88,7 +88,7 @@ func rescue(ctx context.Context, cmd *cli.Command) error {
 }
 
 // fetchCopy gets the newest copy that is whole from chunk servers.
-func fetchCopy(ctx context.Context, call *wire.Caller, addrs []string, dir string, key wire.ClusterKey) (*os.File, string, error) {
+func fetchCopy(ctx context.Context, call *wire.Caller, addrs []string, dir string, key wire.Ring) (*os.File, string, error) {
 	type at struct{ name, addr string }
 	var l []at
 	for _, a := range addrs {

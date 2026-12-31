@@ -101,7 +101,7 @@ func backup(ctx context.Context, cmd *cli.Command) error {
 	// Only the cluster key can tell whether a copy was changed since. This one
 	// came whole from a master that showed who it is.
 	var info *master.CopyInfo
-	if key, e := conf.Key(); e == nil {
+	if key, e := conf.Keys(); e == nil {
 		info, err = master.CheckCopy(tmp, key)
 	} else if _, err = tmp.Seek(0, io.SeekStart); err == nil {
 		info, err = master.ReadCopyInfo(tmp)

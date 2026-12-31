@@ -1,11 +1,11 @@
 package master
 
 import (
-	"crypto/rand"
 	"testing"
 	"time"
 
 	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/wire"
 )
 
 // A copy that repair had made, or found on a disk, is recorded only with a
@@ -46,10 +46,10 @@ func TestRepairNeedsReceipts(t *testing.T) {
 // BenchmarkReceipt is what looking at one takes.
 func BenchmarkReceipt(b *testing.B) {
 	m := &Master{}
-	rand.Read(m.cfg.Key[:])
+	m.cfg.Keys = wire.Ring{wire.NewClusterKey()}
 	m.cfg.Timing.DeleteWait = time.Hour
 	r := meta.Receipt{Hash: meta.Hash{1}, Copy: meta.Copy{Server: "node1", Disk: "6d1b2c1e-5d5c-4c54-9a53-000000000001"}, Size: 20000, At: time.Now().UnixNano()}
-	r.Prove(m.cfg.Key.Derive(meta.ReceiptPurpose("node1")))
+	r.Prove(m.cfg.Keys[0].Derive(meta.ReceiptPurpose("node1")))
 	b.ReportAllocs()
 	for b.Loop() {
 		if !m.proved(&r) {

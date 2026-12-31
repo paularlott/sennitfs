@@ -118,4 +118,6 @@ To see a failover, find the active master with `status`, pause its process with 
 
 ## Next
 
+**Before much depends on it:** [For production](production.md).
+
 [Buckets](buckets.md) · [S3](s3.md) · [Mount](mount.md) · [NFS](nfs.md) · [Users](users.md) · [Snapshots](snapshots.md)

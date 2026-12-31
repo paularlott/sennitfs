@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -46,7 +47,7 @@ type CopyInfo struct {
 func copyMAC(key wire.ClusterKey) hash.Hash { return hmac.New(sha256.New, key.Derive("master copy")) }
 
 // WriteCopy writes a copy of the state as it is now. Changes go on meanwhile.
-func WriteCopy(w io.Writer, key wire.ClusterKey, master string, s *meta.State) error {
+func WriteCopy(w io.Writer, keys wire.Ring, master string, s *meta.State) error {
 	info := CopyInfo{Version: version.Version, Master: master, At: time.Now().UnixNano()}
 	if err := s.View(func(v *meta.View) error {
 		info.Unused = v.Timing().Unused
@@ -57,7 +58,7 @@ func WriteCopy(w io.Writer, key wire.ClusterKey, master string, s *meta.State) e
 	}); err != nil {
 		return err
 	}
-	mac := copyMAC(key)
+	mac := copyMAC(keys[0])
 	mw := io.MultiWriter(w, mac)
 	head := meta.Encode(&info)
 	if _, err := mw.Write(append(binary.BigEndian.AppendUint32([]byte(copyMagic), uint32(len(head))), head...)); err != nil {
@@ -93,8 +94,8 @@ func ReadCopyInfo(r io.Reader) (*CopyInfo, error) {
 }
 
 // CheckCopy reads all of a copy and returns what it says of itself, if it is
-// whole and was made with this cluster key.
-func CheckCopy(f *os.File, key wire.ClusterKey) (*CopyInfo, error) {
+// whole and was made with one of these cluster keys.
+func CheckCopy(f *os.File, keys wire.Ring) (*CopyInfo, error) {
 	fi, err := f.Stat()
 	if err != nil {
 		return nil, err
@@ -106,16 +107,21 @@ func CheckCopy(f *os.File, key wire.ClusterKey) (*CopyInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	mac := copyMAC(key)
-	size := fi.Size() - int64(mac.Size())
-	if _, err := io.Copy(mac, io.NewSectionReader(f, 0, max(size, 0))); err != nil {
+	var macs []hash.Hash
+	var all []io.Writer
+	for _, k := range keys {
+		mac := copyMAC(k)
+		macs, all = append(macs, mac), append(all, mac)
+	}
+	size := fi.Size() - sha256.Size
+	if _, err := io.Copy(io.MultiWriter(all...), io.NewSectionReader(f, 0, max(size, 0))); err != nil {
 		return nil, err
 	}
-	sum := make([]byte, mac.Size())
+	sum := make([]byte, sha256.Size)
 	if _, err := f.ReadAt(sum, max(size, 0)); err != nil {
 		return nil, err
 	}
-	if !hmac.Equal(sum, mac.Sum(nil)) {
+	if !slices.ContainsFunc(macs, func(m hash.Hash) bool { return hmac.Equal(sum, m.Sum(nil)) }) {
 		return nil, errors.New("the copy is damaged or incomplete, or of a cluster with another key")
 	}
 	return info, nil
@@ -135,11 +141,11 @@ func HasData(dir string) (bool, error) {
 //
 // id and addr are the master's. The copy has the masters there were, but which
 // of them come back, and where, is for those to say who start it again.
-func Rescue(dir, id, addr string, f *os.File, key wire.ClusterKey, log *slog.Logger) error {
+func Rescue(dir, id, addr string, f *os.File, keys wire.Ring, log *slog.Logger) error {
 	if has, err := HasData(dir); err != nil || has {
 		return errors.Join(err, fmt.Errorf("there is data of a master in %s", dir))
 	}
-	info, err := CheckCopy(f, key)
+	info, err := CheckCopy(f, keys)
 	if err != nil {
 		return err
 	}
@@ -204,7 +210,7 @@ func restoreCopy(dir, id, addr string, f *os.File, info *CopyInfo, log *slog.Log
 // serveCopy answers with a copy.
 func (m *Master) serveCopy(w http.ResponseWriter, r *http.Request) {
 	begun := time.Now()
-	if err := WriteCopy(patient{w, http.NewResponseController(w)}, m.cfg.Key, m.cfg.ID, m.state); err != nil {
+	if err := WriteCopy(patient{w, http.NewResponseController(w)}, m.cfg.Keys, m.cfg.ID, m.state); err != nil {
 		m.log.Warn("sending a copy of the metadata", "error", err)
 		panic(http.ErrAbortHandler) // so that it doesn't look complete
 	}

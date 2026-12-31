@@ -9,6 +9,7 @@ import (
 
 	"github.com/paularlott/sennitfs/internal/master"
 	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/wire"
 )
 
 // The active master does what a bucket's rules say, also one that has just taken
@@ -104,7 +105,7 @@ func TestLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := master.Rescue(l.data(0), "m1", l.peers[0].Addr, f, l.key, l.log); err != nil {
+	if err := master.Rescue(l.data(0), "m1", l.peers[0].Addr, f, wire.Ring{l.key}, l.log); err != nil {
 		t.Fatal(err)
 	}
 	l.start(0)

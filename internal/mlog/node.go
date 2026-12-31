@@ -288,6 +288,7 @@ type Status struct {
 	Room     Room              `json:",omitempty"` // on its own disk
 	Match    map[string]uint64 `json:",omitempty"`
 	Version  string            // of SennitFS, if whoever passes this on says it
+	Keys     []string          `json:",omitempty"` // ids of the cluster keys it has, in the same way
 }
 
 func (n *Node) Status() Status {

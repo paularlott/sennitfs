@@ -77,6 +77,8 @@ var keyCommand = &cli.Command{
 				return c.Do(ctx, "key-revoke", &meta.RevokeKey{Name: cmd.GetStringArg("name")}, nil)
 			}),
 		}),
+		connecting(rotateCommand),
+		connecting(renewCommand),
 	},
 }
 

@@ -43,7 +43,7 @@ func (m *Master) Admit(who *wire.Identity) error {
 // record of that stays for at least DeleteWait. So of a younger receipt it is
 // certain that a copy which is gone would be found out. An eighth is for clocks.
 func (m *Master) proved(r *meta.Receipt) bool {
-	if !r.Proved(m.receiptKey(r.Copy.Server)) {
+	if !m.receiptBy(r) {
 		return false
 	}
 	now, wait := time.Now().UnixNano(), int64(m.cfg.Timing.DeleteWait)
@@ -51,20 +51,28 @@ func (m *Master) proved(r *meta.Receipt) bool {
 	return age < wait-wait/8 && age > -wait/8
 }
 
-// receiptKey is a chunk server's key for its receipts. Making it takes longer
-// than all else about a receipt, so it is kept.
-func (m *Master) receiptKey(server string) []byte {
+// receiptBy says whether the chunk server that a receipt names signed it, with any
+// of the cluster keys there are.
+func (m *Master) receiptBy(r *meta.Receipt) bool {
+	return slices.ContainsFunc(m.receiptKeysOf(r.Copy.Server), r.Proved)
+}
+
+// receiptKeysOf are a chunk server's keys for its receipts. Making them takes
+// longer than all else about a receipt, so they are kept.
+func (m *Master) receiptKeysOf(server string) [][]byte {
 	m.receiptMu.RLock()
 	k := m.receiptKeys[server]
 	m.receiptMu.RUnlock()
 	if k != nil {
 		return k
 	}
-	k = m.cfg.Key.Derive(meta.ReceiptPurpose(server))
+	for _, c := range m.cfg.Keys {
+		k = append(k, c.Derive(meta.ReceiptPurpose(server)))
+	}
 	m.receiptMu.Lock()
 	defer m.receiptMu.Unlock()
 	if m.receiptKeys == nil || len(m.receiptKeys) >= 1000 { // a made up receipt can name any
-		m.receiptKeys = map[string][]byte{}
+		m.receiptKeys = map[string][][]byte{}
 	}
 	m.receiptKeys[server] = k
 	return k
@@ -73,7 +81,7 @@ func (m *Master) receiptKey(server string) []byte {
 // receiptOf checks what a chunk server answered about a copy: that it is from that
 // server, and not from another part that has its address.
 func (m *Master) receiptOf(r *meta.Receipt, server string, h meta.Hash) error {
-	if r.Hash != h || r.Copy.Server != server || !r.Proved(m.receiptKey(server)) {
+	if r.Hash != h || r.Copy.Server != server || !m.receiptBy(r) {
 		return errors.New("the answer isn't a receipt of chunk server " + server)
 	}
 	return nil
@@ -107,8 +115,11 @@ func (m *Master) sign(c *meta.Command, k meta.Key, public ed25519.PublicKey) (*m
 	}
 	p := &meta.PutKey{Key: k}
 	var err error
-	if p.Made.Cert, p.Made.Authority, err = m.cfg.Key.Sign(public, k.Name, roles); err != nil {
+	if p.Made, err = m.cfg.Keys.Sign(public, k.Name, roles); err != nil {
 		return nil, &meta.Error{Code: meta.Invalid, Text: err.Error()}
+	}
+	if len(m.cfg.Keys) > 1 {
+		p.Key.By = m.cfg.Keys[0].ID()
 	}
 	p.Key.ID = wire.KeyID(public)
 	x := *c

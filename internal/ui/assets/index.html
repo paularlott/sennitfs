@@ -84,6 +84,9 @@
             <template x-for="t in status.oneHost" :key="t">
               <p><strong>One machine?</strong> <span x-text="t"></span></p>
             </template>
+            <template x-for="t in status.newKey" :key="t">
+              <p><strong>New cluster key:</strong> <span x-text="t"></span></p>
+            </template>
           </div>
         </section>
 
