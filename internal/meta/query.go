@@ -432,6 +432,16 @@ func (v *View) CondemnedOn(server string, after *Stamp, max int) (list []Condemn
 	return list
 }
 
+// Leaving is how many bytes are condemned on each disk of a chunk server.
+func (v *View) Leaving(server string) map[string]uint64 {
+	out, prefix := map[string]uint64{}, leavingKey(server, "")
+	v.t.scan(prefix, nil, true, func(k, val []byte) bool {
+		out[string(k[len(prefix):])] = be8u(val)
+		return true
+	})
+	return out
+}
+
 func all[T any](v *View, letter byte) (list []*T) {
 	v.t.scan(key(letter), nil, true, func(_, val []byte) bool {
 		x := new(T)
@@ -571,6 +581,27 @@ func (v *View) Purging(now int64, max int) (list []uint64, until int64) {
 // for an operator, and reads everything.
 func (v *View) Check() (problems []string) {
 	bad := func(e *Error) { problems = append(problems, e.Error()) }
+	condemned := map[string]uint64{}
+	v.t.scan(key(kCondemned), nil, true, func(k, val []byte) bool {
+		var c Condemned
+		if err := Decode(val, &c); err != nil {
+			panic(storeError{err})
+		}
+		if c.Size > 0 {
+			condemned[string(leavingKey(string(k[1:len(k)-len(c.Stamp)-1]), c.Disk))] += uint64(c.Size)
+		}
+		return true
+	})
+	v.t.scan(key(kLeaving), nil, true, func(k, val []byte) bool {
+		if n := condemned[string(k)]; n != be8u(val) {
+			bad(errf(Internal, "%d bytes are condemned on %q, and %d are recorded", n, k[1:], be8u(val)))
+		}
+		delete(condemned, string(k))
+		return true
+	})
+	for k, n := range condemned {
+		bad(errf(Internal, "%d bytes are condemned on %q, and none are recorded", n, k[1:]))
+	}
 	type ref struct {
 		h Hash
 		b uint32

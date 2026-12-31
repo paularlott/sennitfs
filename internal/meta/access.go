@@ -20,8 +20,8 @@ type Asker struct {
 	Cluster bool
 	Key     *Key // else
 
-	// Proved checks a receipt of a limited key: that the chunk server it names
-	// gave it, and not so long ago that the copy may be gone by now.
+	// Proved checks a receipt: that the chunk server it names gave it, and not so
+	// long ago that the copy may be gone by now.
 	Proved func(*Receipt) bool
 }
 
@@ -340,13 +340,62 @@ func (s *scope) number(ino uint64) *Error {
 	return nil
 }
 
+// storing are the commands that come with receipts, all of them as "r".
+// What they are here for is to leave receipts out: see WithoutBad.
+var storing = map[string]func(a *Asker, body []byte) ([]byte, error){
+	"make":       without(func(r *Make) *[]Receipt { return &r.Receipts }),
+	"patch":      without(func(r *Patch) *[]Receipt { return &r.Receipts }),
+	"truncate":   without(func(r *Truncate) *[]Receipt { return &r.Receipts }),
+	"fold":       without(func(r *Fold) *[]Receipt { return &r.Receipts }),
+	"put-object": without(func(r *PutObject) *[]Receipt { return &r.Receipts }),
+}
+
+func without[T any](in func(*T) *[]Receipt) func(*Asker, []byte) ([]byte, error) {
+	return func(a *Asker, body []byte) ([]byte, error) {
+		r := new(T)
+		if err := msgpack.Unmarshal(body, r); err != nil {
+			return nil, errf(Invalid, "request: %v", err)
+		}
+		l := in(r)
+		n := len(*l)
+		if *l = slices.DeleteFunc(*l, func(x Receipt) bool { return a.Proved == nil || !a.Proved(&x) }); len(*l) == n {
+			return body, nil
+		}
+		return Encode(r), nil
+	}
+}
+
+// WithoutBad takes the receipts that aren't good out of a command that is asked
+// for again. Refused for them, who asks would take it for not done and do it
+// anew, while the first attempt may be on its way through the log, with receipts
+// that were good then. Without them the log says what is true: it gives the first
+// answer if there is one, and else which chunks aren't stored.
+func (a *Asker) WithoutBad(c *Command) (*Command, error) {
+	f := storing[c.Op]
+	if a.Cluster || !c.Again || c.Session == 0 || f == nil {
+		return c, nil
+	}
+	b, err := f(a, c.Body)
+	if err != nil {
+		return nil, err
+	}
+	x := *c
+	x.Body = b
+	return &x, nil
+}
+
+// stored is as much of those as it takes to look at the receipts.
+type stored struct {
+	Receipts []Receipt `msgpack:"r"`
+}
+
 // receipts have to be genuine. A made up one would take the place of the record
 // of a real copy, which would then be deleted, also for other buckets that have
 // the same content.
-func (s *scope) receipts(l []Receipt) *Error {
+func (a *Asker) receipts(l []Receipt) *Error {
 	var bad []Hash
 	for i := range l {
-		if (s.Proved == nil || !s.Proved(&l[i])) && !slices.Contains(bad, l[i].Hash) {
+		if (a.Proved == nil || !a.Proved(&l[i])) && !slices.Contains(bad, l[i].Hash) {
 			bad = append(bad, l[i].Hash)
 		}
 	}
@@ -400,6 +449,15 @@ func (s *State) MayCommand(a *Asker, c *Command, owner Owners) error {
 			return errf(Invalid, "request")
 		}
 		ids = append(ids, r.ID)
+	}
+	if !a.Key.Limited && storing[c.Op] != nil { // a limited key's are looked at with all the rest
+		var r stored
+		if err := msgpack.Unmarshal(c.Body, &r); err != nil {
+			return errf(Invalid, "request: %v", err)
+		}
+		if err := a.receipts(r.Receipts); err != nil {
+			return err
+		}
 	}
 	if !a.Key.Limited && !slices.ContainsFunc(ids, func(id uint64) bool {
 		if id == 0 {

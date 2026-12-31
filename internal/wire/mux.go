@@ -144,11 +144,26 @@ func serveMux(_ *http.Server, conn *tls.Conn, h http.Handler) {
 	cs := conn.ConnectionState()
 	all, stop := context.WithCancel(As(context.Background(), peerOf(&cs)))
 	defer stop()
-	slots := make(chan struct{}, 1024)
 	var mu sync.Mutex
-	running := map[uint64]context.CancelFunc{}
+	running := map[uint64]context.CancelFunc{} // also those that wait
+	var line [lanes]lane
+	var ponging atomic.Bool
 	r := bufio.NewReaderSize(conn, 64<<10)
 	over := make(chan struct{})
+	// work answers a request, and then those that wait for its place.
+	work := func(l *lane, t *turn) {
+		for t != nil {
+			t.run()
+			mu.Lock()
+			if t = nil; len(l.queue) > 0 && all.Err() == nil {
+				t, l.queue[0] = l.queue[0], nil
+				l.queue = l.queue[1:]
+			} else {
+				l.n--
+			}
+			mu.Unlock()
+		}
+	}
 	// Whoever read a request answers it, and has another go on with reading. The
 	// other way round each request would wait until another thread has woken up.
 	var read func()
@@ -162,7 +177,13 @@ func serveMux(_ *http.Server, conn *tls.Conn, h http.Handler) {
 			switch kind {
 			case framePing:
 				// Not here: the other side may not be reading, and this has to go on.
-				go f.send(framePong, id)
+				// One that is on its way answers all pings until then.
+				if ponging.CompareAndSwap(false, true) {
+					go func() {
+						f.send(framePong, id)
+						ponging.Store(false)
+					}()
+				}
 			case frameCancel:
 				mu.Lock()
 				if c := running[id]; c != nil {
@@ -176,29 +197,52 @@ func serveMux(_ *http.Server, conn *tls.Conn, h http.Handler) {
 					return
 				}
 				req.RemoteAddr, req.TLS = conn.RemoteAddr().String(), &cs
-				slots <- struct{}{}
 				ctx, cancel := context.WithCancel(all)
-				mu.Lock()
-				running[id] = cancel
-				mu.Unlock()
-				go read()
-				defer func() {
-					<-slots
+				size, l := len(body), &line[laneOf(req.URL.Path)]
+				t := &turn{size: size, run: func() {
+					a := &answer{h: http.Header{}}
+					if ctx.Err() != nil { // given up while it waited
+						a.WriteHeader(http.StatusServiceUnavailable)
+					} else {
+						handleOne(h, a, req.WithContext(ctx))
+					}
+					cancel()
+					// Before the answer, as the other side counts until it has that.
 					mu.Lock()
 					delete(running, id)
+					l.bytes -= size
 					mu.Unlock()
-					cancel()
-				}()
-				a := &answer{h: http.Header{}}
-				handleOne(h, a, req.WithContext(ctx))
-				b := a.whole
-				if b == nil {
-					b = a.body.Bytes()
+					b := a.whole
+					if b == nil {
+						b = a.body.Bytes()
+					}
+					var st [2]byte
+					binary.BigEndian.PutUint16(st[:], uint16(max(a.status, http.StatusOK)))
+					f.send(frameAnswer, id, st[:], b)
+				}}
+				mu.Lock()
+				tooMuch := len(l.queue) >= mostWaiting || l.bytes > 0 && l.bytes+size > mostHeld
+				now := l.n < mostAtOnce
+				if !tooMuch {
+					running[id] = cancel
+					l.bytes += size
+					if now {
+						l.n++
+					} else {
+						l.queue = append(l.queue, t)
+					}
 				}
-				var st [2]byte
-				binary.BigEndian.PutUint16(st[:], uint16(max(a.status, http.StatusOK)))
-				f.send(frameAnswer, id, st[:], b)
-				return
+				mu.Unlock()
+				if tooMuch {
+					cancel()
+					close(over)
+					return
+				}
+				if now {
+					go read()
+					work(l, t)
+					return
+				}
 			}
 		}
 	}
@@ -271,8 +315,17 @@ type link struct {
 	last atomic.Int64 // when something came in, by the clock of links
 
 	mu      sync.Mutex
-	waiting map[uint64]chan result
+	waiting map[uint64]asked
+	line    [lanes]lane
 	err     error
+}
+
+// asked is a request that was sent. When who asked has given up, nobody reads
+// what comes to ch.
+type asked struct {
+	ch   chan result
+	lane *lane
+	size int
 }
 
 var begun = time.Now()
@@ -287,10 +340,16 @@ func (l *link) fail(err error) {
 	}
 	l.err = err
 	l.f.Close()
-	for _, ch := range l.waiting {
-		ch <- result{err: err}
+	for _, a := range l.waiting {
+		a.ch <- result{err: err}
 	}
 	l.waiting = nil
+	for i := range l.line {
+		for _, t := range l.line[i].queue {
+			close(t.ch)
+		}
+		l.line[i].queue = nil
+	}
 }
 
 func (l *link) read() {
@@ -306,11 +365,14 @@ func (l *link) read() {
 			continue
 		}
 		l.mu.Lock()
-		ch := l.waiting[id]
-		delete(l.waiting, id)
+		a, ok := l.waiting[id]
+		if ok {
+			delete(l.waiting, id)
+			a.lane.give(a.size)
+		}
 		l.mu.Unlock()
-		if ch != nil {
-			ch <- result{status: int(binary.BigEndian.Uint16(body)), body: body[2:]}
+		if ok {
+			a.ch <- result{status: int(binary.BigEndian.Uint16(body)), body: body[2:]}
 		}
 	}
 }
@@ -363,25 +425,45 @@ func (l *link) watch(ls *links, at int, idle time.Duration) {
 	}
 }
 
-func (l *link) ask(ctx context.Context, parts ...[]byte) result {
-	id, ch := l.next.Add(1), make(chan result, 1)
+func (l *link) ask(ctx context.Context, path string, parts ...[]byte) result {
+	a := asked{ch: make(chan result, 1), lane: &l.line[laneOf(path)]}
+	for _, p := range parts {
+		a.size += len(p)
+	}
 	l.mu.Lock()
+	if l.err == nil && (len(a.lane.queue) > 0 || !a.lane.fits(a.size)) {
+		t := &turn{size: a.size, ch: make(chan struct{})}
+		a.lane.queue = append(a.lane.queue, t)
+		l.mu.Unlock()
+		select {
+		case <-t.ch:
+			l.mu.Lock()
+		case <-ctx.Done():
+			l.mu.Lock()
+			if l.err == nil && !a.lane.drop(t) {
+				a.lane.give(a.size) // it was its turn just then
+			}
+			l.mu.Unlock()
+			return result{err: ctx.Err()}
+		}
+	} else if l.err == nil {
+		a.lane.take(a.size)
+	}
 	if l.err != nil {
 		defer l.mu.Unlock()
 		return result{err: l.err}
 	}
-	l.waiting[id] = ch
+	id := l.next.Add(1)
+	l.waiting[id] = a
 	l.mu.Unlock()
 	if err := l.f.send(frameRequest, id, parts...); err != nil {
 		l.fail(err)
 	}
 	select {
-	case r := <-ch:
+	case r := <-a.ch:
 		return r
 	case <-ctx.Done():
-		l.mu.Lock()
-		delete(l.waiting, id)
-		l.mu.Unlock()
+		// It counts until the other side is done with it, which answers all.
 		go l.f.send(frameCancel, id)
 		return result{err: ctx.Err()}
 	}
@@ -477,7 +559,7 @@ func (p *pool) link(ctx context.Context, addr string, bulk bool) (*link, error) 
 				c, err := p.dial(dctx, addr)
 				ls.mu.Lock()
 				if ls.failed[at] = err; err == nil {
-					l := &link{f: &framed{Conn: c, w: bufio.NewWriterSize(c, 64<<10)}, waiting: map[uint64]chan result{}}
+					l := &link{f: &framed{Conn: c, w: bufio.NewWriterSize(c, 64<<10)}, waiting: map[uint64]asked{}}
 					if t, ok := c.(*tls.Conn); ok {
 						cs := t.ConnectionState()
 						l.who = peerOf(&cs)
@@ -527,7 +609,8 @@ func (p *pool) ask(ctx context.Context, method, addr, path, header string, body 
 	if !l.who.serves(method, path) {
 		return 0, nil, imposter(l.who)
 	}
-	r := l.ask(ctx, head, body)
+	at, _, _ := strings.Cut(path, "?")
+	r := l.ask(ctx, at, head, body)
 	return r.status, r.body, r.err
 }
 

@@ -43,6 +43,9 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 	for _, l := range s.Single() {
 		fmt.Fprintln(w, "NO REDUNDANCY: "+l)
 	}
+	for _, l := range s.OneHost() {
+		fmt.Fprintln(w, "ONE MACHINE? "+l)
+	}
 	if s.Info.Level < s.Level && len(s.Behind) > 0 {
 		fmt.Fprintf(w, "UPGRADE TO 0.%d not complete: %s\n", s.Level, strings.Join(s.Behind, ", "))
 	}

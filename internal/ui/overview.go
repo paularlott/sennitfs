@@ -104,6 +104,7 @@ type (
 	overview struct {
 		Alerts  []alert       `json:"alerts"`
 		Single  []string      `json:"single"` // what there is only one of: no fault, but good to know
+		OneHost []string      `json:"oneHost"`
 		Masters []master      `json:"masters"`
 		Servers []chunkServer `json:"servers"`
 		Repair  repair        `json:"repair"`
@@ -239,7 +240,7 @@ func summarise(st *meta.Status) *overview {
 	if len(st.Servers) == 0 {
 		say(&warns, "", "No chunk server has joined, so no file can be stored.")
 	}
-	o.Single = append([]string{}, st.Single()...)
+	o.Single, o.OneHost = append([]string{}, st.Single()...), append([]string{}, st.OneHost()...)
 	for _, m := range st.Members {
 		o.Members = append(o.Members, member{m.ID, m.Role, m.Addr, m.State})
 	}

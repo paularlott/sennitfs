@@ -120,19 +120,14 @@ func (t *term) planFrom(p *place) *plan {
 	// What is condemned is as good as gone, though it takes its room until the
 	// delete wait is over.
 	going := map[diskKey]float64{}
-	for _, s := range p.servers {
-		var after *meta.Stamp
-		for s.where == up && t.ctx.Err() == nil {
-			var l []meta.Condemned
-			if t.view(func(v *meta.View) error { l = v.CondemnedOn(s.ID, after, 1000); return nil }) != nil || len(l) == 0 {
-				break
-			}
-			after = &l[len(l)-1].Stamp
-			for _, c := range l {
-				going[diskKey{s.ID, c.Disk}] += float64(c.Size)
+	t.view(func(v *meta.View) error {
+		for _, s := range p.servers {
+			for d, n := range v.Leaving(s.ID) {
+				going[diskKey{s.ID, d}] = float64(n)
 			}
 		}
-	}
+		return nil
+	})
 	now := time.Now()
 	t.bal.mu.Lock()
 	defer t.bal.mu.Unlock()
@@ -606,7 +601,7 @@ func (t *term) copyFor(m *move) {
 	}
 	r := p.pull(t.epoch, m.h, from, to)
 	r.Disk = m.to.disk
-	if err = t.call(to.Addr, "/chunks/pull", time.Minute, r, &m.cp); err == nil {
+	if m.cp, err = t.pull(to, r, time.Minute); err == nil {
 		m.ok = true
 		return
 	}

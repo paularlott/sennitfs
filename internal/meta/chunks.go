@@ -188,7 +188,35 @@ func (t *tx) condemned(c Copy) bool {
 }
 
 func (t *tx) condemn(h Hash, c Copy, size uint32) {
+	t.forgive(c)
 	t.save(condemnedKey(c.Server, c.Stamp), &Condemned{Hash: h, Disk: c.Disk, At: t.now, Size: size})
+	t.leaving(c.Server, c.Disk, int64(size))
+}
+
+// forgive takes the record of a condemned copy away, if there is one.
+func (t *tx) forgive(c Copy) {
+	k := condemnedKey(c.Server, c.Stamp)
+	if old, ok := load[Condemned](t, k); ok {
+		t.del(k)
+		t.leaving(c.Server, old.Disk, -int64(old.Size))
+	}
+}
+
+// leaving counts the bytes condemned on each disk. To add them up each time that
+// is wanted takes seconds after a large bucket was deleted.
+func (t *tx) leaving(server, disk string, bytes int64) {
+	if bytes == 0 {
+		return
+	}
+	k := leavingKey(server, disk)
+	if v, ok := t.get(k); ok {
+		bytes += int64(be8u(v))
+	}
+	if bytes <= 0 {
+		t.del(k)
+	} else {
+		t.put(k, be8(uint64(bytes)))
+	}
 }
 
 // addCopy records a copy that was just stored, for a bucket if one is given. One
@@ -406,7 +434,7 @@ func condemnLeftovers(t *tx, r *CondemnLeftovers) (any, *Error) {
 
 func deleted(t *tx, r *Deleted) (any, *Error) {
 	for _, x := range r.Copies {
-		t.del(condemnedKey(x.Copy.Server, x.Copy.Stamp))
+		t.forgive(x.Copy)
 	}
 	return nil, nil
 }
@@ -471,7 +499,9 @@ func forgetServer(t *tx, r *ForgetServer) (any, *Error) {
 		return nil, errf(NotEmpty, "server %s still has copies", r.ID)
 	}
 	var keys [][]byte
-	t.scan(key(kCondemned, []byte(r.ID), []byte{0}), nil, false, func(k, _ []byte) bool { keys = append(keys, k); return true })
+	for _, of := range []byte{kCondemned, kLeaving} {
+		t.scan(key(of, []byte(r.ID), []byte{0}), nil, false, func(k, _ []byte) bool { keys = append(keys, k); return true })
+	}
 	for _, k := range keys {
 		t.del(k)
 	}

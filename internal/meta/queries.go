@@ -2,6 +2,9 @@ package meta
 
 import (
 	"errors"
+	"fmt"
+	"net"
+	"slices"
 	"strings"
 
 	"github.com/vmihailenco/msgpack/v5"
@@ -572,4 +575,46 @@ func (s *Status) Single() (l []string) {
 		l = append(l, "all chunk servers are on one machine, so there is one copy of each chunk.")
 	}
 	return l
+}
+
+// OneHost says in words which chunk servers count as different machines although
+// they have the same address: a server's machine is what its configuration says,
+// and else its own name. Copies on them would then be lost together. Addresses
+// that are only this machine's own are for trying things, and everybody knows.
+func OneHost(l []*Server) (out []string) {
+	by := map[string][]*Server{}
+	var hosts []string
+	for _, x := range l {
+		h, _, err := net.SplitHostPort(x.Addr)
+		if err != nil || h == "localhost" || net.ParseIP(h).IsLoopback() {
+			continue
+		}
+		if by[h] == nil {
+			hosts = append(hosts, h)
+		}
+		by[h] = append(by[h], x)
+	}
+	for _, h := range hosts {
+		var names []string
+		machines := map[string]bool{}
+		for _, x := range by[h] {
+			names = append(names, x.ID)
+			slices.Sort(names)
+			machines[x.Machine] = true
+		}
+		if len(machines) > 1 {
+			out = append(out, fmt.Sprintf("the chunk servers %s have the same address, %s, and count as %d machines. Copies on them are lost together. Set the same machine in [chunks] of each.",
+				strings.Join(names, ", "), h, len(machines)))
+		}
+	}
+	return out
+}
+
+// OneHost is that for all chunk servers.
+func (s *Status) OneHost() []string {
+	var l []*Server
+	for i := range s.Servers {
+		l = append(l, &s.Servers[i].Server)
+	}
+	return OneHost(l)
 }

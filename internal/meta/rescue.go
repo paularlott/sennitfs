@@ -84,7 +84,7 @@ func (s *State) Rescue(now, made int64, id, addr string) (at mlog.Position, hs m
 	if err := t.flush(b); err != nil {
 		return at, hs, err
 	}
-	for _, k := range []byte{kSession, kGateway, kAnswer, kLock, kSessLock, kCondemned} {
+	for _, k := range []byte{kSession, kGateway, kAnswer, kLock, kSessLock, kCondemned, kLeaving} {
 		if err := b.DeleteRange([]byte{k}, []byte{k + 1}, nil); err != nil {
 			return at, hs, err
 		}

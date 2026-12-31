@@ -41,6 +41,7 @@ const (
 	kPiece     = 'f' // ino8 idx8 -> size4 hash
 	kChunk     = 'c' // hash -> Chunk
 	kCondemned = 'x' // server 0 stamp -> Condemned
+	kLeaving   = 'X' // server 0 disk -> bytes8: how much of that disk is condemned
 	kServer    = 's' // id -> Server
 	kUser      = 'u' // access key -> User
 	kSession   = 'S' // id8 -> Session
@@ -406,6 +407,10 @@ func (t *tx) piece(ino, idx uint64) (Piece, bool) {
 		return Piece{Idx: idx}, false
 	}
 	return decodePiece(idx, v), true
+}
+
+func leavingKey(server, disk string) []byte {
+	return key(kLeaving, []byte(server), []byte{0}, []byte(disk))
 }
 
 func condemnedKey(server string, s Stamp) []byte {

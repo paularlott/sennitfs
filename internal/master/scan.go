@@ -486,7 +486,9 @@ func (t *term) mend(h meta.Hash, made func()) {
 
 // judge decides what a chunk in use needs: need copies, of which atOnce were to
 // be there when it was written. extra are copies of it that no
-// record has.
+// record has. Copies on a server that was restarted count although it isn't
+// checked yet: the round has just compared this one, and all else would copy
+// everything there is on it whenever one restarts.
 func (t *term) judge(p *place, c *meta.Chunk, need, atOnce int, extra map[meta.Stamp]found, st *tally) {
 	healthy, waiting := map[string]bool{}, map[string]bool{}
 	var good []meta.Copy
@@ -635,7 +637,10 @@ func (t *term) adopt(p *place, h meta.Hash, l []meta.Copy) bool {
 // verify has a chunk server read a copy.
 func (t *term) verify(s *server, h meta.Hash, c meta.Copy) wire.CopyState {
 	var v wire.Verified
-	if err := t.call(s.Addr, "/chunks/verify", 30*time.Second, &wire.Verify{Items: []wire.Item{{Hash: h, Copy: c}}}, &v); err != nil || len(v.States) != 1 {
+	if err := t.call(s.Addr, "/chunks/verify", 30*time.Second, &wire.Verify{Items: []wire.Item{{Hash: h, Copy: c}}, Prove: true}, &v); err != nil || len(v.States) != 1 {
+		return wire.Unsure
+	}
+	if v.States[0] == wire.Good && (len(v.Receipts) != 1 || v.Receipts[0].Copy != c || t.m.receiptOf(&v.Receipts[0], s.ID, h) != nil) {
 		return wire.Unsure
 	}
 	return v.States[0]
@@ -657,10 +662,10 @@ func (t *term) repair(h meta.Hash) {
 		if !t.pace.take(t.ctx, int(c.Size)) {
 			return
 		}
-		var cp meta.Copy
 		r := p.pull(t.epoch, h, from, s)
 		r.Disk = d.disk
-		if err := t.call(s.Addr, "/chunks/pull", time.Minute, r, &cp); err != nil {
+		cp, err := t.pull(s, r, time.Minute)
+		if err != nil {
 			t.log.Warn("making a copy", "chunk", h, "to", s.ID, "error", err)
 			if meta.CodeOf(err) == meta.Full {
 				return // the next round finds another place, or room there

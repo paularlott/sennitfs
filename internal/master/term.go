@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"maps"
+	"net"
 	"reflect"
 	"slices"
 	"sync"
@@ -145,16 +146,24 @@ func (t *term) setup() {
 	}
 }
 
+func hostOf(addr string) string {
+	h, _, _ := net.SplitHostPort(addr)
+	return h
+}
+
 // hello takes in what a chunk server says of itself.
 func (t *term) hello(ctx context.Context, h *wire.Hello) (draining []string, err error) {
 	if h.Server.ID == "" || h.Server.Machine == "" {
 		return nil, &meta.Error{Code: meta.Invalid, Text: "a chunk server needs a name and a machine"}
 	}
 	var known *meta.Server
+	near := []*meta.Server{&h.Server} // those with the same address
 	if err := t.view(func(v *meta.View) error {
 		for _, s := range v.Servers() {
 			if s.ID == h.Server.ID {
 				known = s
+			} else if hostOf(s.Addr) == hostOf(h.Server.Addr) {
+				near = append(near, s)
 			}
 		}
 		return nil
@@ -181,6 +190,9 @@ func (t *term) hello(ctx context.Context, h *wire.Hello) (draining []string, err
 		t.live[h.Server.ID] = l
 		t.forgive(h.Server.ID) // what failed on the run before needn't now
 		t.log.Info("chunk server is up", "server", h.Server.ID, "addr", h.Server.Addr, "checked", l.checked)
+		for _, x := range meta.OneHost(near) {
+			t.log.Warn(x)
+		}
 	}
 	who := wire.Who(ctx)
 	l.hello, l.seen, l.keyed = *h, time.Now(), who != nil && !who.Cluster

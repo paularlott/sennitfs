@@ -23,7 +23,7 @@ import (
 // rig is an active master's term with the real state, without a log, and chunk
 // servers that only keep which copies they have.
 type rig struct {
-	t      *testing.T
+	t      testing.TB
 	state  *meta.State
 	index  uint64
 	term   *term
@@ -34,10 +34,12 @@ type rig struct {
 	stored  map[diskKey]map[meta.Stamp]meta.Hash
 	pulls   int
 	join    func(id string, disks int)
-	ago     time.Duration                            // that much earlier entries say they are
-	ahead   time.Duration                            // that much later entries say they are
-	noSync  bool                                     // the chunk servers don't know of it
-	synced  map[meta.Stamp]bool                      // copies flushed since they were made
+	ago     time.Duration       // that much earlier entries say they are
+	ahead   time.Duration       // that much later entries say they are
+	noSync  bool                // the chunk servers don't know of it
+	synced  map[meta.Stamp]bool // copies flushed since they were made
+	key     wire.ClusterKey
+	poses   string                                   // the chunk server that all say they are, "" for who they are
 	fail    func(what, server string) error          // "pull", "condemn" (of the master, with no server)
 	state4  func(server, disk string) wire.CopyState // what a verify finds, 0 for what is there
 	ordered []string                                 // what was done, in order
@@ -51,18 +53,18 @@ const (
 
 // newRig has servers, each on its own machine and with as many disks of one size
 // as given, and a bucket with copies.
-func newRig(t *testing.T, copies int, disks ...int) *rig {
+func newRig(t testing.TB, copies int, disks ...int) *rig {
 	r := &rig{t: t, stored: map[diskKey]map[meta.Stamp]meta.Hash{}, synced: map[meta.Stamp]bool{}}
 	var err error
 	if r.state, err = meta.Open(t.TempDir(), 0, nil); err != nil {
 		t.Fatal(err)
 	}
-	key := wire.NewClusterKey()
-	server, client, err := key.TLS()
+	r.key = wire.NewClusterKey()
+	server, client, err := r.key.TLS()
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := &Master{state: r.state, cfg: Config{Caller: wire.NewCaller(client)}}
+	m := &Master{state: r.state, cfg: Config{Caller: wire.NewCaller(client), Key: r.key}}
 	m.cfg.Timing.defaults()
 	ctx, cancel := context.WithCancel(context.Background())
 	x := &term{m: m, log: slog.New(slog.DiscardHandler), epoch: 1, begun: time.Now(), ctx: ctx, cancel: cancel, live: map[string]*live{},
@@ -135,7 +137,7 @@ func (r *rig) serve(mux *http.ServeMux, id string) {
 		c := meta.Copy{Server: id, Disk: p.Disk}
 		rand.Read(c.Stamp[:])
 		r.put(c, p.Hash)
-		return &c, nil
+		return r.receipt(id, p.Hash, c), nil
 	})
 	wire.Handle(mux, "/chunks/list", func(_ context.Context, l *wire.ListChunks) (any, error) {
 		r.mu.Lock()
@@ -170,9 +172,20 @@ func (r *rig) serve(mux *http.ServeMux, id string) {
 			}
 			r.ordered = append(r.ordered, "verify "+id)
 			out.States = append(out.States, state)
+			out.Receipts = append(out.Receipts, *r.receipt(id, i.Hash, i.Copy))
 		}
 		return &out, nil
 	})
+}
+
+// receipt is what a chunk server gives for a copy.
+func (r *rig) receipt(id string, h meta.Hash, c meta.Copy) *meta.Receipt {
+	rc := &meta.Receipt{Hash: h, Copy: c}
+	if r.poses != "" {
+		rc.Copy.Server = r.poses
+	}
+	rc.Prove(r.key.Derive(meta.ReceiptPurpose(id)))
+	return rc
 }
 
 func (r *rig) put(c meta.Copy, h meta.Hash) {

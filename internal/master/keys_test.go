@@ -1,6 +1,7 @@
 package master_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -195,29 +196,71 @@ func TestKeys(t *testing.T) {
 		rand.Read(r.Copy.Stamp[:])
 		return r
 	}
-	patch := &meta.Patch{Ino: mine.Ino, Ticket: time.Now().UnixNano(), Receipts: []meta.Receipt{fake("c1"), fake("c2")},
-		Swaps: []meta.Swap{{Idx: 5, New: h, Size: uint32(len(shared))}}, GrowTo: 6 << 20}
-	if err := c.Do(ctx, "patch", patch, nil); meta.CodeOf(err) != meta.NeedChunks {
-		t.Error("with made up receipts:", err)
+	// Also for a key that is for all buckets.
+	everywhere := l.newKey("everywhere", wire.RoleNFS, false)
+	for n, key := range []*wire.PartKey{laptop, everywhere} {
+		c, before := l.clientAs(fmt.Sprint("patching", n), key), at()
+		patch := &meta.Patch{Ino: mine.Ino, Ticket: time.Now().UnixNano(), Receipts: []meta.Receipt{fake("c1"), fake("c2")},
+			Swaps: []meta.Swap{{Idx: uint64(5 + n), New: h, Size: uint32(len(shared))}}, GrowTo: uint64(6+n) << 20}
+		if err := c.Do(ctx, "patch", patch, nil); meta.CodeOf(err) != meta.NeedChunks {
+			t.Error("with made up receipts:", err)
+		}
+		if now := at(); !slices.Equal(now, before) {
+			t.Errorf("the copies of another bucket's chunk were %v and are %v", before, now)
+		}
+		// A real one counts, but not when it says something else.
+		real, err := l.remoteAs(key).PutChunk(ctx, meta.Address{ID: "c1", Addr: addrs["c1"]}, h, []byte(shared), nil)
+		if err != nil || len(real.Proof) == 0 {
+			t.Fatalf("%+v, %v", real, err)
+		}
+		patch.Receipts = []meta.Receipt{real}
+		patch.Receipts[0].Copy.Server = "c2"
+		if err := c.Do(ctx, "patch", patch, nil); meta.CodeOf(err) != meta.NeedChunks {
+			t.Error("with a receipt for another server:", err)
+		}
+		patch.Receipts[0].Copy.Server = "c1"
+		if err := c.Do(ctx, "patch", patch, nil); err != nil {
+			t.Error("with a real receipt:", err)
+		}
+		// Asked for again when a receipt is too old by now, it gets the first
+		// answer, and isn't refused as if it hadn't been made.
+		call := l.callerAs(key)
+		send := func(c *meta.Command) (r meta.Reply) {
+			t.Helper()
+			if err := call.Call(ctx, active, "/master/command", c, &r); err != nil {
+				return meta.Reply{Err: &meta.Error{Code: meta.CodeOf(err), Text: "refused by itself"}}
+			}
+			return r
+		}
+		var ses meta.Session
+		if err := meta.Decode(send(meta.NewCommand("session-open", &meta.OpenSession{Gateway: fmt.Sprint("again", n), Kind: "test"})).Body, &ses); err != nil {
+			t.Fatal(err)
+		}
+		once := &meta.Make{Parent: mine.Parent, Name: fmt.Sprint("once", n), Kind: meta.File, Ticket: time.Now().UnixNano(), Receipts: []meta.Receipt{real},
+			Swaps: []meta.Swap{{New: h, Size: uint32(len(shared))}}}
+		cmd := meta.NewCommand("make", once)
+		cmd.Session, cmd.Seq = ses.ID, 1
+		first := send(cmd)
+		if first.Err != nil {
+			t.Fatal(first.Err)
+		}
+		once.Receipts[0].Proof = make([]byte, 16)
+		cmd = meta.NewCommand("make", once)
+		cmd.Session, cmd.Seq, cmd.Again = ses.ID, 1, true
+		if r := send(cmd); r.Err != nil || !bytes.Equal(r.Body, first.Body) {
+			t.Error("asked again:", r.Err)
+		}
+		// And if it wasn't made, the bad receipts don't count.
+		none := meta.Hash{byte(n), 1}
+		once.Name, once.Swaps[0].New, once.Receipts[0].Hash = "never", none, none
+		cmd = meta.NewCommand("make", once)
+		cmd.Session, cmd.Seq, cmd.Again = ses.ID, 2, true
+		if r := send(cmd); r.Err == nil || r.Err.Code != meta.NeedChunks || r.Err.Text == "refused by itself" {
+			t.Error("asked again without having been made:", r.Err)
+		}
 	}
-	if now := at(); !slices.Equal(now, before) {
-		t.Errorf("the copies of another bucket's chunk were %v and are %v", before, now)
-	}
-	// A real one counts, but not when it says something else.
+
 	remote := l.remoteAs(laptop)
-	real, err := remote.PutChunk(ctx, meta.Address{ID: "c1", Addr: addrs["c1"]}, h, []byte(shared), nil)
-	if err != nil || len(real.Proof) == 0 {
-		t.Fatalf("%+v, %v", real, err)
-	}
-	patch.Receipts = []meta.Receipt{real}
-	patch.Receipts[0].Copy.Server = "c2"
-	if err := c.Do(ctx, "patch", patch, nil); meta.CodeOf(err) != meta.NeedChunks {
-		t.Error("with a receipt for another server:", err)
-	}
-	patch.Receipts[0].Copy.Server = "c1"
-	if err := c.Do(ctx, "patch", patch, nil); err != nil {
-		t.Error("with a real receipt:", err)
-	}
 
 	// A watcher is told nothing of other buckets, and can't be another.
 	watch := func(call *wire.Caller, w *meta.Watch) (*meta.Watched, error) {

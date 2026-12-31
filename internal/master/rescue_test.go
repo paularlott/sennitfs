@@ -25,7 +25,7 @@ import (
 // lab is masters and chunk servers in this process, talking over TLS. The first
 // master that is ready is chosen, once a majority is: as gossip does.
 type lab struct {
-	t       *testing.T
+	t       testing.TB
 	dir     string
 	key     wire.ClusterKey
 	peers   []wire.Peer
@@ -101,7 +101,7 @@ func (l *lab) add(i int) {
 	})
 }
 
-func address(t *testing.T) string {
+func address(t testing.TB) string {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +132,7 @@ func (l *lab) callerAs(p *wire.PartKey) *wire.Caller {
 	return wire.NewCaller(c)
 }
 
-func newLab(t *testing.T, masters, chunks int) *lab {
+func newLab(t testing.TB, masters, chunks int) *lab {
 	l := &lab{t: t, dir: t.TempDir(), key: wire.NewClusterKey(), log: slog.New(slog.DiscardHandler), delete: time.Hour,
 		timing: meta.Timing{Ticket: int64(time.Hour), Unused: int64(time.Hour), Session: int64(time.Minute), Removed: int64(time.Hour), Build: int64(time.Hour)}}
 	if testing.Verbose() {

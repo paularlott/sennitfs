@@ -1081,3 +1081,59 @@ func (f *tookOver) Confirm(_ context.Context, _ Member, r *ConfirmReq) (*Confirm
 	}
 	return &ConfirmResp{OK: true, Promised: r.Epoch}, nil
 }
+
+// slow has the masters answer each other after a while, and the one that isn't
+// there never.
+type slow struct {
+	nobody
+	nodes            map[string]*Node
+	prepare, confirm time.Duration
+}
+
+func after[T any](ctx context.Context, d time.Duration, fn func() (T, error)) (none T, _ error) {
+	select {
+	case <-time.After(d):
+		return fn()
+	case <-ctx.Done():
+		return none, ctx.Err()
+	}
+}
+
+func (s *slow) Prepare(ctx context.Context, m Member, r *PrepareReq) (*PrepareResp, error) {
+	if s.nodes[m.ID] == nil {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return after(ctx, s.prepare, func() (*PrepareResp, error) { return s.nodes[m.ID].HandlePrepare(r) })
+}
+
+func (s *slow) Confirm(ctx context.Context, m Member, r *ConfirmReq) (*ConfirmResp, error) {
+	return after(ctx, s.confirm, func() (*ConfirmResp, error) { return s.nodes[m.ID].HandleConfirm(r) })
+}
+
+func (s *slow) Append(ctx context.Context, m Member, r *AppendReq) (*AppendResp, error) {
+	if s.nodes[m.ID] == nil {
+		return nil, errors.New("no answer")
+	}
+	return after(ctx, time.Millisecond, func() (*AppendResp, error) { return s.nodes[m.ID].HandleAppend(r) })
+}
+
+// Every question to the others has all of its time. A disk that takes nearly as
+// long to save a promise would otherwise leave none to confirm it, each time.
+func TestTakeOverWithSlowPromises(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, b := testNode(t, "m1", newMemStorage(), "m1", "m2", "m3"), testNode(t, "m2", newMemStorage(), "m1", "m2", "m3")
+		net := &slow{nodes: map[string]*Node{"m1": a, "m2": b}, prepare: 1900 * time.Millisecond, confirm: 300 * time.Millisecond}
+		for _, n := range net.nodes {
+			inCluster(t, n, e1)
+			n.cfg.Transport = net
+			n.spawn(n.applyLoop)
+		}
+		err := a.Activate(t.Context())
+		a.Stop()
+		b.Stop()
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+}

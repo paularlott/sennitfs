@@ -119,10 +119,13 @@ type Master struct {
 	cfg   Config
 	log   *slog.Logger
 	store *logstore.Store
-	state *meta.State
-	node  *mlog.Node
-	elect Election
-	gcm   cipher.AEAD
+
+	receiptMu   sync.RWMutex
+	receiptKeys map[string][]byte // by chunk server
+	state       *meta.State
+	node        *mlog.Node
+	elect       Election
+	gcm         cipher.AEAD
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -422,7 +425,7 @@ func (m *Master) Register(mux *http.ServeMux) {
 			return nil, err
 		}
 		w := &wire.Welcome{Epoch: t.epoch, Draining: draining}
-		w.ReceiptKey, w.Now = m.cfg.Key.Derive(meta.ReceiptPurpose(h.Server.ID)), time.Now().UnixNano()
+		w.ReceiptKey, w.Now = m.receiptKey(h.Server.ID), time.Now().UnixNano()
 		if k := m.state.Keys(); !bytes.Equal(k.Sum, h.KeysSum) {
 			w.Keys = &wire.GoodKeys{IDs: k.IDs}
 		}
@@ -492,6 +495,9 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (rep *meta.Reply,
 	}
 	if !t.hub.Of(who, a.ID()) {
 		return nil, &meta.Error{Code: meta.Denied, Text: "that watcher is another's"}
+	}
+	if c, err = a.WithoutBad(c); err != nil {
+		return nil, err
 	}
 	if err := m.state.MayCommand(a, c, &t.owners); err != nil {
 		return nil, err

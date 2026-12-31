@@ -199,10 +199,10 @@ func (t *term) fetch(p *place, x lateChunk, from []meta.Address, to []dest) made
 	sources(from, x.host)
 	for _, d := range to {
 		s := d.s
-		var cp meta.Copy
 		r := p.pull(t.epoch, x.h, from, s)
 		r.Soon, r.Disk = true, d.disk
-		if err := t.call(s.Addr, "/chunks/pull", 20*time.Second, r, &cp); err != nil {
+		cp, err := t.pull(s, r, 20*time.Second)
+		if err != nil {
 			m.failed = true
 			if x.try+1 >= lateTries {
 				t.log.Warn("making a copy of what was written", "chunk", x.h, "to", s.ID, "error", err)

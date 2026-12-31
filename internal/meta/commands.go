@@ -42,6 +42,15 @@ type Reply struct {
 	Held    bool     `msgpack:"h,omitempty"` // as asked for
 }
 
+// MaxAnswers is how many requests of a session may be asked for from the first
+// on that has no answer yet. So many answers are kept for it at most. A client
+// waits before it asks for more: see client.Do.
+const MaxAnswers = 100_000
+
+// maxID is how long an upload's id and an ETag can be. S3 servers make them of
+// some 40 bytes.
+const maxID = 128
+
 // Change is a new value, or none for what was removed.
 type Change struct {
 	Key []byte `msgpack:"k"`
@@ -63,8 +72,8 @@ type Receipt struct {
 	Copy Copy `msgpack:"c"`
 	// Size is that of the chunk, and At when it was stored, by the log's time as
 	// far as the chunk server knows it. Proof is made from all of this with a key
-	// that only the masters and that chunk server have. It is asked for only of
-	// those who are held to some buckets: anybody else could do worse.
+	// that only the masters and that chunk server have. Whoever has the cluster key
+	// needs none, as it could make them itself.
 	Size  uint32 `msgpack:"s,omitempty"`
 	At    int64  `msgpack:"a,omitempty"`
 	Proof []byte `msgpack:"p,omitempty"`

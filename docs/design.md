@@ -174,6 +174,8 @@ A client that gets no answer can't know whether its write happened, and asks aga
 
 Every S3, NFS and UI server opens a **session**, itself an entry in the log. Each request has the session and a number. The state keeps the answer to each until the client says it has it, so asking again returns the first answer. A session not renewed for a minute is ended, by an entry in the log, and requests from it are refused from then on. An old request turning up late can't be applied a second time.
 
+While a request has no answer yet, those to all later ones are kept as well. At most 100,000 are, for each session: a client waits when that many came after one that is still open, and the masters refuse what goes beyond. So no answer that is still needed is ever dropped.
+
 ## Files: real folders
 
 The choice was between flat keys, as S3 has, and real folders, as NFS has. **Folders are real.** Each file, folder or link has a number (its inode), and a folder's entries map names to numbers.
@@ -285,6 +287,7 @@ Asking the master for every name and attribute made small files slow. So gateway
 
 - A gateway has a **lease** of a second from the active master, renewed all the time.
 - The master tells it of every change to what it may have, and **acknowledges a change only once every gateway has forgotten the old state**, or that gateway's lease is over.
+- For a gateway that is more than 100,000 keys behind, the list of what it hasn't heard is replaced by one word: forget everything. Changes wait for it as before, from the oldest it hadn't heard of, until it says that it has.
 - A new active master answers nobody until all leases given before are over (1.1 s).
 - After a new master took over, a gateway has another number there. A change that is on its way is sent again with the new one. Under the old one the master would take it for somebody else's, and ask the gateway to give up the very folder it is saving to.
 
@@ -430,6 +433,7 @@ On a chunk server the disk follows from the chunk's hash, with a chance in propo
 The active master goes through all chunks steadily, and at once through those affected when a server or disk goes.
 
 - **Too few copies:** a server or disk missing for less than the wait (5 minutes by default) is left alone, as most come back. Then another machine is told to fetch a copy from one that has it, checks its hash, and the new copy is recorded.
+- **A server that was restarted** counts as having its copies. Each round compares the records with what the disks list before it decides anything, so what is missing is made again, and nothing else is copied. Only writes don't rely on its copies until all of them were compared.
 - **Too many:** when a server returns after repair, or a target is lowered. The copies to be kept are **read and checked first**. Then the surplus one is condemned.
 - **Damaged:** every read is checked by the reader, a whole chunk against its name and a part against its checksums. A damaged copy is reported, checked, replaced from a good one, and only then removed. If it is the last copy it is kept and reported.
 
@@ -447,7 +451,7 @@ A new disk or server is empty, and one whose limit was made smaller is too full.
 
 **A move** is: a chunk server fetches the copy, flushes it to the disk, and reads it back. The master records it. Only then is the old copy condemned, after the other copies that stay were read, as for any copy too many. So a chunk has one copy more than it needs for a moment, never one fewer. Between disks of one machine a record has one copy for both, so the entry that records the new one condemns the old. Up to 256 moves, or 64 MiB, are flushed, read back and noted together: with a flush for each, small chunks went at a few MB/s on consumer SSDs. A write needs no flush, as its copies on other machines are new too and its file was just saved. Here an old copy that is safely on a disk goes, and without a flush a power failure of all machines could take a file that was saved long ago.
 
-**What is on its way counts.** A condemned copy takes its room until `delete_wait` is over, so it is counted as gone already, and a copy just made as arrived before its server says so. Without this the same data would be moved again and again while the source still looked full.
+**What is on its way counts.** A condemned copy takes its room until `delete_wait` is over, so it is counted as gone already, and a copy just made as arrived before its server says so. How much that is on each disk is a figure in the records: to add it up takes seconds after a large bucket was deleted, and a new plan is made every 5 seconds. Without this the same data would be moved again and again while the source still looked full.
 
 **It gives way.** It has a rate of its own (`balance_mbps`, 50), waits a little for repair and for the copies of what was just written, and chunk servers let clients go first. Nothing moves while a chunk server is down or restarting. A disk that a copy couldn't be made on, being full or failing, is left alone for 30 s, or until its server is restarted. `no_balance` switches it off.
 
@@ -545,7 +549,7 @@ Who may ask what is in two tables, and what isn't in them is refused:
 - New files get only numbers that were given to the same key. Otherwise it could take another's number first.
 - **An S3 server** gets the signing key only of users who can do no more than its own key. With a signing key one can sign as well as check, and so be that user at another S3 server for a day.
 
-**Receipts.** A gateway stores chunks and then tells the master where they are. A made up receipt would take the place of the record of a real copy, which would then be deleted, also for other buckets with the same content. So chunk servers sign receipts with a key that only they and the masters have, and for a key held to some buckets the master takes no others. They count for 7/8 of `delete_wait`. After that the copy may have been deleted, and the chunk is stored again.
+**Receipts.** A gateway stores chunks and then tells the master where they are. A made up receipt would take the place of the record of a real copy, which would then be deleted, also for other buckets with the same content. So chunk servers sign receipts with a key that only they and the masters have, and the active master takes no others from anybody, but who holds the cluster key and could make them itself. It looks at them before the change goes to the log, which takes some 2 µs for a small file. A copy that it had made itself, or that was found on a disk, is recorded with a receipt as well: another part may have that server's address. They count for 7/8 of `delete_wait`. After that the copy may have been deleted, and the chunk is stored again. A change that is asked for again, because the first answer didn't come, isn't refused for receipts that got too old meanwhile: it goes to the log without them, and gets the first answer if it was made.
 
 **Chunks are read by their hash.** That is 32 bytes which only the masters tell, to those who may see the file, so knowing one is the right to read it. Chunk servers don't know buckets. It follows:
 
@@ -555,11 +559,13 @@ Who may ask what is in two tables, and what isn't in them is refused:
 
 **Revoking** deletes the record. The active master refuses the key from then on, also on open connections and for a request that waits. Chunk servers say hello every 2 seconds with a checksum of the ids they know, and get the new list if theirs is another. They keep it on disk, and go on with it when they can't reach a master. One that is shown a key it doesn't know asks at once, so new keys work immediately.
 
-**What a stolen key can do.** One for a mount: anything with the files in its buckets, and what is above. It can also fill the disks, as anybody who stores chunks can, and ask for copies to be checked. One for a chunk server: read any chunk whose hash it knows, which are those it has and is told to copy; say that it has lost copies or where it is; and pose as that server, but not as a master. Whom one talks to is only checked to be a chunk server, not which. So on a network where it can take another one's address it can stand in for that too, and say that it stored what it didn't. It can't list files or buckets. One for `admin`: everything, except to read S3 secrets or make itself a master. One for `ui`: as good as that, as it can make a token for control.
+**What a stolen key can do.** One for a mount: anything with the files in its buckets, and what is above. It can also fill the disks, as anybody who stores chunks can, and ask for copies to be checked. One for a chunk server: read any chunk whose hash it knows, which are those it has and is told to copy; say that it has lost copies or where it is; and pose as that server, but not as a master. Whom one talks to is only checked to be a chunk server, not which. So on a network where it can take another one's address it can stand in for that too, but not give that one's receipts. It can't list files or buckets. One for `admin`: everything, except to read S3 secrets or make itself a master. One for `ui`: as good as that, as it can make a token for control.
 
 NFS clients aren't authenticated. NFS servers accept only listed addresses, loopback by default, and believe the uid a client gives.
 
 **Connections are kept.** Between two processes there is one for short requests and up to four for content, each carrying many requests at once, so no request waits for a new connection. One that wasn't used for 5 minutes is closed (`idle_time`), and one that gives no sign of life for 4 seconds while an answer is due is given up.
+
+At most 1024 requests, with 256 MB in them, are worked on at once over one. Who asks keeps to that and has the rest wait on its own side, so the other side always goes on reading: pings are answered and what was given up ends, however busy it is. What others may be waiting for has places of its own: the log, and a gateway's word that it has forgotten something. A side that sends more than was agreed is cut off.
 
 **A second network** can be used between chunk servers (`replication_listen`). Each tells the active master its address there. The master puts the addresses into its requests to fetch a chunk if both sides have one, and doesn't store them. The server that fetches tries that way first. If it doesn't work it uses the first network, and doesn't try the second again for 30 seconds. Writes from clients, and what masters send each other, stay on the first.
 

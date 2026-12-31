@@ -106,7 +106,7 @@ func (k *known) prove(r *meta.Receipt) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.kept.ReceiptKey == nil {
-		return // it still counts for those who aren't held to some buckets
+		return // no master has answered yet. The chunk will be stored once more
 	}
 	r.At = time.Now().UnixNano()
 	if k.base != 0 {

@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -9,8 +10,11 @@ import (
 	mrand "math/rand/v2"
 	"net"
 	"net/http"
+	"os"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -244,5 +248,145 @@ func TestAnswerKeepsNothing(t *testing.T) {
 	copy(b, "another!")
 	if string(a.whole) != "an error" {
 		t.Errorf("%q", a.whole)
+	}
+}
+
+// More requests than are taken at once wait their turn, however long those
+// before them need. The connection stays, what others may be waiting for goes
+// first, those given up are told of, and neither side has more than agreed.
+func TestMuxFull(t *testing.T) {
+	t.Parallel()
+	k := NewClusterKey()
+	mux := http.NewServeMux()
+	var now, most, conns atomic.Int32
+	free := make(chan struct{})
+	mux.HandleFunc("POST /slow", func(w http.ResponseWriter, r *http.Request) {
+		n := now.Add(1)
+		defer now.Add(-1)
+		for o := most.Load(); n > o && !most.CompareAndSwap(o, n); o = most.Load() {
+		}
+		select {
+		case <-free:
+			b, _ := ReadBody(w, r, 1<<20)
+			w.Write(b)
+		case <-r.Context().Done():
+		}
+	})
+	mux.HandleFunc("POST /master/watch", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("news")) })
+	mux.HandleFunc("POST /quick", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("quick")) })
+	addr := serve(t, k, mux)
+	c := caller(t, k)
+	defer c.Close()
+	dial := c.pool.dial
+	c.pool.dial = func(ctx context.Context, addr string) (net.Conn, error) { conns.Add(1); return dial(ctx, addr) }
+
+	var wg sync.WaitGroup
+	giveUp, stop := context.WithCancel(t.Context())
+	for n := range 3000 {
+		wg.Go(func() {
+			ctx, body := t.Context(), []byte(strings.Repeat("x", n%50))
+			if n < 1000 {
+				ctx = giveUp
+			}
+			b, err := c.Bytes(ctx, http.MethodPost, addr, "/slow", body)
+			if n < 1000 && !errors.Is(err, context.Canceled) || n >= 1000 && (err != nil || !bytes.Equal(b, body)) {
+				t.Errorf("request %d: %q, %v", n, b, err)
+			}
+		})
+		if n == 999 {
+			for now.Load() < 1000 {
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}
+	for until := time.Now().Add(silent + 2*time.Second); time.Now().Before(until); {
+		one, cancel := context.WithTimeout(t.Context(), time.Second)
+		if b, err := c.Bytes(one, http.MethodPost, addr, "/master/watch", nil); err != nil || string(b) != "news" {
+			t.Fatalf("what others wait for isn't answered: %q, %v", b, err)
+		}
+		cancel()
+		time.Sleep(50 * time.Millisecond)
+	}
+	if n := now.Load(); n != 1024 {
+		t.Errorf("%d are worked on at once", n)
+	}
+	// Those given up make place for others.
+	stop()
+	time.Sleep(500 * time.Millisecond)
+	if n := now.Load(); n != 1024 {
+		t.Errorf("%d are worked on at once after others were given up", n)
+	}
+	short, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := c.Bytes(short, http.MethodPost, addr, "/quick", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Error("one that has to wait doesn't end with its context:", err)
+	}
+	close(free)
+	wg.Wait()
+	if b, err := c.Bytes(t.Context(), http.MethodPost, addr, "/quick", nil); err != nil || string(b) != "quick" {
+		t.Errorf("afterwards: %q, %v", b, err)
+	}
+	if n := conns.Load(); n != 1 {
+		t.Errorf("%d connections were made for this", n)
+	}
+	if n := most.Load(); n > 1024 {
+		t.Errorf("%d were worked on at once", n)
+	}
+}
+
+// One that asks for more than agreed still gets answers to pings, and has what
+// it no longer wants given up. If it goes on, the connection ends.
+func TestMuxGreedy(t *testing.T) {
+	k := NewClusterKey()
+	mux := http.NewServeMux()
+	ended := make(chan struct{}, 10000)
+	mux.HandleFunc("POST /wait", func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done(); ended <- struct{}{} })
+	addr := serve(t, k, mux)
+	c := caller(t, k)
+	defer c.Close()
+	conn, err := c.pool.dial(t.Context(), addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(20 * time.Second))
+	f := &framed{Conn: conn, w: bufio.NewWriter(conn)}
+	req := append([]byte{1, 0, 5}, "/wait\x00"...)
+	before := runtime.NumGoroutine()
+	for id := range uint64(1500) {
+		if err := f.send(frameRequest, id, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := bufio.NewReader(conn)
+	next := func(want byte) {
+		t.Helper()
+		if kind, _, _, err := readFrame(r); err != nil || kind != want {
+			t.Fatalf("got a frame of kind %d, not %d: %v", kind, want, err)
+		}
+	}
+	f.send(framePing, 0)
+	next(framePong)
+	f.send(frameCancel, 7)
+	next(frameAnswer)
+	select {
+	case <-ended:
+	case <-time.After(time.Second):
+		t.Fatal("what isn't wanted any more goes on")
+	}
+	if n := runtime.NumGoroutine() - before; n > 1024+200 { // others run beside this
+		t.Errorf("%d goroutines more", n)
+	}
+	go func() {
+		for id := uint64(1500); id < 20_000 && f.send(frameRequest, id, req) == nil; id++ {
+		}
+	}()
+	for {
+		if _, _, _, err := readFrame(r); err != nil {
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatal("it can go on asking")
+			}
+			break
+		}
 	}
 }
