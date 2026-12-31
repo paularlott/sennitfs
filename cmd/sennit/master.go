@@ -20,7 +20,7 @@ import (
 
 var masterCommand = &cli.Command{
 	Name:  "master",
-	Usage: "Add and remove masters, copy the metadata, and start again from a copy when all masters are lost",
+	Usage: "Look after masters, and copy the metadata",
 	Commands: append(changeMasters, []*cli.Command{
 		{
 			Name: "backup", Usage: "Copy the metadata of the running cluster to a file, or to chunk servers",
@@ -42,11 +42,6 @@ var masterCommand = &cli.Command{
 				&cli.BoolFlag{Name: "yes", Usage: "don't ask"},
 			},
 			Run: rescue,
-		},
-		{
-			Name: "damaged", Usage: "List files that can't be read now, as no chunk server that is up has all of their content",
-			Flags: []cli.Flag{&cli.IntFlag{Name: "max", DefaultValue: 1000, Usage: "files to list at most"}},
-			Run:   damaged,
 		},
 	}...),
 }

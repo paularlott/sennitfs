@@ -21,7 +21,7 @@ fails=0
 is() { if [ "$2" = "$3" ]; then echo "ok $1"; else echo "FAIL $1: got '$2', want '$3'"; fails=1; fi; }
 apk add -q python3 coreutils procps iproute2
 cd /data
-/t/sennit key >key
+/t/sennit key cluster >key
 for i in 1 2 3 4; do ip addr add 10.9.0.$i/32 dev lo; done
 # conf N MASTERS: a machine with a master and a chunk server
 conf() {
@@ -89,7 +89,7 @@ until_ok 30 "a second one answers" answers 2; until_ok 30 "a third one answers" 
 is "new ones wait to be added" "$(names 1)" "n1 "
 s 1 master add n2=10.9.0.2:7000; is "a second master" "$(names 1)" "n1 n2 "
 s 1 master add n3=10.9.0.3:7000; is "a third" "$(names 1)" "n1 n2 n3 "
-s 1 bucket copies files 3
+s 1 bucket set files --copies 3
 until_ok 40 "3 masters, 3 chunk servers and 3 copies" healthy 1 3 3
 is "nothing is there only once" "$(s 1 status | grep -c '^NO REDUNDANCY')" 0
 sleep 2; echo "note $(wc -l <written) files written so far"

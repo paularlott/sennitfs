@@ -290,7 +290,7 @@ func (t *term) round() error {
 	}
 	t.statMu.Unlock()
 	if first {
-		t.log.Info("this cluster was rescued from a copy of its metadata. \"sennit master damaged\" lists files whose content is gone",
+		t.log.Info("this cluster was rescued from a copy of its metadata. \"sennit repair damaged\" lists files whose content is gone",
 			"chunks_without_a_copy", st.Lost, "chunks_not_known", st.Unknown, "bytes", st.UnknownBytes)
 	}
 

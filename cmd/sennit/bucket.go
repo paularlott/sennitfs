@@ -5,8 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
-	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -19,7 +17,7 @@ import (
 
 var bucketCommand = &cli.Command{
 	Name:  "bucket",
-	Usage: "Manage buckets",
+	Usage: "Make, change and delete buckets",
 	Commands: []*cli.Command{
 		{
 			Name: "list", Usage: "List buckets",
@@ -32,9 +30,9 @@ var bucketCommand = &cli.Command{
 				if err != nil {
 					return err
 				}
-				fmt.Fprintln(w, "BUCKET\tCOPIES\tWRITE\tARCHIVE\tCHUNKS\tITEMS\tSIZE\tCREATED")
+				fmt.Fprintln(w, "BUCKET\tCOPIES\tWRITE\tARCHIVE\tSNAPSHOTS\tCHUNKS\tITEMS\tSIZE\tCREATED")
 				for _, b := range l {
-					fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%d\t%s\t%s\n", b.Name, b.Copying(), b.Writes(), archiveText(b.Archive), humanize.IBytes(uint64(cmp.Or(int(b.ChunkSize), cs))), b.Files, humanize.IBytes(uint64(b.Bytes)), time.Unix(0, b.Created).Format(time.DateTime))
+					fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%d\t%s\t%s\n", b.Name, b.Copying(), b.Writes(), archiveText(b.Archive), scheduleText(b), humanize.IBytes(uint64(cmp.Or(int(b.ChunkSize), cs))), b.Files, humanize.IBytes(uint64(b.Bytes)), time.Unix(0, b.Created).Format(time.DateTime))
 				}
 				return nil
 			}),
@@ -67,11 +65,13 @@ var bucketCommand = &cli.Command{
 			}),
 		},
 		{
-			Name: "copies", Usage: "Change how many copies each chunk has and where, what is there moves",
-			Arguments: []cli.Argument{arg("name", "the bucket"), &cli.StringArg{Name: "copies", Usage: "as --copies of create: 3, \"3 ssd\", \"2 dc=mel, 1 dc=syd\" (default: as it was)"}},
-			Flags:     append(archiveFlags(), writeCopies("as it was")),
+			Name: "set", Usage: "Change a bucket's copies and archiving, what is there moves",
+			Arguments: []cli.Argument{arg("name", "the bucket")},
+			Flags: append(archiveFlags(),
+				&cli.StringFlag{Name: "copies", Usage: "how many copies of each chunk, and on disks with which tags, as with create (default: as it was)"},
+				writeCopies("as it was")),
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
-				copies, groups, err := rule(cmd.GetStringArg("copies"))
+				copies, groups, err := rule(cmd.GetString("copies"))
 				w, err2 := givenWrites(cmd, copies)
 				if err := errors.Join(err, err2); err != nil {
 					return err
@@ -139,33 +139,20 @@ func givenArchive(cmd *cli.Command, was *meta.Archiving) (*meta.Archiving, error
 		}
 	}
 	if s := cmd.GetString("archive-after"); s != "" {
-		d, err := days(s)
-		if err != nil || d <= 0 {
-			return nil, fmt.Errorf("--archive-after: %q isn't a time like 7d or 12h", s)
+		d, err := meta.ParseSpan(s)
+		if err != nil {
+			return nil, fmt.Errorf("--archive-after: %w", err)
 		}
 		x.After = int64(d)
 	}
 	return &x, nil
 }
 
-// days reads a duration that can also be in days.
-func days(s string) (time.Duration, error) {
-	if n, ok := strings.CutSuffix(s, "d"); ok {
-		x, err := strconv.ParseFloat(n, 64)
-		return time.Duration(x * float64(24*time.Hour)), err
-	}
-	return time.ParseDuration(s)
-}
-
 func archiveText(x *meta.Archiving) string {
 	if x == nil {
 		return "-"
 	}
-	after := time.Duration(x.After).String()
-	if d := time.Duration(x.After); d%(24*time.Hour) == 0 {
-		after = fmt.Sprintf("%dd", d/(24*time.Hour))
-	}
-	return meta.ShowGroups(x.Groups) + " after " + after
+	return meta.ShowGroups(x.Groups) + " after " + meta.ShowSpan(time.Duration(x.After))
 }
 
 func writeCopies(otherwise string) cli.Flag {

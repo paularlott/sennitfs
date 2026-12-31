@@ -83,7 +83,7 @@ func rescue(ctx context.Context, cmd *cli.Command) error {
 	fmt.Printf("%s is the only master now. Start it, and the cluster works again.\n", conf.Name)
 	fmt.Println("Until there are others, its disk has the only copy of the metadata. Start two more with no data, and add each: \"sennit master add NAME=HOST:PORT\".")
 	fmt.Println("Restart S3 and NFS servers that ran meanwhile, and remount: they can go on showing changes made after the copy.")
-	fmt.Println("When all chunk servers are back, \"sennit master damaged\" lists files whose content is gone.")
+	fmt.Println("When all chunk servers are back, \"sennit repair damaged\" lists files whose content is gone.")
 	return nil
 }
 

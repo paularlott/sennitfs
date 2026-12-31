@@ -26,7 +26,7 @@ c=$tmp/dev/m1.toml
 has "help" "^   bucket " --help
 has "help of a command" "--copies string" bucket create --help
 has "version" "version ." --version
-has "key" "^[A-Za-z0-9+/]{43}=$" key
+has "key cluster" "^[A-Za-z0-9+/]{43}=$" key cluster
 has "completion" sennit completion bash
 no "no configuration" "give --config" status
 no "one dash" "two dashes: --config" status -config "$c"
@@ -69,14 +69,14 @@ no "bucket create, wrong uid" "" bucket create x --uid -1
 has "bucket create, write copies" "" bucket create --copies 3 --write-copies 3 all3
 has "  has them" "^all3 +3 +3 " bucket list
 no "bucket create, more to write than there are" "from 1 to the number of copies" bucket create --copies 2 --write-copies 3 x
-has "bucket copies" "" bucket copies one 3
+has "bucket set" "" bucket set one --copies 3
 has "  a write still waits for 2" "^one +3 +2 " bucket list
-has "bucket copies, write copies" "" bucket copies one 3 --write-copies 1
+has "bucket set, write copies" "" bucket set one --copies 3 --write-copies 1
 has "  changed" "^one +3 +1 " bucket list
-no "bucket copies, 0 to write" "from 1 to the number of copies" bucket copies one 3 --write-copies 0
+no "bucket set, 0 to write" "from 1 to the number of copies" bucket set one --copies 3 --write-copies 0
 has "  changed" "^one +3 " bucket list
-no "bucket copies, nothing to change" "nothing to change" bucket copies one
-no "bucket copies, not a number" "has to begin with the number" bucket copies one many
+no "bucket set, nothing to change" "nothing to change" bucket set one
+no "bucket set, not a number" "has to begin with the number" bucket set one --copies many
 disk1=$("$s" server list | awk '$1=="c1"{print $4}')
 has "server tag" "" server tag c1 dc=mel rack=1
 has "server tag, one disk" "" server tag c1 "$disk1" ssd
@@ -92,20 +92,20 @@ no "server tag, no such disk" "disk /nowhere on c1" server tag c1 /nowhere ssd
 has "bucket create, a rule" "" bucket create --copies "1 dc=mel+ssd, 1" rule1
 has "  in the list" "^rule1 +1 dc=mel.ssd, 1 +2 +- " bucket list
 no "bucket create, unknown tag" "There are: dc=mel, ssd" bucket create --copies "2 sdd" xyz
-has "bucket copies, archive" "" bucket copies rule1 --archive-copies 2 --archive-after 12h 
+has "bucket set, archive" "" bucket set rule1 --archive-copies 2 --archive-after 12h 
 has "  in the list" "^rule1 .* 2 after 12h" bucket list
-has "bucket copies, archive later" "" bucket copies rule1 --archive-after 3d
+has "bucket set, archive later" "" bucket set rule1 --archive-after 3d
 has "  in the list" "^rule1 .* 2 after 3d" bucket list
-no "bucket copies, too few archived" "fewer than the 2 that a write waits for" bucket copies rule1 --archive-copies "1 ssd"
-no "bucket copies, wrong time" "isn't a time" bucket copies rule1 --archive-after soon
-no "bucket copies, archive without where" "archive-copies is missing" bucket copies one --archive-after 3d
-has "bucket copies, no archive" "" bucket copies rule1 --archive-copies none
+no "bucket set, too few archived" "fewer than the 2 that a write waits for" bucket set rule1 --archive-copies "1 ssd"
+no "bucket set, wrong time" "isn't a time" bucket set rule1 --archive-after soon
+no "bucket set, archive without where" "archive-copies is missing" bucket set one --archive-after 3d
+has "bucket set, no archive" "" bucket set rule1 --archive-copies none
 has "  in the list" "^rule1 .* 2 +- " bucket list
-has "bucket copies, back to any" "" bucket copies rule1 2
+has "bucket set, back to any" "" bucket set rule1 --copies 2
 has "bucket for copies" "" bucket create cps
 has "clone, dry run" "would have copied 0 files" clone -n demo: cps:new
 has "clone" "^copied 0 files .* 0 folders" clone demo: cps:new --chown 33:34 --exclude .git --exclude "*.log"
-has "  is there" "^cps +2 +2 +- +1.0 MiB +1 " bucket list
+has "  is there" "^cps +2 +2 +- +none +1.0 MiB +1 " bucket list
 has "clone again, verbose" "^copied 0 files" clone -v --delete --all demo: cps:new
 no "clone, into itself" "in the other" clone cps: cps:new/x
 no "clone, no such folder" "isn't there" clone cps:none cps:x
@@ -117,6 +117,39 @@ no "promote, no rule" "no rule for archiving" promote demo:
 has "clone, two colons" "^copied 0 files" clone demo:: cps::new
 no "clone, no colon is a path here" "write BUCKET:PATH" clone demo cps/new
 no "clone, not a mount" "path" clone /tmp cps:
+has "snapshot create" "^demo:.snapshots/20" snapshot create demo
+has "snapshot create, named and for a time" "^demo:.snapshots/before$" snapshot create demo before --keep 30d
+no "snapshot create, again" "has a snapshot before" snapshot create demo before
+no "snapshot create, no time" "isn't a time" snapshot create demo x --keep soon
+has "snapshot list" "^before +20.* 20" snapshot list demo
+has "  that stays" "^20.* deleted +0 " snapshot list demo
+has "snapshot schedule" "^demo: hourly=2d daily=30d in .snapshots$" snapshot schedule demo 1d=30d hourly=2d
+i=0; until "$s" snapshot list demo | grep -Eq "^20[^ ]*_[0-9]{4} "; do i=$((i + 1)); [ $i -lt 20 ] || break; sleep 1; done
+has "  makes the first one at once" "^20[^ ]*_[0-9]{4} " snapshot list demo
+has "  is shown" "^demo +hourly=2d daily=30d +3 " snapshot list
+has "  and with the bucket" "^demo .* hourly=2d daily=30d" bucket list
+no "snapshot schedule, gone before the next" "gone before the next" snapshot schedule demo 1d=2h
+no "snapshot schedule, no rule" "how often" snapshot schedule demo daily
+has "snapshot schedule, folder" "in .old$" snapshot schedule demo --folder .old
+no "snapshot schedule, a folder that is seen" "begin with a dot" snapshot schedule demo --folder old
+has "snapshot schedule none" "none in .old" snapshot schedule demo none
+has "clone out of a snapshot" "^copied" clone demo:.old/before cps:back
+no "clone into a snapshot" "read-only" clone cps:new demo:.old/before/x
+no "bucket delete, with snapshots" "." bucket delete demo
+if out=$(echo n | "$s" snapshot delete demo before 2>&1); then fail "snapshot delete, not confirmed"; else ok "snapshot delete, not confirmed"; fi
+has "snapshot delete" "" snapshot delete demo before --yes
+out=$("$s" snapshot list demo); case $out in *before*) fail "  is gone" ;; *) ok "  is gone" ;; esac
+
+to="--to-masters m1=$m --to-key-file $tmp/dev/admin.key"
+has "send" "^all compared: 0 files" send $to demo: cps:sent --keep 7d
+has "  again" "^what changed: 0 files" send $to demo: cps:sent
+has "  a snapshot there" "^send_20.* 20" snapshot list cps
+has "  and here until the next" "^send_20.* the next send" snapshot list demo
+no "send, over something else" "replace" send $to demo: cps:
+no "send, no such bucket" "destination" send $to demo: nope:x
+no "send, nowhere" "to-masters" send demo: cps:x
+no "send, a path here" "BUCKET:PATH" send $to /tmp cps:x
+
 has "bucket delete" "" bucket delete one
 no "bucket delete, again" "." bucket delete one
 

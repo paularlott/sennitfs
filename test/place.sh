@@ -81,17 +81,17 @@ python3 work.py fill f 300
 waits 20 "written to ssd only" all "600 0"
 is "and not moved there after" "$(s status | grep -c "at the wrong place")" 0
 
-s bucket copies bkt "3 hdd"
+s bucket set bkt --copies "3 hdd"
 waits 60 "moved to hdd, with a copy more" all "0 900"
 waits 20 "status has none at the wrong place" "line 'at the wrong place' | cut -d' ' -f1" 0
-s bucket copies bkt "1 dc=mel+ssd, 1 dc=syd"
+s bucket set bkt --copies "1 dc=mel+ssd, 1 dc=syd"
 waits 60 "one in each place" "echo \$(( \$(chunks c1 | cut -d' ' -f1) + \$(chunks c2 | cut -d' ' -f1) )) \$(chunks c3 | awk '{print \$1+\$2}')" "300 300"
 
 # Killed while they move.
 rm -f stop; python3 work.py loop >loop.out 2>&1 & loop=$!
-s bucket copies bkt "2 ssd"
+s bucket set bkt --copies "2 ssd"
 sleep 1; a=$(s status | awk '$3=="active"{print $1}'); stop $a -KILL; echo "note killed $a: $(all)"
-sleep 6; run $a; s bucket copies bkt "3 hdd"; sleep 3; stop c2 -KILL; echo "note killed c2: $(all)"; sleep 3; run c2
+sleep 6; run $a; s bucket set bkt --copies "3 hdd"; sleep 3; stop c2 -KILL; echo "note killed c2: $(all)"; sleep 3; run c2
 sleep 5; touch stop; wait $loop; is "no write failed" "$(cat loop.out)" ""
 n=$(grep -c . sums)
 waits 90 "all on hdd after the kills" all "0 $((3*n))"
@@ -100,7 +100,7 @@ is "all content is right" "$(python3 work.py check "")" "$n 0"
 
 # Copies share a server if it is the only one, and part when another comes.
 s server tag c1 only
-s bucket copies bkt "2 only"
+s bucket set bkt --copies "2 only"
 waits 90 "both copies on the one server" "chunks c1" "$n $n"
 # Copies that c2 had just made when it was killed are in no record. They go after
 # leftover_wait.
@@ -111,19 +111,19 @@ waits 90 "apart once there are two" "echo \$(chunks c1 | awk '{print \$1+\$2}') 
 
 # What wasn't written for a while goes to hdd, read or not, and comes back when it
 # is written or promoted.
-s bucket copies bkt "2 ssd"
+s bucket set bkt --copies "2 ssd"
 waits 90 "back on ssd" all "$((2*n)) 0"
-s bucket copies bkt --archive-copies "3 hdd" --archive-after 20m
+s bucket set bkt --archive-copies "3 hdd" --archive-after 20m
 is "the rule is shown" "$(s bucket list | grep -c "2 ssd.*3 hdd after 20m")" 1
 sleep 10; is "none is archived yet" "$(all)" "$((2*n)) 0"
-s bucket copies bkt --archive-after 45s
+s bucket set bkt --archive-after 45s
 waits 90 "all are archived" all "0 $((3*n))"
 is "promote says how many go back" "$(s promote bkt: | grep -o "[0-9,]* chunks" | tr -d ,)" "$n chunks"
 waits 40 "all are back once promoted" all "$((2*n)) 0"
 for i in $(seq 8); do umount_; mount_; python3 work.py check f1 >/dev/null; sleep 4; done
 waits 90 "archived again, although they are read" all "0 $((3*n))"
 is "all content is right there" "$(python3 work.py check "")" "$n 0"
-s bucket copies bkt --archive-copies none
+s bucket set bkt --archive-copies none
 waits 60 "all on ssd without the rule" all "$((2*n)) 0"
 
 # A disk is emptied within the rule.

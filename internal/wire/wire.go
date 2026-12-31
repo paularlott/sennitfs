@@ -35,7 +35,7 @@ func (k ClusterKey) String() string { return base64.StdEncoding.EncodeToString(k
 func ParseClusterKey(s string) (k ClusterKey, err error) {
 	b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(s))
 	if err != nil || len(b) != len(k) {
-		return k, errors.New("the cluster key must be 32 bytes in base64: make one with \"sennit key\"")
+		return k, errors.New("the cluster key must be 32 bytes in base64: make one with \"sennit key cluster\"")
 	}
 	return ClusterKey(b), nil
 }

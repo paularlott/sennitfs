@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -19,7 +18,7 @@ import (
 
 var serverCommand = &cli.Command{
 	Name:  "server",
-	Usage: "Manage chunk servers",
+	Usage: "Look after chunk servers and their disks",
 	Commands: []*cli.Command{
 		{
 			Name: "list", Usage: "List chunk servers and their disks",
@@ -88,21 +87,6 @@ var serverCommand = &cli.Command{
 			Flags: []cli.Flag{&cli.BoolFlag{Name: "stop", Usage: "stop what was started with this"}},
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
 				return c.Balance(ctx, !cmd.GetBool("stop"))
-			}),
-		},
-		{
-			Name: "give-up-journal", Usage: "Use a file as it was last saved, when its last changes are only on chunk servers that won't come back: status names such files",
-			Arguments: []cli.Argument{arg("file", "its number, as status shows it")},
-			Flags:     []cli.Flag{&cli.BoolFlag{Name: "yes", Usage: "don't ask"}},
-			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
-				ino, err := strconv.ParseUint(cmd.GetStringArg("file"), 10, 64)
-				if err != nil {
-					return err
-				}
-				if err := confirm(ctx, cmd, "Use the file without its last changes? They are lost for good then."); err != nil {
-					return err
-				}
-				return c.Do(ctx, "journal-give-up", &meta.GiveUpJournal{Ino: ino}, nil)
 			}),
 		},
 		{

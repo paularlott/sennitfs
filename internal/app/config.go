@@ -30,7 +30,7 @@ type Config struct {
 	// KeyFile is this part's own key, from "sennit key create". It is all that a
 	// part without a master needs.
 	KeyFile string `toml:"key_file,omitempty" usage:"file with the key of this part. A master needs the cluster key instead" path:"yes"`
-	// ClusterKey is the root of all keys, from "sennit key", or the file that has
+	// ClusterKey is the root of all keys, from "sennit key cluster", or the file that has
 	// it. Masters need it. Another part works with it too, and may then do
 	// anything.
 	ClusterKey     string `toml:"cluster_key,omitempty"`
@@ -276,6 +276,12 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	return c, c.check()
+}
+
+// Reach is a configuration for asking a cluster, with a key's file.
+func Reach(masters []string, keyFile string) (*Config, error) {
+	c := &Config{Masters: masters, KeyFile: keyFile}
 	return c, c.check()
 }
 

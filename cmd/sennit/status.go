@@ -69,7 +69,7 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 		fmt.Fprintf(w, "clones being filled\t%d folders or more to go. All in them can be used\n", n)
 	}
 	for _, x := range s.Stuck {
-		fmt.Fprintf(w, "CAN'T BE USED\t%s since %s: %s. When %s is back that ends by itself; \"sennit server give-up-journal %d\" uses the file without its last changes\n",
+		fmt.Fprintf(w, "CAN'T BE USED\t%s since %s: %s. When %s is back that ends by itself; \"sennit repair give-up-journal %d\" uses the file without its last changes\n",
 			x.Path, humanize.Time(time.Unix(0, x.Since)), x.Why, strings.Join(x.Servers, " or "), x.Ino)
 	}
 	b := s.Balance

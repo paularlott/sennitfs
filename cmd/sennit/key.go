@@ -19,16 +19,16 @@ import (
 
 var keyCommand = &cli.Command{
 	Name:        "key",
-	Usage:       "Make a new cluster key, or manage the keys of the parts",
-	Description: "Without a command it makes and shows a new cluster key. That is for the masters: they sign the keys of all others with it. Any other part has a key of its own, which \"key create\" makes and key_file in its configuration names.",
-	Run: func(_ context.Context, cmd *cli.Command) error {
-		if l := cmd.GetArgs(); len(l) > 0 {
-			return fmt.Errorf("there is no command \"key %s\", only create, list, allow and revoke", l[0])
-		}
-		fmt.Println(wire.NewClusterKey())
-		return nil
-	},
+	Usage:       "Make keys for the parts of a cluster, and take them away",
+	Description: "The cluster key is for the masters: they sign the keys of all others with it. Any other part has a key of its own, which key_file in its configuration names. People and programs that use buckets don't need one: they are users, see \"sennit user\".",
 	Commands: []*cli.Command{
+		{
+			Name: "cluster", Usage: "Make and show a new cluster key, for a new cluster",
+			Run: func(context.Context, *cli.Command) error {
+				fmt.Println(wire.NewClusterKey())
+				return nil
+			},
+		},
 		connecting(&cli.Command{
 			Name: "create", Usage: "Make a key for a part and write it to a file",
 			Description: "The private key is made here and is nowhere but in the file: the masters keep only what the key may do. The key of a chunk server has to have the chunk server's name.",

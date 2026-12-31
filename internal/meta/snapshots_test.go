@@ -495,3 +495,17 @@ func TestSnapshotSlots(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapRules(t *testing.T) {
+	for in, want := range map[string]string{"1h=2d": "hourly=2d", "24h=30d": "daily=30d", "weekly=12w": "weekly=12w", "15m=90m": "15m=90m", "7d=28d": "weekly=4w", "6h=1.5d": "6h=36h"} {
+		r, err := ParseSnapRule(in)
+		if got := ShowSnapRules([]SnapRule{r}); err != nil || got != want {
+			t.Errorf("%s: %s, %v", in, got, err)
+		}
+	}
+	for _, in := range []string{"1h", "1h=", "x=1d", "=1d", "-1h=1d", "0h=1d"} {
+		if _, err := ParseSnapRule(in); err == nil {
+			t.Error(in)
+		}
+	}
+}

@@ -37,7 +37,7 @@ for m in 1 2 3 4; do
 	ip netns exec n$m tc qdisc add dev e0 root netem delay $half rate $RATE limit 100000
 	tc qdisc add dev p$m root netem rate $RATE limit 100000 # and on what it gets
 done
-/t/sennit key >key; chmod 600 key
+/t/sennit key cluster >key; chmod 600 key
 for m in 1 2 3; do
 	cat >n$m.toml <<T
 name = "n$m"

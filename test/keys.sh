@@ -98,7 +98,7 @@ is "parts with keys of their own are seen" "$(tr '\n' ' ' <there)" "c1 chunks Al
 
 
 # Keys of another cluster.
-/t/sennit key >foreign.cluster
+/t/sennit key cluster >foreign.cluster
 sed 's|^key_file = .*|cluster_key_file = "/data/foreign.cluster"|' dev/admin.toml >foreign.toml
 fails_ "another cluster's key" /t/sennit status --config foreign.toml
 

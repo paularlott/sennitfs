@@ -97,7 +97,7 @@ is "new files" "$(cd /a && find demo/new three/new -type f | sort | xargs md5sum
 rclone copyto big S:demo/again; is "and over S3" "$(rclone cat S:demo/again | md5sum)" "$(md5sum <big)"
 
 run c4; ready 4
-for i in $(seq 60); do s master damaged >list 2>note; grep -q "Not compared" note || break; sleep 1; done
+for i in $(seq 60); do s repair damaged >list 2>note; grep -q "Not compared" note || break; sleep 1; done
 is "no file is damaged, also with the chunk server that was away" "$(cat list)$(grep -c "Not compared" note)" 0
 has "chunks from after the copy are kept" "$(cat note)" "aren't in that: "; sed 's/^/note /' note
 

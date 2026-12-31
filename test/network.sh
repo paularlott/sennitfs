@@ -25,7 +25,7 @@ for m in 1 2 3 4; do
 		ip -n n$m addr add 10.9.$b.$m/24 dev e$b; ip -n n$m link set e$b up
 	done
 done
-/t/sennit key >key; chmod 600 key
+/t/sennit key cluster >key; chmod 600 key
 for m in 1 2 3; do
 	cat >n$m.toml <<T
 name = "n$m"
