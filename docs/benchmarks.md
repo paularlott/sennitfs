@@ -17,7 +17,7 @@ Middle of the runs, with the lowest and highest in brackets. The best is in bold
 | Test | Unit | Better | SennitFS | MooseFS | CubeFS |
 | --- | --- | --- | --- | --- | --- |
 | **The PHP project** | | | | | |
-| Copied in from a local SSD, `rsync` ² | seconds | lower | **92, 95**, two runs | 709 (696 to 712) | 1,910, one run |
+| Copied in from a local SSD, `rsync` | seconds | lower | **102, 101**, two runs | 709 (696 to 712) | 1,910, one run |
 | From one folder to another, just mounted | seconds | lower | **107** (105 to 107) | 718 (711 to 725) | 1,944, one run |
 | The same, warm | seconds | lower | **104** (103 to 108) | 724, one run | stopped after 1,500 |
 | `rsync` with nothing to copy, just mounted | seconds | lower | **37.6** (36.9 to 37.7) | 46 (46 to 47) | 134 (134 to 135) |
@@ -53,7 +53,7 @@ Middle of the runs, with the lowest and highest in brackets. The best is in bold
 
 - **A file closed through SennitFS's mount is still on its way** for some 10 ms, unless a program syncs it or the mount has `--sync`. MooseFS and CubeFS wait at each close. That is a large part of the lead with small files, and a mount that dies loses what was on its way. Without that wait MooseFS took 6.0 ms a file instead of 6.9, and CubeFS 15.4 instead of 17.3. SennitFS with `--sync` took 6.2 ms a file on these servers with an earlier version.
 - **A 4 GB file that compresses to half** SennitFS writes in 10.6 s and reads in 6.1 s. With compression off that is 17.5 and 7.5 s. For content that doesn't compress, turning it off gains next to nothing (17.6, 17.7 and 18.7 s to write, and 17.8, 18.0 and 18.0 s with it on). The other two weren't tried with such a file.
-- **SennitFS stores the same content once.** So its files had new content for each run, but where a copy within the storage is measured, as that is known content by nature. With known content 4 GB are written in 6 s.
+- **SennitFS stores the same content once.** So its files had new content for each run, but where a copy within the storage is measured, as that is known content by nature. Copying the project in when its content is there already took 92 and 95 s with `eddbe0c`, which was in the table before by mistake. With known content 4 GB are written in 6 s.
 - **MooseFS moves deleted files to a trash**, for 24 hours by default.
 - **Reading here and there** is mostly a question of how much of the 256 MB file fits in the memory of the mount. With `--content-cache-mb 512` instead of 128 SennitFS read 44,600 and 24,200 times a second in the same test. The other two weren't given more memory.
 - **The client stores chunks as well**, with all three systems. With 2 copies on 3 machines two of three reads find one on their own machine, which needs no network. **With many servers, or a client that stores nothing, that is rare or never so.** For SennitFS that was measured with `a3eef21`, by emptying the client's own disk first. The other two weren't tried like that:
@@ -69,7 +69,7 @@ Middle of the runs, with the lowest and highest in brackets. The best is in bold
   | 4 GB written, three runs | seconds | lower | 18.0 to 18.4 ⁵ | 20.2 to 20.5 |
   | 4 GB read, nothing cached, three runs | seconds | lower | 7.4 to 7.6 ⁵ | 15.3 to 15.6 |
 
-  ⁵ With `e3a66e5`, the version before. Reading 4 GB takes 14 s at best over this network, so there it is the network that sets the time. While the client stored nothing its disk was still busy deleting what it had, which may have cost a little.
+  ⁵ With `e3a66e5`, the version before. Reading 4 GB takes 14 s at best over this network, so there it is the network that sets the time. While the client stored nothing its disk was still busy deleting what it had, which may have cost a little. Small files were read as fast as in the table with 8 processes (4.0 to 4.2 s) and slower with one (25.7 to 29.5 s).
 - **Reading here and there is somewhat faster since then**, which wasn't measured on these servers yet: 16 KiB are compressed by themselves instead of 64, and a block is found and sent with less waiting ([design.md](design.md#reading)). On another server, with three servers of SennitFS and a mount in one container, a link of 2.5 Gbit/s with a ping of 0.51 ms simulated, a file of 256 MB, blocks of 4 KB and 4 readers, in reads a second:
 
   | | Better | Before | Now |
