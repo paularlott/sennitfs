@@ -133,11 +133,10 @@ Off unless this is there. It works in each process of `sennit run`, whatever its
 [metrics]
 listen = "10.0.0.1:7790"
 token_file = "/etc/sennitfs/metrics-token"   # or SENNIT_METRICS_TOKEN
-# tls_cert = "/etc/sennitfs/metrics.crt"
-# tls_key = "/etc/sennitfs/metrics.key"
+# tls = true   # HTTPS, or tls_cert and tls_key: see s3.md
 ```
 
-**It needs a token unless `listen` is an address of the machine itself**, such as `127.0.0.1:7790`. Without one it refuses to start: metrics have the names of servers, disks and buckets and how much is in them, which not everybody on a network should see. `open = true` allows it all the same, for a network where they may. Without `tls_cert` the token goes over the network as it is.
+**It needs a token unless `listen` is an address of the machine itself**, such as `127.0.0.1:7790`. Without one it refuses to start: metrics have the names of servers, disks and buckets and how much is in them, which not everybody on a network should see. `open = true` allows it all the same, for a network where they may. Without [HTTPS](s3.md#https) the token goes over the network as it is.
 
 | Path | Token | |
 | --- | --- | --- |

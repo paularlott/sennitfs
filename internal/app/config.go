@@ -174,10 +174,12 @@ func (c *ChunksConfig) second() error {
 }
 
 type S3Config struct {
-	Listen  string `toml:"listen" usage:"address for S3"`
-	Region  string `toml:"region,omitempty" usage:"S3 region"`
-	TLSCert string `toml:"tls_cert,omitempty" usage:"certificate file for S3" path:"yes"`
-	TLSKey  string `toml:"tls_key,omitempty" usage:"its key file" path:"yes"`
+	Listen   string   `toml:"listen" usage:"address for S3"`
+	Region   string   `toml:"region,omitempty" usage:"S3 region"`
+	TLS      bool     `toml:"tls,omitempty" usage:"HTTPS with a certificate that is made here. Clients have to trust https-authority.pem of the data folder, which is the same on all machines with the cluster key"`
+	TLSNames []string `toml:"tls_names,omitempty" usage:"more names and addresses that clients reach it by, for that certificate"`
+	TLSCert  string   `toml:"tls_cert,omitempty" usage:"certificate file for S3" path:"yes"`
+	TLSKey   string   `toml:"tls_key,omitempty" usage:"its key file" path:"yes"`
 	// ContentCacheMB is the memory for files' content.
 	ContentCacheMB int `toml:"content_cache_mb,omitempty" usage:"MB of files' content to keep in memory" default:"128, or 32 with a disk cache"`
 	// DiskCache is a folder on this machine that keeps more of it, and how much.
@@ -213,12 +215,14 @@ type NFSConfig struct {
 }
 
 type UIConfig struct {
-	Listen       string `toml:"listen" usage:"address for the web UI"`
-	User         string `toml:"user,omitempty" usage:"name of the account in this configuration, which may do everything in the web UI (default: admin)"`
-	Password     string `toml:"password,omitempty"`
-	PasswordFile string `toml:"password_file,omitempty" usage:"file with its password. Without one only users made with web UI access can sign in" path:"yes"`
-	TLSCert      string `toml:"tls_cert,omitempty" usage:"certificate file for the web UI" path:"yes"`
-	TLSKey       string `toml:"tls_key,omitempty" usage:"its key file" path:"yes"`
+	Listen       string   `toml:"listen" usage:"address for the web UI"`
+	User         string   `toml:"user,omitempty" usage:"name of the account in this configuration, which may do everything in the web UI (default: admin)"`
+	Password     string   `toml:"password,omitempty"`
+	PasswordFile string   `toml:"password_file,omitempty" usage:"file with its password. Without one only users made with web UI access can sign in" path:"yes"`
+	TLS          bool     `toml:"tls,omitempty" usage:"HTTPS with a certificate that is made here. Clients have to trust https-authority.pem of the data folder, which is the same on all machines with the cluster key"`
+	TLSNames     []string `toml:"tls_names,omitempty" usage:"more names and addresses that clients reach it by, for that certificate"`
+	TLSCert      string   `toml:"tls_cert,omitempty" usage:"certificate file for the web UI" path:"yes"`
+	TLSKey       string   `toml:"tls_key,omitempty" usage:"its key file" path:"yes"`
 }
 
 func (c *S3Config) cache() int {
@@ -323,6 +327,13 @@ func (c *Config) check() error {
 	}
 	if _, err := c.Peers(); err != nil {
 		return err
+	}
+	for what, t := range map[string]*TLSConfig{"s3": c.S3.https(), "ui": c.UI.https(), "metrics": c.Metrics.https()} {
+		if t != nil {
+			if err := t.check(what); err != nil {
+				return err
+			}
+		}
 	}
 	// A negative one would never flush.
 	if c.Master != nil && flushEvery(c.Master.FlushEvery) < 0 || c.Chunks != nil && flushEvery(c.Chunks.FlushEvery) < 0 {

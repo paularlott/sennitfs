@@ -13,10 +13,10 @@ import (
 
 // gateways starts the servers for clients of the storage.
 func gateways(c *Config, log *slog.Logger, gateway func(kind string, lost func()) *client.Client,
-	serve func(what, listen, cert, key string, h http.Handler) error, closers *[]func()) error {
+	serve func(what, listen string, t *TLSConfig, h http.Handler) error, closers *[]func()) error {
 	if x := c.S3; x != nil {
 		h := s3.New(gateway("s3", nil), s3.Options{Logger: log, Region: x.Region})
-		if err := serve("s3", x.Listen, x.TLSCert, x.TLSKey, h); err != nil {
+		if err := serve("s3", x.Listen, x.https(), h); err != nil {
 			return err
 		}
 	}

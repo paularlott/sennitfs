@@ -5,8 +5,7 @@
 listen = "10.0.0.1:8080"
 # user = "admin"
 password_file = "/etc/sennitfs/ui-password"
-# tls_cert = "/etc/sennitfs/ui.crt"
-# tls_key = "/etc/sennitfs/ui.key"
+# tls = true   # HTTPS
 ```
 
 The account in the configuration may do everything. Others are [users](users.md) with `--ui read` or `--ui write`.
@@ -20,6 +19,6 @@ The account in the configuration may do everything. Others are [users](users.md)
 
 - **Who may only read** sees all but the users, opens files only in their own buckets, and changes nothing.
 - **Uploading** is for files, one after another. For whole folders use a mount, NFS or S3.
-- **Without `tls_cert`** passwords go over the network as they are: put it behind a proxy with HTTPS, or use it only in a network you trust.
+- **Without HTTPS** passwords go over the network as they are. `tls = true` turns it on, with a certificate that browsers warn of until they [trust the cluster's authority](s3.md#https). `tls_cert` and `tls_key` are for one from elsewhere.
 - **It works without a mouse and with a screen reader,** and on a phone. Contrast, sizes and labels were checked against WCAG 2.2 AA by a script, not by people who depend on them.
 - Several can run, and who is signed in at one is at all, if they have the cluster key.

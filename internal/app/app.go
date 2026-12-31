@@ -231,17 +231,18 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		closers = append(closers, func() { cl.Close() })
 		return cl
 	}
-	serve := func(what, listen, cert, key string, h http.Handler) error {
+	serve := func(what, listen string, t *TLSConfig, h http.Handler) error {
 		l, err := net.Listen("tcp", listen)
 		if err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
-		if cert != "" {
-			p, err := tls.LoadX509KeyPair(c.file(cert), c.file(key))
-			if err != nil {
-				return fmt.Errorf("%s: %w", what, err)
-			}
-			l = tls.NewListener(l, &tls.Config{Certificates: []tls.Certificate{p}, MinVersion: tls.VersionTLS12})
+		conf, err := c.tls(t, listen)
+		if err != nil {
+			l.Close()
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		if conf != nil {
+			l = tls.NewListener(l, conf)
 		}
 		s := &http.Server{Handler: mon.count(what, h), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
 			ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug)}
@@ -254,7 +255,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 				s.Close()
 			}
 		})
-		log.Info(what+" is ready", "addr", l.Addr().String())
+		log.Info(what+" is ready", "addr", l.Addr().String(), "https", conf != nil)
 		return nil
 	}
 	if u := c.UI; u != nil {
@@ -268,7 +269,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		if c.key != nil {
 			session = c.key.Derive("ui")
 		}
-		if err := serve("ui", u.Listen, u.TLSCert, u.TLSKey, ui.New(gateway("ui", nil), ui.Options{Context: ctx, Logger: log, Name: u.User, Password: pw, SessionKey: session})); err != nil {
+		if err := serve("ui", u.Listen, u.https(), ui.New(gateway("ui", nil), ui.Options{Context: ctx, Logger: log, Name: u.User, Password: pw, SessionKey: session})); err != nil {
 			return err
 		}
 	}

@@ -26,11 +26,13 @@ import (
 type MetricsConfig struct {
 	Listen string `toml:"listen" usage:"address for metrics (/metrics) and health checks (/livez, /readyz). For another than this machine's own it needs a token"`
 	// Token is asked for by /metrics.
-	Token     string `toml:"token,omitempty" env:"yes"`
-	TokenFile string `toml:"token_file,omitempty" usage:"file with the token that /metrics asks for" path:"yes"`
-	Open      bool   `toml:"open,omitempty" usage:"show metrics to anybody who can reach the address, without a token"`
-	TLSCert   string `toml:"tls_cert,omitempty" usage:"certificate file for metrics" path:"yes"`
-	TLSKey    string `toml:"tls_key,omitempty" usage:"its key file" path:"yes"`
+	Token     string   `toml:"token,omitempty" env:"yes"`
+	TokenFile string   `toml:"token_file,omitempty" usage:"file with the token that /metrics asks for" path:"yes"`
+	Open      bool     `toml:"open,omitempty" usage:"show metrics to anybody who can reach the address, without a token"`
+	TLS       bool     `toml:"tls,omitempty" usage:"HTTPS with a certificate that is made here. Clients have to trust https-authority.pem of the data folder, which is the same on all machines with the cluster key"`
+	TLSNames  []string `toml:"tls_names,omitempty" usage:"more names and addresses that clients reach it by, for that certificate"`
+	TLSCert   string   `toml:"tls_cert,omitempty" usage:"certificate file for metrics" path:"yes"`
+	TLSKey    string   `toml:"tls_key,omitempty" usage:"its key file" path:"yes"`
 }
 
 // AlertsConfig says when masters tell people that something is wrong, and how. The
@@ -73,9 +75,6 @@ func (c *Config) checkMonitor() error {
 		}
 		if token := m.Token != "" || m.TokenFile != ""; !token && !m.Open && !isLocal(m.Listen) {
 			return errors.New("[metrics] would show others the names of servers, disks and buckets: set token_file, or open = true if they may see that")
-		}
-		if (m.TLSCert == "") != (m.TLSKey == "") {
-			return errors.New("[metrics]: tls_cert and tls_key go together")
 		}
 	}
 	a := c.Alerts
@@ -208,13 +207,9 @@ func (c *Config) monitor(log *slog.Logger, closers *[]func()) (*monitor, error) 
 	} else if o.TokenFile != "" {
 		return nil, errors.New("metrics: token_file is empty")
 	}
-	var conf *tls.Config
-	if o.TLSCert != "" {
-		p, err := tls.LoadX509KeyPair(c.file(o.TLSCert), c.file(o.TLSKey))
-		if err != nil {
-			return nil, fmt.Errorf("metrics: %w", err)
-		}
-		conf = &tls.Config{Certificates: []tls.Certificate{p}, MinVersion: tls.VersionTLS12}
+	conf, err := c.tls(o.https(), o.Listen)
+	if err != nil {
+		return nil, fmt.Errorf("metrics: %w", err)
 	}
 	l, err := net.Listen("tcp", o.Listen)
 	if err != nil {
