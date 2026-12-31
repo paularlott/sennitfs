@@ -223,6 +223,7 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/clone.sh` | Who may do what with `sennit clone` |
 | `test/whole.sh` | How long `sennit clone` of a whole folder takes, and using the copy at once |
 | `test/mutate-clone.sh` | Breaks each rule of that in turn, to see that a test notices |
+| `test/vm.sh` | Virtual machines with their disks on the mount: killed, failed over, snapshots, clones and live migration. Needs `/dev/kvm` |
 | `test/posix.sh` | pjdfstest and fsx with mmap on a mount. What is expected to fail is listed in `test/suites/` |
 | `test/nfs-suites.sh 4` | The Connectathon tests, pjdfstest and pynfs on the NFS server, over NFSv4.0 (or `3`, without pynfs) |
 | `test/nfs.sh 4` | A whole cluster in a container, mounted over NFSv4.0 (or `3`) and used over S3 as well, also during a failover |
@@ -230,6 +231,30 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/limits.sh` | Quotas, permissions over S3 and on the mount, snapshots of a database that is being written to, and sending to another cluster |
 | `test/mount.sh` | Two mounts of a whole cluster: one killed, one stopped in use, and a failover |
 | `test/tree.sh FOLDER fuse` | Times copying a folder in, and rsync from there to another |
+
+## Virtual machines
+
+`test/vm.sh`, on a Linux server with KVM, in one container: three masters, three chunk servers, two mounts, 0.1 ms added to each packet. Alpine guests write files, 4 KB blocks and an SQLite database, sync each, and say so to the outside. After each step the image is checked with `e2fsck` and booted, and all that was synced has to be there. The server had other work to do meanwhile.
+
+| Tried | What happened |
+| --- | --- |
+| raw and qcow2 with `cache=none` and `native`, `threads` or `io_uring`, and `writeback` with `threads` | No errors, sound after `kill -9` of qemu |
+| `fstrim` in the guest, also while it writes | Room for 300 MB is given back. Before, the mount couldn't make holes and nothing was |
+| Holes, zeros and writes with `O_DIRECT`, 300 steps against a model | The same on both mounts |
+| A second qemu on the same image, on either mount | Refused |
+| qemu or the mount killed with `kill -9` | Nothing synced was missing. Another mount could open the image after 48 to 60 s |
+| The active master killed, or frozen | No errors, the longest wait 3.7 to 5.1 s |
+| Each chunk server killed | No errors, the longest wait 0.1 to 0.7 s, once 2.3 s |
+| All three machines restarted one after another | No errors, the longest wait 0.14 and 0.17 s |
+| A snapshot while the guest writes | Taken in about 0.1 s; a guest from it was sound, with all synced before it |
+| `sennit clone` of a stopped and a running image | 0.04 to 0.15 s; the guests were independent |
+| Live migration between two mounts, three times each | 1.7 to 2.1 s, the guest stood still for 28 to 55 ms |
+
+`go test ./internal/nfs -run Holes` compares holes with a model, with journals, lost locks and snapshots. Four rules of it are in `test/mutate-journal.sh`, and each was noticed when broken.
+
+**The first 4 KB reads** of a file just written, with nothing in the mount's memory, were slow, as the chunk server read all of each chunk to make its checksums. It makes them now as it stores the chunk. Two runs each, in turn, 800 reads one at a time: 217 and 230 a second before, 1,023 and 1,036 after (higher is better).
+
+**Not tested:** a real power cut, Windows guests, libvirt, guests on several real machines, and days of use.
 
 ## A new version, one machine at a time
 
