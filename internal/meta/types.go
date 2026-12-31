@@ -38,6 +38,7 @@ const (
 	NotActive   Code = "not-active"   // ask another master
 	Unavailable Code = "unavailable"  // not enough masters or chunk servers now
 	TooBig      Code = "too-big"      //
+	Quota       Code = "quota"        // the bucket may not get any larger
 	TooMany     Code = "too-many"     // names of one file
 	Internal    Code = "internal"     //
 	NoWatcher   Code = "no-watcher"   // begin anew, knowing nothing
@@ -162,6 +163,9 @@ type Bucket struct {
 	Groups  []Group       `msgpack:"gs,omitempty"`
 	Archive *Archiving    `msgpack:"id,omitempty"` // for chunks written long ago
 	Snaps   *Snapshotting `msgpack:"sn,omitempty"`
+	// Quota is how many bytes its files may have, each counted once however many
+	// copies there are, and 0 for any. Snapshots don't count.
+	Quota uint64 `msgpack:"q,omitempty"`
 
 	// Filled when read.
 	Files int64 `msgpack:"f,omitempty"`

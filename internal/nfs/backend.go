@@ -468,34 +468,40 @@ func (b *backend) Read(ctx context.Context, c *gonfs.Cred, ino uint64, p []byte,
 	if off > 1<<62 {
 		p, off = nil, 1<<62
 	}
-	for {
-		// Data not saved yet is saved first, unless it is elsewhere in the
-		// file and what is read lies within what is saved.
-		over, end := b.data.overlaps(ino, off, uint64(len(p)))
-		if over {
-			if err := b.data.flushFile(ino); err != nil {
-				return 0, false, nil, err
-			}
+	// What isn't saved yet is looked at first: what goes from here meanwhile is
+	// found where it was saved.
+	l, end, ok := b.data.held(ino, off, uint64(len(p)))
+	if !ok {
+		if err := b.data.flushFile(ino); err != nil {
+			return 0, false, nil, err
 		}
-		n, i, err := b.c.ReadAt(ctx, ino, p, int64(off))
-		if err != nil && !errors.Is(err, io.EOF) {
-			return 0, false, nil, status(err, true)
-		}
-		if i.Unlinked != 0 && !b.mount {
-			return 0, false, nil, fail(gonfs.NFSStatusStale, nil)
-		}
-		if !permsOf(i).MayIO(c, gonfs.MayRead) {
-			return 0, false, nil, errAccess
-		}
-		if !over && off+uint64(len(p)) >= i.Size && end > i.Size {
-			if err := b.data.flushFile(ino); err != nil {
-				return 0, false, nil, err
-			}
-			continue
-		}
-		a := b.data.attr(i, false)
-		return n, off+uint64(n) >= a.Size, a, nil
 	}
+	var n int
+	var i *meta.Inode
+	var err error
+	if len(p) > 0 && covers(l, len(p)) {
+		i, err = b.c.Inode(ctx, ino)
+	} else {
+		n, i, err = b.c.ReadAt(ctx, ino, p, int64(off))
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return 0, false, nil, status(err, true)
+	}
+	if i.Unlinked != 0 && !b.mount {
+		return 0, false, nil, fail(gonfs.NFSStatusStale, nil)
+	}
+	if !permsOf(i).MayIO(c, gonfs.MayRead) {
+		return 0, false, nil, errAccess
+	}
+	if to := int(min(max(end, off)-off, uint64(len(p)))); to > n {
+		clear(p[n:to]) // nobody wrote there but for what follows
+		n = to
+	}
+	for _, x := range l {
+		copy(p[x.Off:], x.Data)
+	}
+	a := b.data.attr(i, false)
+	return n, off+uint64(n) >= a.Size, a, nil
 }
 
 func (b *backend) Epoch() uint64 { return b.data.currentEpoch() }
@@ -642,25 +648,32 @@ func (b *backend) buckets(ctx context.Context, after uint64, most int) (list []g
 type space struct {
 	at          time.Time
 	total, free uint64
-	copies      map[uint32]int // by bucket
+	buckets     map[uint32]*meta.Bucket
 }
 
-// FSStat adds up the disks. In a bucket it is what fits, given its copies.
+// FSStat adds up the disks. In a bucket it is what fits, given its copies
+// and quota.
 func (b *backend) FSStat(ctx context.Context, ino uint64) (*gonfs.FSStat, error) {
 	s, err := b.spaceNow(ctx)
 	if err != nil {
 		return nil, err
 	}
-	n := uint64(1)
+	total, free := s.total, s.free
 	if ino != rootIno {
 		i, err := b.inode(ctx, ino)
 		if err != nil {
 			return nil, err
 		}
-		n = uint64(max(s.copies[i.Bucket], 1))
+		if k := s.buckets[i.Bucket]; k != nil {
+			n := uint64(max(k.Copies, 1))
+			total, free = total/n, free/n
+			if k.Quota > 0 && k.Quota < total {
+				total, free = k.Quota, min(free, uint64(max(int64(k.Quota)-k.Bytes, 0)))
+			}
+		}
 	}
 	const files = 1 << 40 // there is no limit
-	return &gonfs.FSStat{TotalSize: s.total / n, FreeSize: s.free / n, AvailableSize: s.free / n,
+	return &gonfs.FSStat{TotalSize: total, FreeSize: free, AvailableSize: free,
 		TotalFiles: files, FreeFiles: files, AvailableFiles: files}, nil
 }
 
@@ -678,7 +691,7 @@ func (b *backend) spaceNow(ctx context.Context) (*space, error) {
 	if err != nil {
 		return nil, status(err, true)
 	}
-	s := &space{at: time.Now(), copies: map[uint32]int{}}
+	s := &space{at: time.Now(), buckets: map[uint32]*meta.Bucket{}}
 	for _, v := range st.Servers {
 		for _, d := range v.DiskStats {
 			if v.Up && d.Up {
@@ -688,7 +701,7 @@ func (b *backend) spaceNow(ctx context.Context) (*space, error) {
 		}
 	}
 	for _, k := range l {
-		s.copies[k.ID] = k.Copies
+		s.buckets[k.ID] = k
 	}
 	b.space = s
 	return s, nil

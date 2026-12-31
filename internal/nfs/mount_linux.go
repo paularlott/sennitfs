@@ -168,7 +168,8 @@ func newMount(c *client.Client, o MountOptions, ready func(*Mount)) (*Mount, err
 	m.srv, err = fuse.NewServer(m, o.At, &fuse.MountOptions{
 		AllowOther: true, DirectMount: true, FsName: "sennit:/" + o.Path, Name: "sennit",
 		Options: []string{"default_permissions"}, EnableLocks: true, DisableXAttrs: true, DisableSplice: true,
-		MaxWrite: 1 << 20, MaxBackground: 64, ExtraCapabilities: fuse.CAP_READDIRPLUS_AUTO | fuse.CAP_IOCTL_DIR,
+		MaxWrite: 1 << 20, MaxBackground: 64, ExtraCapabilities: fuse.CAP_READDIRPLUS_AUTO | fuse.CAP_IOCTL_DIR |
+			fuse.CAP_ASYNC_DIO, // or the disk of a virtual machine is read and written one block after another
 		Logger: slog.NewLogLogger(o.Logger.Handler(), slog.LevelWarn),
 	})
 	if err != nil {
@@ -462,6 +463,8 @@ func errno(err error) fuse.Status {
 		return fuse.Status(syscall.ENOTEMPTY)
 	case gonfs.NFSStatusStale:
 		return fuse.Status(syscall.ESTALE)
+	case gonfs.NFSStatusDQuot:
+		return fuse.Status(syscall.EDQUOT)
 	}
 	return fuse.EIO
 }

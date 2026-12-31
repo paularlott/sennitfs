@@ -377,6 +377,23 @@ func (t *tx) count(bucket uint32, files, bytes int64) {
 	t.put(k, append(be8(uint64(int64(binary.BigEndian.Uint64(v))+files)), be8(uint64(int64(binary.BigEndian.Uint64(v[8:]))+bytes))...))
 }
 
+// room says whether files of a bucket may grow by so many bytes. What a mount has
+// told a program is written isn't asked about: that is up to the mount, before it
+// says so.
+func (t *tx) room(b *Bucket, grow int64) *Error {
+	if b == nil || b.Quota == 0 || grow <= 0 {
+		return nil
+	}
+	has := int64(0)
+	if v, _ := t.get(key(kCount, be8(uint64(b.ID)))); len(v) == 16 {
+		has = int64(be8u(v[8:]))
+	}
+	if has+grow <= int64(b.Quota) {
+		return nil
+	}
+	return errf(Quota, "the files of bucket %s may have %d bytes, and have %d", b.Name, b.Quota, has)
+}
+
 func pieceKey(ino, idx uint64) []byte { return key(kPiece, be8(ino), be8(idx)) }
 
 func (t *tx) piece(ino, idx uint64) (Piece, bool) {

@@ -65,7 +65,7 @@ This is from their documentation and Quisora's code. Nothing was tried.
 
 ## 3. Disks for virtual machines
 
-- **An image file on a mount works already**, with `cache=none` in qemu. Since small changes are kept as layers it should be usable. `qemu-img bench` ran on the mount earlier; no VM was booted from it yet, so that is the first thing to try.
+- **An image file on a mount works already**, with `cache=none` in qemu. How fast such a load is on a file is in [databases.md](databases.md). `qemu-img bench` ran on the mount earlier; no VM was booted from it yet, so that is the first thing to try.
 - **A block device** would save the way through the kernel's file system. `sennit nbd BUCKET/FILE` would be the smallest step: Linux and qemu both speak NBD, and the client has all it needs. Each disk stays a normal file, so it can be cloned with `sennit clone` in an instant, which is also a snapshot.
 - **It needs a guard so that a disk isn't used twice.** The locks that exist do for that: one on the whole file, held while it is attached. Writes from one whose lock is lost are refused already.
 - Discard has to make holes, so that space freed in the VM is freed here. The metadata has holes; there is no request yet to make one.

@@ -15,10 +15,11 @@ The account in the configuration may do everything. Others are [users](users.md)
 | --- | --- |
 | Overview | Is all well, throughput and IOPS now and over the last day, and how many copies are missing |
 | Servers | Chunk servers with their disks: load, how full, tags, drain, balance. Masters and gateways |
-| Buckets | Make one, and for each: its files (upload, download, delete), [snapshots](snapshots.md) and settings |
+| Buckets | Make and edit them, with their [quota](buckets.md#quota), and for each: its files (upload, download, delete) and [snapshots](snapshots.md) |
 | Users | S3 keys, buckets, web UI access and tokens |
 
 - **Who may only read** sees all but the users, opens files only in their own buckets, and changes nothing.
 - **Uploading** is for files, one after another. For whole folders use a mount, NFS or S3.
 - **Without `tls_cert`** passwords go over the network as they are: put it behind a proxy with HTTPS, or use it only in a network you trust.
+- **It works without a mouse and with a screen reader,** and on a phone. Contrast, sizes and labels were checked against WCAG 2.2 AA by a script, not by people who depend on them.
 - Several can run, and who is signed in at one is at all, if they have the cluster key.

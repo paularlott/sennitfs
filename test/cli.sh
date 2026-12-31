@@ -77,6 +77,10 @@ no "bucket set, 0 to write" "from 1 to the number of copies" bucket set one --co
 has "  changed" "^one +3 " bucket list
 no "bucket set, nothing to change" "nothing to change" bucket set one
 no "bucket set, not a number" "has to begin with the number" bucket set one --copies many
+has "bucket set, quota" "" bucket set one --quota 5GB
+has "  in the list" "^one .* 4\.7 GiB " bucket list
+no "bucket set, not a size" "." bucket set one --quota lots
+has "bucket set, no quota" "" bucket set one --quota none
 disk1=$("$s" server list | awk '$1=="c1"{print $4}')
 has "server tag" "" server tag c1 dc=mel rack=1
 has "server tag, one disk" "" server tag c1 "$disk1" ssd
@@ -162,7 +166,7 @@ has "  is an admin" "^ben +SENNITCLITEST .* admin" user list
 : >"$tmp/empty"
 no "user create, empty secret" "has nothing in it" user create carl --secret-file "$tmp/empty"
 has "user access" "" user access SENNITCLITEST --read two
-has "  replaces all rights" "^ben +SENNITCLITEST +0:0 +- +- +two \(read\)$" user list
+has "  replaces all rights" "^ben +SENNITCLITEST +- +- +two \(read\)$" user list
 no "user access, unknown" "no user has" user access NOBODY --admin
 echo "a password for this" >"$tmp/password"
 has "user access, by name and with the web UI" "" user access ben --read two --ui read --password-file "$tmp/password"

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -43,6 +44,8 @@ type store struct {
 	room  chan struct{} // closed when there is more
 	verf  [8]byte
 	epoch uint64 // goes up when data is dropped
+
+	quotas quotas // see quota.go
 
 	drafts   int
 	noDrafts bool    // no new ones, as this ends
@@ -237,6 +240,9 @@ func (s *store) write(ctx context.Context, r *gonfs.WriteRequest) (*meta.Inode, 
 		}
 	}
 	n := int64(len(r.Data))
+	if err := s.quotas.room(ctx, s, f, cmp.Or(i, known), r.Off+uint64(n)); err != nil && n > 0 {
+		return nil, [8]byte{}, status(err, true)
+	}
 	var timeout <-chan time.Time
 	for {
 		s.lock()
@@ -563,22 +569,41 @@ func (s *store) change(ctx context.Context, ino uint64, fn func() (*meta.Inode, 
 	return i, nil
 }
 
-// overlaps says whether data held is in a part of a file, and where all of it ends.
-func (s *store) overlaps(ino, off, n uint64) (bool, uint64) {
+// held returns what is held of a part of a file, older before newer, and where all
+// of it ends. It says no if that doesn't tell what is in the file: then it has to be
+// saved first.
+func (s *store) held(ino, off, n uint64) (l []client.Span, end uint64, ok bool) {
 	s.lock()
 	defer s.mu.Unlock()
 	f := s.files[ino]
-	if f == nil {
-		return false, 0
+	if f == nil || !f.dirty() {
+		return nil, 0, true
 	}
-	for _, l := range [][]client.Span{f.saving, f.spans} {
-		for _, x := range l {
-			if uint64(x.Off) < off+n && off < uint64(x.Off)+uint64(len(x.Data)) {
-				return true, f.end()
+	if f.draft || f.jn.doubt > 0 || !s.c.Leased() { // see sure
+		return nil, 0, false
+	}
+	for _, from := range [][]client.Span{f.saving, f.spans} {
+		for _, x := range from {
+			a, b := max(uint64(x.Off), off), min(uint64(x.Off)+uint64(len(x.Data)), off+n)
+			if a < b {
+				l = append(l, client.Span{Off: int64(a - off), Data: x.Data[a-uint64(x.Off) : b-uint64(x.Off)]})
 			}
 		}
 	}
-	return false, f.end()
+	return l, f.end(), true
+}
+
+// covers says whether spans have all of the first n bytes.
+func covers(l []client.Span, n int) bool {
+	l = slices.SortedFunc(slices.Values(l), func(a, b client.Span) int { return cmp.Compare(a.Off, b.Off) })
+	to := int64(0)
+	for _, x := range l {
+		if x.Off > to {
+			return false
+		}
+		to = max(to, x.Off+int64(len(x.Data)))
+	}
+	return to >= int64(n)
 }
 
 // changeStep is how far apart the change attributes of two versions are. In

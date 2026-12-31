@@ -99,6 +99,7 @@ type (
 		// Groups, instead of Copies, say where they belong as well.
 		Groups  []Group    `msgpack:"gs,omitempty"`
 		Archive *Archiving `msgpack:"id,omitempty"`
+		Quota   uint64     `msgpack:"q,omitempty"`
 	} // Bucket
 	UpdateBucket struct { // what is 0 or nil stays as it is
 		Name        string     `msgpack:"n"`
@@ -106,6 +107,7 @@ type (
 		WriteCopies int        `msgpack:"wc,omitempty"`
 		Groups      []Group    `msgpack:"gs,omitempty"`
 		Archive     *Archiving `msgpack:"id,omitempty"` // with no groups for none
+		Quota       *uint64    `msgpack:"q,omitempty"`  // 0 for none
 	} // Bucket
 	DeleteBucket struct {
 		Name string `msgpack:"n"`

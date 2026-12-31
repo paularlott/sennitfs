@@ -719,7 +719,7 @@ func (k *copier) single(ctx context.Context, x *item, why meta.Code) (*meta.Inod
 	switch {
 	case why == meta.Stale:
 		return nil, nil
-	case why == meta.NoEntry || why == meta.Denied || x.like.Kind != meta.File:
+	case why == meta.NoEntry || why == meta.Denied || why == meta.Quota || x.like.Kind != meta.File:
 		return nil, meta.Err(why)
 	}
 	for try := 0; ; try++ {

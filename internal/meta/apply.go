@@ -232,6 +232,8 @@ func validBucket(n string) bool {
 	return !strings.Contains(n, "..")
 }
 
+const maxQuota = 1 << 60
+
 func createBucket(t *tx, r *CreateBucket) (any, *Error) {
 	if t.info.ChunkSize == 0 {
 		return nil, errf(Unavailable, "the cluster isn't set up yet")
@@ -263,6 +265,9 @@ func createBucket(t *tx, r *CreateBucket) (any, *Error) {
 	if _, ok := t.bucket(r.Name); ok {
 		return nil, errf(Exists, "bucket %s", r.Name)
 	}
+	if r.Quota > maxQuota {
+		return nil, errf(Invalid, "a quota of %d bytes", r.Quota)
+	}
 	if r.FileMode == 0 {
 		r.FileMode = 0644
 	}
@@ -270,7 +275,7 @@ func createBucket(t *tx, r *CreateBucket) (any, *Error) {
 		r.DirMode = 0755
 	}
 	b := &Bucket{ID: uint32(t.newID()), Name: r.Name, Root: t.newIno(), Copies: where.Copies, Groups: where.Groups, Archive: where.Archive, WriteCopies: r.WriteCopies, Created: t.now,
-		FileMode: r.FileMode & 07777, DirMode: r.DirMode & 07777, UID: r.UID, GID: r.GID, ChunkSize: r.ChunkSize}
+		FileMode: r.FileMode & 07777, DirMode: r.DirMode & 07777, UID: r.UID, GID: r.GID, ChunkSize: r.ChunkSize, Quota: r.Quota}
 	t.in(b.ID)
 	t.save(key(kBucket, []byte(b.Name)), b)
 	t.put(key(kBucketID, be8(uint64(b.ID))), []byte(b.Name))
@@ -291,6 +296,12 @@ func updateBucket(t *tx, r *UpdateBucket) (any, *Error) {
 	}
 	if err := t.place(b, r.Copies, r.Groups, r.Archive); err != nil {
 		return nil, err
+	}
+	if r.Quota != nil {
+		if *r.Quota > maxQuota {
+			return nil, errf(Invalid, "a quota of %d bytes", *r.Quota)
+		}
+		b.Quota = *r.Quota
 	}
 	t.in(b.ID)
 	t.save(key(kBucket, []byte(b.Name)), b)
@@ -830,6 +841,11 @@ func truncate(t *tx, r *Truncate) (any, *Error) {
 		}
 		t.resize(i, size, r.Mtime)
 	} else {
+		if b, _ := t.bucketByID(i.Bucket); i.Unlinked == 0 {
+			if err := t.room(b, int64(r.Size-i.Size)); err != nil {
+				return nil, err
+			}
+		}
 		t.resize(i, r.Size, r.Mtime)
 	}
 	res.Inode = *i
@@ -960,6 +976,14 @@ func (c *copying) item(r *CopyItem) *Error {
 	}
 	var pieces []Piece
 	if from.Kind == File {
+		grow := int64(from.Size)
+		if exists && old.Links == 0 {
+			grow -= int64(old.Size)
+		}
+		b, _ := t.bucketByID(p.Bucket)
+		if err := t.room(b, grow); err != nil {
+			return err
+		}
 		var err *Error
 		if pieces, err = c.content(from, p); err != nil {
 			return err
@@ -1173,6 +1197,13 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 	}
 	if i.Size > r.Size {
 		return nil, errf(Invalid, "pieces reach %d, beyond the size of %d", i.Size, r.Size)
+	}
+	grow := int64(r.Size)
+	if exists && old.Links == 0 {
+		grow -= int64(old.Size)
+	}
+	if err := t.room(b, grow); err != nil {
+		return nil, err
 	}
 	i.Size, i.Mode, i.Mtime = r.Size, b.FileMode, t.now
 	i.UID, i.GID = own()

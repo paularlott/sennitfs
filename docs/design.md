@@ -203,7 +203,7 @@ A folder's link count is 1, as in btrfs, which says that the folders in it aren'
 Each has uid, gid, mode, size, mtime, ctime, a version, S3 user metadata and content type. The version is the index of the log entry that last changed it, so it only goes up, and never repeats. The time of the last access is what somebody set, or else that of the last change: reading doesn't change it.
 
 - **NFS:** all are real. New files belong to the user making them, as the client says (AUTH_SYS). The **server** checks permissions. A Linux client doesn't do it all by itself: tried without, any user could `chmod` another's file.
-- **S3:** new files get the S3 user's uid and gid, and the bucket's default modes. `x-amz-meta-uid`, `-gid`, `-mode` and `-mtime`, the names `rclone` and `s3fs` use, set and show the real attributes.
+- **S3:** new files belong to the owner of the folder they are put in, and get the bucket's default modes. `x-amz-meta-uid`, `-gid`, `-mode` and `-mtime`, the names `rclone` and `s3fs` use, set and show the real attributes.
 
 ### Chunks
 
@@ -469,7 +469,7 @@ Users and which buckets they may read or write are in the same log. The other ch
 
 Secrets are stored encrypted (AES-256-GCM) with a key derived from the cluster key, so a copy of a master's disk doesn't reveal them, unless it has the cluster key too. S3 servers never get the secret: the master gives them the signing key for one user, one day and one region, which is all that checking a signature takes. They keep it for 30 seconds, so a removed user can go on for that long.
 
-**A user is one record for all ways in**: S3 keys, buckets, uid and gid, access to the web UI, and by the user's access key a token. So there is one place to look at and one to delete.
+**A user is one record for all ways in**: S3 keys, buckets, access to the web UI, and by the user's access key a token. So there is one place to look at and one to delete.
 
 **Passwords for the web UI** are hashed by the active master (PBKDF2 with SHA-256, 600,000 rounds, a salt each), and only the hash gets into the log. The master compares them too, two at a time, so no web UI server ever has a hash. Those limit the wrong ones: 5 a minute from one address, 50 from all.
 
@@ -586,7 +586,7 @@ The choice between Badger and files went to what is faster, simpler, scales to 1
 
 ## Not in this proof of concept
 
-- Quotas, versioned objects, lifecycle rules, S3 ACLs and policies beyond read or write for each bucket.
+- Versioned objects, lifecycle rules, S3 ACLs and policies beyond read or write for each bucket.
 - NFS with Kerberos. A client's word is taken for who its users are.
 - NFS locks being reclaimed after a server restarts. They are lost, and the client is told.
 - Extended attributes and POSIX ACLs. Zones: it is for one LAN.

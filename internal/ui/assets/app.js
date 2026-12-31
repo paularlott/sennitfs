@@ -179,9 +179,9 @@ document.addEventListener('alpine:init', () => {
 
     buckets: null,
     bucketForm: null,
+    formError: '',
 
     bucket: null, // the one that is open, as in buckets
-    settings: null,
     schedule: null,
     scheduleForm: null,
     snapshots: null,
@@ -263,12 +263,13 @@ document.addEventListener('alpine:init', () => {
 
     toLogin() {
       this.screen = 'login';
+      document.title = 'Sign in – SennitFS';
       this.status = null;
       this.statusAt = 0;
-      this.buckets = this.entries = this.users = this.bucket = this.settings = this.schedule = this.scheduleForm = this.snapshots = null;
+      this.buckets = this.entries = this.users = this.bucket = this.schedule = this.scheduleForm = this.snapshots = null;
       this.uploads.forEach((u) => { if (u.stop) u.stop(); });
       this.uploads = [];
-      this.bucketForm = this.userForm = null;
+      this.closeForm();
       this.closeSecret();
       this.closeAsk();
       this.focus(this.loginName ? 'password' : 'user');
@@ -305,6 +306,10 @@ document.addEventListener('alpine:init', () => {
       this.poll();
     },
 
+    skip() {
+      document.getElementById('main').focus();
+    },
+
     focus(id) {
       setTimeout(() => { const el = document.getElementById(id); if (el) el.focus(); }, 30);
     },
@@ -315,14 +320,14 @@ document.addEventListener('alpine:init', () => {
       if (this.screen !== 'app') return;
       const parts = location.hash.replace(/^#\/?/, '').split('/');
       this.error = this.notice = '';
-      this.bucketForm = this.userForm = null;
+      this.closeForm();
       if (['files', 'snapshots', 'settings'].includes(parts[0]) && parts[1]) {
         this.tab = parts[0];
         const name = decodeURIComponent(parts[1]);
         if (name !== this.bucketName) this.uploads = this.uploads.filter((u) => u.state === 'sending');
         this.bucketName = name;
         this.path = parts[0] === 'files' ? parts.slice(2).join('/') : '';
-        this.entries = this.snapshots = this.schedule = this.scheduleForm = this.bucket = this.settings = null;
+        this.entries = this.snapshots = this.schedule = this.scheduleForm = this.bucket = null;
         this.crumbs = [];
         this.next = this.snapshot = '';
         this.reload();
@@ -335,6 +340,8 @@ document.addEventListener('alpine:init', () => {
       } else {
         this.tab = parts[0] === 'servers' ? 'servers' : 'overview';
       }
+      const part = { overview: 'Overview', servers: 'Servers', buckets: 'Buckets', users: 'Users', files: 'Files of ', snapshots: 'Snapshots of ', settings: 'Settings of ' }[this.tab];
+      document.title = part + (this.inBucket() ? this.bucketName : '') + ' – SennitFS';
       window.scrollTo(0, 0);
     },
 
@@ -343,6 +350,10 @@ document.addEventListener('alpine:init', () => {
       if (this.tab === 'files') return this.loadFiles();
       if (this.tab === 'snapshots') return this.loadSnapshots();
       return this.loadSettings();
+    },
+
+    bucketHeading() {
+      return { files: 'Files of ', snapshots: 'Snapshots of ', settings: 'Settings of ' }[this.tab] + this.bucketName;
     },
 
     inBucket() {
@@ -460,10 +471,11 @@ document.addEventListener('alpine:init', () => {
       return this.number(this.status.locked) + (this.status.locked >= 10000 ? '+' : '');
     },
 
+    // Raw: every copy counts, and so do other files on the disks.
     space() {
-      let total = 0, free = 0;
-      for (const s of this.status.servers) for (const d of s.disks) if (d.up) { total += d.total; free += d.free; }
-      return { total, used: total - free };
+      let total = 0, free = 0, own = 0, disks = 0;
+      for (const s of this.status.servers) for (const d of s.disks) if (d.up) { total += d.total; free += d.free; own += d.used; disks++; }
+      return { total, free, own, disks, used: total - free };
     },
 
     spacePercent() {
@@ -473,7 +485,14 @@ document.addEventListener('alpine:init', () => {
 
     spaceText() {
       const s = this.space();
-      return s.total ? this.bytes(s.used) + ' of ' + this.bytes(s.total) : '–';
+      return s.total ? this.bytes(s.own) + ' of ' + this.bytes(s.total) : '–';
+    },
+
+    spaceNote() {
+      const s = this.space();
+      if (!s.total) return '';
+      const other = Math.max(s.used - s.own, 0);
+      return s.disks + (s.disks === 1 ? ' disk' : ' disks') + ', all copies counted. ' + this.bytes(s.free) + ' free' + (other > s.total / 100 ? ', ' + this.bytes(other) + ' other files and reserved.' : '.');
     },
 
     serversText() {
@@ -681,22 +700,44 @@ document.addEventListener('alpine:init', () => {
     newBucket() {
       this.error = this.notice = '';
       const machines = new Set(((this.status && this.status.servers) || []).map(s => s.machine)).size;
-      this.bucketForm = { name: '', rule: machines === 1 ? '1' : '2', writeCopies: 2, archiveRule: '', archiveDays: 7, chunkSize: '0', uid: 0, gid: 0, fileMode: '0644', dirMode: '0755' };
-      this.focus('b-name');
+      this.bucketForm = { was: '', name: '', rule: machines === 1 ? '1' : '2', writeCopies: 2, archiveRule: '', archiveDays: 7, quota: '', quotaUnit: '1000000000', chunkSize: '0', uid: 0, gid: 0, fileMode: '0644', dirMode: '0755' };
+      this.openForm('bucket-dialog', 'b-name');
     },
 
-    closeBucket() {
-      this.bucketForm = null;
+    editBucket(b) {
+      this.bucketForm = { was: b.name, name: b.name, rule: b.rule, writeCopies: b.writeCopies, archiveRule: b.archive ? b.archive.rule : '', archiveDays: b.archive ? b.archive.after / 86400 : 7, ...this.inSize(b.quota) };
+      this.openForm('bucket-dialog', 'b-rule');
     },
 
-    async createBucket() {
+    bucketTitle() {
+      return this.bucketForm.was ? 'Edit ' + this.bucketForm.was : 'New bucket';
+    },
+
+    async saveBucket() {
       const f = this.bucketForm;
-      await this.change(async () => {
-        await this.api('POST', 'api/buckets', { name: f.name, rule: f.rule, writeCopies: Math.min(f.writeCopies, this.total(f.rule)), archive: this.archiveOf(f), chunkSize: Number(f.chunkSize), uid: Number(f.uid), gid: Number(f.gid), fileMode: f.fileMode, dirMode: f.dirMode });
-        this.bucketForm = null;
-        this.notice = 'Bucket ' + f.name + ' created.';
+      const body = { rule: f.rule, writeCopies: Math.min(f.writeCopies, this.total(f.rule)), archive: this.archiveOf(f), quota: Math.round((Number(f.quota) || 0) * f.quotaUnit) };
+      const ok = await this.submit(() => {
+        if (f.was) return this.api('PATCH', 'api/buckets/' + encodeURIComponent(f.was), body);
+        return this.api('POST', 'api/buckets', Object.assign(body, { name: f.name, chunkSize: Number(f.chunkSize), uid: Number(f.uid), gid: Number(f.gid), fileMode: f.fileMode, dirMode: f.dirMode }));
       });
-      this.loadBuckets();
+      if (!ok) return;
+      this.notice = 'Bucket ' + f.name + (f.was ? ' saved.' : ' created.');
+      if (this.tab === 'settings') this.loadSettings();
+      else this.loadBuckets();
+    },
+
+    // A quota in the largest unit that keeps it short.
+    inSize(n) {
+      const unit = [1e12, 1e9, 1e6].find((u) => n >= u && n % (u / 1000) === 0) || 1e6;
+      return { quota: n ? n / unit : '', quotaUnit: String(unit) };
+    },
+
+    quotaPercent(b) {
+      return Math.min(100, Math.round(b.bytes / b.quota * 100));
+    },
+
+    quotaFact(b) {
+      return b.quota ? this.bytes(b.bytes) + ' of ' + this.bytes(b.quota) : 'none';
     },
 
     // How many copies a rule such as "2 dc=mel, 1 dc=syd" asks for.
@@ -753,19 +794,14 @@ document.addEventListener('alpine:init', () => {
         const b = l.find((x) => x.name === name);
         if (!b) throw new Error('There is no bucket ' + name + '.');
         this.bucket = b;
-        this.settings = { rule: b.rule, writeCopies: b.writeCopies, archiveRule: b.archive ? b.archive.rule : '', archiveDays: b.archive ? b.archive.after / 86400 : 7 };
       } catch (e) {
         this.error = e.message;
       }
     },
 
-    async saveSettings() {
-      const f = this.settings;
-      await this.change(async () => {
-        await this.api('PATCH', this.bucketURL(), { rule: f.rule, writeCopies: Math.min(f.writeCopies, this.total(f.rule)), archive: this.archiveOf(f) });
-        this.notice = 'Saved.';
-        this.loadSettings();
-      });
+    archiveFact() {
+      const a = this.bucket.archive;
+      return a ? a.rule + ' after ' + Math.round(a.after / 8640) / 10 + ' days' : 'none';
     },
 
     chunkText(b) {
@@ -819,10 +855,7 @@ document.addEventListener('alpine:init', () => {
     editSchedule() {
       this.scheduleForm = { folder: this.schedule.folder, rows: this.schedule.rules.map((r) => this.ruleRow(r.every, r.keep)) };
       if (!this.scheduleForm.rows.length) this.commonRules();
-    },
-
-    closeSchedule() {
-      this.scheduleForm = null;
+      this.openForm('schedule-dialog');
     },
 
     commonRules() {
@@ -839,12 +872,10 @@ document.addEventListener('alpine:init', () => {
 
     async saveSchedule() {
       const f = this.scheduleForm;
-      await this.change(async () => {
-        await this.api('PUT', this.bucketURL('/snapshots'), { folder: f.folder, rules: f.rows.map((r) => ({ every: Math.round(r.every * r.everyUnit), keep: Math.round(r.keep * r.keepUnit) })) });
-        this.scheduleForm = null;
-        this.notice = f.rows.length ? 'Schedule saved.' : 'No more snapshots are made by themselves. Those there are stay until their time is over.';
-        this.loadSnapshots();
-      });
+      const rules = f.rows.map((r) => ({ every: Math.round(r.every * r.everyUnit), keep: Math.round(r.keep * r.keepUnit) }));
+      if (!await this.submit(() => this.api('PUT', this.bucketURL('/snapshots'), { folder: f.folder, rules }))) return;
+      this.notice = rules.length ? 'Schedule saved.' : 'No more snapshots are made by themselves. Those there are stay until their time is over.';
+      this.loadSnapshots();
     },
 
     snapshotsText() {
@@ -1061,15 +1092,11 @@ document.addEventListener('alpine:init', () => {
         key: u ? u.key : '', was: u ? u.name : '', ui: u ? u.ui : '', had: u ? u.ui !== '' : false, password: '', name: u ? u.name : '', admin: u ? u.admin : false,
         rows: names.map((n, i) => ({ bucket: n, id: 'grant-' + i, label: n === '*' ? 'All buckets' : n, access: has.get(n) || 'none' })),
       };
-      this.focus('u-name');
+      this.openForm('user-dialog', 'u-name');
     },
 
     newUser() {
       this.editUser(null);
-    },
-
-    closeUser() {
-      this.userForm = null;
     },
 
     userTitle() {
@@ -1094,17 +1121,14 @@ document.addEventListener('alpine:init', () => {
         name: f.name, admin: f.admin, ui: f.ui, password: f.ui ? f.password : '',
         grants: f.rows.filter(r => r.access !== 'none').map(r => ({ bucket: r.bucket, write: r.access === 'write' })),
       };
-      await this.change(async () => {
-        if (f.key) {
-          const now = await this.api('PATCH', 'api/users/' + encodeURIComponent(f.key), body);
-          if (now.password) this.showSecret({ title: 'New web UI password', password: now.password });
-          this.notice = 'User saved. S3 servers apply it within 30 s.';
-        } else {
-          const made = await this.api('POST', 'api/users', body);
-          this.showSecret(Object.assign({ title: 'User created' }, made));
-        }
-        this.userForm = null;
+      let made = null;
+      const ok = await this.submit(async () => {
+        made = await (f.key ? this.api('PATCH', 'api/users/' + encodeURIComponent(f.key), body) : this.api('POST', 'api/users', body));
       });
+      if (!ok) return;
+      if (!f.key) this.showSecret(Object.assign({ title: 'User created' }, made));
+      else if (made.password) this.showSecret({ title: 'New web UI password', password: made.password });
+      if (f.key) this.notice = 'User saved. S3 servers apply it within 30 s.';
       this.loadUsers();
     },
 
@@ -1168,6 +1192,47 @@ document.addEventListener('alpine:init', () => {
         field.select();
         this.copied = document.execCommand('copy') ? s.id : '';
       }
+    },
+
+    // ---- forms in a popup, one at a time
+
+    openForm(id, first) {
+      this.error = this.notice = this.formError = '';
+      // Its content is only there once the page has caught up.
+      this.$nextTick(() => {
+        const d = document.getElementById(id);
+        if (!d.open) d.showModal();
+        const el = first && document.getElementById(first);
+        if (el) el.focus();
+      });
+    },
+
+    closeForm() {
+      const d = document.querySelector('dialog.form[open]');
+      if (d) d.close();
+      else this.formClosed();
+    },
+
+    // Also when it was closed with Escape.
+    formClosed() {
+      this.bucketForm = this.userForm = this.scheduleForm = null;
+      this.formError = '';
+    },
+
+    // submit does what a form is for and closes it, or says there what is wrong.
+    async submit(fn) {
+      this.formError = '';
+      this.busy = true;
+      let ok = false;
+      try {
+        await fn();
+        ok = true;
+        this.closeForm();
+      } catch (e) {
+        this.formError = e.message;
+      }
+      this.busy = false;
+      return ok;
     },
 
     // ---- confirming and doing

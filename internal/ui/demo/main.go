@@ -199,7 +199,7 @@ func seed(ctx context.Context, cl *client.Client) error {
 	buckets := []meta.CreateBucket{
 		{Name: "backups", Copies: 3, Groups: []meta.Group{{N: 2, Any: [][]string{{"ssd"}}}, {N: 1, Any: [][]string{{"dc=mel", "hdd"}}}},
 			Archive: &meta.Archiving{Groups: []meta.Group{{N: 3, Any: [][]string{{"hdd"}}}}}},
-		{Name: "media", Copies: 2, UID: 1000, GID: 1000},
+		{Name: "media", Copies: 2, Quota: 5e9, UID: 1000, GID: 1000},
 		{Name: "scratch", Copies: 1, UID: 1000, GID: 100, FileMode: 0664, DirMode: 02775},
 	}
 	for _, b := range buckets {

@@ -30,9 +30,9 @@ var bucketCommand = &cli.Command{
 				if err != nil {
 					return err
 				}
-				fmt.Fprintln(w, "BUCKET\tCOPIES\tWRITE\tARCHIVE\tSNAPSHOTS\tCHUNKS\tITEMS\tSIZE\tCREATED")
+				fmt.Fprintln(w, "BUCKET\tCOPIES\tWRITE\tARCHIVE\tSNAPSHOTS\tCHUNKS\tITEMS\tSIZE\tQUOTA\tCREATED")
 				for _, b := range l {
-					fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%d\t%s\t%s\n", b.Name, b.Copying(), b.Writes(), archiveText(b.Archive), scheduleText(b), humanize.IBytes(uint64(cmp.Or(int(b.ChunkSize), cs))), b.Files, humanize.IBytes(uint64(b.Bytes)), time.Unix(0, b.Created).Format(time.DateTime))
+					fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n", b.Name, b.Copying(), b.Writes(), archiveText(b.Archive), scheduleText(b), humanize.IBytes(uint64(cmp.Or(int(b.ChunkSize), cs))), b.Files, humanize.IBytes(uint64(b.Bytes)), quotaText(b.Quota), time.Unix(0, b.Created).Format(time.DateTime))
 				}
 				return nil
 			}),
@@ -44,6 +44,7 @@ var bucketCommand = &cli.Command{
 				&cli.StringFlag{Name: "copies", Usage: "how many copies of each chunk, and on disks with which tags: 3, \"3 ssd\", \"2 dc=mel+ssd, 1 dc=syd/dc=per\" (default: 2, or 1 if there is only one machine with chunk servers)"},
 				writeCopies("2, or all if there are fewer"),
 				&cli.StringFlag{Name: "chunk-size", Usage: "what its files are cut in, a power of 2 from 4KiB to 4MiB, fixed from then on. 64KiB suits databases and disks of virtual machines (default: the cluster's)"},
+				quotaFlag("none"),
 				mode("file-mode", "0644", "of files made over S3"),
 				mode("dir-mode", "0755", "of folders made over S3")),
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
@@ -53,27 +54,32 @@ var bucketCommand = &cli.Command{
 				w, err4 := givenWrites(cmd, copies)
 				size, err5 := chunkSize(cmd.GetString("chunk-size"))
 				archive, err6 := givenArchive(cmd, nil)
-				if err := errors.Join(err, err2, err3, err4, err5, err6); err != nil {
+				most, err7 := givenQuota(cmd)
+				if err := errors.Join(err, err2, err3, err4, err5, err6, err7); err != nil {
 					return err
 				}
 				if w == 0 {
 					w = meta.DefaultWriteCopies
 				}
-				_, err = c.CreateBucket(ctx, &meta.CreateBucket{Name: cmd.GetStringArg("name"), Copies: copies, Groups: groups, Archive: archive, WriteCopies: w,
+				if most == nil {
+					most = new(uint64)
+				}
+				_, err = c.CreateBucket(ctx, &meta.CreateBucket{Quota: *most, Name: cmd.GetStringArg("name"), Copies: copies, Groups: groups, Archive: archive, WriteCopies: w,
 					FileMode: files, DirMode: dirs, UID: cmd.GetUint32("uid"), GID: cmd.GetUint32("gid"), ChunkSize: size})
 				return err
 			}),
 		},
 		{
-			Name: "set", Usage: "Change a bucket's copies and archiving, what is there moves",
+			Name: "set", Usage: "Change a bucket's copies, archiving and quota. With other copies what is there moves",
 			Arguments: []cli.Argument{arg("name", "the bucket")},
 			Flags: append(archiveFlags(),
 				&cli.StringFlag{Name: "copies", Usage: "how many copies of each chunk, and on disks with which tags, as with create (default: as it was)"},
-				writeCopies("as it was")),
+				writeCopies("as it was"), quotaFlag("as it was")),
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
 				copies, groups, err := rule(cmd.GetString("copies"))
 				w, err2 := givenWrites(cmd, copies)
-				if err := errors.Join(err, err2); err != nil {
+				most, err3 := givenQuota(cmd)
+				if err := errors.Join(err, err2, err3); err != nil {
 					return err
 				}
 				b, err := c.Bucket(ctx, cmd.GetStringArg("name"))
@@ -84,10 +90,10 @@ var bucketCommand = &cli.Command{
 				if err != nil {
 					return err
 				}
-				if copies == 0 && w == 0 && archive == nil {
+				if copies == 0 && w == 0 && archive == nil && most == nil {
 					return errors.New("nothing to change was given")
 				}
-				_, err = c.UpdateBucket(ctx, &meta.UpdateBucket{Name: b.Name, Copies: copies, Groups: groups, WriteCopies: w, Archive: archive})
+				_, err = c.UpdateBucket(ctx, &meta.UpdateBucket{Name: b.Name, Copies: copies, Groups: groups, WriteCopies: w, Archive: archive, Quota: most})
 				return err
 			}),
 		},
@@ -99,6 +105,32 @@ var bucketCommand = &cli.Command{
 			}),
 		},
 	},
+}
+
+func quotaFlag(otherwise string) cli.Flag {
+	return &cli.StringFlag{Name: "quota", Usage: "how large its files may get together, like 500GB, or \"none\". Each counts once, however many copies there are (default: " + otherwise + ")"}
+}
+
+func givenQuota(cmd *cli.Command) (*uint64, error) {
+	switch s := cmd.GetString("quota"); s {
+	case "":
+		return nil, nil
+	case "none":
+		return new(uint64), nil
+	default:
+		n, err := humanize.ParseBytes(s)
+		if err != nil || n == 0 {
+			return nil, fmt.Errorf("--quota %q: it is a size like 500GB, or none", s)
+		}
+		return &n, nil
+	}
+}
+
+func quotaText(n uint64) string {
+	if n == 0 {
+		return "none"
+	}
+	return humanize.IBytes(n)
 }
 
 func rule(s string) (int, []meta.Group, error) {

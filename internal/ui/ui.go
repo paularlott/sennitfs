@@ -292,6 +292,8 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 			status = http.StatusBadRequest
 		case meta.Denied, meta.ReadOnly:
 			status = http.StatusForbidden
+		case meta.Quota:
+			status = http.StatusInsufficientStorage
 		case meta.TooBig:
 			status = http.StatusRequestEntityTooLarge
 		case meta.NotActive, meta.Unavailable, meta.NoSession:

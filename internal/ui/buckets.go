@@ -24,6 +24,7 @@ type bucket struct {
 	Archive  *archive `json:"archive"`     // null if chunks stay however old they are
 	Items    int64    `json:"items"`       // files, folders and links
 	Bytes    int64    `json:"bytes"`
+	Quota    uint64   `json:"quota"` // of bytes, 0 for none
 	UID      uint32   `json:"uid"`
 	GID      uint32   `json:"gid"`
 	FileMode string   `json:"fileMode"`
@@ -64,7 +65,7 @@ func toBucket(b *meta.Bucket) bucket {
 	if x := b.Archive; x != nil {
 		i = &archive{meta.ShowGroups(x.Groups), x.After / 1e9}
 	}
-	return bucket{Name: b.Name, Copies: b.Copies, Rule: b.Copying(), Archive: i, Writes: b.Writes(), Items: b.Files, Bytes: b.Bytes, UID: b.UID, GID: b.GID,
+	return bucket{Name: b.Name, Copies: b.Copies, Rule: b.Copying(), Archive: i, Writes: b.Writes(), Items: b.Files, Bytes: b.Bytes, Quota: b.Quota, UID: b.UID, GID: b.GID,
 		FileMode: fmt.Sprintf("%04o", b.FileMode), DirMode: fmt.Sprintf("%04o", b.DirMode), Created: b.Created / 1e6, Chunk: b.ChunkSize, Schedule: toSchedule(b)}
 }
 
@@ -119,6 +120,7 @@ func (s *server) createBucket(w http.ResponseWriter, r *http.Request) error {
 		FileMode string   `json:"fileMode"`
 		DirMode  string   `json:"dirMode"`
 		Chunk    uint32   `json:"chunkSize"`
+		Quota    uint64   `json:"quota"`
 	}
 	if err := input(r, &in); err != nil {
 		return err
@@ -160,7 +162,7 @@ func (s *server) createBucket(w http.ResponseWriter, r *http.Request) error {
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
 	b, err := s.c.CreateBucket(ctx, &meta.CreateBucket{Name: in.Name, Copies: n, Groups: groups, Archive: archiving, WriteCopies: in.Writes, UID: in.UID, GID: in.GID,
-		FileMode: fm, DirMode: dm, ChunkSize: in.Chunk})
+		FileMode: fm, DirMode: dm, ChunkSize: in.Chunk, Quota: in.Quota})
 	if err != nil {
 		return err
 	}
@@ -175,6 +177,7 @@ func (s *server) updateBucket(w http.ResponseWriter, r *http.Request) error {
 		Rule    string   `json:"rule"` // instead of copies
 		Writes  int      `json:"writeCopies"`
 		Archive *archive `json:"archive"` // as it is if it isn't given
+		Quota   *uint64  `json:"quota"`   // so is this
 	}
 	if err := input(r, &in); err != nil {
 		return err
@@ -195,11 +198,11 @@ func (s *server) updateBucket(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
-	b, err := s.c.UpdateBucket(ctx, &meta.UpdateBucket{Name: r.PathValue("bucket"), Copies: in.Copies, Groups: groups, Archive: archiving, WriteCopies: in.Writes})
+	b, err := s.c.UpdateBucket(ctx, &meta.UpdateBucket{Name: r.PathValue("bucket"), Copies: in.Copies, Groups: groups, Archive: archiving, WriteCopies: in.Writes, Quota: in.Quota})
 	if err != nil {
 		return err
 	}
-	s.log.Info("ui: bucket copies changed", "bucket", b.Name, "copies", b.Copying(), "write_copies", b.Writes())
+	s.log.Info("ui: bucket changed", "bucket", b.Name, "copies", b.Copying(), "write_copies", b.Writes(), "quota", b.Quota)
 	reply(w, http.StatusOK, toBucket(b))
 	return nil
 }

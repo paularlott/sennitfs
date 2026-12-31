@@ -1225,3 +1225,18 @@ func TestOwnerOfFolder(t *testing.T) {
 		t.Errorf("%+v %v", i, err)
 	}
 }
+
+func TestQuota(t *testing.T) {
+	g, a := setup(t)
+	most := uint64(10_000)
+	if _, err := g.c.UpdateBucket(t.Context(), &meta.UpdateBucket{Name: "bkt", Quota: &most}); err != nil {
+		t.Fatal(err)
+	}
+	a.want(200, "PUT", "/bkt/a", nil, random(6000))
+	a.want(200, "PUT", "/bkt/a", nil, random(10_000)) // instead of that
+	a.fails(403, "QuotaExceeded", "PUT", "/bkt/b", nil, []byte("x"))
+	a.fails(403, "QuotaExceeded", "PUT", "/bkt/b", []string{"X-Amz-Copy-Source: /bkt/a"}, nil)
+	a.want(200, "PUT", "/bkt/empty", nil, nil)
+	a.want(204, "DELETE", "/bkt/a", nil, nil)
+	a.want(200, "PUT", "/bkt/b", nil, random(10_000))
+}

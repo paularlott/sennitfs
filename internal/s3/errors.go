@@ -75,6 +75,8 @@ func mapError(err error) *s3Error {
 		return &s3Error{http.StatusConflict, "OperationAborted", "It exists already: " + me.Text}
 	case meta.Invalid, meta.CrossBucket:
 		return &s3Error{http.StatusBadRequest, "InvalidArgument", me.Text}
+	case meta.Quota:
+		return &s3Error{http.StatusForbidden, "QuotaExceeded", "There is no room for it: " + me.Text}
 	case meta.TooBig:
 		return &s3Error{http.StatusBadRequest, "EntityTooLarge", me.Text}
 	case meta.Denied:

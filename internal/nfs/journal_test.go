@@ -944,3 +944,44 @@ func (x *journalTest) endSession(gateway string) {
 		x.c.End(id)
 	}
 }
+
+// What isn't saved yet is read here without saving it, so that a database that
+// looks at what it just wrote doesn't have it all saved each time.
+func TestReadHeld(t *testing.T) {
+	x := newJournalTest(t, 3, 2)
+	a := x.machine("a")
+	want := x.steps(a)
+	saved := func() uint64 {
+		i, err := a.c.Inode(a.ctx, x.ino)
+		x.ok(err)
+		return i.Version
+	}
+	x.ok(a.s.flushAll())
+	was := saved()
+	r := rand.New(rand.NewPCG(1, 2))
+	for n := range 60 {
+		b := make([]byte, 1+r.IntN(5000))
+		for k := range b {
+			b[k] = byte(r.Uint32())
+		}
+		off := uint64(r.IntN(len(want) + 9000*(n%5/4))) // past its end now and then
+		x.ok(a.write(x.ino, off, b))
+		want = grown(want, off, b)
+		for range 4 {
+			at := r.IntN(len(want) + 100)
+			size := 1 + r.IntN(8000)
+			got, err := a.read(x.ino, uint64(at), size)
+			x.ok(err)
+			if w := want[min(at, len(want)):min(at+size, len(want))]; !bytes.Equal(got, w) {
+				t.Fatalf("step %d: %d bytes from %d on aren't what was written, %d of them", n, size, at, len(got))
+			}
+		}
+	}
+	if saved() != was {
+		t.Error("it was saved to be read")
+	}
+	x.has(a, want)
+	x.ok(a.s.flushAll())
+	x.has(a, want)
+	x.has(x.machine("b"), want)
+}
