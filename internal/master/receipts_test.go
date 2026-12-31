@@ -25,7 +25,7 @@ func TestRepairNeedsReceipts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.poses = "s3"
+	r.poses = "s1" // which has a copy, so nothing is copied to it
 	r.term.repair(h)
 	if r.term.adopt(p, h, []meta.Copy{found}) {
 		t.Error("a copy was recorded because another than its server said it is good")

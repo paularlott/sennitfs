@@ -100,20 +100,26 @@ func TestDiskCacheSize(t *testing.T) {
 	stay := filepath.Join(l[0].folder(int(h[0])%cacheFolders), "notes.txt")
 	os.WriteFile(stay, x, 0600)
 	var wg sync.WaitGroup
+	var old sync.RWMutex // nobody makes room between the file being made old and its use
 	for _, d := range l {
 		wg.Go(func() {
 			for i := range 2500 {
 				h2, x := randomChunk(20_000)
-				if err := d.save(h2, x); err != nil {
+				old.RLock()
+				err := d.save(h2, x)
+				old.RUnlock()
+				if err != nil {
 					t.Error(err)
 				}
 				if i%50 == 0 {
 					_, path := d.file(h) // as if the last use was long ago
-					old := time.Now().Add(-time.Hour)
-					if d == l[0] {
-						os.Chtimes(path, old, old)
+					old.Lock()
+					if ago := time.Now().Add(-time.Hour); d == l[0] {
+						os.Chtimes(path, ago, ago)
 					}
-					if d.get(h) == nil {
+					x := d.get(h)
+					old.Unlock()
+					if x == nil {
 						t.Error("what is in use went")
 						return
 					}
