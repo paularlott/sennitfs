@@ -3,6 +3,7 @@ package master
 import (
 	"encoding/binary"
 	"testing"
+	"time"
 
 	"github.com/paularlott/sennitfs/internal/meta"
 )
@@ -24,6 +25,7 @@ func BenchmarkPlanCondemned(b *testing.B) {
 		}
 		r.must("condemn-leftovers", &meta.CondemnLeftovers{Copies: l})
 	}
+	r.term.live["s1"].seen = time.Now() // filling it takes a while
 	p, err := r.term.places()
 	if err != nil {
 		b.Fatal(err)
