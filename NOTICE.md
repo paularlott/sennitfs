@@ -29,4 +29,4 @@ Before SennitFS gets an open licence, Paul has to decide that this code may be u
 
 Most of these come with Pebble, the store for metadata. `sentry-go` is one of them: Pebble's error package can use it to report crashes to a server. SennitFS never sets that up, so it sends nothing.
 
-Their full texts have to go with any binary that is given to others. That isn't done yet.
+Their full texts have to go with any binary that is given to others. `task licenses` collects them, and the release zips and the container image have them.

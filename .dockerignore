@@ -1,0 +1,12 @@
+*
+!/go.mod
+!/go.sum
+!/cmd
+!/internal
+!/scripts
+!/third_party
+!/web/ALPINE-LICENSE
+!/NOTICE.md
+!/LICENSE*
+**/.DS_Store
+**/*_test.go

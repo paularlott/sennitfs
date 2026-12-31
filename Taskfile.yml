@@ -1,0 +1,221 @@
+version: "3"
+
+vars:
+  PROJECT_NAME: sennit
+  PLATFORMS: linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
+  BUILD_FLAGS: -trimpath -ldflags="-s -w"
+  OUTPUT_DIR: bin
+  VERSION:
+    sh: go run ./scripts/getversion
+  # Each can be given: task container REGISTRY=me
+  REPO: '{{.REPO | default "paularlott/sennit"}}' # on GitHub, for releases
+  LICENSE_ID: '{{.LICENSE_ID | default ""}}' # SPDX name for Homebrew, such as Apache-2.0
+  REGISTRY: '{{.REGISTRY | default "paularlott"}}'
+  HUB: '{{.HUB | default "registry-1.docker.io/"}}'
+  IMAGE: "{{.REGISTRY}}/{{.PROJECT_NAME}}"
+  IMAGE_PLATFORMS: linux/amd64,linux/arm64
+  BUILD_WITH:
+    sh: |
+      if [ -n "${BUILD_WITH}" ]; then
+        echo "${BUILD_WITH}"
+      elif command -v docker >/dev/null 2>&1; then
+        echo "docker"
+      elif command -v podman >/dev/null 2>&1; then
+        echo "podman"
+      elif command -v container >/dev/null 2>&1; then
+        echo "apple"
+      else
+        echo "none"
+      fi
+
+env:
+  CGO_ENABLED: "0"
+
+tasks:
+  default:
+    desc: Build the binary for this machine
+    cmds:
+      - task: build
+
+  build:
+    desc: Build the binary for this machine
+    cmds:
+      - go build {{.BUILD_FLAGS}} -o {{.OUTPUT_DIR}}/{{.PROJECT_NAME}} ./cmd/sennit
+
+  all:
+    desc: Build the release zips for all platforms, signed for macOS if MACOS_SIGN_IDENTITY is set
+    deps: [licenses]
+    cmds:
+      - for: { var: PLATFORMS }
+        task: build-platform
+        vars: { PLATFORM: "{{.ITEM}}" }
+
+  build-platform:
+    internal: true
+    label: "build-{{.PLATFORM}}"
+    vars:
+      GOOS: '{{splitList "/" .PLATFORM | first}}'
+      GOARCH: '{{splitList "/" .PLATFORM | last}}'
+      STAGE: "{{.OUTPUT_DIR}}/stage/{{.GOOS}}_{{.GOARCH}}"
+      ZIP: "{{.OUTPUT_DIR}}/{{.PROJECT_NAME}}_{{.GOOS}}_{{.GOARCH}}.zip"
+    env:
+      GOOS: "{{.GOOS}}"
+      GOARCH: "{{.GOARCH}}"
+    dotenv: [".env"]
+    cmds:
+      - rm -rf "{{.STAGE}}" "{{.ZIP}}"
+      - mkdir -p "{{.STAGE}}"
+      - go build {{.BUILD_FLAGS}} -o "{{.STAGE}}/{{.PROJECT_NAME}}" ./cmd/sennit
+      - |
+        [ "{{.GOOS}}" = darwin ] || exit 0
+        if [ -n "$MACOS_SIGN_IDENTITY" ]; then
+          # Notarizing needs the hardened runtime and a secure timestamp.
+          codesign --force --timestamp --options runtime --identifier com.paularlott.{{.PROJECT_NAME}} \
+            --sign "$MACOS_SIGN_IDENTITY" "{{.STAGE}}/{{.PROJECT_NAME}}"
+        elif command -v codesign >/dev/null 2>&1; then
+          codesign --force --sign - "{{.STAGE}}/{{.PROJECT_NAME}}"
+        else
+          echo "no codesign here: {{.GOOS}}/{{.GOARCH}} is left as Go made it" >&2
+        fi
+      - cp NOTICE.md "{{.OUTPUT_DIR}}/THIRD_PARTY_LICENSES.txt" "{{.STAGE}}/"
+      - if [ -f LICENSE.txt ]; then cp LICENSE.txt "{{.STAGE}}/"; fi
+      - zip -q -j -X "{{.ZIP}}" "{{.STAGE}}"/*
+      - rm -rf "{{.STAGE}}"
+
+  licenses:
+    desc: Collect the licence texts of all that is in the binaries
+    cmds:
+      - go run ./scripts/licenses -out {{.OUTPUT_DIR}}/THIRD_PARTY_LICENSES.txt -platforms "{{.PLATFORMS}}"
+
+  notarize-macos:
+    desc: Have Apple notarize the signed macOS binaries (NOTARY_* in .env)
+    dotenv: [".env"]
+    cmds:
+      - |
+        if [ -z "$NOTARY_KEY" ] || [ -z "$NOTARY_KEY_ID" ] || [ -z "$NOTARY_ISSUER" ]; then
+          echo "NOTARY_KEY, NOTARY_KEY_ID and NOTARY_ISSUER must be set: see .env.example" >&2
+          exit 1
+        fi
+        key=$NOTARY_KEY
+        case $key in "~/"*) key="$HOME/${key#\~/}" ;; esac
+        [ -f "$key" ] || { echo "Notary API key not found: $key" >&2; exit 1; }
+        notary() { xcrun notarytool "$@" --key "$key" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER"; }
+
+        stage=$(mktemp -d "${TMPDIR:-/tmp}/sennit-notarize.XXXXXX") || exit 1
+        trap 'rm -rf "$stage"' EXIT
+        for arch in amd64 arm64; do
+          ditto -x -k "{{.OUTPUT_DIR}}/{{.PROJECT_NAME}}_darwin_$arch.zip" "$stage/submit/$arch" || exit 1
+          if ! codesign -dvv "$stage/submit/$arch/{{.PROJECT_NAME}}" 2>&1 | grep -q '^Authority=Developer ID Application'; then
+            echo "{{.PROJECT_NAME}} ($arch) is not Developer ID signed: set MACOS_SIGN_IDENTITY in .env and run task all" >&2
+            exit 1
+          fi
+        done
+        # The ticket can't be stapled to a bare executable: macOS asks Apple for it.
+        ditto -c -k --keepParent "$stage/submit" "$stage/submit.zip" || exit 1
+        result=$(notary submit "$stage/submit.zip" --wait --output-format json) || true
+        echo "$result"
+        status=$(echo "$result" | jq -r '.status // empty')
+        if [ "$status" != "Accepted" ]; then
+          id=$(echo "$result" | jq -r '.id // empty')
+          echo "Notarization failed (status: ${status:-unknown})" >&2
+          if [ -n "$id" ]; then notary log "$id" >&2; fi
+          exit 1
+        fi
+
+  checksums:
+    desc: Show the checksums of the zips
+    cmds:
+      - shasum -a 256 {{.OUTPUT_DIR}}/*.zip
+
+  homebrew-formula:
+    desc: Write the Homebrew formula to ../homebrew-tap, to be committed there
+    cmds:
+      - go run ./scripts/homebrew-formula -bin {{.OUTPUT_DIR}} -out {{.TAP | default "../homebrew-tap"}} -repo {{.REPO}} -license "{{.LICENSE_ID}}"
+
+  container-local:
+    desc: Build the container image for this machine only, without pushing it
+    cmds:
+      - |
+        case "{{.BUILD_WITH}}" in
+        docker | podman) {{.BUILD_WITH}} build --tag {{.IMAGE}}:{{.VERSION}} --build-arg VERSION={{.VERSION}} --build-arg DOCKER_HUB={{.HUB}} . ;;
+        apple) container build --tag {{.IMAGE}}:{{.VERSION}} --build-arg VERSION={{.VERSION}} --build-arg DOCKER_HUB={{.HUB}} . ;;
+        *) echo "none of docker, podman and container is here" >&2; exit 1 ;;
+        esac
+
+  container:
+    desc: Build the container image for amd64 and arm64 and PUSH it to Docker Hub
+    cmds:
+      - |
+        set -e
+        echo "With {{.BUILD_WITH}}, for {{.IMAGE_PLATFORMS}}"
+        args="--platform {{.IMAGE_PLATFORMS}} --build-arg VERSION={{.VERSION}} --build-arg DOCKER_HUB={{.HUB}}"
+        case "{{.BUILD_WITH}}" in
+        docker)
+          docker buildx build $args --tag {{.IMAGE}}:{{.VERSION}} --tag {{.IMAGE}}:latest --push .
+          ;;
+        podman)
+          podman manifest rm {{.IMAGE}}:{{.VERSION}} 2>/dev/null || true
+          podman manifest create {{.IMAGE}}:{{.VERSION}}
+          podman build $args --manifest {{.IMAGE}}:{{.VERSION}} .
+          podman manifest push {{.IMAGE}}:{{.VERSION}} docker://{{.HUB}}{{.IMAGE}}:{{.VERSION}}
+          podman manifest push {{.IMAGE}}:{{.VERSION}} docker://{{.HUB}}{{.IMAGE}}:latest
+          ;;
+        apple)
+          container build $args --tag {{.IMAGE}}:{{.VERSION}} .
+          container image tag {{.IMAGE}}:{{.VERSION}} {{.IMAGE}}:latest
+          container image push {{.IMAGE}}:{{.VERSION}}
+          container image push {{.IMAGE}}:latest
+          ;;
+        *) echo "none of docker, podman and container is here" >&2; exit 1 ;;
+        esac
+
+  test:
+    desc: Run the Go tests
+    cmds:
+      - go vet ./...
+      - go test ./...
+
+  clean:
+    desc: Remove what the build made
+    cmds:
+      - rm -rf {{.OUTPUT_DIR}}/stage {{.OUTPUT_DIR}}/{{.PROJECT_NAME}} {{.OUTPUT_DIR}}/{{.PROJECT_NAME}}_*.zip {{.OUTPUT_DIR}}/THIRD_PARTY_LICENSES.txt
+
+  release-check:
+    desc: Check that this can be released
+    cmds:
+      - |
+        bad=0
+        no() { echo "not ready: $1" >&2; bad=1; }
+        [ -f LICENSE.txt ] || no "there is no LICENSE.txt. See NOTICE.md: a licence has to be chosen, also for what came from Knot Pro"
+        [ -n "{{.LICENSE_ID}}" ] || no "LICENSE_ID isn't set, which Homebrew shows"
+        [ -z "$(git status --porcelain)" ] || no "there are changes that aren't committed"
+        git remote get-url origin >/dev/null 2>&1 || no "there is no remote called origin"
+        [ -d "{{.TAP | default "../homebrew-tap"}}" ] || no "there is no ../homebrew-tap"
+        if git rev-parse -q --verify "refs/tags/v{{.VERSION}}" >/dev/null && [ "$(git rev-parse "v{{.VERSION}}^{commit}")" != "$(git rev-parse HEAD)" ]; then
+          no "v{{.VERSION}} is another commit: raise Version in internal/version"
+        fi
+        exit $bad
+
+  release:
+    desc: Tag, build, notarize, PUSH the image, make the GitHub release and write the Homebrew formula
+    cmds:
+      - task: release-check
+      - task: all
+      # Before anything is pushed or published, so a rejection stops here.
+      - task: notarize-macos
+      - task: tag
+      - task: container
+      - task: create-release
+      - task: checksums
+      - task: homebrew-formula
+
+  tag:
+    desc: Tag this commit with the version and push the tag
+    cmds:
+      - git rev-parse -q --verify "refs/tags/v{{.VERSION}}" >/dev/null || git tag -a v{{.VERSION}} -m "Release {{.VERSION}}"
+      - git push origin v{{.VERSION}}
+
+  create-release:
+    internal: true
+    cmds:
+      - gh release create v{{.VERSION}} {{.OUTPUT_DIR}}/{{.PROJECT_NAME}}_*.zip --repo {{.REPO}} --verify-tag -t "Release {{.VERSION}}" -n "SennitFS {{.VERSION}}"

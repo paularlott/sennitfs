@@ -49,7 +49,7 @@ That is a whole cluster on this machine, with a web UI at http://127.0.0.1:7780 
 | [Snapshots](docs/snapshots.md) | [Web UI](docs/web-ui.md) | |
 | [Copying within the storage](docs/clone.md) | [Command line](docs/cli.md) | |
 | [Sending to another cluster](docs/send.md) | | |
-| [Databases and virtual machines](docs/databases.md) | | |
+| [Databases and virtual machines](docs/databases.md) | [In a container](docs/docker.md) | [Building and releasing](docs/releasing.md) |
 
 **The name:** *sennit* is a sailors' word for cord braided by hand from several strands. None of them is the rope, and it holds when one parts. Here the strands are your machines.
 
