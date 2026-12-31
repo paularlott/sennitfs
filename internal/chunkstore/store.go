@@ -90,6 +90,8 @@ type store struct {
 	coming atomic.Int64 // bytes of chunks on their way to the writer
 
 	sums *sums // for reading parts of chunks
+
+	reads, writes atomic.Uint64
 }
 
 // op is something for the writer to do.
@@ -626,6 +628,7 @@ func (s *store) write(ops []*op) error {
 		if len(buf) == 0 {
 			return nil
 		}
+		s.writes.Add(1)
 		_, err := p.f.WriteAt(buf, bufAt)
 		bufAt += int64(len(buf))
 		buf = buf[:0]
@@ -644,6 +647,7 @@ func (s *store) write(ops []*op) error {
 		if err := out(); err != nil {
 			return err
 		}
+		s.writes.Add(1)
 		_, err := p.f.WriteAt(r.data, bufAt)
 		bufAt += int64(len(r.data))
 		return err
@@ -920,6 +924,7 @@ func (s *store) stored(h Hash, fn func(e *entry, f *os.File) error) (e *entry, e
 func (s *store) read(h Hash) (data, b []byte, packed bool, at place, err error) {
 	e, err := s.stored(h, func(e *entry, f *os.File) error {
 		b = make([]byte, e.size, e.size+1)
+		s.reads.Add(1)
 		_, err := f.ReadAt(b, int64(e.at))
 		return err
 	})
@@ -1039,6 +1044,7 @@ func (s *store) Usage() (u Usage, err error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	u.Used, u.Chunks = uint64(s.total.data), s.total.chunks
+	u.Reads, u.Writes = s.reads.Load(), s.writes.Load()
 	// What only compacting gives back is as good as free. That of the pack
 	// being written to as well: without it a disk that chunks were moved off
 	// would look as full as before.

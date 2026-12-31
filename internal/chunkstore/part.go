@@ -337,6 +337,7 @@ func (s *store) part(h Hash, k *known, off, n int) (*Part, error) {
 			return nil
 		}
 		k.at.Store(&place{e.pack, int64(e.at)})
+		s.reads.Add(1)
 		_, err := f.ReadAt(b, int64(e.at)+int64(at))
 		return err
 	})
@@ -375,6 +376,7 @@ func (s *store) readAt(at place, b []byte, off int64) bool {
 	if p.gone {
 		return false
 	}
+	s.reads.Add(1)
 	_, err := p.f.ReadAt(b, at.at+off)
 	return err == nil
 }

@@ -62,6 +62,7 @@ type disk struct {
 	id       string
 	err      error
 	bad      atomic.Int32 // failures in a row
+	meter    meter
 }
 
 type Server struct {
@@ -80,7 +81,8 @@ type Server struct {
 	started                                         time.Time
 	read, reads, written, writes, copied, copiesHad atomic.Uint64
 
-	idle *reads // when chunks were read, if that matters
+	meter meter
+	idle  *reads // when chunks were read, if that matters
 
 	mu    sync.Mutex
 	epoch uint64
@@ -355,6 +357,8 @@ func (s *Server) status() (list []meta.DiskStatus, disks []meta.Disk) {
 			st.Error = err.Error()
 		} else {
 			st.Total, st.Free, st.Used, st.Chunks, st.Up = u.Total, u.Free, u.Used, uint64(u.Chunks), true
+			r := d.meter.add(time.Now(), u.Reads, u.Writes+d.journals.Writes())
+			st.Reads, st.Writes = r[0], r[1]
 		}
 		d.mu.RUnlock()
 		list = append(list, st)
@@ -366,8 +370,11 @@ func (s *Server) status() (list []meta.DiskStatus, disks []meta.Disk) {
 }
 
 func (s *Server) traffic() meta.Traffic {
-	return meta.Traffic{Instance: s.instance, Uptime: int64(time.Since(s.started)), Read: s.read.Load(), Reads: s.reads.Load(),
+	t := meta.Traffic{Instance: s.instance, Uptime: int64(time.Since(s.started)), Read: s.read.Load(), Reads: s.reads.Load(),
 		Written: s.written.Load(), Writes: s.writes.Load(), Copied: s.copied.Load(), Copies: s.copiesHad.Load()}
+	r := s.meter.add(time.Now(), t.Read, t.Written, t.Copied, t.Reads, t.Writes, t.Copies)
+	t.Now = meta.Rates{Read: r[0], Written: r[1], Copied: r[2], Reads: r[3], Writes: r[4], Copies: r[5]}
+	return t
 }
 
 // hello keeps the active master told that this server is here.

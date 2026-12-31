@@ -42,6 +42,8 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 	fmt.Fprintln(w)
 	servers(w, s)
 	fmt.Fprintln(w)
+	activity(w, s)
+	fmt.Fprintln(w)
 	r := s.Repair
 	if r.LastRound == 0 {
 		fmt.Fprintln(w, "chunks\tnot looked through yet by this master")
@@ -95,6 +97,26 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 		fmt.Fprintf(w, "draining %s\t%s\n", what, state)
 	}
 	return nil
+}
+
+// activity shows what clients do now, and copying between chunk servers.
+func activity(w *tabwriter.Writer, s *meta.Status) {
+	fmt.Fprintln(w, "BY CLIENTS NOW\tIOPS\tREADS/S\tREAD\tWRITES/S\tWRITTEN\tCOPIED FROM OTHERS")
+	var all meta.Rates
+	row := func(name string, r meta.Rates) {
+		size := func(x float64) string { return humanize.Bytes(uint64(x)) + "/s" }
+		fmt.Fprintf(w, "%s\t%.0f\t%.0f\t%s\t%.0f\t%s\t%s\n", name, r.Reads+r.Writes, r.Reads, size(r.Read), r.Writes, size(r.Written), size(r.Copied))
+	}
+	for _, x := range s.Servers {
+		if !x.Up {
+			continue
+		}
+		r := x.Traffic.Now
+		row("on "+x.ID, r)
+		all.Read, all.Written, all.Copied = all.Read+r.Read, all.Written+r.Written, all.Copied+r.Copied
+		all.Reads, all.Writes = all.Reads+r.Reads, all.Writes+r.Writes
+	}
+	row("whole cluster", all)
 }
 
 // fullness says how full the disks are that chunks are kept even on. That is

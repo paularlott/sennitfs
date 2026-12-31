@@ -80,6 +80,7 @@
           <div class="card tile"><dt><span class="key key-1"></span>Reading</dt><dd x-text="nowRate('read')"></dd><p>from the chunk servers</p></div>
           <div class="card tile"><dt><span class="key key-2"></span>Writing</dt><dd x-text="nowRate('written')"></dd><p>all copies written by clients</p></div>
           <div class="card tile"><dt><span class="key key-3"></span>Copying</dt><dd x-text="nowRate('copied')"></dd><p>between chunk servers</p></div>
+          <div class="card tile"><dt>IOPS</dt><dd x-text="iops()"></dd><p x-text="iopsText()"></p></div>
           <div class="card tile"><dt>Files locked</dt><dd x-text="lockedText()"></dd><p>by programs, at this moment</p></div>
           <div class="card tile"><dt>Disk space</dt><dd x-text="spaceText()"></dd>
             <progress class="meter" max="100" :value="spacePercent()" :class="{ full: spacePercent() > 90 }" aria-label="Disk space in use"></progress></div>
@@ -98,6 +99,9 @@
           <section class="card span"><div class="head"><h2>Throughput</h2>
             <div class="legend push"><span><i class="key key-1"></i>Read</span><span><i class="key key-2"></i>Write</span><span><i class="key key-3"></i>Copied between servers</span></div></div>
             <div class="chart tall" id="g-traffic"></div></section>
+          <section class="card span"><div class="head"><h2>IOPS</h2><span class="dim">reads and writes by clients a second</span>
+            <div class="legend push"><span><i class="key key-1"></i>Reads</span><span><i class="key key-2"></i>Writes</span></div></div>
+            <div class="chart" id="g-iops"></div></section>
           <section class="card"><div class="head"><h2>Requests to the active master</h2>
             <div class="legend push"><span><i class="key key-1"></i>Questions</span><span><i class="key key-2"></i>Changes</span></div></div>
             <div class="chart" id="g-requests"></div></section>
@@ -109,10 +113,10 @@
         </div>
         <section class="card scroll" x-show="asTable" tabindex="0" aria-label="Activity as a table">
           <table class="tbl">
-            <thead><tr><th>Time</th><th>Health</th><th class="num">Read</th><th class="num">Write</th><th class="num">Copied</th><th class="num">Questions</th><th class="num">Changes</th><th class="num">Too few copies</th></tr></thead>
+            <thead><tr><th>Time</th><th>Health</th><th class="num">Read</th><th class="num">Write</th><th class="num">Copied</th><th class="num">Reads/s</th><th class="num">Writes/s</th><th class="num">Questions</th><th class="num">Changes</th><th class="num">Too few copies</th></tr></thead>
             <tbody>
               <template x-for="r in rows" :key="r.at">
-                <tr><td x-text="r.time"></td><td x-text="r.health"></td><td class="num" x-text="r.read"></td><td class="num" x-text="r.written"></td><td class="num" x-text="r.copied"></td><td class="num" x-text="r.queries"></td><td class="num" x-text="r.changes"></td><td class="num" x-text="r.under"></td></tr>
+                <tr><td x-text="r.time"></td><td x-text="r.health"></td><td class="num" x-text="r.read"></td><td class="num" x-text="r.written"></td><td class="num" x-text="r.copied"></td><td class="num" x-text="r.reads"></td><td class="num" x-text="r.writes"></td><td class="num" x-text="r.queries"></td><td class="num" x-text="r.changes"></td><td class="num" x-text="r.under"></td></tr>
               </template>
             </tbody>
           </table>
@@ -136,9 +140,9 @@
                   <button class="btn push" type="button" :disabled="busy || stale()" @click="askTags(s)" :aria-label="'Tags of ' + s.id">Tags</button>
                 </div>
                 <dl class="flows">
-                  <div><dt><i class="key key-1"></i>Read</dt><dd x-text="rate(s.read)"></dd></div>
-                  <div><dt><i class="key key-2"></i>Write</dt><dd x-text="rate(s.written)"></dd></div>
-                  <div><dt><i class="key key-3"></i>Copied in</dt><dd x-text="rate(s.copied)"></dd></div>
+                  <div><dt><i class="key key-1"></i>Read</dt><dd x-text="rate(s.read)"></dd><dd class="times" x-text="times(s.reads, 'reads')"></dd></div>
+                  <div><dt><i class="key key-2"></i>Write</dt><dd x-text="rate(s.written)"></dd><dd class="times" x-text="times(s.writes, 'writes')"></dd></div>
+                  <div><dt><i class="key key-3"></i>Copied in</dt><dd x-text="rate(s.copied)"></dd><dd class="times" x-text="times(s.copies, 'copies')"></dd></div>
                 </dl>
                 <p class="dim" x-show="!s.disks.length">No disk is reported.</p>
                 <template x-for="d in s.disks" :key="d.id">
@@ -146,6 +150,7 @@
                     <div class="row"><span class="mono any" x-text="d.path || d.id"></span><strong class="push" x-text="d.total ? diskPercent(d) + '%' : ''"></strong></div>
                     <progress class="meter" max="100" :value="diskPercent(d)" :class="{ full: diskPercent(d) > 90 }" :aria-label="'Used on ' + d.path"></progress>
                     <span class="dim" x-text="diskText(d) + ' · ' + number(d.chunks) + ' chunks'"></span>
+                    <span class="dim" x-show="d.up" x-text="'IOPS: ' + times(d.reads, 'reads') + ', ' + times(d.writes, 'writes')"></span>
                     <strong class="bad-text" x-show="diskState(d)" x-text="diskState(d)"></strong>
                     <span class="dim any" x-show="d.tags.length" x-text="'Tags: ' + d.tags.join(', ')"></span>
                     <div class="row disk-drain">

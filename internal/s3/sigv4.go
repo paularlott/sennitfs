@@ -129,7 +129,7 @@ func parseSignature(r *http.Request, q url.Values, now time.Time) (*sigRequest, 
 	}
 	for k := range r.Header {
 		k = strings.ToLower(k)
-		if !strings.HasPrefix(k, "x-amz-") && !strings.HasPrefix(k, "x-sennit-") || slices.Contains(sr.SignedHeaders, k) {
+		if !strings.HasPrefix(k, "x-amz-") && !strings.HasPrefix(k, "x-sennitfs-") || slices.Contains(sr.SignedHeaders, k) {
 			continue
 		}
 		if k == "x-amz-content-sha256" && !sr.Presigned {

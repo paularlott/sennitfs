@@ -426,25 +426,25 @@ func (rq *request) createBucket() error {
 	}
 	copies := 0 // as many as fit the cluster
 	var groups []meta.Group
-	if v := rq.r.Header.Get("X-Sennit-Copies"); v != "" {
+	if v := rq.r.Header.Get("X-SennitFS-Copies"); v != "" {
 		var err error
 		if copies, groups, err = meta.ParseCopies(v); err != nil {
-			return invalid("x-sennit-copies: " + err.Error())
+			return invalid("x-sennitfs-copies: " + err.Error())
 		}
 	}
 	writes := meta.DefaultWriteCopies
-	if v := rq.r.Header.Get("X-Sennit-Write-Copies"); v != "" {
+	if v := rq.r.Header.Get("X-SennitFS-Write-Copies"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 || n > 9 || copies > 0 && n > copies {
-			return invalid("x-sennit-write-copies must be from 1 to the number of copies")
+			return invalid("x-sennitfs-write-copies must be from 1 to the number of copies")
 		}
 		writes = n
 	}
 	chunk := uint64(0)
-	if v := rq.r.Header.Get("X-Sennit-Chunk-Size"); v != "" {
+	if v := rq.r.Header.Get("X-SennitFS-Chunk-Size"); v != "" {
 		var err error
 		if chunk, err = strconv.ParseUint(v, 10, 32); err != nil || !meta.ValidChunkSize(chunk) {
-			return invalid("x-sennit-chunk-size must be a power of 2 from 4096 to 4194304")
+			return invalid("x-sennitfs-chunk-size must be a power of 2 from 4096 to 4194304")
 		}
 	}
 	_, err := rq.s.c.CreateBucket(rq.ctx, &meta.CreateBucket{Name: rq.bucket, Copies: copies, Groups: groups, WriteCopies: writes, ChunkSize: uint32(chunk), UID: rq.user.UID, GID: rq.user.GID})

@@ -19,7 +19,7 @@ type history struct {
 	coarse []sample // one for each minute, for a day
 	minute []sample // of the minute now
 	last   map[string]counted
-	rates  map[string][3]float64 // of each chunk server, now
+	rates  map[string][6]float64 // of each chunk server, now
 }
 
 const (
@@ -32,6 +32,7 @@ type sample struct {
 	at                    time.Time
 	health                int // see below
 	read, written, copied float64
+	reads, writes         float64 // of clients, a second
 	queries, changes      float64
 	used, under           float64
 }
@@ -47,7 +48,7 @@ const (
 type counted struct {
 	instance string
 	uptime   int64
-	n        [3]uint64
+	n        [6]uint64
 }
 
 var unknown = math.NaN()
@@ -55,7 +56,7 @@ var unknown = math.NaN()
 // rate is how much was added a second since the last time. Its own clock is
 // used, as what it said may be some seconds old. Something seen for the first
 // time has none, but a process that was restarted began at zero.
-func (h *history) rate(id string, now counted) (r [3]float64, ok bool) {
+func (h *history) rate(id string, now counted) (r [6]float64, ok bool) {
 	was, seen := h.last[id]
 	h.last[id] = now
 	if !seen {
@@ -82,9 +83,9 @@ func (h *history) add(at time.Time, st *meta.Status) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.last == nil {
-		h.last, h.rates = map[string]counted{}, map[string][3]float64{}
+		h.last, h.rates = map[string]counted{}, map[string][6]float64{}
 	}
-	s := sample{at, silent, unknown, unknown, unknown, unknown, unknown, unknown, unknown}
+	s := sample{at, silent, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown}
 	if st == nil {
 		clear(h.rates)
 	} else {
@@ -97,17 +98,17 @@ func (h *history) add(at time.Time, st *meta.Status) {
 			s.health = warn
 		}
 		s.used, s.under = 0, float64(st.Repair.Under)
-		var sum [3]float64
+		var sum [6]float64
 		known := false
 		for _, v := range st.Servers {
 			for _, d := range v.DiskStats {
 				s.used += float64(d.Used)
 			}
 			if !v.Up {
-				h.rates[v.ID] = [3]float64{}
+				h.rates[v.ID] = [6]float64{}
 				continue
 			}
-			r, ok := h.rate(v.ID, counted{v.Traffic.Instance, v.Traffic.Uptime, [3]uint64{v.Traffic.Read, v.Traffic.Written, v.Traffic.Copied}})
+			r, ok := h.rate(v.ID, counted{v.Traffic.Instance, v.Traffic.Uptime, [6]uint64{v.Traffic.Read, v.Traffic.Written, v.Traffic.Copied, v.Traffic.Reads, v.Traffic.Writes, v.Traffic.Copies}})
 			if ok {
 				known = true
 				for i := range sum {
@@ -116,10 +117,10 @@ func (h *history) add(at time.Time, st *meta.Status) {
 			}
 		}
 		if known {
-			s.read, s.written, s.copied = sum[0], sum[1], sum[2]
+			s.read, s.written, s.copied, s.reads, s.writes = sum[0], sum[1], sum[2], sum[3], sum[4]
 		}
 		if w := st.Work; w.Instance != "" {
-			if r, ok := h.rate("\x00master", counted{w.Instance, w.Uptime, [3]uint64{w.Queries, w.Changes}}); ok {
+			if r, ok := h.rate("\x00master", counted{w.Instance, w.Uptime, [6]uint64{w.Queries, w.Changes}}); ok {
 				s.queries, s.changes = r[0], r[1]
 			}
 		}
@@ -160,7 +161,8 @@ func mean(l []sample) sample {
 		func(s *sample) *float64 { return &s.read }, func(s *sample) *float64 { return &s.written },
 		func(s *sample) *float64 { return &s.copied }, func(s *sample) *float64 { return &s.queries },
 		func(s *sample) *float64 { return &s.changes }, func(s *sample) *float64 { return &s.used },
-		func(s *sample) *float64 { return &s.under },
+		func(s *sample) *float64 { return &s.under }, func(s *sample) *float64 { return &s.reads },
+		func(s *sample) *float64 { return &s.writes },
 	} {
 		of(get)
 	}
@@ -197,6 +199,7 @@ func (h *history) fill(o *overview) {
 	for i := range o.Servers {
 		if r, ok := h.rates[o.Servers[i].ID]; ok {
 			o.Servers[i].Read, o.Servers[i].Written, o.Servers[i].Copied = &r[0], &r[1], &r[2]
+			o.Servers[i].Reads, o.Servers[i].Writes, o.Servers[i].Copies = &r[3], &r[4], &r[5]
 		}
 	}
 }
@@ -209,6 +212,8 @@ type past struct {
 	Read    []*float64 `json:"read"`    // bytes a second, as the others
 	Written []*float64 `json:"written"`
 	Copied  []*float64 `json:"copied"`
+	Reads   []*float64 `json:"reads"` // by clients, a second
+	Writes  []*float64 `json:"writes"`
 	Queries []*float64 `json:"queries"` // requests a second
 	Changes []*float64 `json:"changes"`
 	Used    []*float64 `json:"used"` // bytes
@@ -250,6 +255,8 @@ func (h *history) since(now time.Time, d time.Duration) *past {
 		add(&p.Read, s.read)
 		add(&p.Written, s.written)
 		add(&p.Copied, s.copied)
+		add(&p.Reads, s.reads)
+		add(&p.Writes, s.writes)
 		add(&p.Queries, s.queries)
 		add(&p.Changes, s.changes)
 		add(&p.Used, s.used)

@@ -34,6 +34,9 @@ type (
 		Used   uint64 `json:"used"`
 		Chunks uint64 `json:"chunks"`
 		Up     bool   `json:"up"`
+		// How often a second its files are read and written, for whatever reason.
+		Reads  float64 `json:"reads"`
+		Writes float64 `json:"writes"`
 		// Draining: it alone is being emptied.
 		Draining bool     `json:"draining"`
 		Tags     []string `json:"tags"` // its own, those of the server aside
@@ -51,6 +54,10 @@ type (
 		Read    *float64 `json:"read"`
 		Written *float64 `json:"written"`
 		Copied  *float64 `json:"copied"`
+		// How many a second.
+		Reads  *float64 `json:"reads"`
+		Writes *float64 `json:"writes"`
+		Copies *float64 `json:"copies"`
 	}
 	repair struct {
 		// Checked is when the last full round over all chunks ended, Unix ms;
@@ -176,7 +183,7 @@ func summarise(st *meta.Status) *overview {
 		}
 		for _, d := range v.DiskStats {
 			c.Disks = append(c.Disks, disk{ID: d.ID, Path: d.Path, Error: d.Error, Total: d.Total, Free: d.Free,
-				Used: d.Used, Chunks: d.Chunks, Up: d.Up && v.Up, Draining: slices.Contains(v.DrainDisks, d.ID), Tags: append([]string{}, v.DiskTags[d.ID]...)})
+				Used: d.Used, Chunks: d.Chunks, Reads: d.Reads, Writes: d.Writes, Up: d.Up && v.Up, Draining: slices.Contains(v.DrainDisks, d.ID), Tags: append([]string{}, v.DiskTags[d.ID]...)})
 			if slices.Contains(v.DrainDisks, d.ID) {
 				say(&warns, "Disk %s on %s is draining.", d.Path, v.ID)
 			}

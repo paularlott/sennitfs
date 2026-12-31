@@ -182,7 +182,7 @@ func secured(next http.Handler) http.Handler {
 
 // Header is what a request that changes something has to carry. Another site
 // can't make a browser send it without asking first, which is never allowed.
-const Header = "X-Sennit"
+const Header = "X-SennitFS"
 
 func csrf(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

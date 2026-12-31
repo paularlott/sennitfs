@@ -216,7 +216,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     async api(method, url, body) {
-      const opts = { method, headers: { 'X-Sennit': '1' }, credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(method === 'GET' ? 8000 : 40000) };
+      const opts = { method, headers: { 'X-SennitFS': '1' }, credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(method === 'GET' ? 8000 : 40000) };
       if (body !== undefined) {
         opts.headers['Content-Type'] = 'application/json';
         opts.body = JSON.stringify(body);
@@ -392,6 +392,25 @@ document.addEventListener('alpine:init', () => {
       return l.length ? this.rate(l.reduce((a, b) => a + b, 0)) : '–';
     },
 
+    // How many of something there are a second.
+    times(x, what) {
+      return (x === null || x === undefined ? '–' : this.number(Math.round(x))) + ' ' + what + '/s';
+    },
+
+    nowTimes(what) {
+      const l = this.status.servers.map(s => s[what]).filter(x => x !== null);
+      return l.length ? l.reduce((a, b) => a + b, 0) : null;
+    },
+
+    iops() {
+      const r = this.nowTimes('reads'), w = this.nowTimes('writes');
+      return r === null ? '–' : this.number(Math.round(r + w));
+    },
+
+    iopsText() {
+      return this.times(this.nowTimes('reads'), 'reads') + ', ' + this.times(this.nowTimes('writes'), 'writes');
+    },
+
     lockedText() {
       return this.number(this.status.locked) + (this.status.locked >= 10000 ? '+' : '');
     },
@@ -468,7 +487,7 @@ document.addEventListener('alpine:init', () => {
       const p = this.past, many = x => (x === null ? '–' : this.perSecond(x));
       this.rows = p.at.map((at, i) => ({
         at, time: this.clock(at), health: this.healthName(p.health[i]), read: this.rate(p.read[i]), written: this.rate(p.written[i]),
-        copied: this.rate(p.copied[i]), queries: many(p.queries[i]), changes: many(p.changes[i]), under: p.under[i] === null ? '–' : this.number(Math.round(p.under[i])),
+        copied: this.rate(p.copied[i]), reads: many(p.reads[i]), writes: many(p.writes[i]), queries: many(p.queries[i]), changes: many(p.changes[i]), under: p.under[i] === null ? '–' : this.number(Math.round(p.under[i])),
       })).reverse();
     },
 
@@ -481,6 +500,7 @@ document.addEventListener('alpine:init', () => {
       const p = this.past;
       const whole = x => this.number(Math.round(x));
       graph('g-traffic', p, [['Read', p.read, 1], ['Write', p.written, 2], ['Copied', p.copied, 3]], x => this.bytes(x) + '/s', 1e6, x => this.clock(x));
+      graph('g-iops', p, [['Reads', p.reads, 1], ['Writes', p.writes, 2]], x => this.perSecond(x), 10, x => this.clock(x));
       graph('g-requests', p, [['Questions', p.queries, 1], ['Changes', p.changes, 2]], x => this.perSecond(x), 10, x => this.clock(x));
       graph('g-under', p, [['Too few copies', p.under, 1]], whole, 10, x => this.clock(x));
       strip('g-health', p, h => this.healthName(h), x => this.clock(x));

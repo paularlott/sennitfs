@@ -63,6 +63,8 @@ func (c *cluster) move() {
 		t, wave := &c.done[i], 1+0.6*math.Sin(at/17+float64(i)/3)+0.25*rand.Float64()
 		t.Instance, t.Uptime = "demo", int64(now.Sub(c.begun))+1
 		t.Read += uint64(d * wave * 38e6)
+		t.Reads += uint64(d * wave * 640)
+		t.Writes += uint64(d * (1 + math.Sin(at/41)) * 210)
 		t.Written += uint64(d * (1 + math.Sin(at/41)) * 21e6 * (0.9 + 0.2*rand.Float64()))
 		if int(at)%90 > 55 {
 			t.Copied += uint64(d * 14e6)
@@ -107,9 +109,9 @@ func (c *cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 		s := &st.Servers[n]
 		s.Traffic = c.done[n]
 		s.Addr = fmt.Sprintf("10.0.0.%d:7100", 21+n)
-		s.DiskStats = []meta.DiskStatus{{ID: s.Disks[0].ID, Path: "/srv/sennitfs/disk1", Total: 2e12, Free: uint64(2e12) - uint64(n+3)*137e9, Used: uint64(n+3) * 130e9, Chunks: uint64(c.Stored(s.ID)), Up: true}}
+		s.DiskStats = []meta.DiskStatus{{ID: s.Disks[0].ID, Path: "/srv/sennitfs/disk1", Total: 2e12, Free: uint64(2e12) - uint64(n+3)*137e9, Used: uint64(n+3) * 130e9, Chunks: uint64(c.Stored(s.ID)), Up: true, Reads: 655, Writes: 148}}
 	}
-	st.Servers[1].DiskStats = append(st.Servers[1].DiskStats, meta.DiskStatus{ID: "disk-s2b", Path: "/srv/sennitfs/disk2", Total: 1e12, Free: 60e9, Used: 900e9, Chunks: 88000, Up: true})
+	st.Servers[1].DiskStats = append(st.Servers[1].DiskStats, meta.DiskStatus{ID: "disk-s2b", Path: "/srv/sennitfs/disk2", Total: 1e12, Free: 60e9, Used: 900e9, Chunks: 88000, Up: true, Reads: 12, Writes: 3})
 	for _, s := range st.Servers {
 		for _, d := range s.DiskStats {
 			if slices.Contains(s.DrainDisks, d.ID) {

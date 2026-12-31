@@ -90,6 +90,9 @@ type Usage struct {
 	Total, Free uint64 // of the filesystem without Options.MinFree, or of Options.Limit if that is less
 	Used        uint64 // bytes of live chunk data as stored, each chunk counted once
 	Chunks      int64  // different chunks, however many stamps they have
+	// Reads and Writes are how often packs were read and written since Open. What
+	// the kernel had in memory counts too, and the index doesn't.
+	Reads, Writes uint64
 }
 
 // Options for Open.

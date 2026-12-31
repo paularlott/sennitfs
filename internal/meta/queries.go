@@ -160,6 +160,12 @@ type (
 		Uptime                int64
 		Read, Written, Copied uint64 // bytes
 		Reads, Writes, Copies uint64
+		Now                   Rates
+	}
+	// Rates is how much of it there was a second lately.
+	Rates struct {
+		Read, Written, Copied float64 // bytes
+		Reads, Writes, Copies float64
 	}
 	MasterStatus struct {
 		ID, Addr, Mode   string
@@ -181,6 +187,9 @@ type (
 		ID, Path, Error           string
 		Total, Free, Used, Chunks uint64
 		Up                        bool
+		// Reads and Writes are how often a second its files of chunks and journals
+		// were read and written lately, for clients, copies and tidying.
+		Reads, Writes float64
 	}
 	RepairStatus struct {
 		Scanned   uint64 // chunks looked at in the last full round

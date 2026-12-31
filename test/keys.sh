@@ -141,7 +141,7 @@ listen = "127.0.0.1:7980"
 password = "for this test"
 T
 /t/sennit run --config web.toml >web.log 2>&1 &
-ui() { m=$1 p=$2; shift 2; curl -sf -b jar -c jar -X $m -H "X-Sennit: 1" -H "Content-Type: application/json" "$@" "http://127.0.0.1:7980/api/$p"; }
+ui() { m=$1 p=$2; shift 2; curl -sf -b jar -c jar -X $m -H "X-SennitFS: 1" -H "Content-Type: application/json" "$@" "http://127.0.0.1:7980/api/$p"; }
 soon 20 "a web UI with its own key" ui POST login -d '{"password":"for this test"}'
 has "  shows the servers" "$(ui GET overview)" '"c1"'
 has "  and who is there" "$(ui GET overview)" '"gate"'

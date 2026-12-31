@@ -770,7 +770,7 @@ func TestHistory(t *testing.T) {
 	status := func(sec int, instance string, read, written uint64, up bool) *meta.Status {
 		return &meta.Status{Masters: []meta.MasterStatus{{ID: "m1", Mode: "active", Reachable: true}},
 			Servers: []meta.ServerStatus{{Server: meta.Server{ID: "s1"}, Up: up, DiskStats: []meta.DiskStatus{{Used: 500, Up: up}},
-				Traffic: meta.Traffic{Instance: instance, Uptime: int64(sec) * 1e9, Read: read, Written: written}}}}
+				Traffic: meta.Traffic{Instance: instance, Uptime: int64(sec) * 1e9, Read: read, Written: written, Reads: read / 10, Writes: written / 100}}}}
 	}
 	at := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
 	step := func(st *meta.Status) sample {
@@ -781,7 +781,7 @@ func TestHistory(t *testing.T) {
 	if s := step(status(100, "x", 1000, 0, true)); !math.IsNaN(s.read) || s.used != 500 || s.health != good {
 		t.Errorf("the first: %+v", s)
 	}
-	if s := step(status(104, "x", 5000, 400, true)); s.read != 1000 || s.written != 100 {
+	if s := step(status(104, "x", 5000, 400, true)); s.read != 1000 || s.written != 100 || s.reads != 100 || s.writes != 1 {
 		t.Errorf("by its own clock: %+v", s)
 	}
 	if s := step(status(104, "x", 5000, 400, true)); s.read != 1000 {
@@ -797,7 +797,7 @@ func TestHistory(t *testing.T) {
 		t.Errorf("no answer: %+v", s)
 	}
 	p := h.since(at, 15*time.Minute)
-	if n := len(p.At); n != 6 || len(p.Read) != n || len(p.Under) != n || p.Used[5] != nil || p.Health[5] != silent {
+	if n := len(p.At); n != 6 || len(p.Read) != n || len(p.Reads) != n || len(p.Writes) != n || len(p.Under) != n || p.Used[5] != nil || p.Health[5] != silent {
 		t.Errorf("%+v", p)
 	}
 	for sec := 10; at.Before(time.Date(2026, 1, 3, 5, 0, 0, 0, time.UTC)); sec += 5 {

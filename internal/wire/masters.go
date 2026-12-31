@@ -10,7 +10,7 @@ import (
 )
 
 // headerCluster carries the cluster that whoever asks a master belongs to.
-const headerCluster = "X-Sennit-Cluster"
+const headerCluster = "X-SennitFS-Cluster"
 
 // LogTransport carries the log's requests to other masters.
 type LogTransport struct{ c *Caller }

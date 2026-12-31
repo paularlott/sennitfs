@@ -334,7 +334,7 @@ func AnswerPart(w http.ResponseWriter, p *chunkstore.Part) {
 
 // Copying is a header of requests by a chunk server for a chunk it is to have a
 // copy of, so that they aren't counted as reads.
-const Copying = "Sennit-Copying"
+const Copying = "SennitFS-Copying"
 
 // FetchChunk gets a chunk and checks it. If the other side has it compressed,
 // it comes like that, and packed is what came.

@@ -158,7 +158,7 @@ func full(d meta.DiskStatus) string {
 }
 
 func servers(w *tabwriter.Writer, s *meta.Status) {
-	fmt.Fprintln(w, "CHUNK SERVER\tMACHINE\tSTATE\tDISK\tFULL\tUSED\tFREE\tCHUNKS\tTAGS")
+	fmt.Fprintln(w, "CHUNK SERVER\tMACHINE\tSTATE\tDISK\tFULL\tUSED\tFREE\tREADS/S\tWRITES/S\tCHUNKS\tTAGS")
 	for _, x := range s.Servers {
 		state := "up"
 		if !x.Up {
@@ -168,7 +168,7 @@ func servers(w *tabwriter.Writer, s *meta.Status) {
 			state += ", draining"
 		}
 		if len(x.DiskStats) == 0 {
-			fmt.Fprintf(w, "%s\t%s\t%s\t\t\t\t\t\t%s\n", x.ID, x.Machine, state, strings.Join(x.Tags, " "))
+			fmt.Fprintf(w, "%s\t%s\t%s\t\t\t\t\t\t\t\t%s\n", x.ID, x.Machine, state, strings.Join(x.Tags, " "))
 		}
 		for _, d := range x.DiskStats {
 			state, tags := state, strings.Join(x.TagsOf(d.ID), " ")
@@ -176,10 +176,10 @@ func servers(w *tabwriter.Writer, s *meta.Status) {
 				state += ", draining"
 			}
 			if d.Error != "" {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\tFAILED: %s\t\t\t\t%s\n", x.ID, x.Machine, state, d.Path, d.Error, tags)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\tFAILED: %s\t\t\t\t\t\t%s\n", x.ID, x.Machine, state, d.Path, d.Error, tags)
 				continue
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n", x.ID, x.Machine, state, d.Path, full(d), humanize.IBytes(d.Used), humanize.IBytes(d.Free), d.Chunks, tags)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%.0f\t%.0f\t%d\t%s\n", x.ID, x.Machine, state, d.Path, full(d), humanize.IBytes(d.Used), humanize.IBytes(d.Free), d.Reads, d.Writes, d.Chunks, tags)
 		}
 	}
 	var on, off []string

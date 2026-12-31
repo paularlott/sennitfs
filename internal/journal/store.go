@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/paularlott/sennit/internal/client"
@@ -44,9 +45,14 @@ type Store struct {
 	stop  chan struct{}
 	done  chan struct{}
 
+	writes atomic.Uint64
+
 	mu sync.Mutex
 	m  map[meta.JournalID]*journal
 }
+
+// Writes is how often something was added since Open.
+func (s *Store) Writes() uint64 { return s.writes.Load() }
 
 type journal struct {
 	dir string
@@ -221,6 +227,7 @@ func (s *Store) Add(id meta.JournalID, n, upto uint64, body []byte) error {
 	binary.BigEndian.PutUint32(b[12:], sum)
 	binary.BigEndian.PutUint32(b[16:], crc32.Checksum(b[:16], table))
 	b = append(b, body...)
+	s.writes.Add(1)
 	_, err = j.f.WriteAt(b, j.size)
 	if err == nil && s.every <= 0 {
 		err = j.f.Sync()
