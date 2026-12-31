@@ -977,6 +977,7 @@ func (s *store) put(h Hash, data []byte, packed bool) (Stamp, error) {
 // stored calls fn with where a chunk is, and with the file, which stays open that
 // long. e is nil if the chunk isn't there or its content was lost.
 func (s *store) stored(h Hash, fn func(e *entry, f *os.File) error) (e *entry, err error) {
+	var missing place // whose pack wasn't there
 	for {
 		e, err := s.lookup(s.db, h)
 		if err != nil {
@@ -991,12 +992,21 @@ func (s *store) stored(h Hash, fn func(e *entry, f *os.File) error) (e *entry, e
 		s.mu.RLock()
 		p := s.packs[e.pack]
 		s.mu.RUnlock()
-		if p == nil {
-			continue // moved meanwhile
+		gone := p == nil
+		if !gone {
+			p.mu.RLock()
+			if gone = p.gone; gone {
+				p.mu.RUnlock()
+			}
 		}
-		p.mu.RLock()
-		if p.gone {
-			p.mu.RUnlock()
+		if gone {
+			// Moved meanwhile. The index knows of that before a pack goes, so the
+			// same place again means that the pack was lost.
+			at := place{e.pack, int64(e.at)}
+			if at == missing {
+				return nil, ErrCorrupt
+			}
+			missing = at
 			continue
 		}
 		err = fn(e, p.f)

@@ -447,6 +447,34 @@ func TestDamage(t *testing.T) {
 	}
 }
 
+// A pack that the index knows and that isn't there is damage: reading what it had
+// says so, and doesn't wait for it for ever.
+func TestPackMissing(t *testing.T) {
+	s := open(t, t.TempDir(), options())
+	b, h := random(4000)
+	put(t, s, b)
+	e, err := s.lookup(s.db, h)
+	check(t, err)
+	s.mu.Lock()
+	p := s.packs[e.pack]
+	delete(s.packs, e.pack)
+	s.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { _, err := s.Get(h); done <- err }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrCorrupt) {
+			t.Error(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("it looks for the pack for ever")
+	}
+	s.mu.Lock()
+	s.packs[e.pack] = p
+	s.mu.Unlock()
+	wantGet(t, s, h, nil)
+}
+
 func TestFull(t *testing.T) {
 	o := options()
 	o.MinFree = 1 << 62

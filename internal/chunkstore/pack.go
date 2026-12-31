@@ -19,7 +19,7 @@ var packBufs = sync.Pool{New: func() any { return new([]byte) }}
 // Pack compresses data. It returns nil when that saves less than a sixteenth,
 // which S2 finds out quickly: it takes longer steps while it finds nothing.
 //
-// Each 64 KiB are compressed without looking at what is before, so that a part
+// Each 16 KiB are compressed without looking at what is before, so that a part
 // can be read without the rest: see part.go. Together they still are one block of
 // S2, as such a block is its length and then one step after another.
 func Pack(data []byte) []byte {
