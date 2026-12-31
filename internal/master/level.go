@@ -51,8 +51,8 @@ func (t *term) behind() (l []string) {
 	for _, s := range servers {
 		if x := t.live[s.ID]; x == nil {
 			l = append(l, fmt.Sprintf("chunk server %s (not heard from)", s.ID))
-		} else if version.Of(x.version) < need {
-			l = append(l, fmt.Sprintf("chunk server %s (%s)", s.ID, x.version))
+		} else if version.Of(x.hello.Version) < need {
+			l = append(l, fmt.Sprintf("chunk server %s (%s)", s.ID, x.hello.Version))
 		}
 	}
 	return l

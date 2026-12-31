@@ -47,6 +47,10 @@ var rules = map[string]rule{
 	"POST /master/watch":    {masters, gateways},
 	"POST /master/takeover": {masters, onlyThey},
 	"POST /master/ping":     {masters, []Role{RoleAdmin}},
+
+	"POST /master/alerts":     {masters, onlyThey},
+	"POST /master/alert-test": {masters, []Role{RoleAdmin}},
+
 	"POST /master/check":    {masters, []Role{RoleAdmin}},
 	"GET /master/copy":      {masters, []Role{RoleAdmin}},
 	"POST /master/damaged":  {masters, []Role{RoleAdmin}},

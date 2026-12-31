@@ -191,6 +191,8 @@ Tests also cover: a machine that is cut off while it removes doesn't remove what
 
 `go vet` is clean, and all unit tests pass with the race detector. The web UI was tried in one browser against a running cluster: sign-in, overview, buckets and users were looked at. Its changes were tested against the cluster in memory, not by hand on a running one. The new look was checked in light and dark and at a phone's width with made-up figures (`go run ./internal/ui/demo`), and its counters on a real cluster: for 300 MB written with 3 copies and read once they said 600 MB written, 300 copied and 300 read.
 
+**Alerts and metrics** were tested on one machine only. Delays, coming and going, and what is said when were tested with a made-up clock. Email was sent to a small mail server in the tests, with STARTTLS, TLS and neither, a wrong password, a certificate nobody vouches for and a server that says nothing; no real mail server or chat was tried. With three masters, a chunk server and then the active master are stopped, and then all masters: each thing is told once, and once when it is over. Metrics are read back by a strict reader of the format in the tests, not by Prometheus itself.
+
 ## How to run them
 
 All but the first four need Docker. They use containers of their own and remove them.

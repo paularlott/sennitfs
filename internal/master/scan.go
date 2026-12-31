@@ -280,7 +280,7 @@ func (t *term) round() error {
 
 	st.LastRound = time.Now().UnixNano()
 	t.statMu.Lock()
-	st.Repairing, st.CopiesMade, st.CopiesCut, st.Placed = t.stat.Repairing, t.stat.CopiesMade, t.stat.CopiesCut, t.stat.Placed
+	st.Repairing, st.CopiesMade, st.CopiesCut, st.Placed, st.Damaged = t.stat.Repairing, t.stat.CopiesMade, t.stat.CopiesCut, t.stat.Placed, t.stat.Damaged
 	first := rescued > 0 && t.stat.LastRound == 0
 	t.stat, t.mended, t.emptying = st.RepairStatus, st.mended, map[string]bool{}
 	for id, s := range p.servers {
@@ -807,9 +807,11 @@ func (t *term) checkOne(b wire.Bad) {
 		}
 		if len(keep) == 0 {
 			t.log.Error("a damaged copy is the only one within reach, and is kept", "chunk", b.Hash, "server", s.ID)
+			t.foundDamage(b.Copy, true)
 			return
 		}
 		t.log.Warn("a copy is damaged and will be replaced", "chunk", b.Hash, "server", s.ID)
+		t.foundDamage(b.Copy, false)
 		t.own(t.ctx, "condemn", &meta.Condemn{Items: []meta.CondemnItem{{Hash: b.Hash, Drop: b.Copy.Stamp, Keep: keep, Bad: true}}}, nil)
 	default:
 		return

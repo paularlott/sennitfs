@@ -12,7 +12,8 @@ sennit status
 | `sennit dev` | A whole cluster on this machine, to try it | [Getting started](getting-started.md) |
 | `sennit run` | Run the roles that the configuration has | [Configuration](configuration.md) |
 | `sennit mount` | Mount the storage, on Linux | [Mount](mount.md) |
-| `sennit status` | Is all well | |
+| `sennit status` | Is all well. With `--check` in one line and an exit code | [Monitoring](monitoring.md) |
+| `sennit alert test` | Send a test message to who is told of problems | [Monitoring](monitoring.md) |
 | `sennit bucket` `create`, `set`, `list`, `delete` | Buckets, their copies, archiving, quota and permissions | [Buckets](buckets.md) |
 | `sennit snapshot` `create`, `list`, `delete`, `schedule` | Keep what a bucket had | [Snapshots](snapshots.md) |
 | `sennit clone` | Copy a folder within the storage | [Copying](clone.md) |

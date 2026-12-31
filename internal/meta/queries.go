@@ -143,6 +143,10 @@ type (
 		Level  int
 		Behind []string
 		Guests []string
+		// Alerts are what is wrong, and AlertsAt when the active master looked last,
+		// Unix ns: 0 when it only just became active.
+		Alerts   []Alert `msgpack:",omitempty"`
+		AlertsAt int64   `msgpack:",omitempty"`
 	}
 	// BalanceStatus is about chunks moving between disks.
 	BalanceStatus struct {
@@ -190,6 +194,10 @@ type (
 		Applied          uint64
 		Reachable        bool
 		SecondsSinceSeen float64
+		// Version it runs, and how much its clock is ahead of the active master's, in
+		// ns. Not known: "" and 0.
+		Version string `msgpack:",omitempty"`
+		ClockBy int64  `msgpack:",omitempty"`
 	}
 	ServerStatus struct {
 		Server
@@ -198,6 +206,9 @@ type (
 		DiskStats []DiskStatus
 		Second    string // its address on the chunk servers' own network
 		Traffic   Traffic
+		// As for a master.
+		Version string `msgpack:",omitempty"`
+		ClockBy int64  `msgpack:",omitempty"`
 	}
 	DiskStatus struct {
 		ID, Path, Error           string
@@ -227,6 +238,8 @@ type (
 		// Unknown are chunks from before the cluster was rescued from a copy of
 		// its metadata, which that doesn't have.
 		Unknown, UnknownBytes uint64
+		// Damaged copies were found since this master became active.
+		Damaged uint64 `msgpack:",omitempty"`
 	}
 	MemberStatus struct{ ID, Role, Addr, State string }
 

@@ -66,7 +66,7 @@ func TestSettingsComplete(t *testing.T) {
 		}
 	}
 	walk(reflect.TypeFor[Config]())
-	if got := strings.Join(none, " "); got != "ClusterKey Password" {
+	if got := strings.Join(none, " "); got != "ClusterKey Password Token SMTPPassword WebhookURL WebhookSecret" {
 		t.Error("without a flag:", got)
 	}
 }

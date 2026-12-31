@@ -28,6 +28,9 @@ func (t *term) snapshots(fill *watch.Filler) {
 		})
 		for _, b := range due {
 			s, err := t.snapshot(&meta.TakeSnapshot{Bucket: b, Name: SnapshotName(now), Due: true, Zone: zone})
+			if err == nil || meta.CodeOf(err) != meta.Changed && t.ctx.Err() == nil {
+				t.madeSnapshot(b, err)
+			}
 			if err != nil && meta.CodeOf(err) != meta.Changed && t.ctx.Err() == nil {
 				t.log.Warn("making a snapshot", "bucket", b, "error", err)
 			} else if err == nil {

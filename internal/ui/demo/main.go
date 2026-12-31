@@ -130,6 +130,14 @@ func (c *cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 		st.Repair.Under, st.Repair.Lost, st.Repair.Repairing, st.Repair.Over = 1841, 2, 4, 3
 		st.Repair.LostExamples = []string{strings.Repeat("9f86d081884c7d65", 4), strings.Repeat("60303ae22b998861", 4)}
 		st.Members[1].State = "suspect"
+		ago := func(d time.Duration) int64 { return time.Now().Add(-d).UnixNano() }
+		st.AlertsAt = ago(0)
+		st.Alerts = []meta.Alert{
+			{Key: "server/s3", Kind: "server", Level: meta.AlertBad, Since: ago(734 * time.Second), Raised: ago(600 * time.Second)},
+			{Key: "copies/", Kind: "copies", Level: meta.AlertBad, Since: ago(700 * time.Second)},
+			{Key: "quota/media", Kind: "quota", Level: meta.AlertWarn, Text: "Bucket media has 93% of its quota of 5.0 GB.", Since: ago(5 * time.Hour), Raised: ago(4 * time.Hour)},
+			{Key: "snapshot/media", Kind: "snapshot", Level: meta.AlertWarn, Text: "The scheduled snapshot of bucket media can't be made: too many.", Since: ago(50 * time.Hour), Raised: ago(49 * time.Hour)},
+		}
 	}
 	return &meta.Answer{Body: meta.Encode(&st)}, nil
 }

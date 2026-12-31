@@ -32,7 +32,17 @@ allow = ["10.0.0.0/24"]              # these are believed about who their users 
 listen = "10.0.0.1:8080"
 # user = "admin"                    # who signs in with this password, and may do everything
 password_file = "/etc/sennitfs/ui-password"
+
+[alerts]                             # with a master, the same on all: tell people what is wrong
+email_to = ["ops@example.com"]       # and more, or a webhook: see monitoring.md
+email_from = "sennit@example.com"
+smtp_server = "mail.example.com:587"
+
+[metrics]                            # any process: for Prometheus, and health checks
+listen = "127.0.0.1:7790"            # another address needs a token_file
 ```
+
+[Monitoring and alerts](monitoring.md) has the rest of the last two. They are no roles.
 
 ```bash
 sennit run --config /etc/sennitfs/node1.toml
@@ -70,9 +80,10 @@ A process takes more than these add up to, as each part needs some for its work.
 
 - **Which roles run is up to the file:** a role runs when its section is there. An environment variable for another role does nothing, and a flag for one is an error.
 - **Keys and the UI's password** can only be given this way as files, `--key-file`, `--cluster-key-file` and `--ui-password-file`, as others on the machine can see a command line.
+- **The secrets of `[alerts]` and `[metrics]`** can be given as files too, such as `--alerts-smtp-password-file`, or in the environment: `SENNIT_ALERTS_SMTP_PASSWORD`, `SENNIT_ALERTS_WEBHOOK_URL`, `SENNIT_ALERTS_WEBHOOK_SECRET` and `SENNIT_METRICS_TOKEN`. There is no flag that takes one itself.
 - **The size after a disk's folder** (`30GB`, `1.5TB`) is the most SennitFS takes there, with all it needs besides content. New chunks go to the disks in proportion to what is left on each. With a smaller one than is in use, chunks move to other disks until it fits in with them; nothing moves if the others are no emptier. A change needs a restart of that chunk server.
 - **Folders and files** in the configuration are relative to it, and otherwise to where SennitFS is started.
-- `status`, `bucket`, `user`, `key`, `server`, `master` and `mount` take `--masters`, `--key-file`, `--cluster-key-file` and `--log-level`, and with the masters and a key need no file.
+- `status`, `alert`, `bucket`, `user`, `key`, `server`, `master` and `mount` take `--masters`, `--key-file`, `--cluster-key-file` and `--log-level`, and with the masters and a key need no file.
 - **`--key-file` and `--cluster-key-file`** exclude each other: one that is given replaces the other in the file.
 - `sennit dev` doesn't pass these variables on to its processes.
 

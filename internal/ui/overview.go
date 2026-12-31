@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
+	alerts "github.com/paularlott/sennitfs/internal/alert"
 	"github.com/paularlott/sennitfs/internal/meta"
 )
 
@@ -13,6 +15,8 @@ type (
 	alert struct {
 		Level string `json:"level"` // "bad" or "warn"
 		Text  string `json:"text"`
+		// Since is when the active master found it, Unix ms, 0 if it didn't yet.
+		Since int64 `json:"since"`
 	}
 	master struct {
 		ID        string  `json:"id"`
@@ -129,12 +133,29 @@ func plural(n uint64, one, many string) string {
 	return fmt.Sprintf("%d %s", n, many)
 }
 
+// seenHere are the kinds of alerts that are seen here at once, so that one that is
+// gone from the status is over, although the active master looked before.
+var seenHere = []string{alerts.Master, alerts.Server, alerts.Disk, alerts.Copies, alerts.Lost}
+
 // summarise makes of the status what the page shows, with what is wrong first.
 func summarise(st *meta.Status) *overview {
 	o := &overview{Alerts: []alert{}, Masters: []master{}, Servers: []chunkServer{}, Members: []member{}}
 	o.Locked = st.Locked
-	var bads, warns []string
-	say := func(l *[]string, f string, a ...any) { *l = append(*l, fmt.Sprintf(f, a...)) }
+	// What the active master keeps track of has a time, and may be something that
+	// can't be seen here. key is what it calls that, "" for what it doesn't look at.
+	var bads, warns []alert
+	known := map[string]meta.Alert{}
+	for _, a := range st.Alerts {
+		known[a.Key] = a
+	}
+	say := func(l *[]alert, key, f string, a ...any) {
+		level := "warn"
+		if l == &bads {
+			level = "bad"
+		}
+		*l = append(*l, alert{level, fmt.Sprintf(f, a...), known[key].Since / 1e6})
+		delete(known, key)
+	}
 
 	rp := st.Repair
 	o.Repair = repair{Checked: max(rp.LastRound/1e6, 0), Scanned: rp.Scanned, Under: rp.Under, Over: rp.Over, Lost: rp.Lost,
@@ -146,10 +167,10 @@ func summarise(st *meta.Status) *overview {
 		o.Balance.Drains = append(o.Balance.Drains, drain{d.Server, d.Disk, d.Left, d.Known, d.Copied})
 	}
 	if rp.Lost > 0 {
-		say(&bads, "%s lost: in use, with no copy anywhere.", plural(rp.Lost, "chunk is", "chunks are"))
+		say(&bads, alerts.Lost+"/", "%s lost: in use, with no copy anywhere.", plural(rp.Lost, "chunk is", "chunks are"))
 	}
 	if rp.Under > 0 {
-		say(&bads, "%s too few copies.", plural(rp.Under, "chunk has", "chunks have"))
+		say(&bads, alerts.Copies+"/", "%s too few copies.", plural(rp.Under, "chunk has", "chunks have"))
 	}
 
 	var furthest uint64
@@ -162,55 +183,68 @@ func summarise(st *meta.Status) *overview {
 			Applied: m.Applied, Behind: furthest - m.LastIndex, Reachable: m.Reachable, SeenAgo: m.SecondsSinceSeen})
 		switch {
 		case !m.Reachable:
-			say(&bads, "Master %s can't be reached.", m.ID)
+			say(&bads, meta.Named(alerts.Master, m.ID), "Master %s can't be reached.", m.ID)
 		case m.Mode == "active":
 			active++
+		case strings.HasPrefix(m.Mode, "stopped"):
+			say(&bads, meta.Named(alerts.Master, m.ID), "Master %s no longer takes part: its log says why.", m.ID)
 		case m.Mode == "recovering":
-			say(&warns, "Master %s is recovering and doesn't count towards a majority.", m.ID)
+			say(&warns, "", "Master %s is recovering and doesn't count towards a majority.", m.ID)
 		}
 	}
 	if active == 0 {
-		say(&bads, "No master is active.")
+		say(&bads, "", "No master is active.")
 	}
 
 	for _, v := range st.Servers {
 		c := chunkServer{ID: v.ID, Machine: v.Machine, Addr: v.Addr, Up: v.Up, DownFor: v.DownFor, Draining: v.Draining, Disks: []disk{}, Tags: append([]string{}, v.Tags...)}
 		if !v.Up {
-			say(&bads, "Chunk server %s is down.", v.ID)
+			say(&bads, meta.Named(alerts.Server, v.ID), "Chunk server %s is down.", v.ID)
 		}
 		if v.Draining {
-			say(&warns, "Chunk server %s is draining.", v.ID)
+			say(&warns, "", "Chunk server %s is draining.", v.ID)
 		}
 		for _, d := range v.DiskStats {
 			c.Disks = append(c.Disks, disk{ID: d.ID, Path: d.Path, Error: d.Error, Total: d.Total, Free: d.Free,
 				Used: d.Used, Chunks: d.Chunks, Reads: d.Reads, Writes: d.Writes, Up: d.Up && v.Up, Draining: slices.Contains(v.DrainDisks, d.ID), Tags: append([]string{}, v.DiskTags[d.ID]...)})
 			if slices.Contains(v.DrainDisks, d.ID) {
-				say(&warns, "Disk %s on %s is draining.", d.Path, v.ID)
+				say(&warns, "", "Disk %s on %s is draining.", d.Path, v.ID)
 			}
+			name := alerts.DiskName(v.ID, d.Path)
 			switch {
 			case d.Error != "":
-				say(&bads, "Disk %s on %s: %s", d.Path, v.ID, d.Error)
+				say(&bads, meta.Named(alerts.Disk, name), "Disk %s on %s: %s", d.Path, v.ID, d.Error)
 			case v.Up && !d.Up:
-				say(&bads, "Disk %s on %s is down.", d.Path, v.ID)
+				say(&bads, meta.Named(alerts.Disk, name), "Disk %s on %s is down.", d.Path, v.ID)
 			case v.Up && d.Total > 0 && d.Free < d.Total/10:
-				say(&warns, "Disk %s on %s is over 90%% full.", d.Path, v.ID)
+				l, key := &warns, meta.Named(alerts.DiskFull, name)
+				if known[key].Level == meta.AlertBad { // nearly all of it
+					l = &bads
+				}
+				say(l, key, "Disk %s on %s is over 90%% full.", d.Path, v.ID)
 			}
 		}
 		o.Servers = append(o.Servers, c)
 	}
 	if len(st.Servers) == 0 {
-		say(&warns, "No chunk server has joined, so no file can be stored.")
+		say(&warns, "", "No chunk server has joined, so no file can be stored.")
 	}
 	o.Single = append([]string{}, st.Single()...)
 	for _, m := range st.Members {
 		o.Members = append(o.Members, member{m.ID, m.Role, m.Addr, m.State})
 	}
-	for _, t := range bads {
-		o.Alerts = append(o.Alerts, alert{"bad", t})
+	for _, a := range st.Alerts { // in their order
+		if _, left := known[a.Key]; !left || a.Raised == 0 || a.Ending || slices.Contains(seenHere, a.Kind) {
+			continue
+		}
+		x := alert{a.Level, a.Text, a.Since / 1e6}
+		if a.Level == meta.AlertBad {
+			bads = append(bads, x)
+		} else {
+			warns = append(warns, x)
+		}
 	}
-	for _, t := range warns {
-		o.Alerts = append(o.Alerts, alert{"warn", t})
-	}
+	o.Alerts = append(append(o.Alerts, bads...), warns...)
 	return o
 }
 

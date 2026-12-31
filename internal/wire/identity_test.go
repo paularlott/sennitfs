@@ -218,7 +218,7 @@ func TestRules(t *testing.T) {
 		RoleS3:     "GET / | POST /master/masters | POST /master/command | POST /master/query | POST /master/watch | POST /master/bad | GET /chunk/ | PUT /chunk/",
 	}
 	may[RoleNFS], may[RoleMount], may[RoleUI] = may[RoleS3], may[RoleS3], may[RoleS3]
-	may[RoleAdmin] = may[RoleS3] + " | POST /master/change | POST /master/ping | POST /master/check | GET /master/copy | POST /master/damaged | GET /copies | PUT /copies/"
+	may[RoleAdmin] = may[RoleS3] + " | POST /master/change | POST /master/ping | POST /master/check | GET /master/copy | POST /master/damaged | POST /master/alert-test | GET /copies | PUT /copies/"
 	door := &Door{Masters: func(*Identity) error { return nil }, Chunks: func(*Identity) error { return nil }}
 	for _, r := range Roles {
 		want := strings.Split(may[r], " | ")
