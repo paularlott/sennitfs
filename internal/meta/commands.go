@@ -42,6 +42,15 @@ type Reply struct {
 	Held    bool     `msgpack:"h,omitempty"` // as asked for
 }
 
+// MaxAnswers is how many requests of a session may be asked for from the first
+// on that has no answer yet. So many answers are kept for it at most. A client
+// waits before it asks for more: see client.Do.
+const MaxAnswers = 100_000
+
+// maxID is how long an upload's id and an ETag can be. S3 servers make them of
+// some 40 bytes.
+const maxID = 128
+
 // Change is a new value, or none for what was removed.
 type Change struct {
 	Key []byte `msgpack:"k"`

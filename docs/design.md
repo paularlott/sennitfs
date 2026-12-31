@@ -174,6 +174,8 @@ A client that gets no answer can't know whether its write happened, and asks aga
 
 Every S3, NFS and UI server opens a **session**, itself an entry in the log. Each request has the session and a number. The state keeps the answer to each until the client says it has it, so asking again returns the first answer. A session not renewed for a minute is ended, by an entry in the log, and requests from it are refused from then on. An old request turning up late can't be applied a second time.
 
+While a request has no answer yet, those to all later ones are kept as well. At most 100,000 are, for each session: a client waits when that many came after one that is still open, and the masters refuse what goes beyond. So no answer that is still needed is ever dropped.
+
 ## Files: real folders
 
 The choice was between flat keys, as S3 has, and real folders, as NFS has. **Folders are real.** Each file, folder or link has a number (its inode), and a folder's entries map names to numbers.

@@ -130,6 +130,7 @@ func (t *tx) run(c *Command) *Reply {
 	t.sess = c.Session
 
 	var s *Session
+	var done uint64 // answers that have arrived
 	if c.Session != 0 {
 		var ok bool
 		if s, ok = load[Session](t, key(kSession, be8(c.Session))); !ok {
@@ -141,6 +142,12 @@ func (t *tx) run(c *Command) *Reply {
 		}
 		if c.Seq <= s.Done {
 			return t.refuse(errf(Internal, "request %d was answered long ago", c.Seq))
+		}
+		if done = s.Done; c.Done < c.Seq {
+			done = max(done, c.Done)
+		}
+		if c.Seq-done > MaxAnswers {
+			return t.refuse(errf(Invalid, "request %d, while an earlier one than %d has no answer", c.Seq, c.Seq-MaxAnswers))
 		}
 	}
 
@@ -177,11 +184,11 @@ func (t *tx) run(c *Command) *Reply {
 		// The session may have changed or ended meanwhile.
 		if s, ok = load[Session](t, key(kSession, be8(c.Session))); ok {
 			t.save(key(kAnswer, be8(c.Session), be8(c.Seq)), &rep)
-			if c.Done > s.Done && c.Done < c.Seq {
-				for q := s.Done + 1; q <= c.Done; q++ {
+			if done > s.Done {
+				for q := s.Done + 1; q <= min(done, s.Done+MaxAnswers); q++ { // beyond there are none
 					t.del(key(kAnswer, be8(c.Session), be8(q)))
 				}
-				s.Done = c.Done
+				s.Done = done
 				t.save(key(kSession, be8(c.Session)), s)
 			}
 		}
@@ -1204,6 +1211,9 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 	if isDir && (r.Size != 0 || r.Ino != 0) {
 		return nil, errf(Invalid, "a folder has no content")
 	}
+	if len(r.ETag) > maxID {
+		return nil, errf(Invalid, "an ETag of %d bytes", len(r.ETag))
+	}
 	p, _ := t.inode(b.Root)
 	if p == nil {
 		return nil, errf(Internal, "bucket %s has no root", b.Name)
@@ -1445,7 +1455,7 @@ func startUpload(t *tx, r *StartUpload) (any, *Error) {
 			return nil, err
 		}
 	}
-	if r.ID == "" || strings.ContainsRune(r.ID, 0) {
+	if r.ID == "" || len(r.ID) > maxID || strings.ContainsRune(r.ID, 0) {
 		return nil, errf(Invalid, "upload id")
 	}
 	if _, ok := t.get(key(kUpload, []byte(r.ID))); ok {
@@ -1469,7 +1479,7 @@ func putPart(t *tx, r *PutPart) (any, *Error) {
 	if err != nil {
 		return nil, err
 	}
-	if i.Unlinked != Building || i.Bucket != u.Bucket || r.Part.N < 1 || r.Part.N > 10000 || i.Size != r.Part.Size {
+	if i.Unlinked != Building || i.Bucket != u.Bucket || r.Part.N < 1 || r.Part.N > 10000 || i.Size != r.Part.Size || len(r.Part.ETag) > maxID {
 		return nil, errf(Invalid, "part %d", r.Part.N)
 	}
 	k := partKey(r.Upload, r.Part.N)

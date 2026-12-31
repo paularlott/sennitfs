@@ -142,6 +142,7 @@ type session struct {
 	id   uint64
 	next uint64
 	open map[uint64]bool // requests with no answer yet
+	room chan struct{}   // closed when one of those got it, nil if nobody waits for that
 	stop context.CancelFunc
 	gone sync.Once
 }
@@ -313,16 +314,11 @@ func (c *Client) do(ctx context.Context, op string, body, out any, x *extra) (to
 		cmd.Rely, cmd.Hold = x.rely, x.hold
 		_, cmd.Watcher, _ = c.mem.begin()
 		x.who, x.sess = cmd.Watcher, s.id
-		c.mu.Lock()
-		s.next++
-		seq := s.next
-		s.open[seq] = true
-		done := seq
-		for q := range s.open {
-			done = min(done, q)
+		seq, done, err := c.number(ctx, s)
+		if err != nil {
+			return token{}, 0, err
 		}
-		cmd.Session, cmd.Seq, cmd.Done = s.id, seq, done-1
-		c.mu.Unlock()
+		cmd.Session, cmd.Seq, cmd.Done = s.id, seq, done
 
 		t, r, err := c.command(ctx, cmd, out)
 		if err == nil && x.done != nil {
@@ -333,7 +329,10 @@ func (c *Client) do(ctx context.Context, op string, body, out any, x *extra) (to
 			c.mem.gone(e.Ino, r.Index)
 		}
 		c.mu.Lock()
-		delete(s.open, seq)
+		if delete(s.open, seq); s.room != nil {
+			close(s.room)
+			s.room = nil
+		}
 		c.mu.Unlock()
 		if meta.CodeOf(err) == meta.NoSession {
 			c.lost(s)
@@ -350,6 +349,39 @@ func (c *Client) do(ctx context.Context, op string, body, out any, x *extra) (to
 		}
 		x.held = r.Held
 		return t, r.Index, err
+	}
+}
+
+// number gives a request its number, and says up to which all have their answer.
+// The masters keep the answers to those after that, and not for ever more: so
+// while a request has none, only so many can come after it.
+func (c *Client) number(ctx context.Context, s *session) (seq, done uint64, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for {
+		seq = s.next + 1
+		done = s.next
+		for q := range s.open {
+			done = min(done, q-1)
+		}
+		if seq-done <= meta.MaxAnswers {
+			s.next = seq
+			s.open[seq] = true
+			return seq, done, nil
+		}
+		if s.room == nil {
+			s.room = make(chan struct{})
+		}
+		room := s.room
+		c.mu.Unlock()
+		select {
+		case <-room:
+		case <-ctx.Done():
+		}
+		c.mu.Lock()
+		if ctx.Err() != nil {
+			return 0, 0, ctx.Err()
+		}
 	}
 }
 
