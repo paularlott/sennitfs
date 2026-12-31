@@ -1,6 +1,6 @@
 # What was tested
 
-All on one Mac (18 cores), in December 2026, with Linux in containers (OrbStack). **Not tested here: real servers, the SATA SSDs it is meant for, a real power cut, days of use, terabytes, or more than 10 million files.**
+All on one Mac (18 cores), in December 2026, with Linux in containers (OrbStack). What was done on real servers is said to be. **Not tested: a real power cut, days of use, terabytes, or more than 10 million files.**
 
 Another session tried commit `9bd83f3` on three servers: the active master was cut off 24 times (91,954 files) and killed 4 times (18,957 files), and no file was lost. With `3743ff0` it was killed 12 times while a mount wrote: the longest wait was 4.6 s, and none of 50,439 files was lost or wrong. With `9f7d2d1` the real project was copied four times, about 650,000 files, and all contents were right, but one folder had the wrong time.
 
@@ -14,6 +14,39 @@ A mount that makes files in its own memory notes when a folder changed last, as 
 - With the limit of 10,000 as it was, 4 copies of 9,000 folders and 3 of 24,000 without the delay had none. So this is **very likely, but not proven, what happened on the servers**.
 - With the fix, six copies on the servers had no wrong folder. If it really was one in four before, that would still happen by luck in 18 of 100 cases.
 - `TestHoldFolderTimeManyFolders` fails without the fix. The mistake is older than `9f7d2d1`: copies made with earlier commits can have it too. Running `rsync -a` again sets such times right.
+
+## Failures on real servers
+
+On 1 January 2027, with 0.8.1 and what became 0.8.2. Three small servers with consumer SSDs, 2.5 Gbit/s between them, each a master and a chunk server, and a fourth machine with a mount. On that eight programs worked all the time: new files with `fsync`, files replaced by renaming, 4 KB written in place, SQLite with both kinds of journal, files never synced, and deletes. What was confirmed was noted, and compared through a fresh mount afterwards.
+
+Disks were image files under device-mapper. So one can be made to fail, to hang, or to stop taking anything at one moment, as when the power goes. **That is close to a real power cut, but not one:** what an SSD does with its own cache isn't in it.
+
+| What was done, under load | Compared | Missing or wrong | Longest wait |
+| --- | --- | --- | --- |
+| The active server killed, 3 times | 25,041 | 0 | 4.0 s |
+| Power cut to one server, 3 times | 27,963 | 0 | 3.8 s |
+| **Power cut to all three at the same moment**, `flush_every = "0s"`, 6 times | 3,262 to 5,754 each | 0 of what was synced | |
+| The same with the default, `"1s"`, 7 times | 7,500 to 12,000 each | **294 to 877: the last 0.6 to 1 s** | |
+| One server and both its disks lost, an empty one put in its place | 48,755 | 0 | 3.7 s |
+| A chunk disk, then the active master's disk, hang for 40 s or more (0.8.1) | 14,769 | 0 | 40.9 s for the first, 82 s for the second |
+| The same with 0.8.2, 40 s each | 46,522 | 0 | 11.3 s |
+| A chunk disk, then the active master's disk, die and are replaced (0.8.1) | 159,895 | 0 | 2.2 s |
+| The same with 0.8.2 | 65,134 | 0 | 2.3 s |
+| The cluster key changed, twice | 58,679 | 0 | 0.5 s |
+| All three masters lose their data, and the cluster starts again from a backup of the metadata. 1.3 million files. Compared is what was confirmed before the backup (0.8.1) | 16,181 | **2,747** | |
+| The same with 0.8.2 | 15,358 | 0 | |
+| From 0.8.1 to 0.8.2, one server after another | 40,304 | 0 | 0.2 s |
+
+While disks were dead the others filled up, as they were small, and programs were told that there is no room. In the second of these runs a database could not be opened in place after that, as SQLite has to write for it. A copy of it was sound and had all 57,439 rows.
+
+**What the default can cost when all lose power at once.** In 2 of the 5 cuts that were compared fully, an SQLite database that was being written was damaged. In 2 of the 7, files made or replaced in the last second couldn't be read. Files that weren't touched were fine. [What to do about that](production.md#when-the-power-goes-everywhere).
+
+**What was found and put right in 0.8.2:**
+
+- A disk that hangs, instead of failing, stopped all writes for as long as it hung, and no other master took over.
+- With a dead disk under the metadata, Pebble tried again a thousand times a second and logged each. Stopping took 90 s, until systemd ended it.
+- Reading a file whose content has no copy left waited for ever. It is an error now.
+- **`sennit master backup` left out what was only in [journals](journals.md):** the last synced changes of databases and other files being changed in small steps. After a rescue such a database could be damaged. `test/rescue.sh` has one written to during the copy: it fails with 0.8.1.
 
 ## The failure test
 
