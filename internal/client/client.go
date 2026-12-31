@@ -192,13 +192,19 @@ func New(cfg Config) *Client {
 	return c
 }
 
-// Close ends the session, which drops its locks.
+// Close ends the session, which drops its locks, and gives the lease back: a
+// program can end right after this, and others would wait until it runs out.
 func (c *Client) Close() error {
 	c.mu.Lock()
 	s := c.sess
 	c.sess = nil
 	c.mu.Unlock()
-	defer c.cancel()
+	defer func() {
+		c.cancel()
+		if c.mem != nil {
+			<-c.mem.left
+		}
+	}()
 	if c.disk != nil {
 		defer c.disk.close()
 	}

@@ -184,35 +184,83 @@ func (c *Client) order(at []meta.Copy, servers map[string]string) []meta.Copy {
 // fromCopy has get read a chunk, from one copy after another until one is good. When
 // one takes long the next is asked as well, and the first answer counts: a disk
 // that hangs is no reason to wait for it.
+//
+// The first is read right here, as another goroutine takes longer to wake up than
+// anything else here.
 func fromCopy[T any](ctx context.Context, c *Client, h meta.Hash, at []meta.Copy, servers map[string]string, get func(context.Context, meta.Address) (T, error)) (T, error) {
+	var none T
+	copies := c.order(at, servers)
+	if len(copies) == 0 {
+		return none, unreadable(h, len(at), nil)
+	}
+	try := func(ctx context.Context, cp meta.Copy) (T, error) {
+		got, err := get(ctx, meta.Address{ID: cp.Server, Addr: servers[cp.Server]})
+		if err != nil && ctx.Err() == nil {
+			c.cfg.Cluster.ReportBad(h, cp)
+			err = fmt.Errorf("%s: %w", cp.Server, err)
+		}
+		return got, err
+	}
+	first, more := copies[0], copies[1:]
+	own, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type answer struct {
+		got T
+		err error
+	}
+	others := make(chan answer, 1)
+	var t *time.Timer
+	if len(more) > 0 { // or there is nobody else to ask, however long it takes
+		t = time.AfterFunc(slowAfter, func() {
+			c.slow.note(first.Server)
+			got, err := fromAny(own, c, more, try)
+			others <- answer{got, err}
+			if err == nil {
+				cancel()
+			}
+		})
+	}
+	got, err := try(own, first)
+	late := t != nil && !t.Stop()
+	if err == nil {
+		return got, nil
+	}
+	var a answer
+	switch {
+	case late:
+		a = <-others
+	case ctx.Err() != nil:
+	case len(more) > 0:
+		a.got, a.err = fromAny(own, c, more, try)
+	default:
+		a.err = errNoOther
+	}
+	if ctx.Err() != nil {
+		return none, ctx.Err()
+	}
+	if a.err != nil {
+		return none, unreadable(h, len(at), errors.Join(err, a.err))
+	}
+	return a.got, nil
+}
+
+var errNoOther = errors.New("there is no other copy")
+
+// fromAny is fromCopy for when it no longer matters how long it takes to ask.
+func fromAny[T any](ctx context.Context, c *Client, copies []meta.Copy, try func(context.Context, meta.Copy) (T, error)) (T, error) {
 	type answer struct {
 		n   int
 		got T
 		err error
 	}
-	copies := c.order(at, servers)
-	if len(copies) == 1 { // nobody else to ask, however long it takes
-		cp := copies[0]
-		got, err := get(ctx, meta.Address{ID: cp.Server, Addr: servers[cp.Server]})
-		if err == nil {
-			return got, nil
-		}
-		if ctx.Err() != nil {
-			return got, ctx.Err()
-		}
-		c.cfg.Cluster.ReportBad(h, cp)
-		return got, unreadable(h, len(at), fmt.Errorf("%s: %w", cp.Server, err))
-	}
-	all, cancel := context.WithCancel(ctx)
-	defer cancel()
 	answers := make(chan answer, len(copies))
 	next, waiting := 0, 0
 	ask := func() {
 		if next < len(copies) {
-			n, cp := next, copies[next]
+			n := next
 			next, waiting = next+1, waiting+1
 			go func() {
-				got, err := get(all, meta.Address{ID: cp.Server, Addr: servers[cp.Server]})
+				got, err := try(ctx, copies[n])
 				answers <- answer{n, got, err}
 			}()
 		}
@@ -233,8 +281,7 @@ func fromCopy[T any](ctx context.Context, c *Client, h meta.Hash, at []meta.Copy
 			}
 			waiting--
 			answered[a.n] = true
-			errs = append(errs, fmt.Errorf("%s: %w", copies[a.n].Server, a.err))
-			c.cfg.Cluster.ReportBad(h, copies[a.n])
+			errs = append(errs, a.err)
 			if waiting == 0 {
 				ask()
 				t.Reset(slowAfter)
@@ -253,7 +300,7 @@ func fromCopy[T any](ctx context.Context, c *Client, h meta.Hash, at []meta.Copy
 			return none, ctx.Err()
 		}
 	}
-	return none, unreadable(h, len(at), errors.Join(errs...))
+	return none, errors.Join(errs...)
 }
 
 func unreadable(h meta.Hash, copies int, err error) error {

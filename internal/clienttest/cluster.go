@@ -190,6 +190,22 @@ func (c *Cluster) check(what string) error {
 	return nil
 }
 
+// checkGet is check for a read. Like one over the network it ends with ctx, also
+// when the server hangs.
+func (c *Cluster) checkGet(ctx context.Context, server string) error {
+	if c.Fail == nil {
+		return nil
+	}
+	got := make(chan error, 1)
+	go func() { got <- c.Fail("get:" + server) }()
+	select {
+	case err := <-got:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (c *Cluster) Command(ctx context.Context, cmd *meta.Command) (*meta.Reply, error) {
 	if err := c.check("command:" + cmd.Op); err != nil {
 		return nil, err
@@ -531,7 +547,7 @@ func (c *Cluster) PutChunk(ctx context.Context, to meta.Address, h meta.Hash, da
 }
 
 func (c *Cluster) GetChunk(ctx context.Context, from meta.Address, h meta.Hash) ([]byte, error) {
-	if err := c.check("get:" + from.ID); err != nil {
+	if err := c.checkGet(ctx, from.ID); err != nil {
 		return nil, err
 	}
 	c.mu.Lock()
@@ -547,7 +563,7 @@ func (c *Cluster) GetChunk(ctx context.Context, from meta.Address, h meta.Hash) 
 }
 
 func (c *Cluster) GetPart(ctx context.Context, from meta.Address, h meta.Hash, off, n int) (*chunkstore.Part, error) {
-	if err := c.check("get:" + from.ID); err != nil {
+	if err := c.checkGet(ctx, from.ID); err != nil {
 		return nil, err
 	}
 	c.mu.Lock()

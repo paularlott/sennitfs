@@ -28,6 +28,7 @@ type memory struct {
 	mu      sync.Mutex
 	on      bool          // somebody uses it: keep the lease
 	kick    chan struct{} // to begin
+	left    chan struct{} // closed once the lease is given back, after the client's end
 	used    time.Duration // last
 	id      uint64        // as a watcher
 	ack     uint64
@@ -99,7 +100,7 @@ const (
 )
 
 func newMemory(c *Client) *memory {
-	m := &memory{c: c, kick: make(chan struct{}, 1), holds: newHolds(), nearby: map[uint64]bool{}}
+	m := &memory{c: c, kick: make(chan struct{}, 1), left: make(chan struct{}), holds: newHolds(), nearby: map[uint64]bool{}}
 	m.forget()
 	m.seen, m.older = map[string]uint64{}, map[string]uint64{}
 	m.attempts, m.renumber = context.WithCancel(c.ctx)
@@ -738,6 +739,7 @@ func (m *memory) putPlaces(r *meta.PiecesReply, at uint64) {
 
 // run keeps the lease while it is used.
 func (m *memory) run() {
+	defer close(m.left)
 	ctx := m.c.ctx
 	leave := func() {
 		m.mu.Lock()
