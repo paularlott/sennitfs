@@ -1,0 +1,356 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/paularlott/sennitfs/internal/alert"
+	"github.com/paularlott/sennitfs/internal/chunkd"
+	"github.com/paularlott/sennitfs/internal/master"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/metrics"
+	"github.com/paularlott/sennitfs/internal/wire"
+)
+
+// MetricsConfig is for who watches this process from outside.
+type MetricsConfig struct {
+	Listen string `toml:"listen" usage:"address for metrics (/metrics) and health checks (/livez, /readyz). For another than this machine's own it needs a token"`
+	// Token is asked for by /metrics.
+	Token     string `toml:"token,omitempty" env:"yes"`
+	TokenFile string `toml:"token_file,omitempty" usage:"file with the token that /metrics asks for" path:"yes"`
+	Open      bool   `toml:"open,omitempty" usage:"show metrics to anybody who can reach the address, without a token"`
+	TLSCert   string `toml:"tls_cert,omitempty" usage:"certificate file for metrics" path:"yes"`
+	TLSKey    string `toml:"tls_key,omitempty" usage:"its key file" path:"yes"`
+}
+
+// AlertsConfig says when masters tell people that something is wrong, and how. The
+// active one does it, so all should have the same.
+type AlertsConfig struct {
+	EmailTo          []string `toml:"email_to,omitempty" usage:"who gets email when something is wrong"`
+	EmailFrom        string   `toml:"email_from,omitempty" usage:"who it is from"`
+	SMTPServer       string   `toml:"smtp_server,omitempty" usage:"mail server that takes it, as host:port"`
+	SMTPSecurity     string   `toml:"smtp_security,omitempty" usage:"how that connection is encrypted: starttls, tls (from the start) or off" default:"starttls, and tls for port 465"`
+	SMTPUser         string   `toml:"smtp_user,omitempty" usage:"user at the mail server" default:"none"`
+	SMTPPassword     string   `toml:"smtp_password,omitempty" env:"yes"`
+	SMTPPasswordFile string   `toml:"smtp_password_file,omitempty" usage:"file with that user's password" path:"yes"`
+	// WebhookURL often has a secret in it, so it is treated as one.
+	WebhookURL        string `toml:"webhook_url,omitempty" env:"yes"`
+	WebhookURLFile    string `toml:"webhook_url_file,omitempty" usage:"file with the address that alerts are posted to as JSON" path:"yes"`
+	WebhookSecret     string `toml:"webhook_secret,omitempty" env:"yes"`
+	WebhookSecretFile string `toml:"webhook_secret_file,omitempty" usage:"file with a secret to sign them with" path:"yes"`
+	CAFile            string `toml:"ca_file,omitempty" usage:"certificates of authorities to trust for these, besides the system's" path:"yes"`
+
+	DownAfter   Duration `toml:"down_after,omitempty" usage:"how long a master, chunk server or disk is down before that is an alert" default:"2m"`
+	CopiesAfter Duration `toml:"copies_after,omitempty" usage:"how long chunks have too few copies before that is one" default:"30m"`
+	RemindEvery Duration `toml:"remind_every,omitempty" usage:"how often to remind of what goes on, 24h at least" default:"24h"`
+	DiskFull    int      `toml:"disk_full,omitempty" usage:"percent of a disk in use for an alert" default:"90"`
+	ClusterFull int      `toml:"cluster_full,omitempty" usage:"percent of all disks together" default:"85"`
+	QuotaFull   int      `toml:"quota_full,omitempty" usage:"percent of a bucket's quota" default:"90"`
+}
+
+func isLocal(addr string) bool {
+	h, _, err := net.SplitHostPort(addr)
+	ip := net.ParseIP(h)
+	return err == nil && (h == "localhost" || ip != nil && ip.IsLoopback())
+}
+
+// checkMonitor checks both sections, but for what is in other files: who only asks
+// the cluster something may not be able to read those.
+func (c *Config) checkMonitor() error {
+	if m := c.Metrics; m != nil {
+		if _, _, err := net.SplitHostPort(m.Listen); err != nil {
+			return errors.New("[metrics] needs listen, as host:port")
+		}
+		if token := m.Token != "" || m.TokenFile != ""; !token && !m.Open && !isLocal(m.Listen) {
+			return errors.New("[metrics] would show others the names of servers, disks and buckets: set token_file, or open = true if they may see that")
+		}
+		if (m.TLSCert == "") != (m.TLSKey == "") {
+			return errors.New("[metrics]: tls_cert and tls_key go together")
+		}
+	}
+	a := c.Alerts
+	if a == nil {
+		return nil
+	}
+	for _, x := range []struct {
+		name string
+		v    int
+	}{{"disk_full", a.DiskFull}, {"cluster_full", a.ClusterFull}, {"quota_full", a.QuotaFull}} {
+		if x.v < 0 || x.v > 100 {
+			return fmt.Errorf("%s is in percent, from 1 to 100", x.name)
+		}
+	}
+	if a.DownAfter < 0 || a.CopiesAfter < 0 {
+		return errors.New("down_after and copies_after can't be negative")
+	}
+	if a.RemindEvery != 0 && a.RemindEvery < Duration(24*time.Hour) {
+		return errors.New("remind_every has to be at least 24h")
+	}
+	if e := a.email(); e != nil {
+		if a.SMTPPasswordFile != "" {
+			e.Password = "read later"
+		}
+		if err := e.Check(); err != nil {
+			return fmt.Errorf("[alerts]: %w", err)
+		}
+	}
+	return nil
+}
+
+// email is nil if there is none to be sent.
+func (a *AlertsConfig) email() *alert.Email {
+	if len(a.EmailTo) == 0 && a.SMTPServer == "" && a.EmailFrom == "" {
+		return nil
+	}
+	e := &alert.Email{Server: a.SMTPServer, Security: a.SMTPSecurity, User: a.SMTPUser, Password: a.SMTPPassword, From: a.EmailFrom, To: a.EmailTo}
+	if e.Security == "" {
+		e.Security = alert.StartTLS
+		if _, p, _ := net.SplitHostPort(e.Server); p == "465" {
+			e.Security = alert.TLS
+		}
+	}
+	return e
+}
+
+// alerts is what a master is to know for them.
+func (c *Config) alerts() (out alert.Config, err error) {
+	a := c.Alerts
+	if a == nil {
+		return out, nil
+	}
+	out.Limits = alert.Limits{DiskFull: a.DiskFull, SpaceFull: a.ClusterFull, QuotaFull: a.QuotaFull}
+	out.Times = alert.Times{Down: time.Duration(a.DownAfter), Copies: time.Duration(a.CopiesAfter), Remind: time.Duration(a.RemindEvery)}
+	var roots *x509.CertPool
+	if a.CAFile != "" {
+		b, err := os.ReadFile(c.file(a.CAFile))
+		if err != nil {
+			return out, fmt.Errorf("ca_file: %w", err)
+		}
+		if roots, err = x509.SystemCertPool(); err != nil {
+			roots = x509.NewCertPool()
+		}
+		if !roots.AppendCertsFromPEM(b) {
+			return out, errors.New("ca_file has no certificates")
+		}
+	}
+	if e := a.email(); e != nil {
+		if e.Password, err = c.secret(a.SMTPPassword, a.SMTPPasswordFile); err != nil {
+			return out, fmt.Errorf("smtp_password_file: %w", err)
+		}
+		if err := e.Check(); err != nil {
+			return out, fmt.Errorf("[alerts]: %w", err)
+		}
+		e.Roots = roots
+		out.Ways = append(out.Ways, e)
+	}
+	to, err := c.secret(a.WebhookURL, a.WebhookURLFile)
+	if err != nil {
+		return out, fmt.Errorf("webhook_url_file: %w", err)
+	}
+	key, err := c.secret(a.WebhookSecret, a.WebhookSecretFile)
+	if err != nil {
+		return out, fmt.Errorf("webhook_secret_file: %w", err)
+	}
+	if to == "" {
+		if a.WebhookURLFile != "" || key != "" {
+			return out, errors.New("[alerts]: there is no address for the webhook")
+		}
+		return out, nil
+	}
+	if a.WebhookSecretFile != "" && key == "" {
+		return out, errors.New("webhook_secret_file is empty")
+	}
+	w, err := alert.NewWebhook(to, key, roots)
+	if err != nil {
+		return out, fmt.Errorf("[alerts]: %w", err)
+	}
+	out.Ways = append(out.Ways, w)
+	return out, nil
+}
+
+// monitor shows how this process is, if that is configured. The roles are entered
+// as they start.
+type monitor struct {
+	token *[32]byte // its hash, nil for none
+
+	mu       sync.Mutex
+	roles    []string // once all run
+	master   *master.Master
+	chunks   *chunkd.Server
+	gateways *reach
+	servers  []*metrics.HTTP
+}
+
+// monitor begins to listen before the roles start, as that can take a while.
+func (c *Config) monitor(log *slog.Logger, closers *[]func()) (*monitor, error) {
+	m := &monitor{}
+	o := c.Metrics
+	if o == nil {
+		return m, nil
+	}
+	token, err := c.secret(o.Token, o.TokenFile)
+	if err != nil {
+		return nil, fmt.Errorf("metrics: %w", err)
+	}
+	if token != "" {
+		h := sha256.Sum256([]byte(token))
+		m.token = &h
+	} else if o.TokenFile != "" {
+		return nil, errors.New("metrics: token_file is empty")
+	}
+	var conf *tls.Config
+	if o.TLSCert != "" {
+		p, err := tls.LoadX509KeyPair(c.file(o.TLSCert), c.file(o.TLSKey))
+		if err != nil {
+			return nil, fmt.Errorf("metrics: %w", err)
+		}
+		conf = &tls.Config{Certificates: []tls.Certificate{p}, MinVersion: tls.VersionTLS12}
+	}
+	l, err := net.Listen("tcp", o.Listen)
+	if err != nil {
+		return nil, fmt.Errorf("metrics: %w", err)
+	}
+	log.Info("metrics are ready", "addr", l.Addr().String())
+	if conf != nil {
+		l = tls.NewListener(l, conf)
+	}
+	s := &http.Server{Handler: metrics.Handler(m.token, m.metrics, m.dead, m.unready), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute,
+		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug)}
+	go s.Serve(l)
+	*closers = append(*closers, func() { s.Close() })
+	return m, nil
+}
+
+// count has the requests to a server counted.
+func (m *monitor) count(name string, h http.Handler) http.Handler {
+	s := &metrics.HTTP{Name: name}
+	m.mu.Lock()
+	m.servers = append(m.servers, s)
+	m.mu.Unlock()
+	return s.Wrap(h)
+}
+
+// running is called when all roles run.
+func (m *monitor) running(roles []string, ms *master.Master, cs *chunkd.Server, remote func() *wire.Remote) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.roles, m.master, m.chunks = roles, ms, cs
+	for _, r := range roles {
+		if r != "master" && r != "chunks" {
+			m.gateways = &reach{remote: remote()}
+		}
+	}
+}
+
+// stopping is called before the roles are stopped: nothing is asked of them after.
+func (m *monitor) stopping() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.roles, m.master, m.chunks, m.gateways = nil, nil, nil, nil
+}
+
+const stopped = "master: it no longer takes part. The log says why"
+
+// dead says what only starting again can help with.
+func (m *monitor) dead() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.master != nil {
+		if dead, _ := m.master.Well(); dead != nil {
+			return []string{stopped}
+		}
+	}
+	return nil
+}
+
+// unready says why this process can't do its work now.
+func (m *monitor) unready(ctx context.Context) (l []string) {
+	m.mu.Lock()
+	if m.roles == nil {
+		m.mu.Unlock()
+		return []string{"it is starting or stopping"}
+	}
+	if m.master != nil {
+		if dead, err := m.master.Well(); dead != nil {
+			l = append(l, stopped)
+		} else if err != nil {
+			l = append(l, "master: "+err.Error())
+		}
+	}
+	if m.chunks != nil {
+		if err := m.chunks.Well(); err != nil {
+			l = append(l, "chunks: "+err.Error())
+		}
+	}
+	g, roles := m.gateways, m.roles
+	m.mu.Unlock()
+	if g != nil && !g.works(ctx) {
+		for _, r := range roles {
+			if r != "master" && r != "chunks" {
+				l = append(l, r+": no active master answers")
+			}
+		}
+	}
+	return l
+}
+
+// metrics is called with nothing held, and keeps the roles from being stopped
+// meanwhile.
+func (m *monitor) metrics() []byte {
+	w := &metrics.Writer{}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	metrics.Process(w, m.roles)
+	metrics.Servers(w, m.servers)
+	if m.chunks != nil {
+		metrics.Traffic(w, m.chunks.Counts())
+	}
+	if m.master != nil {
+		n, seen := m.master.Node().Status(), m.master.Look()
+		s := &metrics.MasterState{Active: m.master.IsActive(), Epoch: n.Promised, Last: n.Last.Index, Applied: n.Applied}
+		s.Queries, s.Changes = m.master.Counts()
+		metrics.Master(w, s)
+		if seen != nil {
+			metrics.Cluster(w, seen.Status, seen.Buckets)
+		}
+	}
+	return w.Bytes()
+}
+
+// reach finds out whether an active master answers, not more often than every few
+// seconds, whoever asks.
+type reach struct {
+	remote *wire.Remote
+	mu     sync.Mutex
+	at     time.Time
+	ok     bool
+}
+
+func (r *reach) works(ctx context.Context) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if time.Since(r.at) < 5*time.Second {
+		return r.ok
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	r.ok = false
+	for try := 0; !r.ok && try < 6 && ctx.Err() == nil; try++ {
+		one, stop := context.WithTimeout(ctx, time.Second)
+		_, err := r.remote.Query(one, &meta.Query{Name: "info", Body: meta.Encode(&meta.QInfo{})})
+		stop()
+		r.ok = err == nil
+	}
+	r.at = time.Now()
+	return r.ok
+}

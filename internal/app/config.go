@@ -63,6 +63,10 @@ type Config struct {
 	NFS    *NFSConfig    `toml:"nfs,omitempty"`
 	UI     *UIConfig     `toml:"ui,omitempty"`
 
+	// These two are no roles.
+	Metrics *MetricsConfig `toml:"metrics,omitempty"`
+	Alerts  *AlertsConfig  `toml:"alerts,omitempty"`
+
 	path string
 	key  *wire.ClusterKey // nil without
 	part *wire.PartKey
@@ -352,6 +356,9 @@ func (c *Config) check() error {
 		if _, err := Plain(v); err != nil {
 			return err
 		}
+	}
+	if err := c.checkMonitor(); err != nil {
+		return err
 	}
 	c.Data = c.file(c.Data)
 	if c.Chunks != nil {

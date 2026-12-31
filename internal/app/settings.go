@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -28,15 +29,23 @@ func (s setting) env() string {
 	return "SENNIT_" + strings.ToUpper(strings.ReplaceAll(s.path, ".", "_"))
 }
 
+// envOnly are secrets that can be given in the environment, which others can't
+// see, but not by a flag. Those are files, and have a setting of their own.
+var envOnly []setting
+
 var settings = func() (l []setting) {
 	walk := func(t reflect.Type, section string, within []int) {
 		for f := range t.Fields() {
-			if f.Tag.Get("usage") == "" {
+			if f.Tag.Get("usage") == "" && f.Tag.Get("env") == "" {
 				continue
 			}
 			name, _, _ := strings.Cut(f.Tag.Get("toml"), ",")
 			if section != "" {
 				name = section + "." + name
+			}
+			if f.Tag.Get("env") != "" {
+				envOnly = append(envOnly, setting{name, section, f, f.Index, within})
+				continue
 			}
 			l = append(l, setting{name, section, f, f.Index, within})
 		}
@@ -178,6 +187,28 @@ func LoadFor(cmd *cli.Command, file string) (*Config, error) {
 			c.UI.Password = ""
 		}
 	}
+	for _, s := range envOnly {
+		in := reflect.ValueOf(c).Elem().FieldByIndex(s.within)
+		if in.IsNil() {
+			continue
+		}
+		// Its file goes before it in the same place, as for a key.
+		var file cli.FlagSource
+		for _, f := range settings {
+			if f.path == s.path+"_file" {
+				file = cmd.FlagSource(f.flag())
+			}
+		}
+		v, to := os.Getenv(s.env()), in.Elem().FieldByIndex(s.index)
+		switch {
+		case file == cli.SourceCommandLine:
+			to.SetString("")
+		case v != "":
+			to.SetString(v)
+		case file == cli.SourceEnv:
+			to.SetString("")
+		}
+	}
 	// One kind of key goes before the other as well.
 	if own, all := given["key_file"], given["cluster_key_file"]; own > all {
 		c.ClusterKey, c.ClusterKeyFile = "", ""
@@ -191,6 +222,6 @@ func LoadFor(cmd *cli.Command, file string) (*Config, error) {
 func WithoutSettings(env []string) []string {
 	return slices.DeleteFunc(slices.Clone(env), func(e string) bool {
 		name, _, _ := strings.Cut(e, "=")
-		return slices.ContainsFunc(settings, func(s setting) bool { return s.env() == name })
+		return slices.ContainsFunc(append(slices.Clone(envOnly), settings...), func(s setting) bool { return s.env() == name })
 	})
 }

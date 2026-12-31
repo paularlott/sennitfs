@@ -106,6 +106,12 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		}
 	}()
 
+	mon, err := c.monitor(log, &closers)
+	if err != nil {
+		return err
+	}
+	defer mon.stopping()
+
 	var ms *master.Master
 	if mc := c.Master; mc != nil {
 		roles = append(roles, "master")
@@ -116,7 +122,11 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		if !slices.ContainsFunc(peers, func(p wire.Peer) bool { return p.ID == c.Name }) {
 			log.Info("this master isn't in the configured list. If it isn't in the cluster yet, add it", "command", "sennit master add "+c.Name+"="+addr)
 		}
-		ms, err = master.New(master.Config{ID: c.Name, Addr: addr, Masters: peers, Directory: dir, Dir: filepath.Join(c.Data, "master"),
+		alerts, err := c.alerts()
+		if err != nil {
+			return err
+		}
+		ms, err = master.New(master.Config{Alerts: alerts, ID: c.Name, Addr: addr, Masters: peers, Directory: dir, Dir: filepath.Join(c.Data, "master"),
 			FlushEvery: flushEvery(mc.FlushEvery), Cache: int64(mc.CacheMB) << 20, Key: *c.key, Caller: caller, Logger: log, Recover: f.RecoverMaster, TrustData: f.TrustData,
 			Init: meta.Init{ChunkSize: uint32(or(mc.ChunkSize, 1<<20)), Timing: meta.Timing{
 				Ticket: int64(or(mc.TicketTime, Duration(time.Hour))), Unused: int64(or(mc.UnusedTime, Duration(10*time.Minute))),
@@ -233,7 +243,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 			}
 			l = tls.NewListener(l, &tls.Config{Certificates: []tls.Certificate{p}, MinVersion: tls.VersionTLS12})
 		}
-		s := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
+		s := &http.Server{Handler: mon.count(what, h), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
 			ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug)}
 		go s.Serve(l)
 		closers = append(closers, func() { s.Close() })
@@ -261,6 +271,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 	if c.key == nil {
 		log = log.With("key", c.part.Name)
 	}
+	mon.running(roles, ms, cs, func() *wire.Remote { return wire.NewRemote(caller, dir) })
 	log.Info("running", "roles", roles, "addr", advertise)
 	<-ctx.Done()
 	return nil
