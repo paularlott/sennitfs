@@ -15,11 +15,9 @@ Not built, unless it says so.
 
 ## Disks for virtual machines
 
-- **An image file on a mount works already**, with `cache=none` in qemu. How fast such a load is on a file is in [databases.md](databases.md). `qemu-img bench` ran on the mount earlier; no VM was booted from it yet, so that is the first thing to try.
-- **A block device** would save the way through the kernel's file system. `sennit nbd BUCKET/FILE` would be the smallest step: Linux and qemu both speak NBD, and the client has all it needs. Each disk stays a normal file, so it can be cloned with `sennit clone` in an instant, which is also a snapshot.
-- **It needs a guard so that a disk isn't used twice.** The locks that exist do for that: one on the whole file, held while it is attached. Writes from one whose lock is lost are refused already.
-- Discard has to make holes, so that space freed in the VM is freed here. The metadata has holes; there is no request yet to make one.
-- How fast it is over the real network decides if it is worth it: each synced write waits for two or three round trips.
+**Image files on a mount work**, raw and qcow2: `test/vm.sh`, and [databases.md](databases.md) for settings. Not tried: a real power cut, Windows guests and libvirt.
+
+**A block device of our own isn't worth it now.** The kernel and FUSE take 63 to 87 us of a 4 KB read that takes 700 to 800 us, so about 10% can be gained at most. A trial NBD server on the same client was no faster at reads (1,176 a second, the mount 1,250; higher is better) or at single synced writes (726 and 736). Only 16 writes at once with a sync after every 32 were faster: 5,518 a second in place of 4,099. It would need its own locking, reconnecting, resizing and handover for migration, which files have already. To be looked at again if a real load is held up there.
 
 ## Features left out
 
@@ -42,7 +40,7 @@ Not built, unless it says so.
 ## Less work
 
 - **The same small content written again**, after data was moved, gives a chunk one copy too many, which is removed later: 1,463 of 3,000 files in a test. Nothing is at risk. The master could say which copies it doesn't need.
-- **Checksums in the index:** the first 4 KB read of a chunk whose checksums aren't in memory reads all of it. `sums_mb` helps until a restart.
+- **Checksums in the index:** the first 4 KB read of a chunk whose checksums aren't in memory reads all of it: after a restart, beyond `sums_mb`, and for chunks under 256 KB.
 - **Compacting later:** starting at 8% and 4% free, not 20% and 10%, wrote 2.0 bytes for each byte stored, not 2.6, in a small trial. To be tried on a large disk that fills up.
 - **Looking up once:** the master works each change out twice while another client holds a folder.
 - **Deleting many files over S3** is one change for each.

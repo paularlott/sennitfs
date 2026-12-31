@@ -44,12 +44,20 @@ PRAGMA journal_mode = WAL;
 
 ## Virtual machines
 
-A disk image is a file on the mount, `raw` or `qcow2`.
+A disk image is a file on the mount, `raw` or `qcow2`. Linux guests in qemu with KVM and virtio disks were tried with both ([what was tested](testing.md#virtual-machines)):
 
-- **`cache=none`**, with `io=native` or `io=threads`. The kernel of the host then doesn't keep the same data a second time, and many reads and writes are under way at once.
-- **`raw` is less work**, as qcow2 has tables of its own to read and write. Make qcow2 with `preallocation=metadata`, and `cluster_size=64k`, its default, which suits chunks of 64 KiB.
-- **Snapshots:** those of the [bucket](snapshots.md) take all images in it at one moment, as after a power cut. Stop the machine, or have its guest agent freeze the file systems, for a clean one.
-- **Moving a machine to another host** needs no copy: both have the mount. The image must never be open on two hosts at once, but for a live migration, which sees to that itself. That wasn't tried yet.
-- Real virtual machines weren't tested yet, only the same kind of load on a file.
+```bash
+qemu-system-x86_64 -enable-kvm ... \
+  -drive file=/mnt/vm1.img,format=raw,if=virtio,cache=none,aio=native,discard=unmap
+```
+
+- **`cache=none`**, with `aio=native`, `threads` or `io_uring`. The kernel of the host then doesn't keep the same data a second time. `cache=writeback` with `aio=threads` is safe too.
+- **`raw` and `qcow2` were about as fast.** Make qcow2 with `preallocation=metadata`, as was done here, and leave `cluster_size` at 64k, which suits chunks of 64 KiB.
+- **`discard=unmap`** gives room back that the guest frees, when it runs `fstrim` or mounts with `discard`. The room on the disks follows once the chunks are deleted, see `unused_time` and `delete_wait`.
+- **An image can't be opened twice by mistake.** qemu locks it, and that counts on all machines. After a machine or its mount died, another can open the image when that lock is gone, which takes up to `session_time`, 60 s unless set. If only qemu died it can be opened at once.
+- **When a master or chunk server fails** the guest waits and sees no error: 3 to 5 s for the active master, mostly 0.1 to 0.3 s for a chunk server, once 2.3 s.
+- **Snapshots:** those of the [bucket](snapshots.md) take all images in it at one moment, as after a power cut. Guests started from one were sound. Stop the machine, or have its guest agent freeze the file systems, for a clean one.
+- **A template:** `sennit clone template.img vm2.img` takes about 0.1 s whatever the size, and both can be written to from then on. Stop the machine first, or it is as after a power cut.
+- **Live migration** needs no copy of the disk: both hosts have the mount. With `cache=none` it worked, and the guest stood still for 28 to 55 ms.
 
 [Quotas](buckets.md#quota) count an image as large as it is, also where nothing was written to it yet.

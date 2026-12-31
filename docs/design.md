@@ -393,10 +393,10 @@ Chunks are never changed in place.
 - once 256 KiB, or a chunk if that is less, were read in order;
 - for files of up to 64 KiB.
 
-**A block is checked too, at both ends.** A chunk's name says whether all of it is right, and nothing about a part. So the first time a part of a chunk is asked for, the chunk server reads all of it, checks it against its name, and makes a checksum (CRC-32C) of each block in memory. After that it reads only the blocks, checks them, and sends the checksums along, for the client to check again. The chunk's name and the block's number go into each, so a block from somewhere else is noticed.
+**A block is checked too, at both ends.** A chunk's name says whether all of it is right, and nothing about a part. So the chunk server makes a checksum (CRC-32C) of each block in memory when it has checked all of a chunk against its name: as it is stored if it has 256 KB or more, and otherwise the first time a part is asked for. After that it reads only the blocks, checks them, and sends the checksums along, for the client to check again. The chunk's name and the block's number go into each, so a block from somewhere else is noticed.
 
 - If a block is wrong, all of the chunk is read and checked. If it is damaged the client is told, reads another copy, and reports this one.
-- The checksums take about 1.3 KB for a chunk of 1 MiB. Up to 64 MB of them are kept for each disk (`sums_mb` in `[chunks]`), which is enough for some 50 GB. For what is read here and there beyond that, chunks are read whole more often on the chunk server's disk, though not over the network. They aren't stored, so after a restart they are made again.
+- The checksums take about 1.3 KB for a chunk of 1 MiB. Up to 64 MB of them are kept for each disk (`sums_mb` in `[chunks]`), which is enough for some 50 GB. For what is read here and there beyond that, chunks are read whole more often on the chunk server's disk, though not over the network. They aren't stored, so after a restart they are made again, when a part is first asked for.
 - A client relies on the chunk server for what a block's checksum is. When it gets a whole chunk it relies on nobody.
 - With a disk cache, a chunk of which 8 parts were read is fetched whole, as that cache has only whole ones.
 
