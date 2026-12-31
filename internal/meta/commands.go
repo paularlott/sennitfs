@@ -190,6 +190,10 @@ type (
 		Receipts []Receipt `msgpack:"r"`
 		Ticket   int64     `msgpack:"k"`
 	}
+	// Folded has the piece's new stamp, 0 if no layers are left.
+	Folded struct {
+		Stamp uint64 `msgpack:"t"`
+	}
 	// Add puts a changed part on a piece, whatever that is by then.
 	Add struct {
 		Idx   uint64 `msgpack:"i"`

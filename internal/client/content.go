@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -945,16 +944,7 @@ func rewritten(r *meta.PiecesReply, i *meta.Inode, blocks []block, s *stored) *m
 func (ch *change) on(r *meta.PiecesReply) *meta.PiecesReply {
 	out := *r
 	out.Inode, out.Places = ch.i, slices.Clone(r.Places)
-	for id, a := range ch.s.servers {
-		if r.Servers[id] != a {
-			out.Servers = maps.Clone(r.Servers)
-			if out.Servers == nil {
-				out.Servers = map[string]string{}
-			}
-			maps.Copy(out.Servers, ch.s.servers)
-			break
-		}
-	}
+	out.Servers = withServers(r.Servers, ch.s.servers)
 	at := func(idx uint64) *meta.Place {
 		n, ok := slices.BinarySearchFunc(out.Places, idx, func(p meta.Place, idx uint64) int { return cmp.Compare(p.Piece.Idx, idx) })
 		if !ok {
@@ -962,14 +952,7 @@ func (ch *change) on(r *meta.PiecesReply) *meta.PiecesReply {
 		}
 		return &out.Places[n]
 	}
-	copies := func(h meta.Hash) (l []meta.Copy) {
-		for _, x := range ch.s.receipts {
-			if x.Hash == h {
-				l = append(l, x.Copy)
-			}
-		}
-		return l
-	}
+	copies := func(h meta.Hash) []meta.Copy { return copiesOf(ch.s.receipts, h) }
 	for _, b := range ch.blocks {
 		if len(b.data) > 0 {
 			*at(b.idx) = meta.Place{Piece: meta.Piece{Idx: b.idx, Hash: b.hash, Size: uint32(len(b.data))}, Copies: copies(b.hash)}

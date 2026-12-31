@@ -649,6 +649,30 @@ func (m *memory) places(ino uint64) *meta.PiecesReply {
 	return &r
 }
 
+// folded brings that up to date after one chunk was made of a piece.
+func (m *memory) folded(ino uint64, f *foldedPiece) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := m.known(ino)
+	if k == nil || k.places == nil {
+		return
+	}
+	r, ok := f.on(k.places)
+	if ok && !maps.Equal(m.servers, r.Servers) {
+		ok = false
+	}
+	if !ok {
+		k.places = nil
+	} else {
+		r.Servers = m.servers
+		k.places = r
+	}
+	m.weigh(k)
+}
+
 // near returns small files in the same folder as one that is about to be read,
 // whose places aren't known either: from the second file on that is read there,
 // as the others are likely to follow. done is to be called after the answer.

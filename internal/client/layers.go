@@ -3,6 +3,7 @@ package client
 import (
 	"cmp"
 	"context"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -316,9 +317,13 @@ func (c *Client) fold(ctx context.Context, ino, idx uint64, least int) error {
 	}
 	err = c.commit(ctx, r.Inode.Bucket, []block{b}, func(s *stored) error {
 		req.Receipts, req.Ticket = s.receipts, s.ticket
-		_, _, err := c.do(ctx, "fold", req, nil, &extra{rely: s.rely})
+		var done meta.Folded
+		_, _, err := c.do(ctx, "fold", req, &done, &extra{rely: s.rely})
 		if err == nil {
-			c.large.folded(ino, idx)
+			x := &foldedPiece{was: req.Stamp, upto: req.Upto, servers: s.servers,
+				place: meta.Place{Piece: meta.Piece{Idx: idx, Hash: req.New, Size: req.Size, Stamp: done.Stamp}, Copies: copiesOf(s.receipts, req.New)}}
+			c.large.folded(ino, x)
+			c.mem.folded(ino, x)
 		}
 		return err
 	})
@@ -326,4 +331,75 @@ func (c *Client) fold(ctx context.Context, ino, idx uint64, least int) error {
 		return nil // somebody else did
 	}
 	return err
+}
+
+// foldedPiece is a piece of which one chunk was made.
+type foldedPiece struct {
+	was, upto uint64     // the stamp it had, and the last of its layers that is in it
+	place     meta.Place // without the layers added since
+	servers   map[string]string
+}
+
+// on is where the content that r tells of is now. It says no if that can't be told,
+// and what r says of the piece is no use any more. r stays as it is.
+func (f *foldedPiece) on(r *meta.PiecesReply) (*meta.PiecesReply, bool) {
+	n, ok := slices.BinarySearchFunc(r.Places, f.place.Piece.Idx, func(p meta.Place, idx uint64) int { return cmp.Compare(p.Piece.Idx, idx) })
+	switch {
+	case r.Inode.Data < f.upto:
+		return nil, false // a change that is in the chunk isn't in r yet
+	case !ok || r.Places[n].Piece.Stamp != f.was:
+		// It is from after it, or was replaced since, and then has nothing older.
+		return r, !ok || !slices.ContainsFunc(r.Places[n].Piece.Layers, func(l meta.Layer) bool { return l.Seq <= f.upto })
+	case len(f.place.Copies) == 0:
+		return nil, false
+	}
+	old, x := &r.Places[n], f.place
+	for k, l := range old.Piece.Layers {
+		if l.Seq <= f.upto {
+			continue
+		}
+		if l.Off == 0 && l.Len >= x.Piece.Size {
+			return nil, false // then nothing of the chunk is left
+		}
+		x.Piece.Layers = append(x.Piece.Layers, l)
+		var copies []meta.Copy
+		if k < len(old.Layers) {
+			copies = old.Layers[k]
+		}
+		x.Layers = append(x.Layers, copies)
+	}
+	if len(x.Piece.Layers) == 0 {
+		x.Piece.Stamp = 0
+	} else if x.Piece.Stamp == 0 {
+		x.Piece.Stamp = x.Piece.Layers[0].Seq // the first since, if that wasn't covered already
+	}
+	out := *r
+	out.Places = slices.Clone(r.Places)
+	out.Places[n] = x
+	out.Servers = withServers(r.Servers, f.servers)
+	return &out, true
+}
+
+// withServers is a map with more in it, or the same one if it has all.
+func withServers(m, more map[string]string) map[string]string {
+	for id, a := range more {
+		if m[id] != a {
+			m = maps.Clone(m)
+			if m == nil {
+				m = map[string]string{}
+			}
+			maps.Copy(m, more)
+			break
+		}
+	}
+	return m
+}
+
+func copiesOf(l []meta.Receipt, h meta.Hash) (out []meta.Copy) {
+	for _, x := range l {
+		if x.Hash == h {
+			out = append(out, x.Copy)
+		}
+	}
+	return out
 }

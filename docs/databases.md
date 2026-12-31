@@ -10,7 +10,7 @@ sennit bucket create --chunk-size 64KiB databases
 
 | On one test server | Unit | Better | 1 MiB chunks | 64 KiB chunks |
 | --- | --- | --- | --- | --- |
-| Disk of a virtual machine, 4 KB, one at a time | reads + writes a second | higher | 295 + 129 | **851 + 379** |
+| Virtual disk, 4 KB, one at a time | reads + writes a second | higher | 295 + 129 | **851 + 379** |
 | The same, 16 at once | reads + writes a second | higher | 3,723 + 1,582 | **4,120 + 1,748** |
 | One large file written | MB/s | higher | **245** | 120 |
 

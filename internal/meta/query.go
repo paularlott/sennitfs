@@ -335,17 +335,20 @@ func (v *View) Pieces(ino, first uint64, count int) (*Inode, []Place, error) {
 		out = append(out, Place{Piece: p})
 		return true
 	})
+	// Small changes made together are in one chunk, whatever pieces they are of.
+	layers := map[Hash][]Copy{}
 	for n := range out {
 		p := &out[n]
 		if p.Piece.Size > 0 {
 			p.Copies = v.copies(ino, p.Piece.Hash)
 		}
-		for k, l := range p.Piece.Layers {
-			if k > 0 && l.Hash == p.Piece.Layers[k-1].Hash {
-				p.Layers = append(p.Layers, p.Layers[k-1])
-				continue
+		for _, l := range p.Piece.Layers {
+			c, ok := layers[l.Hash]
+			if !ok {
+				c = v.copies(ino, l.Hash)
+				layers[l.Hash] = c
 			}
-			p.Layers = append(p.Layers, v.copies(ino, l.Hash))
+			p.Layers = append(p.Layers, c)
 		}
 	}
 	return i, out, nil

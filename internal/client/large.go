@@ -178,11 +178,22 @@ func (l *large) changed(ch *change) {
 	}
 }
 
-// folded forgets where a piece was, as that is elsewhere now.
-func (l *large) folded(ino, idx uint64) {
+// folded brings it up to date after one chunk was made of a piece. Asking for the
+// window again would be thousands of layers when files are changed here and there.
+func (l *large) folded(ino uint64, f *foldedPiece) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	delete(l.windows, window{ino, idx / largeWindow})
+	w := window{ino, f.place.Piece.Idx / largeWindow}
+	x := l.windows[w]
+	if x == nil {
+		return
+	}
+	r, ok := f.on(x.r)
+	if !ok {
+		delete(l.windows, w)
+		return
+	}
+	x.r = r
 }
 
 // read notes a read, and fetches what comes next when the file is read in order.

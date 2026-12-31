@@ -193,7 +193,7 @@ func fold(t *tx, r *Fold) (any, *Error) {
 		return nil, err
 	}
 	t.put(pieceKey(i.Ino, r.Idx), encodePiece(n))
-	return nil, nil
+	return &Folded{n.Stamp}, nil
 }
 
 // Chunks calls fn with each chunk that the place needs.
