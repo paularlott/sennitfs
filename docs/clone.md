@@ -10,7 +10,7 @@ sennit clone --chown 33:33 --exclude .git --exclude '*.log' /mnt/latest /mnt/3.2
 - `--exclude` can be given several times and takes rsync's patterns: `.git` anywhere, `cache/` for folders only, `/tmp` for one directly in the source, `*`, `**`, `?` and `[a-z]`. `--exclude-from FILE` has one on each line. A comma separates patterns, so one with a comma in it has to be in a file. There is no `--include`.
 - Files with the same size and time are left as they are, or copied as well with `--all`. `--delete` deletes what isn't in the source, but not what is excluded. `--dry-run` only shows what would be done.
 - Owner and group are kept, unless `--chown` says otherwise (see below). Mode, times and symbolic links are kept as well. A file with several names becomes a file for each, as with `rsync -a`. Device nodes are only copied for root. Each file is there whole or not at all, but the copy as a whole isn't one moment of the source. If it is interrupted, run it again.
-- **For root, into a new or empty folder in the same bucket and without `--exclude`, it takes well under a second** whatever the size, and the copy is one moment of the source. It can be used at once. The masters go on filling it for some seconds, which `sennit status` shows.
+- **For root, into a new or empty folder in the same bucket, and without `--exclude`, `--dry-run` or `-v`, it takes well under a second** whatever the size, and the copy is one moment of the source. It can be used at once. The masters go on filling it for some seconds, which `sennit status` shows.
 
 ## Who may do it
 

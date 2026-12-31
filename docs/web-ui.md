@@ -28,5 +28,5 @@ This prints the password. There is no special account: `admin` can be renamed, g
 - **Signing in needs an active master.** Who is signed in already goes on seeing the state without one, and `sennit status` works on any server.
 - **Uploading** is for files, one after another. For whole folders use a mount, NFS or S3.
 - **Without HTTPS** passwords go over the network as they are. `tls = true` turns it on, with a certificate that browsers warn of until they [trust the cluster's authority](s3.md#https). `tls_cert` and `tls_key` are for one from elsewhere.
-- **It works without a mouse and with a screen reader,** and on a phone. Contrast, sizes and labels were checked against WCAG 2.2 AA by a script, not by people who depend on them.
+- **It is made to work without a mouse and with a screen reader,** and on a phone. Contrast, sizes and labels were checked against WCAG 2.2 AA by a script. A screen reader wasn't tried, nor the people who depend on one.
 - Several can run, and who is signed in at one is at all, if they have the cluster key.

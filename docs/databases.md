@@ -24,7 +24,7 @@ sennit bucket create --chunk-size 64KiB vms
 - **Rewriting less with 1 MiB was tried** and isn't done: waiting for 32 changes, not 8, wrote as little as 64 KiB chunks here, but the file was then read 19% slower from start to end, and 21% slower in 4 KB pieces, 16 at once.
 - **The price** is half the speed for large files written from start to end, and 16 times as many chunks for the masters to keep. So leave the default for everything else. It can't be changed later.
 
-`test/churn.sh`, one run each: 18,000 changes in a minute, two copies, clearing up included. The speed of virtual disks is from three servers with SATA SSDs, the middle of 3 and 8 runs, 70% reads and a sync after every 32 writes. That of the large file is from one test server.
+`test/churn.sh`, one run each: 18,000 changes in a minute, two copies, clearing up included. The speed of virtual disks is from three servers with SATA SSDs, the middle of 3 to 8 runs, 70% reads and a sync after every 32 writes. That of the large file is from one test server.
 
 ## SQLite
 

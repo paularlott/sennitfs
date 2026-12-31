@@ -4,19 +4,19 @@
 
 # SennitFS
 
-**A distributed filesystem built for performance and resilience.**
+**A distributed filesystem for a local network, built for performance and resilience.**
 
 </div>
 
 LAN shared storage over **S3**, **NFS** and a **mount for Linux**, on several machines that each have a disk or more to spare. One Go binary, nothing else to run.
 
 - **It goes on when a machine doesn't.** Everything is on as many machines as you say. If the active master goes, another takes over in about 5 seconds. Missing copies are made anew by themselves.
-- **What was acknowledged is kept.** A write counts once its content is on two machines (or as many as you choose) and a majority of the masters knows of it.
-- **One set of files** through S3, NFS and the mount, with uid, gid, mode and locks. Databases run on it.
-- **Snapshots** by a schedule, read-only, that are there at once and age out. **Copies of whole folders** in well under a second. **Sending** to another cluster, only what changed.
+- **What was acknowledged survives the loss of any one machine.** A write counts once its content is on two machines (or as many as you choose) and a majority of the masters knows of it.
+- **One set of files** through S3, NFS and the mount, with uid, gid, mode and locks. SQLite and MariaDB run on it.
+- **Snapshots** by a schedule, read-only, that are there at once and age out. **Copies of whole folders** in well under a second whatever their size, as the copy shares the content. **Sending** to another cluster, only what changed.
 - **Fast and slow disks:** say which buckets go where, and have what isn't written any more move to larger disks.
 - **Grows from one machine.** Add disks, chunk servers and masters while it is used, and data evens out.
-- **A web UI and a command line** for all of it.
+- **A web UI** for the day to day, **and a command line** for all of it.
 
 > **This is a proof of concept.** It is well tested for one ([how](docs/testing.md)), and runs on a few real servers, but hasn't been through months of use or a real power cut. Don't keep the only copy of anything on it.
 
@@ -89,11 +89,11 @@ sennit mount --path photos /mnt/photos
 | [NFS](docs/nfs.md) | [Backup](docs/backup.md) | [What could be next](docs/next.md) |
 | [Users](docs/users.md) | [Tags and archiving](docs/tags-and-archiving.md) | |
 | [Snapshots](docs/snapshots.md) | [Web UI](docs/web-ui.md) | |
-| | [Monitoring and alerts](docs/monitoring.md) | |
-| [Old versions and locked objects](docs/versions.md) | [Deleting what is old](docs/lifecycle.md) | [Bucket policies](docs/policies.md) |
-| [Copying within the storage](docs/clone.md) | [Command line](docs/cli.md) | |
-| [Sending to another cluster](docs/send.md) | | |
-| [Databases and virtual machines](docs/databases.md) | [In a container](docs/docker.md) | [Building and releasing](docs/releasing.md) |
+| [Old versions and locked objects](docs/versions.md) | [Monitoring and alerts](docs/monitoring.md) | |
+| [Copying within the storage](docs/clone.md) | [Deleting what is old](docs/lifecycle.md) | |
+| [Sending to another cluster](docs/send.md) | [Bucket policies](docs/policies.md) | |
+| [Databases and virtual machines](docs/databases.md) | [In a container](docs/docker.md) | |
+| [Command line](docs/cli.md) | [Building and releasing](docs/releasing.md) | |
 
 **The name:** *sennit* is a sailors' word for cord braided by hand from several strands. None of them is the rope, and it holds when one parts. Here the strands are your machines.
 

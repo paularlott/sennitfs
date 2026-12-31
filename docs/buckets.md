@@ -28,7 +28,7 @@ sennit bucket set team --permissions posix
 
 - **S3 admins** and who may do everything in the web UI aren't checked, like root.
 - **A listing leaves out** what is in folders the user can't read. Asking for such a folder is refused.
-- **Uploads in parts** are seen only by the user who began them.
+- **Uploads in parts** are seen only by the user who began them in a bucket with `posix` permissions. With `bucket`, who may use the bucket sees them all, as its files.
 - **Changing it** changes no file: each has its owner and mode in both. With `posix`, use `chown` and `chmod` as root on a mount to put right what was made before. With `bucket`, everybody with access to the bucket can open all of it over S3.
 - **Between people who mustn't see each other's files, use a bucket for each.** `posix` is for those who share one. It counts for S3 and the web UI. On a mount, root of that machine gets at everything the token may.
 

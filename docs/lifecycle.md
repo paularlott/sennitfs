@@ -24,7 +24,7 @@ They are also in the web UI, under a bucket's settings, and S3's `PutBucketLifec
 A rule can be held to a `--prefix`, to S3's `--tag`s, and to a size with `--min-size` and `--max-size`. If several rules fit, each does its part.
 
 - **The first time is a few seconds after a rule is set.** What is old enough by then goes at once, so try a rule with a small prefix first. From then on it is once a day, after midnight UTC.
-- **Days** begin when an object is put over S3. For a file that was changed on a mount or over NFS they begin with its last change, also of its name, owner or mode. They end at midnight UTC, as with S3. Reading makes no difference, nor does the time that a program gives a file with `touch`.
+- **Days** begin when an object is put over S3. For a file that was changed on a mount or over NFS they begin with its last change, also of its name, owner or mode. They end at midnight UTC, as with S3. Reading makes no difference. Setting a time with `touch` does count, as any other change.
 - **Files made on a mount or over NFS** are deleted too. Folders that were only there for such files go with them; those that somebody made stay, and so do symbolic links.
 - **Never deleted:** what is in [snapshots](snapshots.md), and what is [locked](versions.md#locked-objects) until its time is over.
 - **The active master does it,** a hundred at a time, with others' requests in between. If it stops, the next one goes on. Time is the cluster's own, as for locks.

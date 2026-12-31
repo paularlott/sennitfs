@@ -39,7 +39,7 @@ email_from = "sennit@example.com"
 smtp_server = "mail.example.com:587"
 
 [metrics]                            # any process: for Prometheus, and health checks
-listen = "127.0.0.1:7790"            # another address needs a token_file
+listen = "127.0.0.1:7790"            # another address needs a token_file, or open = true
 ```
 
 [Monitoring and alerts](monitoring.md) has the rest of the last two. They are no roles.
@@ -84,7 +84,7 @@ A process takes more than these add up to, as each part needs some for its work.
 - **The size after a disk's folder** (`30GB`, `1.5TB`) is the most SennitFS takes there, with all it needs besides content. New chunks go to the disks in proportion to what is left on each. With a smaller one than is in use, chunks move to other disks until it fits in with them; nothing moves if the others are no emptier. A change needs a restart of that chunk server.
 - **Several chunk servers on one machine** need the same `machine` in `[chunks]`. Without it each counts as a machine of its own, and copies on them are lost together. `sennit status`, the web UI and the masters' log warn of different ones at one address. They can't tell when each has an address of its own.
 - **Folders and files** in the configuration are relative to it, and otherwise to where SennitFS is started.
-- `status`, `alert`, `bucket`, `user`, `key`, `server`, `master` and `mount` take `--masters`, `--key-file`, `--cluster-key-file` and `--log-level`, and with the masters and a key need no file.
+- Every command but `dev`, `key cluster` and `completion` takes `--masters`, `--key-file`, `--cluster-key-file` and `--log-level`, and with the masters and a key needs no file.
 - **`--key-file` and `--cluster-key-file`** exclude each other: one that is given replaces the other in the file.
 - `sennit dev` doesn't pass these variables on to its processes.
 
