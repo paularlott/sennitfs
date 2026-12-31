@@ -1,8 +1,12 @@
+<div align="center">
+
 <img src="internal/ui/assets/logo.svg" alt="" width="96">
 
 # SennitFS
 
 **A distributed filesystem built for performance and resilience.**
+
+</div>
 
 LAN shared storage over **S3**, **NFS** and a **mount for Linux**, on several machines that each have a disk or more to spare. One Go binary, nothing else to run.
 
