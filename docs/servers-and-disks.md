@@ -21,7 +21,7 @@ Programs get "no space left on device" at once, and S3 answers 507 `Insufficient
 A cluster is full when fewer servers have room than a chunk needs to be written to. So one large disk beside small ones can't be filled.
 
 1. **Add a disk or a server** if you can. That helps at once.
-2. **Or delete files.** Their room comes back after somewhat more than 80 minutes: they are kept for an hour (`removed_time`), and then come two waits of 10 minutes each (`unused_time`, `delete_wait`). The exact time is still being measured. What snapshots keep stays: delete those as well (`sennit snapshot`).
+2. **Or delete files.** Their room comes back after about 80 minutes: they are kept for an hour (`removed_time`), and then come two waits of 10 minutes each (`unused_time`, `delete_wait`). What snapshots keep stays: delete those as well (`sennit snapshot`).
 3. **To have it sooner,** set `removed_time = "1m"` in `[master]` of all masters, restart them one after another, and set it back later. Programs that still have a deleted file open may then no longer read it. Leave `unused_time` and `delete_wait` alone: they protect content.
 4. **If something else fills the disk,** take that away. Nothing needs to be restarted.
 

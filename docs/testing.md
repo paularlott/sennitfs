@@ -88,7 +88,7 @@ Not tried: copies between versions of SennitFS, machines that are really apart, 
 | SQLite, with and without WAL | Both hung, and so did listing the folder | "Database or disk is full". It goes on once there is room, sound and with every row |
 | A mount's disk cache full | Worked | Works |
 
-The script sets the waits before deleting to 8 s, and writing worked again 26 to 29 s after files were deleted. With the times set by default it should be somewhat more than 80 minutes for deleted files, and 20 for content that was overwritten or cut off. That is still being measured (`PARTS=times test/full.sh`).
+The script sets the waits before deleting to 8 s, and writing worked again 26 to 29 s after files were deleted. With the times set by default (`PARTS=times test/full.sh`) it took 21 minutes after a file of 300 MB was emptied, and 81 minutes after files were deleted.
 
 - **Found by SQLite only:** an unlock that failed for lack of room locked the database for good, and refusing what the kernel saves of mapped memory made it look damaged, though it wasn't.
 - **The simulation of the masters' log** fills disks at random moments in half of its runs: 6,000 passed.
