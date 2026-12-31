@@ -1,6 +1,10 @@
 # Mount
 
-On Linux, as root:
+The mount itself is for Linux. [Windows](#windows) and [Macs](#mac) get the same files through Samba on a Linux machine.
+
+## Linux
+
+As root:
 
 ```bash
 sennit mount --config /etc/sennitfs/mount.toml --path photos /mnt
@@ -18,7 +22,7 @@ It runs until it is stopped or `/mnt` is unmounted.
 - **`fsync` means it:** the content is on the write copies of the bucket, each on another machine. If the machine with the mount dies, new files closed in the last 10 ms or so without one may be missing; `--sync` prevents that, and is slower.
 - **Snapshots** are in `.snapshots` of each bucket, which isn't listed: `ls /mnt/.snapshots`.
 
-## What it keeps in memory
+### What it keeps in memory
 
 Metadata of files and folders is kept in memory, some 600 bytes for each. Up to 256 MB stays (`--meta-cache-min-mb`), there is never more than 512 MB (`--meta-cache-max-mb`), and between the two, what wasn't used for 30 minutes is dropped (`--meta-cache-age`). With 900,000 files the whole process then took about 770 MB.
 
@@ -34,3 +38,47 @@ sennit mount --config /etc/sennitfs/mount.toml --disk-cache /var/cache/sennitfs=
 - Writes go to the cluster first, as without it, and to the cache after. If that disk is slow, full or broken, only the cache suffers.
 - Memory is then 32 MB unless you set it, which is for reading ahead.
 - Content is on that disk as it is in the files, readable by root only.
+
+## Windows
+
+There is no mount for Windows. Share a Linux mount with Samba, which can be on one of the servers:
+
+```ini
+[global]
+server min protocol = SMB3
+# Others change the files too, so Windows must not keep them to itself.
+oplocks = no
+level2 oplocks = no
+smb2 leases = no
+vfs objects = catia
+ea support = no
+store dos attributes = no
+
+[photos]
+path = /mnt/photos
+read only = no
+```
+
+Mount the bucket on that machine as above, and give each person an account there and in Samba (`smbpasswd -a anna`). Then, on Windows:
+
+```bat
+net use P: \\10.0.0.1\photos /user:anna
+```
+
+- **Files belong to the account** that signed in, with its uid on the Linux machine.
+- **What others change is seen:** on the Linux mount, over S3, and through another Samba server.
+- **Use one Samba server for a folder that several people work in.** "Somebody has this file open" is known only to the server they are on. With two, both can open the same document and the last to save wins.
+- **Names** are found whatever their case, as Windows expects. Two that differ only in case can both be there from Linux, and Windows then sees one of them.
+- **Many small files are slow**, about 7 ms each one after another. Copy large trees with [S3](s3.md) or from Linux.
+
+`test/samba.sh` checks this with Samba's own client and two Samba servers. **It wasn't tried with a real Windows machine yet.**
+
+## Mac
+
+There is no mount for macOS either. Use the same Samba share as for Windows, and in the Finder: Go > Connect to Server, `smb://10.0.0.1/photos`.
+
+- macOS keeps tags and other extras of its own in files next to the real ones, named `._name`, as the mount has no extended attributes.
+- **Not over NFS:** macOS itself crashed with it, see [NFS](nfs.md).
+- For copying files only, any S3 program does, such as rclone or Cyberduck.
+
+**It wasn't tried with a real Mac yet**, only with Samba's own client.

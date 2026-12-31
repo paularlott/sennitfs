@@ -22,4 +22,4 @@ For NFSv3 use `vers=3,nolock,proto=tcp,mountproto=tcp,port=2049,mountport=2049`.
 - **Run several**, on the same machines as chunk servers for instance. A client is with one of them; an address that moves (keepalived) lets it go on with another.
 - **Locks** count across all NFS servers and mounts. They are lost when the NFS server itself restarts.
 - **Snapshots** are in `.snapshots` of the bucket, which isn't listed: `ls /mnt/.snapshots`.
-- **Don't mount it on a Mac yet:** files, links, locks and SQLite worked over 4.0 on macOS 27.2, but the Mac itself crashed in Apple's NFS driver while servers were being killed (see [next.md](next.md)).
+- **Don't mount it on a Mac yet:** files, links, locks and SQLite worked over 4.0 on macOS 27.2, but the Mac itself crashed in Apple's NFS driver while servers were being killed (see [next.md](next.md)). Use [Samba](mount.md#mac).
