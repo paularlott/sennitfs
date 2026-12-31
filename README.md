@@ -32,7 +32,45 @@ go build -o bin/sennit ./cmd/sennit
 bin/sennit dev
 ```
 
-That is a whole cluster on this machine, with a web UI at http://127.0.0.1:7780 (user `admin`, password `sennit`). [Getting started](docs/getting-started.md) goes on from here, to a cluster of your own.
+That is a whole cluster on this machine, with a web UI at http://127.0.0.1:7780 (user `admin`, password `sennit`).
+
+## A server of your own
+
+One file, `/etc/sennitfs/sennit.toml`, with the machine's own address and a folder on the disk to use:
+
+```toml
+name = "node1"
+cluster_key_file = "/etc/sennitfs/key"
+masters = ["node1=10.0.0.1:7700"]
+data = "/var/lib/sennitfs"
+listen = "10.0.0.1:7700"
+
+[master]
+
+[chunks]
+disks = ["/mnt/ssd1"]
+```
+
+Make the key and start it, as root:
+
+```bash
+sennit key cluster > /etc/sennitfs/key && chmod 600 /etc/sennitfs/key
+```
+
+```bash
+sennit run --config /etc/sennitfs/sennit.toml
+```
+
+Then, in another terminal, make a bucket and use it:
+
+```bash
+export SENNIT_CONFIG=/etc/sennitfs/sennit.toml
+sennit bucket create photos
+mkdir -p /mnt/photos
+sennit mount --path photos /mnt/photos
+```
+
+**For three machines** it is the same file on each, with its own `name` and addresses, all three in `masters`, and the same key. Then every file is on two of them, and any one can fail. [Getting started](docs/getting-started.md) has that, S3, the web UI and starting it with systemd.
 
 ## How it is built
 
