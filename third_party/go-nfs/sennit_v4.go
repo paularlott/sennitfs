@@ -183,6 +183,21 @@ func nfs4bRegular(c *nfs4Compound, b Backend, ino uint64) nfs4Status {
 	return nfs4OK
 }
 
+// nfs4bLockable checks that it is a file the caller may lock.
+func nfs4bLockable(c *nfs4Compound, b Backend, ino uint64) nfs4Status {
+	if st := nfs4bRegular(c, b, ino); st != nfs4OK {
+		return st
+	}
+	a, err := b.GetAttr(c.ctx, ino)
+	if err != nil {
+		return nfs4bStatus(err)
+	}
+	if !a.MayLock(c.callerCred()) {
+		return nfs4ErrAccess
+	}
+	return nfs4OK
+}
+
 // nfs4bChange says how a folder changed. It is never called atomic: another
 // server may have changed it as well, and the client has to look.
 func nfs4bChange(m *Made) nfs4ChangeInfo {
@@ -289,6 +304,9 @@ func nfs4bLock(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4St
 	if st != nfs4OK {
 		return st
 	}
+	if st := nfs4bLockable(c, b, ino); st != nfs4OK {
+		return st
+	}
 	sm := c.w.Server.nfs4State()
 	var id nfs4StateID
 	var denied *nfs4LockDenied
@@ -319,7 +337,7 @@ func nfs4bLockT(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs4S
 	if st != nfs4OK {
 		return st
 	}
-	if st := nfs4bRegular(c, b, ino); st != nfs4OK {
+	if st := nfs4bLockable(c, b, ino); st != nfs4OK {
 		return st
 	}
 	denied, st := c.w.Server.nfs4State().test(req.Owner, nfs4bPath(ino), r)

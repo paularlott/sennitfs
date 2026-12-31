@@ -465,3 +465,48 @@ func TestSessionLostInUnlock(t *testing.T) {
 		a.register(fmt.Sprint("again", n))
 	}
 }
+
+// TestLockRights: a lock needs no open the server knows of, so whether the
+// caller may use the file at all has to be looked at.
+func TestLockRights(t *testing.T) {
+	p := folks(t)
+	h := p.file(t, p.top, "f", 0640)
+	lock := func(w *wire) uint32 {
+		id, st := w.lock4(&opened{h: h}, "l", true, 0, 10) // under no open
+		if st == ok {
+			body := enc("", uint32(0), uint32(2))
+			w.call(100003, 4, 1, append(body, bytes.Join([][]byte{op(22, h), op(14, uint32(2), uint32(1), id, uint64(0), uint64(10))}, nil)...))
+		}
+		return st
+	}
+	test := func(w *wire) uint32 {
+		st, _ := w.v4(op(22, h), op(13, uint32(2), uint64(0), uint64(10), w.who, "l"))
+		return st
+	}
+	for _, c := range []struct {
+		mode uint32
+		who  *wire
+		name string
+		want uint32
+	}{
+		{0640, p.owner, "owner", ok},
+		{0640, p.group, "group", ok},
+		{0640, p.other, "other", acces},
+		{0640, p.root, "root", ok},
+		{0620, p.group, "group", ok},
+		{0604, p.group, "group", acces},
+		{0000, p.owner, "owner", ok}, // it may have it open
+	} {
+		must(t, p.owner.set(h, sattr(c.mode)), ok, "chmod")
+		what := fmt.Sprintf("%o by %s: ", c.mode, c.name)
+		must(t, lock(c.who), c.want, what+"LOCK")
+		must(t, test(c.who), c.want, what+"LOCKT")
+	}
+	// Nor under an open of another file.
+	o, st := p.other.open4(p.top, "own", "o", unchecked4())
+	if st == ok {
+		must(t, p.owner.set(h, sattr(0640)), ok, "chmod")
+		_, st = p.other.lock4(&opened{id: o.id, h: h}, "l", true, 0, 10)
+		must(t, st, acces, "LOCK under another file's open")
+	}
+}

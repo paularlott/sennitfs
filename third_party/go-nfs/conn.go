@@ -136,7 +136,9 @@ func (c *conn) Close() error {
 // maxRequestFragmentBytes rejects implausible record-marking lengths before a
 // request body is buffered for concurrent handling. Linux caps rsize and
 // wsize at 1 MiB, so real requests stay well under this.
-const maxRequestFragmentBytes = 16 << 20
+//
+// sennit: 2 MiB, which was 16. A WRITE is of 1 MiB at most (maxTransfer).
+const maxRequestFragmentBytes = 2 << 20
 
 // RFC 5531 section 8.2 limits each opaque_auth body to 400 bytes.
 const maxAuthBytes = 400
@@ -223,9 +225,14 @@ func (c *conn) readConcurrently(ctx context.Context, handlers *sync.WaitGroup, l
 		case <-ctx.Done():
 			return false
 		}
+		size := w.req.Body.(*io.LimitedReader).N // sennit: see MaxRequestBytes
+		if !c.Server.requestBytes.take(ctx, size, c.Server.MaxRequestBytes) {
+			return false
+		}
 		w.seq = c.startRequest() // knot: see waitEarlier
 		handlers.Go(func() {
 			defer func() { <-sem }()
+			defer c.Server.requestBytes.give(size)
 			defer c.endRequest(w.seq)
 
 			err := c.handle(ctx, w)

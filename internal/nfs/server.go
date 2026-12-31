@@ -29,6 +29,7 @@ type Options struct {
 	Allow  []netip.Prefix
 	Logger *slog.Logger
 	// MaxDirty is how much written data is held at most until it is saved (256 MiB).
+	// Requests being handled may hold as much again.
 	MaxDirty int64
 	// DefaultUID and DefaultGID are who makes a call that doesn't say
 	// (AUTH_NONE). Both 0 means nobody, 65534.
@@ -83,6 +84,7 @@ func Start(c *client.Client, o Options) (*Server, error) {
 		MapCred:            o.caller,
 		Context:            ctx,
 		ConcurrentHandlers: 128,
+		MaxRequestBytes:    o.MaxDirty,
 		EnabledNFSVersions: []uint32{3, 4},
 		NFSv4Locker:        s.locks,
 		NFSv4Lease:         o.V4Lease,

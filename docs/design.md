@@ -265,7 +265,7 @@ Large files are built out of sight in batches and then given their name in one e
 
 ### Locks across NFS servers
 
-Byte-range locks, of NFSv4 and mounts, are kept by the masters, in the log, by file number and session. All NFS servers and mounts see the same ones and they survive a failover. Who waits for one asks again after 2 ms, then less often, up to every 0.1 s, so it isn't first come, first served. When an NFS server dies its session ends within a minute and its locks go. Writes from it are refused afterwards, so it can't write on under a lock it has lost. NFSv3 locks (NLM) aren't supported: mount with v4.0, or `nolock`.
+Byte-range locks, of NFSv4 and mounts, are kept by the masters, in the log, by file number and session. All NFS servers and mounts see the same ones and they survive a failover. Who waits for one asks again after 2 ms, then less often, up to every 0.1 s, so it isn't first come, first served. When an NFS server dies its session ends within a minute and its locks go. Writes from it are refused afterwards, so it can't write on under a lock it has lost. NFSv3 locks (NLM) aren't supported: mount with v4.0, or `nolock`. Who may neither read nor write a file, nor owns it, can't lock it over NFS.
 
 **A mount keeps the locks of a file it uses often.** SQLite takes about six locks for each change, and each was two round trips. So from the second lock of a file within 2 s on, a mount asks to keep that file's locks. The masters grant it when no other session has any, and note only that, in the log. From then on the mount gives them out by itself.
 

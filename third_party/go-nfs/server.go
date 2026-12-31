@@ -23,6 +23,12 @@ type Server struct {
 	// order, as before. A larger value requires the Handler and the
 	// filesystems it returns to be safe for concurrent use.
 	ConcurrentHandlers int
+	// sennit: MaxRequestBytes is how much the large requests being handled may
+	// hold in memory, of all connections together. A connection over it isn't
+	// read from until others are done. Zero is no limit. Only with
+	// ConcurrentHandlers.
+	MaxRequestBytes int64
+	requestBytes    byteBudget
 	// EnabledNFSVersions limits the NFS program versions served (3, 4).
 	// Empty serves every registered version.
 	EnabledNFSVersions []uint32

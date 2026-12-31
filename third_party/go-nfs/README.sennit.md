@@ -35,10 +35,11 @@ inode number. Rather than dress up numbers as paths, there is another way in.
 
 ## Changed files
 
-- `server.go`: the fields `Backend`, `MapCred`, `NFSv4Lease` and `OnPanic`.
+- `sennit_budget.go`: a bound for what requests hold in memory (`MaxRequestBytes`).
+- `server.go`: the fields `MaxRequestBytes`, `Backend`, `MapCred`, `NFSv4Lease` and `OnPanic`.
 - `file.go`, `nfs4_attrs.go`: `SetFileAttributes` says whether a time is to be the
   server's (`AtimeNow`, `MtimeNow`), which takes less permission to set.
-- `conn.go`: a request can come in several fragments; requests go to the Backend when there is one; a panic in a handler is
+- `conn.go`: a request is of 2 MiB at most, not 16, and can come in several fragments; requests go to the Backend when there is one; a panic in a handler is
   reported to `OnPanic` when set.
 - `nfs4.go`: a Backend's operations are used when there is one, also for VERIFY and
   NVERIFY; more statuses; JUKEBOX becomes DELAY.

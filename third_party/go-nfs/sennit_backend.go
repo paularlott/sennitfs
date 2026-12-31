@@ -214,6 +214,11 @@ func (a *Attr) MayOpen(c *Cred, what uint32) bool {
 // chmod, or made with a mode that forbids it.
 func (a *Attr) MayIO(c *Cred, what uint32) bool { return c.Owns(a) || a.MayOpen(c, what) }
 
+// MayLock says whether the caller may lock parts of a file: who may read or write
+// it may. A client can ask for a lock with no open, or that of another file, so an
+// open doesn't show it.
+func (a *Attr) MayLock(c *Cred) bool { return a.MayIO(c, MayRead) || a.May(c, MayWrite) }
+
 // Access is what ACCESS answers.
 func (a *Attr) Access(c *Cred) uint32 {
 	const read, lookup, modify, extend, del, execute = 1, 2, 4, 8, 16, 32

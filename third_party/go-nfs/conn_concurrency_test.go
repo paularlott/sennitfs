@@ -54,8 +54,8 @@ func startTestServer(t *testing.T, s *Server) net.Conn {
 	return c
 }
 
-// sendCall writes an RPC call with AUTH_NONE credentials and no arguments.
-func sendCall(t *testing.T, c net.Conn, xid, proc uint32) {
+// sendCall writes an RPC call with AUTH_NONE credentials.
+func sendCall(t *testing.T, c net.Conn, xid, proc uint32, args ...byte) {
 	t.Helper()
 	fields := []uint32{
 		xid, 0, 2, // xid, CALL, RPC version 2
@@ -64,11 +64,11 @@ func sendCall(t *testing.T, c net.Conn, xid, proc uint32) {
 		0, 0, // verifier: AUTH_NONE, empty
 	}
 	msg := make([]byte, 4+4*len(fields))
-	binary.BigEndian.PutUint32(msg, uint32(4*len(fields))|1<<31)
+	binary.BigEndian.PutUint32(msg, uint32(4*len(fields)+len(args))|1<<31)
 	for i, f := range fields {
 		binary.BigEndian.PutUint32(msg[4+4*i:], f)
 	}
-	if _, err := c.Write(msg); err != nil {
+	if _, err := c.Write(append(msg, args...)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -194,5 +194,53 @@ func TestFragments(t *testing.T) {
 		t.Fatal("answered an oversized request")
 	} else if ne, ok := err.(net.Error); ok && ne.Timeout() {
 		t.Fatal("the connection stayed open after an oversized request")
+	}
+}
+
+// Large requests of all connections together are held up to MaxRequestBytes.
+// Who is over it isn't read from until some are done; small ones go on.
+func TestRequestBytesLimit(t *testing.T) {
+	s := &Server{ConcurrentHandlers: 16, MaxRequestBytes: 300 << 10}
+	a, b := startTestServer(t, s), net.Conn(nil)
+	s.mu.Lock()
+	for l := range s.listeners {
+		addr := (*l).Addr()
+		var err error
+		if b, err = net.Dial(addr.Network(), addr.String()); err != nil {
+			t.Error(err)
+		}
+	}
+	s.mu.Unlock()
+	defer b.Close()
+	var release []chan struct{}
+	big := func(c net.Conn, xid uint32) {
+		ch := make(chan struct{})
+		release = append(release, ch)
+		releaseSlow <- ch
+		sendCall(t, c, xid, testProcSlow, make([]byte, 200<<10)...)
+	}
+	big(a, 1)
+	sendCall(t, b, 2, testProcFast)
+	if xid, ok := readReplyXID(t, b, 5*time.Second); !ok || xid != 2 {
+		t.Fatalf("a small request beside a large one: %d, %v", xid, ok)
+	}
+	sendCall(t, b, 3, testProcFast, make([]byte, 200<<10)...)
+	if xid, ok := readReplyXID(t, b, 300*time.Millisecond); ok {
+		t.Fatalf("request %d was taken over the limit", xid)
+	}
+	close(release[0])
+	if xid, ok := readReplyXID(t, b, 5*time.Second); !ok || xid != 3 {
+		t.Fatalf("after there is room: %d, %v", xid, ok)
+	}
+	// One larger than all there is goes alone rather than never.
+	sendCall(t, b, 4, testProcFast, make([]byte, 400<<10)...)
+	if xid, ok := readReplyXID(t, b, 5*time.Second); !ok || xid != 4 {
+		t.Fatalf("one over the limit by itself: %d, %v", xid, ok)
+	}
+	for i := 0; s.requestBytes.used() != 0 && i < 100; i++ {
+		time.Sleep(10 * time.Millisecond) // it is given back after the answer
+	}
+	if n := s.requestBytes.used(); n != 0 {
+		t.Errorf("%d bytes still counted", n)
 	}
 }
