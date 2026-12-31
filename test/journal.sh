@@ -52,7 +52,7 @@ EOF
 # The locks of a mount that is gone stay until its session ends.
 look='import sqlite3,sys;c=sqlite3.connect(sys.argv[1],timeout=120);print(c.execute("pragma integrity_check").fetchone()[0],c.execute("select count(*)>=%s and count(*)=max(id) from t"%sys.argv[2]).fetchone()[0])'
 on b
-round=0
+round=0; missed=0
 for with in ${WITH-nothing chunks master nothing chunks}; do
 	round=$((round + 1)); on a
 	for mode in wal delete; do
@@ -61,7 +61,7 @@ for with in ${WITH-nothing chunks master nothing chunks}; do
 	sleep $((2 + round % 3))
 	victim=
 	case $with in
-	chunks) victim=c$((1 + round % 3)) ;;
+	chunks) victim=c$((1 + round % 3)); missed=$((missed + 1)) ;;
 	master) victim=$(s status | awk '/active/{print $1; exit}') ;;
 	esac
 	is "$round: both have a journal" "$([ $(journals) -ge 3 ] && echo yes)" yes # for WAL, the log and now and then more
@@ -101,8 +101,9 @@ for round in 1 2 3; do
 	on a; up /m/a/my
 done
 mariadb-admin -S /run/mysqld/s shutdown; wait $my || true
-for i in $(seq 60); do [ $(journals) = 0 ] && break; sleep 0.5; done
-is "journals left" "$(journals)" 0
+# A chunk server that was away when one was deleted asks the masters after an hour.
+for i in $(seq 60); do [ $(journals) -le $missed ] && break; sleep 0.5; done
+is "no journals left, but for $missed deleted while a chunk server was away" "$([ $(journals) -le $missed ] && echo yes || journals)" yes
 is "files that can't be used" "$(s status | grep -c "CAN'T BE USED" || true)" 0
 grep -h "level=ERROR\|panic" mount-?.log /data/dev/*.log | head -10
 pkill sennit || true; wait || true
