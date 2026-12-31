@@ -42,7 +42,7 @@ Since then 80 more runs after changes to the mount, for `sennit clone` and for w
 
 - Two failures at once, beyond "all killed" and "active cut off while another is paused".
 - Clocks that are wrong.
-- Killing leaves what was written with the operating system. **Losing power doesn't, and that was only simulated**, in the tests of the log and of the chunk store.
+- Killing leaves what was written with the operating system. **Losing power doesn't, and that was only simulated**, in the tests of the log and of the chunk store. Those of the chunk store cut a pack where it was last flushed, with the index written out.
 
 ## The log in simulation
 
@@ -87,6 +87,8 @@ Not tried: copies between versions of SennitFS, machines that are really apart, 
 | Chunk server and active master killed while full | Not reached with full chunk disks | Both start, and nothing is missing |
 | SQLite, with and without WAL | Both hung, and so did listing the folder | "Database or disk is full". It goes on once there is room, sound and with every row |
 | A mount's disk cache full | Worked | Works |
+
+Journals leave room as chunks do since the end of 2026. Before, only chunks did, and many journals could take a disk to its last byte. `TestJournalsLeaveRoom` and `TestJournalWithoutRoom` are for that.
 
 The script sets the waits before deleting to 8 s, and writing worked again 26 to 29 s after files were deleted. With the times set by default it should be somewhat more than 80 minutes for deleted files, and 20 for content that was overwritten or cut off. That is still being measured (`PARTS=times test/full.sh`).
 

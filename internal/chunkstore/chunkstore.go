@@ -114,6 +114,9 @@ type Options struct {
 	// besides chunks, 0 for no limit. Put returns ErrFull a little below it, so
 	// that there is room for compacting. What is there already stays.
 	Limit uint64
+	// Others is how many bytes there are of what isn't the store's but counts
+	// towards the limit too, nil for none. It isn't called before Open returns.
+	Others func() int64
 	// SumsBytes is how much memory to use for the checksums of blocks, for reading
 	// parts of chunks (64 MiB). That is about 1.3 KB for a chunk of 1 MiB.
 	SumsBytes int64

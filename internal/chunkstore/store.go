@@ -1131,6 +1131,9 @@ func (s *store) space() (total uint64, free int64, err error) {
 	}
 	if limit := s.o.Limit; limit > 0 {
 		used := int64(s.spaceI)
+		if s.o.Others != nil {
+			used += s.o.Others()
+		}
 		s.mu.RLock()
 		for _, p := range s.packs {
 			used += p.size

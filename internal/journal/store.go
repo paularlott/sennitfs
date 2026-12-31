@@ -45,7 +45,12 @@ type Store struct {
 	stop  chan struct{}
 	done  chan struct{}
 
+	// Room returns an error if there is none for another n bytes, nil for as if
+	// there always is. It is to be set before anything is added.
+	Room func(n int) error
+
 	writes atomic.Uint64
+	bytes  atomic.Int64
 
 	mu sync.Mutex
 	m  map[meta.JournalID]*journal
@@ -53,6 +58,9 @@ type Store struct {
 
 // Writes is how often something was added since Open.
 func (s *Store) Writes() uint64 { return s.writes.Load() }
+
+// Size is how many bytes all of them take.
+func (s *Store) Size() int64 { return s.bytes.Load() }
 
 type journal struct {
 	dir string
@@ -94,6 +102,13 @@ func Open(dir string, every time.Duration) (*Store, error) {
 			if i, err := e.Info(); err == nil {
 				j.at = i.ModTime()
 			}
+			files, _ := os.ReadDir(j.dir)
+			for _, f := range files {
+				if i, err := f.Info(); err == nil {
+					j.all += i.Size()
+				}
+			}
+			s.bytes.Add(j.all)
 			s.m[id] = j
 		}
 	}
@@ -194,7 +209,8 @@ func (s *Store) Create(id meta.JournalID) error {
 var table = crc32.MakeTable(crc32.Castagnoli)
 
 // Add adds change n, which has to follow the last. All up to upto are in the
-// file, and not needed here any more. The same one again is no error.
+// file, and not needed here any more. The same one again is no error. Without
+// room nothing of it is written, and the journal stays as it is.
 func (s *Store) Add(id meta.JournalID, n, upto uint64, body []byte) error {
 	j, err := s.get(id)
 	if err != nil {
@@ -211,9 +227,14 @@ func (s *Store) Add(id meta.JournalID, n, upto uint64, body []byte) error {
 	case n != j.last+1:
 		return fmt.Errorf("the journal is at %d, and can't take %d", j.last, n)
 	}
-	j.drop(upto)
+	s.bytes.Add(-j.drop(upto))
 	if j.all+int64(len(body)) > most {
 		return errFull
+	}
+	if s.Room != nil {
+		if err := s.Room(header + len(body)); err != nil {
+			return err
+		}
 	}
 	if j.f == nil || j.size >= segment {
 		if err := j.next(n, s.every <= 0); err != nil {
@@ -239,6 +260,7 @@ func (s *Store) Add(id meta.JournalID, n, upto uint64, body []byte) error {
 	j.synced = s.every <= 0
 	j.size += int64(len(b))
 	j.all += int64(len(b))
+	s.bytes.Add(int64(len(b)))
 	j.files[len(j.files)-1].size = j.size
 	j.last, j.sum = n, sum
 	return nil
@@ -273,13 +295,15 @@ func (j *journal) next(first uint64, sync bool) error {
 	return nil
 }
 
-// drop deletes files with nothing after upto.
-func (j *journal) drop(upto uint64) {
+// drop deletes files with nothing after upto, and returns how much that was.
+func (j *journal) drop(upto uint64) (n int64) {
 	for len(j.files) > 1 && j.files[1].first <= upto+1 {
 		os.Remove(filepath.Join(j.dir, name(j.files[0].first)))
-		j.all -= j.files[0].size
+		n += j.files[0].size
 		j.files = j.files[1:]
 	}
+	j.all -= n
+	return n
 }
 
 // Seal has a journal take no more, and says what is there.
@@ -397,6 +421,7 @@ func (s *Store) Drop(id meta.JournalID) error {
 	defer j.mu.Unlock()
 	j.live, j.gone = false, true
 	j.shut()
+	s.bytes.Add(-j.all)
 	return os.RemoveAll(j.dir)
 }
 

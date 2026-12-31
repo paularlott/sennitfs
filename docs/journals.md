@@ -46,6 +46,7 @@ A mount whose journal was taken away waits 2 seconds before it asks for the next
 | The mount dies | Who wants the file has the journal taken in at once. Else that is done when its session ends | All there: each is on every one of the chunk servers |
 | The mount is only cut off from the masters | The same, once its lease is over: after about a second. It can go on adding for as long as the chunk servers take it. Those refuse once the journal is taken in, and all that they took before is. It asks the masters before it uses what it has | All there. Changes that were not acknowledged may be there or not, as with any disk |
 | A chunk server dies or hangs | The mount gives the journal up after a second and saves through the masters | All there |
+| A chunk server's disk is full | It refuses the next change, and keeps those it has. The mount gives the journal up and saves through the masters. If that finds no room either, the program is told so | All there. If the mount dies then, the file can't be read until there is room to take the journal in |
 | Mount and one chunk server die together | The master takes in the other one's | All there |
 | Mount and all chunk servers of the journal are away | The file can't be read until one is back | There when one is back. Gone only if all those disks are |
 | A chunk server's machine went down since, or some of its journal can't be read | It isn't trusted to have all of it: the others are asked too, and waited for. The longest one counts | All there, if one of the others is |
