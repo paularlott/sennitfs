@@ -69,11 +69,17 @@ func UnpackedLen(b []byte) (int, error) {
 	return n, nil
 }
 
-// content returns what a stored chunk is.
 // is says whether b, packed or not, is the content that h names.
-func (h Hash) is(b []byte, packed bool) bool {
+func (h Hash) is(b []byte, packed bool) bool { return h.isAnd(b, packed, func([]byte) {}) }
+
+// isAnd calls and with the content if it is, which isn't there any more after that.
+func (h Hash) isAnd(b []byte, packed bool, and func(data []byte)) bool {
 	if !packed {
-		return Sum(b) == h
+		if Sum(b) != h {
+			return false
+		}
+		and(b)
+		return true
 	}
 	n, err := s2.DecodedLen(b)
 	if err != nil || n > MaxSize {
@@ -85,9 +91,14 @@ func (h Hash) is(b []byte, packed bool) bool {
 		*buf = make([]byte, n)
 	}
 	data, err := s2.Decode((*buf)[:n], b)
-	return err == nil && Sum(data) == h
+	if err != nil || Sum(data) != h {
+		return false
+	}
+	and(data)
+	return true
 }
 
+// content returns what a stored chunk is.
 func content(b []byte, packed bool) ([]byte, error) {
 	if packed {
 		return Unpack(b)

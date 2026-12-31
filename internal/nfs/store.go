@@ -79,6 +79,7 @@ type file struct {
 	saving []client.Span // before spans
 	saveN  int64
 	cancel context.CancelFunc // of saving
+	punch  context.CancelFunc // of making holes: see holes.go
 	void   bool               // what is being saved was dropped
 	queued bool
 	since  time.Time // the oldest of spans came
@@ -693,6 +694,9 @@ func (s *store) lost(was func(ino uint64) bool) {
 			// That was the first thing done when the session ended.
 			s.taken(f)
 			had = true
+		}
+		if f.punch != nil {
+			f.punch() // it mustn't be made without the lock
 		}
 		if !f.dirty() || !f.locked && !was(f.ino) && !s.locked(f.ino) {
 			continue

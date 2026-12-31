@@ -321,3 +321,29 @@ func BenchmarkGetPart(b *testing.B) {
 		})
 	}
 }
+
+// A part of a large chunk that was just stored is read without the rest.
+func TestPartOfNew(t *testing.T) {
+	s := open(t, t.TempDir(), options())
+	noise, _ := random(1 << 20)
+	b := text(1, 1<<20)
+	for _, c := range []struct {
+		data, stored []byte
+	}{{noise, nil}, {b, Pack(b)}} {
+		h, size := Sum(c.data), len(c.data)
+		var err error
+		if c.stored != nil {
+			size = len(c.stored)
+			_, err = s.PutPacked(h, c.stored)
+		} else {
+			_, err = s.Put(h, c.data)
+		}
+		check(t, err)
+		damage(t, s, h, int64(size-1)) // which would be found
+		wantPart(t, s, h, c.data, 0, 1)
+		wantPart(t, s, h, c.data, 300_000, 5000)
+		if _, err := s.GetPart(h, len(c.data)-1, 1); !errors.Is(err, ErrCorrupt) {
+			t.Errorf("the end is damaged: %v", err)
+		}
+	}
+}

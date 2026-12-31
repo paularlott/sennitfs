@@ -916,7 +916,12 @@ func (s *store) put(h Hash, data []byte, packed bool) (Stamp, error) {
 	if len(data) > MaxSize {
 		return Stamp{}, ErrTooLarge
 	}
-	if !h.is(data, packed) {
+	var k *known
+	if !h.isAnd(data, packed, func(content []byte) {
+		if len(content) >= sumsFrom {
+			k = know(h, content, data, packed)
+		}
+	}) {
 		return Stamp{}, ErrMismatch
 	}
 	if err := s.enter(); err != nil {
@@ -939,7 +944,11 @@ func (s *store) put(h Hash, data []byte, packed bool) (Stamp, error) {
 	case err != nil && !errors.Is(err, ErrNotFound):
 		return Stamp{}, err
 	}
-	return o.stamp, s.do(o)
+	err := s.do(o)
+	if err == nil && k != nil {
+		s.sums.put(h, k)
+	}
+	return o.stamp, err
 }
 
 // stored calls fn with where a chunk is, and with the file, which stays open that

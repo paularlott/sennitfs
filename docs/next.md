@@ -6,7 +6,7 @@ Not built, unless it says so.
 
 1. **Time under real use.** It has run on real machines for days, not months. A few weeks as the storage of something with a backup elsewhere tells more than another test.
 2. **Upgrading between two versions that really differ.** It works while in use ([servers and disks](servers-and-disks.md#a-new-version)), but was only tried with a next one that does nothing new.
-3. **A full cluster.** What programs, masters and compaction do when all disks are full, and that deleting gets it going again, needs a test of its own.
+3. **A full cluster on real machines.** With small disks in a container it says so at once, loses nothing, and goes on after deleting ([testing](testing.md#full-disks)). Large disks that were in use for months may still be different.
 4. **Losing a disk, a server and power on real machines**, not only in containers: pull the plug on one and on all, and compare all content after.
 5. **A failed disk replaced**, step by step in the docs, by somebody who hasn't built this.
 6. **Packages:** a systemd unit and a `.deb`, with defaults that suit three small machines. [Zips, an image and Homebrew](releasing.md) are ready, but nothing is published yet.
