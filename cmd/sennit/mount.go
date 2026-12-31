@@ -14,10 +14,10 @@ import (
 
 	"github.com/paularlott/cli"
 
-	"github.com/paularlott/sennit/internal/app"
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/nfs"
-	"github.com/paularlott/sennit/internal/timing"
+	"github.com/paularlott/sennitfs/internal/app"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/nfs"
+	"github.com/paularlott/sennitfs/internal/timing"
 )
 
 var mountCommand = &cli.Command{

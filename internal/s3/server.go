@@ -18,8 +18,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 const (

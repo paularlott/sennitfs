@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // A watcher that is making many files in a folder can hold it. While it does,

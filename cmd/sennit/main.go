@@ -10,7 +10,7 @@ import (
 
 	"github.com/paularlott/cli"
 
-	"github.com/paularlott/sennit/internal/command"
+	"github.com/paularlott/sennitfs/internal/command"
 )
 
 func main() {

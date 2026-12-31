@@ -13,7 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 type bucket struct {

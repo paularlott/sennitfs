@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // Tools that copy trees set a new folder's owner, mode and time one by one, and

@@ -10,7 +10,7 @@ import (
 
 	gonfs "github.com/willscott/go-nfs"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // people are the callers of these tests: 1 owns things, 2 is in their group

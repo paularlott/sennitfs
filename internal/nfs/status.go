@@ -5,8 +5,8 @@ import (
 
 	gonfs "github.com/willscott/go-nfs"
 
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 func fail(s gonfs.NFSStatus, err error) error {

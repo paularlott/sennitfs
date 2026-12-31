@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // S3 servers don't remember files. To read a large one they ask where many chunks

@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/paularlott/sennit/internal/master"
-	"github.com/paularlott/sennit/internal/version"
-	"github.com/paularlott/sennit/internal/wire"
+	"github.com/paularlott/sennitfs/internal/master"
+	"github.com/paularlott/sennitfs/internal/version"
+	"github.com/paularlott/sennitfs/internal/wire"
 )
 
 // masterAddr is where the others reach this master: where the list of masters

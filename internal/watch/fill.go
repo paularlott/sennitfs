@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // Filler puts in folders that were cloned what they are to have: see

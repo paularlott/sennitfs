@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // replaced is a file in a held folder that a draft took the place of, here only.

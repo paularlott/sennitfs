@@ -3,7 +3,7 @@ package meta
 import (
 	"testing"
 
-	"github.com/paularlott/sennit/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/mlog"
 )
 
 // Nothing shows or changes a file that has a journal, but what is by it.

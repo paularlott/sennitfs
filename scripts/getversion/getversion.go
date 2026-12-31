@@ -4,7 +4,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/paularlott/sennit/internal/version"
+	"github.com/paularlott/sennitfs/internal/version"
 )
 
 func main() { fmt.Println(version.Version) }

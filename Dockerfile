@@ -34,4 +34,4 @@ LABEL org.opencontainers.image.version=v${VERSION} \
       org.opencontainers.image.title=SennitFS \
       org.opencontainers.image.description="A distributed filesystem built for performance and resilience" \
       org.opencontainers.image.licenses=Apache-2.0 \
-      org.opencontainers.image.source="https://github.com/paularlott/sennit"
+      org.opencontainers.image.source="https://github.com/paularlott/sennitfs"

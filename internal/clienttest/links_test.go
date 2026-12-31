@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // A file with several names has one content, which is kept and counted once, and

@@ -19,7 +19,7 @@ import (
 
 	gonfs "github.com/willscott/go-nfs"
 
-	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennitfs/internal/client"
 )
 
 type Options struct {

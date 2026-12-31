@@ -5,8 +5,8 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/mlog"
 )
 
 // headerCluster carries the cluster that whoever asks a master belongs to.

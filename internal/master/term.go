@@ -9,10 +9,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/paularlott/sennit/internal/journal"
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/watch"
-	"github.com/paularlott/sennit/internal/wire"
+	"github.com/paularlott/sennitfs/internal/journal"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/watch"
+	"github.com/paularlott/sennitfs/internal/wire"
 )
 
 // term is what the active master knows and does besides the log. It starts

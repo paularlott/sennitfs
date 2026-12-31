@@ -7,9 +7,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/mlog"
-	"github.com/paularlott/sennit/internal/wire"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/wire"
 )
 
 // masters is who the masters are, as far as is certain here.

@@ -1,8 +1,8 @@
 package wire
 
 import (
-	"github.com/paularlott/sennit/internal/chunkstore"
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/chunkstore"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 type (

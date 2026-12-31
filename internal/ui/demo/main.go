@@ -27,10 +27,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/clienttest"
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/ui"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/clienttest"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/ui"
 )
 
 const chunk = 4096

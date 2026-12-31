@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/paularlott/sennit/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/mlog"
 )
 
 // snapState is a state with one bucket, whose commands fill what is in the way.

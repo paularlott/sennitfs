@@ -3,7 +3,7 @@ package master
 import (
 	"slices"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // Whether a copy may go somewhere, and how good a place is. Writing, repair,

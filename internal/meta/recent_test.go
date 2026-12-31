@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/paularlott/sennit/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/mlog"
 )
 
 // What is kept in memory follows the state: when servers change, in the same

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/tree"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/tree"
 )
 
 // slow is for what may take longer than a question, and less than the page waits.

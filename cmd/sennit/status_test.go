@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 func TestFullness(t *testing.T) {

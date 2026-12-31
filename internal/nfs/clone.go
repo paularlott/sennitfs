@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/paularlott/sennit/internal/tree"
+	"github.com/paularlott/sennitfs/internal/tree"
 )
 
 // CloneOptions are what a user can ask of Clone.

@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/paularlott/sennit/internal/chunkstore"
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/chunkstore"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // The planner decides which copy moves where. It knows disks only as sizes and

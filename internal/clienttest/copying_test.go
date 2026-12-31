@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/paularlott/sennit/internal/tree"
+	"github.com/paularlott/sennitfs/internal/tree"
 )
 
 // A copy has what a mount holds and hasn't told the cluster yet: files just

@@ -15,8 +15,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/version"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/version"
 )
 
 func partKey(t *testing.T, k ClusterKey, name string, roles ...Role) *PartKey {

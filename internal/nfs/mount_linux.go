@@ -19,9 +19,9 @@ import (
 	gonfs "github.com/willscott/go-nfs"
 	"golang.org/x/sys/unix"
 
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/timing"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/timing"
 )
 
 // Mount is the cluster mounted on this machine through FUSE. It does what an

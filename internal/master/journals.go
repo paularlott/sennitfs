@@ -6,10 +6,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/journal"
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/wire"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/journal"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/wire"
 )
 
 // journals is this term's keeper of files' journals.

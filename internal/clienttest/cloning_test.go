@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/tree"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/tree"
 )
 
 // A folder cloned as a whole has what mounts hold in it, and further down, and

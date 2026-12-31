@@ -17,11 +17,11 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"github.com/paularlott/sennit/internal/logstore"
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/mlog"
-	"github.com/paularlott/sennit/internal/version"
-	"github.com/paularlott/sennit/internal/wire"
+	"github.com/paularlott/sennitfs/internal/logstore"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/version"
+	"github.com/paularlott/sennitfs/internal/wire"
 )
 
 // A copy of the metadata is one file: a line that says so, the length of what

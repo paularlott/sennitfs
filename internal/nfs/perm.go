@@ -5,7 +5,7 @@ import (
 
 	gonfs "github.com/willscott/go-nfs"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // Who may do what is checked here, by the rules of Linux's own server. Its

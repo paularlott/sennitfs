@@ -13,7 +13,7 @@ import (
 
 	"github.com/paularlott/cli"
 
-	"github.com/paularlott/sennit/internal/wire"
+	"github.com/paularlott/sennitfs/internal/wire"
 )
 
 // load runs a command with these flags. The library takes them from os.Args.

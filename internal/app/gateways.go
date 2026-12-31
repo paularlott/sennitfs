@@ -6,9 +6,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/nfs"
-	"github.com/paularlott/sennit/internal/s3"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/nfs"
+	"github.com/paularlott/sennitfs/internal/s3"
 )
 
 // gateways starts the servers for clients of the storage.

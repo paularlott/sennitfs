@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/watch"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/watch"
 )
 
 // SnapshotName is what one made at a time is called.

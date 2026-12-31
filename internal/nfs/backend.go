@@ -17,8 +17,8 @@ import (
 
 	gonfs "github.com/willscott/go-nfs"
 
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // rootIno is the number of "/", which holds the buckets and is in no bucket.

@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // A bucket's quota is kept to here, before a write is taken. Once a program was

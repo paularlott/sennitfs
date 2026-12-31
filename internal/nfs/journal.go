@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // A program that keeps changing a file in small steps, and has each made safe, is

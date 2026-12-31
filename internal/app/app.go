@@ -13,14 +13,14 @@ import (
 	"slices"
 	"time"
 
-	"github.com/paularlott/sennit/internal/chunkd"
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/master"
-	"github.com/paularlott/sennit/internal/members"
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/ui"
-	"github.com/paularlott/sennit/internal/version"
-	"github.com/paularlott/sennit/internal/wire"
+	"github.com/paularlott/sennitfs/internal/chunkd"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/master"
+	"github.com/paularlott/sennitfs/internal/members"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/ui"
+	"github.com/paularlott/sennitfs/internal/version"
+	"github.com/paularlott/sennitfs/internal/wire"
 )
 
 // Flags are choices for one start, not for the configuration.

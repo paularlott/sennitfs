@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/wire"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/wire"
 )
 
 // known is what the masters said of the keys: which are good, and the one this

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // A new active master must not count the copies of a server as missing that only

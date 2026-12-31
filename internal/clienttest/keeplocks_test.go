@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/watch"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/watch"
 )
 
 // keeper is a client that keeps locks, as a mount does.

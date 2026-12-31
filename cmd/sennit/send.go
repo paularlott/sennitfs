@@ -12,10 +12,10 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/paularlott/cli"
 
-	"github.com/paularlott/sennit/internal/app"
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/send"
+	"github.com/paularlott/sennitfs/internal/app"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/send"
 )
 
 var sendCommand = &cli.Command{

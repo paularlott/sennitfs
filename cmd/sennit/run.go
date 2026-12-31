@@ -9,7 +9,7 @@ import (
 
 	"github.com/paularlott/cli"
 
-	"github.com/paularlott/sennit/internal/app"
+	"github.com/paularlott/sennitfs/internal/app"
 )
 
 var runCommand = &cli.Command{

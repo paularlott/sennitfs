@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/wire"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/wire"
 )
 
 // user is a user as the page sees one: without the secret, which the masters

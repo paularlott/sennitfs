@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // service is the part that answers a request.

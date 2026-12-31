@@ -3,7 +3,7 @@ package tree
 import (
 	"slices"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // Who is a user who may do only what the files' modes allow, as with cp or

@@ -21,7 +21,7 @@ import (
 	"github.com/cockroachdb/pebble/v2/bloom"
 	"github.com/cockroachdb/pebble/v2/sstable"
 
-	"github.com/paularlott/sennit/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/mlog"
 )
 
 // State is the masters' state, in Pebble. It implements mlog.StateMachine.

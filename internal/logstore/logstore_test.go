@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/paularlott/sennit/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/mlog"
 )
 
 // options has files so small that there are many.

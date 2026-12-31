@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // history is what the graphs show. This server collects it itself by asking for

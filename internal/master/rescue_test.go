@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/paularlott/sennit/internal/chunkd"
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/master"
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/wire"
+	"github.com/paularlott/sennitfs/internal/chunkd"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/master"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/wire"
 )
 
 // lab is masters and chunk servers in this process, talking over TLS. The first

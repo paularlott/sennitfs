@@ -21,7 +21,7 @@ import (
 	"github.com/hanwen/go-fuse/v2/fuse"
 	"golang.org/x/sys/unix"
 
-	"github.com/paularlott/sennit/internal/tree"
+	"github.com/paularlott/sennitfs/internal/tree"
 )
 
 // A user of a mount has it copy a folder by ioctls on what they have open, so

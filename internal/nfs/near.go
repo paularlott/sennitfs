@@ -3,7 +3,7 @@ package nfs
 import (
 	"slices"
 
-	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennitfs/internal/client"
 )
 
 // near finds what isn't saved yet of a part of a file, without going through all

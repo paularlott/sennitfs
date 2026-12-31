@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"text/template"
 
-	"github.com/paularlott/sennit/internal/version"
+	"github.com/paularlott/sennitfs/internal/version"
 )
 
 const formula = `class Sennit < Formula
@@ -54,7 +54,7 @@ end
 func main() {
 	bin := flag.String("bin", "bin", "folder with the zips")
 	out := flag.String("out", "../homebrew-tap", "the tap's folder")
-	repo := flag.String("repo", "paularlott/sennit", "GitHub repository with the releases")
+	repo := flag.String("repo", "paularlott/sennitfs", "GitHub repository with the releases")
 	license := flag.String("license", "Apache-2.0", "SPDX name of the licence")
 	flag.Parse()
 	if err := run(*bin, *out, *repo, *license); err != nil {

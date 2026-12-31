@@ -26,6 +26,6 @@ Apple's ticket can't be attached to a program that isn't an app, so macOS asks A
 3. `task release`
 4. Commit and push the formula in `../homebrew-tap`.
 
-`REPO`, `REGISTRY`, `HUB` and `TAP` can be given in the same way if they are others than `paularlott/sennit`, `paularlott`, Docker Hub and `../homebrew-tap`. `BUILD_WITH` is `docker`, `podman` or `apple`.
+`REPO`, `REGISTRY`, `HUB` and `TAP` can be given in the same way if they are others than `paularlott/sennitfs`, `paularlott`, Docker Hub and `../homebrew-tap`. `BUILD_WITH` is `docker`, `podman` or `apple`.
 
 Nothing is tagged or pushed before Apple has accepted the binaries.

@@ -9,9 +9,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/paularlott/sennit/internal/chunkstore"
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/watch"
+	"github.com/paularlott/sennitfs/internal/chunkstore"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/watch"
 )
 
 // While this client holds a folder (see package watch), a file made in it is

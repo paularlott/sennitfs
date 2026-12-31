@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 type (

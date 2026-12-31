@@ -3,7 +3,7 @@ package meta
 import (
 	"testing"
 
-	"github.com/paularlott/sennit/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/mlog"
 )
 
 // TestGiveLocksLate: a request to give locks back that arrives after they were

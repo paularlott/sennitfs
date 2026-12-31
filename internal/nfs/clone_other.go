@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/paularlott/sennit/internal/tree"
+	"github.com/paularlott/sennitfs/internal/tree"
 )
 
 func Clone(context.Context, string, string, CloneOptions) (*tree.Result, error) {

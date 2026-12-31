@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennitfs/internal/client"
 )
 
 // What is found of the changes that wait is what going through all of them finds.

@@ -8,7 +8,7 @@ vars:
   VERSION:
     sh: go run ./scripts/getversion
   # Each can be given: task container REGISTRY=me
-  REPO: '{{.REPO | default "paularlott/sennit"}}' # on GitHub, for releases
+  REPO: '{{.REPO | default "paularlott/sennitfs"}}' # on GitHub, for releases
   LICENSE_ID: Apache-2.0
   REGISTRY: '{{.REGISTRY | default "paularlott"}}'
   HUB: '{{.HUB | default "registry-1.docker.io/"}}'

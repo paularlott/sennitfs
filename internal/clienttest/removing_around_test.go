@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // A program that removes one file in each of many folders, and then the next in

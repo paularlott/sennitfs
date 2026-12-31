@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/paularlott/sennit/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/mlog"
 )
 
 // Files with several names, made, renamed, replaced and removed at random in a

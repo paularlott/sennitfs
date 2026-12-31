@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/paularlott/sennit/internal/chunkstore"
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/version"
+	"github.com/paularlott/sennitfs/internal/chunkstore"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/version"
 )
 
 // Peer is a master as configured.

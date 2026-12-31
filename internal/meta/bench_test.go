@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/paularlott/sennit/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/mlog"
 )
 
 // BenchmarkSmallWrite is what a master does for a synced write of 4 KiB in a

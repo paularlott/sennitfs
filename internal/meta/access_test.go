@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/paularlott/sennit/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/mlog"
 )
 
 // Every operation and query has an entry that says who may ask for it.

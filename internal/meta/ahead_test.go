@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/paularlott/sennit/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/mlog"
 )
 
 // What is worked out ahead changes nothing until just that is applied, and

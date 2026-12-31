@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/tree"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/tree"
 )
 
 func (r *rig) own(p string, uid, gid, mode uint32) {

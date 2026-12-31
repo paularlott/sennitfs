@@ -5,8 +5,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/watch"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/watch"
 )
 
 // In a folder this client holds nobody else has any name in memory, so a name can

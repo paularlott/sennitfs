@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // A program that writes here and there without waiting has thousands of small

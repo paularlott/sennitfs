@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/paularlott/sennit/internal/chunkstore"
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/chunkstore"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // A write waits for the write copies, and the master is told of the chunks that

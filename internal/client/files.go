@@ -6,7 +6,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // One method for each request; see the types in package meta for what they

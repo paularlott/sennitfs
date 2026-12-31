@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 func body(n uint64) []byte { return bytes.Repeat([]byte{byte(n)}, int(n%300)+1) }

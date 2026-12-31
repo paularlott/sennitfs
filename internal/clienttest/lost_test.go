@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // A change whose context ends in OnSessionLost must not be made in the next session.

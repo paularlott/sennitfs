@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/paularlott/sennit/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/mlog"
 )
 
 // MasterList is who the masters are, as a master tells it. /master/masters

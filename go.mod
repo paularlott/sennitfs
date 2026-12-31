@@ -1,4 +1,4 @@
-module github.com/paularlott/sennit
+module github.com/paularlott/sennitfs
 
 go 1.27.5
 

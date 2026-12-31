@@ -6,8 +6,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 func newMount(c *client.Client, o MountOptions, ready func(*Mount)) (*Mount, error) {

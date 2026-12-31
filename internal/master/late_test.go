@@ -3,7 +3,7 @@ package master
 import (
 	"testing"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 func TestSources(t *testing.T) {

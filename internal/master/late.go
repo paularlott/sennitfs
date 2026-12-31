@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // A write counts once a bucket's write copies are there. The active master

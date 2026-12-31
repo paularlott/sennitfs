@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/paularlott/sennit/internal/chunkstore"
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/timing"
+	"github.com/paularlott/sennitfs/internal/chunkstore"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/timing"
 )
 
 // Reads here and there, as databases make them, get only the blocks of 4 KiB they

@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // large is for reading files of more than smallPieces chunks, for which memory

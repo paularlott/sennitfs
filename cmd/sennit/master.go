@@ -12,10 +12,10 @@ import (
 
 	"github.com/paularlott/cli"
 
-	"github.com/paularlott/sennit/internal/app"
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/mlog"
-	"github.com/paularlott/sennit/internal/wire"
+	"github.com/paularlott/sennitfs/internal/app"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/wire"
 )
 
 var masterCommand = &cli.Command{

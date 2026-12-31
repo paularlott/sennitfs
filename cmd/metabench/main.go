@@ -22,10 +22,10 @@ import (
 	"github.com/paularlott/cli"
 	"golang.org/x/sys/unix"
 
-	"github.com/paularlott/sennit/internal/command"
-	"github.com/paularlott/sennit/internal/logstore"
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/command"
+	"github.com/paularlott/sennitfs/internal/logstore"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/mlog"
 )
 
 type device struct{ bytes, flushes uint64 }

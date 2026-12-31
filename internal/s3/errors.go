@@ -7,8 +7,8 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // s3Error is an error as S3 answers it.

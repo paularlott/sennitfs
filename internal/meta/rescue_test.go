@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/paularlott/sennit/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/mlog"
 )
 
 // What others may still hold from after the copy means nothing in a state that

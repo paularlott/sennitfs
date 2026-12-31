@@ -14,9 +14,9 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/dustin/go-humanize"
-	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennitfs/internal/client"
 
-	"github.com/paularlott/sennit/internal/wire"
+	"github.com/paularlott/sennitfs/internal/wire"
 )
 
 // Config is the file each process is started with. A role runs when its section

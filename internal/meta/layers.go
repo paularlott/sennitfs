@@ -4,7 +4,7 @@ import (
 	"encoding/binary"
 	"slices"
 
-	"github.com/paularlott/sennit/internal/chunkstore"
+	"github.com/paularlott/sennitfs/internal/chunkstore"
 )
 
 // Layer is a part of a piece that was changed: Len bytes from Off on are those

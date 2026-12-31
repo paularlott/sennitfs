@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 type layout struct {

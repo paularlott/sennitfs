@@ -25,8 +25,8 @@ import (
 	"github.com/paularlott/cli"
 	"golang.org/x/sys/unix"
 
-	"github.com/paularlott/sennit/internal/chunkstore"
-	"github.com/paularlott/sennit/internal/command"
+	"github.com/paularlott/sennitfs/internal/chunkstore"
+	"github.com/paularlott/sennitfs/internal/command"
 )
 
 const (

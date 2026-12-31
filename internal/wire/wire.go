@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // ClusterKey is the secret that all others of a cluster come from. Only masters

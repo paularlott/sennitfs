@@ -10,7 +10,7 @@ import (
 
 	"github.com/paularlott/cli"
 
-	"github.com/paularlott/sennit/internal/version"
+	"github.com/paularlott/sennitfs/internal/version"
 )
 
 // Main runs the command that the arguments name, and ends the program if that

@@ -7,7 +7,7 @@ package meta
 import (
 	"fmt"
 
-	"github.com/paularlott/sennit/internal/chunkstore"
+	"github.com/paularlott/sennitfs/internal/chunkstore"
 )
 
 type (

@@ -17,7 +17,7 @@ import (
 	"strings"
 )
 
-const own = "github.com/paularlott/sennit"
+const own = "github.com/paularlott/sennitfs"
 
 // What isn't a Go module, or is a copy in this repository.
 var others = []struct{ name, file string }{

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 func groups(t *testing.T, s string) []meta.Group {

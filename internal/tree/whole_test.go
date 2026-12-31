@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/tree"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/tree"
 )
 
 // A folder copied as one has all of the other, whatever order it is filled in,

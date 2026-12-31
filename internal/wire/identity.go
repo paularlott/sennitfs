@@ -20,8 +20,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/version"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/version"
 )
 
 // Who is at the other end of a connection. Each part shows two certificates:

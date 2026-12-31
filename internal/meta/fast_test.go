@@ -87,7 +87,7 @@ func TestServerClone(t *testing.T) {
 }
 
 func BenchmarkChunk(b *testing.B) {
-	r := Encode(&Chunk{Size: 65536, Uses: []Use{{1, 2, 1700000000}}, Copies: []Copy{{Server: "zion", Disk: "0123456789abcdef"}, {Server: "asgard", Disk: "0123456789abcdef"}}})
+	r := Encode(&Chunk{Size: 65536, Uses: []Use{{1, 2, 1700000000}}, Copies: []Copy{{Server: "s1", Disk: "0123456789abcdef"}, {Server: "s2", Disk: "0123456789abcdef"}}})
 	b.Run("fast", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {

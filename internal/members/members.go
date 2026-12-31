@@ -16,9 +16,9 @@ import (
 	"github.com/paularlott/gossip/leader"
 	"github.com/paularlott/logger"
 
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/version"
-	"github.com/paularlott/sennit/internal/wire"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/version"
+	"github.com/paularlott/sennitfs/internal/wire"
 )
 
 type Config struct {

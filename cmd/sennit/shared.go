@@ -13,8 +13,8 @@ import (
 
 	"github.com/paularlott/cli"
 
-	"github.com/paularlott/sennit/internal/app"
-	"github.com/paularlott/sennit/internal/client"
+	"github.com/paularlott/sennitfs/internal/app"
+	"github.com/paularlott/sennitfs/internal/client"
 )
 
 // load reads the configuration that --config names, and what flags and the

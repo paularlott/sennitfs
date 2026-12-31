@@ -20,9 +20,9 @@ import (
 
 	gonfs "github.com/willscott/go-nfs"
 
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/clienttest"
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/clienttest"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // machine is what a mount is made of, but for the kernel.

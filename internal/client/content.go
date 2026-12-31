@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/paularlott/sennit/internal/chunkstore"
-	"github.com/paularlott/sennit/internal/meta"
-	"github.com/paularlott/sennit/internal/timing"
+	"github.com/paularlott/sennitfs/internal/chunkstore"
+	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/timing"
 )
 
 // chunkCache keeps the chunks used last. A chunk never changes, so what is here

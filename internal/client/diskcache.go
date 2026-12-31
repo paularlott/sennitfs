@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/dustin/go-humanize"
-	"github.com/paularlott/sennit/internal/chunkstore"
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/chunkstore"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // diskCache keeps chunks in a folder on a disk of this machine. Any number of

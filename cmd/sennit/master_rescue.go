@@ -15,10 +15,10 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/paularlott/cli"
 
-	"github.com/paularlott/sennit/internal/app"
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/master"
-	"github.com/paularlott/sennit/internal/wire"
+	"github.com/paularlott/sennitfs/internal/app"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/master"
+	"github.com/paularlott/sennitfs/internal/wire"
 )
 
 func rescue(ctx context.Context, cmd *cli.Command) error {

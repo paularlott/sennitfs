@@ -5,7 +5,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/paularlott/sennit/internal/chunkstore"
+	"github.com/paularlott/sennitfs/internal/chunkstore"
 )
 
 // Choose picks n servers on different machines for a chunk, none on those in

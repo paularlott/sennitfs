@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/paularlott/sennit/internal/chunkstore"
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/chunkstore"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 func openCache(t *testing.T, at string, size int64) *diskCache {

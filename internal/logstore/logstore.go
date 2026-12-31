@@ -23,7 +23,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/paularlott/sennit/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/mlog"
 )
 
 // A frame is a header and then its body, whose first byte is its kind:

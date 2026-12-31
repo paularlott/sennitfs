@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/paularlott/sennit/internal/chunkstore"
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/chunkstore"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // While chunk servers and masters come and go, receipts can be too old several

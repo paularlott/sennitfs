@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // A session can keep the locks of a file: it gives them out by itself, and the

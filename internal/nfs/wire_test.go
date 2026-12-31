@@ -14,9 +14,9 @@ import (
 
 	"github.com/willscott/go-nfs-client/nfs/xdr"
 
-	"github.com/paularlott/sennit/internal/client"
-	"github.com/paularlott/sennit/internal/clienttest"
-	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennitfs/internal/client"
+	"github.com/paularlott/sennitfs/internal/clienttest"
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 // A small NFS client, which says exactly what is to be sent.
