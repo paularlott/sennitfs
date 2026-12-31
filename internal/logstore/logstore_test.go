@@ -2,16 +2,19 @@ package logstore
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/paularlott/sennitfs/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/room"
 )
 
 // options has files so small that there are many.
@@ -274,10 +277,116 @@ func TestFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if err := s.Append([]mlog.Entry{{Index: 1, Epoch: 1}}); err == nil {
-		t.Fatal("wrote to a full disk")
+	if s.Room() != mlog.None {
+		t.Fatal("a full disk has room")
+	}
+	s.bad = func() error { return syscall.ENOSPC }
+	if err := s.Append([]mlog.Entry{{Index: 1, Epoch: 1}}); !errors.Is(err, mlog.ErrNoRoom) {
+		t.Fatal("wrote to a full disk:", err)
 	}
 	if !reflect.DeepEqual(s.Last(), mlog.Position{}) {
 		t.Fatal("kept what it refused")
+	}
+}
+
+// What found no room can be written later, and what was there before stays, also
+// when half a frame was written, and when a new file was to be begun.
+func TestFullForAWhile(t *testing.T) {
+	dir := t.TempDir()
+	o := Options{MinFree: 1, FileSize: 4096}
+	s, err := Open(dir, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var at uint64
+	add := func(s *Store) error {
+		err := s.Append([]mlog.Entry{{Index: at + 1, Epoch: 1, Data: bytes.Repeat([]byte{byte(at)}, 500)}})
+		if err == nil {
+			at++
+		}
+		return err
+	}
+	same := func(s *Store) {
+		t.Helper()
+		if s.Last().Index != at {
+			t.Fatalf("ends at %v, not %d", s.Last(), at)
+		}
+		for i := uint64(1); i <= at; i++ {
+			l, err := s.Read(i, 1)
+			if err != nil || len(l) == 0 || !bytes.Equal(l[0].Data, bytes.Repeat([]byte{byte(i - 1)}, 500)) {
+				t.Fatal(i, l, err)
+			}
+		}
+	}
+	good := s.bad
+	files := 0
+	for range 60 { // over several files
+		if err := add(s); err != nil {
+			t.Fatal(err)
+		}
+		s.bad = func() error {
+			s.files[len(s.files)-1].f.WriteAt([]byte("some of it"), s.end)
+			return syscall.ENOSPC
+		}
+		if err := add(s); !errors.Is(err, mlog.ErrNoRoom) {
+			t.Fatal(err)
+		}
+		s.bad = good
+		files = max(files, len(s.files))
+	}
+	same(s)
+	if files < 5 {
+		t.Fatal(files, "files")
+	}
+	s.bad = func() error { return syscall.ENOSPC }
+	add(s)
+	s.Close()
+	if s, err = Open(dir, o); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	same(s)
+	if err := add(s); err != nil {
+		t.Fatal(err)
+	}
+	same(s)
+}
+
+// Little and none are told apart, and the reserve is let go of only when needed.
+func TestRoom(t *testing.T) {
+	dir := t.TempDir()
+	free, err := room.Free(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := room.NewReserve(dir, 1<<20)
+	for _, x := range []struct {
+		least uint64
+		want  mlog.Room
+	}{{1, mlog.Enough}, {free * 3 / 4, mlog.Little}, {free * 2, mlog.None}} {
+		s, err := Open(filepath.Join(dir, fmt.Sprint(x.least)), Options{MinFree: x.least, Reserve: r})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Room() != x.want {
+			t.Errorf("with %d least: %v", x.least, s.Room())
+		}
+		if !r.There() {
+			t.Fatal("no reserve")
+		}
+		n := 0
+		s.bad = func() error {
+			if n++; n == 1 {
+				return syscall.ENOSPC
+			}
+			return nil
+		}
+		if err := s.Append([]mlog.Entry{{Index: 1, Epoch: 1}}); err != nil || r.There() {
+			t.Fatal(err, r.There())
+		}
+		s.Close()
+		if err := r.Restore(0); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package mlog
 
 import (
+	"errors"
 	"fmt"
 	"time"
 )
@@ -204,7 +205,9 @@ func (n *Node) HandleAppend(r *AppendReq) (*AppendResp, error) {
 		return &AppendResp{Promised: r.Epoch, Hint: n.cfg.Storage.Last().Index + 1}, nil
 	}
 
-	if hint, ok, err := n.appendLocked(r.Prev, r.Entries); err != nil {
+	if hint, ok, err := n.appendLocked(r.Prev, r.Entries); errors.Is(err, ErrNoRoom) {
+		return &AppendResp{Promised: r.Epoch, Room: None, NoRoom: true, Votes: n.votes()}, nil
+	} else if err != nil {
 		return nil, err
 	} else if !ok {
 		return &AppendResp{Promised: r.Epoch, Hint: hint}, nil
@@ -228,7 +231,7 @@ func (n *Node) HandleAppend(r *AppendReq) (*AppendResp, error) {
 			}
 		}
 	}
-	return &AppendResp{OK: true, Promised: r.Epoch, Match: match, Votes: n.votes()}, nil
+	return &AppendResp{OK: true, Promised: r.Epoch, Match: match, Votes: n.votes(), Room: n.ownRoom()}, nil
 }
 
 // appendLocked adds entries after prev, if prev is in this log, replacing any

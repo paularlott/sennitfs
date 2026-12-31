@@ -39,6 +39,7 @@ type world struct {
 	era     int             // goes up when power fails everywhere
 	intents map[string]bool // who is just being removed, or if false, added
 	changes bool            // of who the masters are
+	fills   bool            // disks have no room at times
 	late    bool            // disks are flushed now and then, not before each answer
 	reads   int
 	stats   map[string]int
@@ -184,7 +185,9 @@ func (w *world) start(id string) {
 	node, err := New(Config{ID: id, Addr: sn.addr, Founders: sn.list, Storage: sn.disk, State: sn.state, KeepEntries: 15,
 		Transport: &simNet{w: w, self: id, n: sn, disk: sn.disk}, Logger: w.log.With("m", id),
 		RequestTimeout: time.Second})
-	if err != nil {
+	if errors.Is(err, ErrNoRoom) {
+		return // another time
+	} else if err != nil {
 		w.fail("start %s: %v", id, err)
 		return
 	}
@@ -297,7 +300,9 @@ func (w *world) upNodes() (up []string) {
 // sets are those that a node knows, or would after a start.
 func (w *world) sets(id string) Sets {
 	sn := w.nodes[id]
-	n, err := New(Config{ID: id, Addr: sn.addr, Founders: sn.list, Storage: sn.disk.copy(), State: sn.state.copy()})
+	disk := sn.disk.copy()
+	disk.fill(false) // only to look at it
+	n, err := New(Config{ID: id, Addr: sn.addr, Founders: sn.list, Storage: disk, State: sn.state.copy()})
 	if err != nil {
 		w.fail("the data of %s: %v", id, err)
 		return nil
@@ -546,6 +551,19 @@ func (w *world) event(ctx context.Context) {
 		}
 		return
 	}
+	if w.fills && w.rnd(6) == 0 {
+		// One, or all at once, and then there is room again for all.
+		full, all := w.rnd(2) == 0, w.rnd(5) == 0
+		w.log.Info("EVENT room", "id", id, "full", full, "all", all)
+		for _, m := range w.members {
+			if m == id || all || !full {
+				w.nodes[m].disk.fill(full)
+			}
+		}
+		if full {
+			w.count("full disks")
+		}
+	}
 	if w.changes && w.rnd(4) == 0 {
 		go w.change(ctx)
 	}
@@ -699,6 +717,7 @@ func simulate(t *testing.T, seed uint64, logs bool, total map[string]int) {
 		}
 		founders := []int{3, 1, 3, 5}[seed/2%4]
 		w.changes = seed%5 != 0 || founders == 1
+		w.fills = seed%4 >= 2
 		size := founders
 		if w.changes {
 			size = 7
@@ -765,6 +784,7 @@ func simulate(t *testing.T, seed uint64, logs bool, total map[string]int) {
 		w.cut, w.calm = map[[2]string]bool{}, true
 		w.mu.Unlock()
 		for _, m := range w.members {
+			w.nodes[m].disk.fill(false)
 			if !w.nodes[m].up {
 				w.start(m)
 			}

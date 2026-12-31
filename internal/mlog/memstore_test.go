@@ -22,6 +22,7 @@ type memStorage struct {
 	entries []Entry
 	wit     map[string]Witness
 	dead    bool
+	full    bool // there is no room for anything
 
 	// What a power cut leaves for certain.
 	wasBase    Position
@@ -79,10 +80,21 @@ func newMemStorage() *memStorage { return &memStorage{wit: map[string]Witness{}}
 func (s *memStorage) copy() *memStorage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return &memStorage{exists: s.exists, hs: s.hs, base: s.base, entries: slices.Clone(s.entries), wit: maps.Clone(s.wit),
+	return &memStorage{full: s.full, exists: s.exists, hs: s.hs, base: s.base, entries: slices.Clone(s.entries), wit: maps.Clone(s.wit),
 		wasBase: s.wasBase, wasEntries: s.wasEntries, wasWit: s.wasWit}
 }
-func (s *memStorage) kill() { s.mu.Lock(); s.dead = true; s.mu.Unlock() }
+
+// Room has a disk that isn't full have little, which is no reason not to write.
+func (s *memStorage) Room() Room {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.full {
+		return None
+	}
+	return Little
+}
+func (s *memStorage) fill(full bool) { s.mu.Lock(); s.full = full; s.mu.Unlock() }
+func (s *memStorage) kill()          { s.mu.Lock(); s.dead = true; s.mu.Unlock() }
 func (s *memStorage) Load() (HardState, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -93,6 +105,9 @@ func (s *memStorage) SaveHard(h HardState) error {
 	defer s.mu.Unlock()
 	if s.dead {
 		return errDead
+	}
+	if s.full {
+		return ErrNoRoom
 	}
 	if h.Promised < s.hs.Promised {
 		panic("promise went down")
@@ -112,6 +127,9 @@ func (s *memStorage) Append(es []Entry) error {
 	defer s.mu.Unlock()
 	if s.dead {
 		return errDead
+	}
+	if s.full {
+		return ErrNoRoom
 	}
 	if es[0].Index <= s.base.Index || es[0].Index > s.lastL().Index+1 {
 		panic(fmt.Sprintf("append at %d, log is %v..%v", es[0].Index, s.base, s.lastL()))
@@ -155,6 +173,9 @@ func (s *memStorage) Compact(i uint64) error {
 	if s.dead {
 		return errDead
 	}
+	if s.full {
+		return ErrNoRoom
+	}
 	if i <= s.base.Index {
 		return nil
 	}
@@ -170,6 +191,9 @@ func (s *memStorage) Reset(b Position) error {
 	if s.dead {
 		return errDead
 	}
+	if s.full {
+		return ErrNoRoom
+	}
 	s.base, s.entries = b, nil
 	s.flushL()
 	return nil
@@ -179,6 +203,9 @@ func (s *memStorage) SaveWitness(p string, w Witness) error {
 	defer s.mu.Unlock()
 	if s.dead {
 		return errDead
+	}
+	if s.full {
+		return ErrNoRoom
 	}
 	s.wit[p] = w
 	return nil
