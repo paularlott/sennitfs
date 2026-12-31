@@ -71,7 +71,7 @@ Since then 80 more runs after changes to the mount, for `sennit clone` and for w
 - **Found by the container and not by the first unit test:** nobody was active after a rescue, as gossip elects nobody until a majority is ready. Since then a rescued cluster has one master.
 - **One million small files** in a container with 4 cores for everything: a copy has 126 MiB and takes 1.3 to 1.8 s. Making files went on at 3,800 to 5,700 a second with one copy after another without a pause, against 4,900 to 6,200 without, as the machine was busy with other tests too. In one round of five it was only 2,000. So a daily copy isn't slowed down on purpose. A rescue took 2.2 s, and a master was active 4 s after they were started.
 
-Not tried: copies between versions of Sennit, a chunk server's disk that is full, machines that are really apart, more than 2.1 million files, and old masters starting while the new ones can't be reached, which is a known gap.
+Not tried: copies between versions of SennitFS, a chunk server's disk that is full, machines that are really apart, more than 2.1 million files, and old masters starting while the new ones can't be reached, which is a known gap.
 
 ## The mount
 
@@ -125,9 +125,9 @@ Race detection found one mistake in the chunk store that could have ended a chun
 
 `test/posix.sh` runs pjdfstest (8,798 checks) and, for a minute with mmap on, fsx on a mount. `test/nfs-suites.sh 3` or `4` runs the Connectathon tests (cthon04: basic, general and special, and lock for 4) and pjdfstest through Linux's client, and for 4 pynfs's NFSv4.0 server tests (601 of its 689: those it calls `all`). All on a whole cluster in a container, from pinned commits built into an image (`test/suites/Dockerfile`), in 2 to 3 minutes each. Both take a pattern to run only some, such as `test/posix.sh link`.
 
-What is expected to fail is listed in `test/suites/`, one test a line with its reason. A script fails if anything else fails, if a listed one passes, if a listed one didn't run, or if a suite ran fewer tests than it says it has. A test skipped because one it needs failed counts as failed. The same pjdfstest passes all 8,798 on tmpfs (`SUITES_ON=tmpfs test/posix.sh`), so what fails on Sennit isn't the environment's doing.
+What is expected to fail is listed in `test/suites/`, one test a line with its reason. A script fails if anything else fails, if a listed one passes, if a listed one didn't run, or if a suite ran fewer tests than it says it has. A test skipped because one it needs failed counts as failed. The same pjdfstest passes all 8,798 on tmpfs (`SUITES_ON=tmpfs test/posix.sh`), so what fails on SennitFS isn't the environment's doing.
 
-On 30 December 2026, before hard links and special files, the lists held only what Sennit can't have. fsx passed. Failed: pjdfstest 3,671 on the mount, 3,680 on NFSv3 and 3,684 on NFSv4.0, nearly all for want of special files and hard links; 3 of the Connectathon tests, all for `link`; and 430 of pynfs's, most of them because `OPEN` with a share reservation is refused.
+On 30 December 2026, before hard links and special files, the lists held only what SennitFS can't have. fsx passed. Failed: pjdfstest 3,671 on the mount, 3,680 on NFSv3 and 3,684 on NFSv4.0, nearly all for want of special files and hard links; 3 of the Connectathon tests, all for `link`; and 430 of pynfs's, most of them because `OPEN` with a share reservation is refused.
 
 With hard links, special files and what was put right since:
 
@@ -149,7 +149,7 @@ With hard links, special files and what was put right since:
 ## S3 and NFS
 
 - **`test/nfs.sh`**, NFSv3 and v4.0, passed. A whole cluster, both NFS servers mounted by Linux: files written over one protocol read over the other, uid, gid and mode kept, renames, a few bytes changed inside a file. Then writing through both servers while the active master is paused for 15 s and a chunk server for 10 s: no write failed, and all of them were right through the other server and over S3.
-- **`govulncheck`** on 28 December 2026, built with Go 1.27.5: no known vulnerability in code that Sennit uses.
+- **`govulncheck`** on 28 December 2026, built with Go 1.27.5: no known vulnerability in code that SennitFS uses.
 - **`test/cli.sh`** passed: every command but `mount`, with its flags before, between and after, and wrong use, on a cluster of 7 processes on the Mac.
 - **`test/s3.sh`** with rclone, passed: 150 MiB multipart upload, ranges, server-side copy, move, sync with deletions, all content compared through the other server.
 - **`internal/nfs/linuxtest/run.sh`**: 336 checks passed over NFSv3, NFSv4.0 and the mount, against the cluster in memory. Create, rename, partial writes, chown, chmod, locks between servers, `git`, `fio`, and what ordinary users may not do.

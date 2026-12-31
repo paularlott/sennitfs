@@ -1,6 +1,6 @@
 # Benchmarks
 
-First how Sennit does beside MooseFS and CubeFS on three small servers, then what was measured on one Mac. Older figures are in the history of this file.
+First how SennitFS does beside MooseFS and CubeFS on three small servers, then what was measured on one Mac. Older figures are in the history of this file.
 
 ## Beside MooseFS and CubeFS
 
@@ -8,13 +8,13 @@ On 30 December 2026, on the same three servers with the same scripts, one system
 
 - **Servers:** 30, 30 and 61 GB of memory, a SATA SSD with ext4 each, a storage network of 2.5 Gbit/s with a ping of 0.40 to 0.47 ms. They run other things too, so this is no clean laboratory.
 - **Client:** a mount on the one with 61 GB, which stores chunks as well.
-- **Versions:** Sennit 0.4.0, MooseFS Community Edition 4.59.3, CubeFS 3.6.0.
-- **Copies:** two of the content with each. Sennit and CubeFS have the metadata on three machines, MooseFS on one, with a log of it sent to the other two.
+- **Versions:** SennitFS 0.4.0, MooseFS Community Edition 4.59.3, CubeFS 3.6.0.
+- **Copies:** two of the content with each. SennitFS and CubeFS have the metadata on three machines, MooseFS on one, with a log of it sent to the other two.
 - **Files:** a PHP project of 123,407 files in 19,428 folders, 1.98 GB.
 
 Middle of the runs, with the lowest and highest in brackets. The best is in bold.
 
-| Test | Unit | Better | Sennit | MooseFS | CubeFS |
+| Test | Unit | Better | SennitFS | MooseFS | CubeFS |
 | --- | --- | --- | --- | --- | --- |
 | **The PHP project** | | | | | |
 | Copied in from a local SSD, `rsync` ² | seconds | lower | **92, 95**, two runs | 709 (696 to 712) | 1,910, one run |
@@ -47,17 +47,17 @@ Middle of the runs, with the lowest and highest in brackets. The best is in bold
 
 ² and ³: with `eddbe0c`, in which files have journals ([journals.md](journals.md)), on 31 December. The others with `54b4b6b`, before that. For ² the version just before journals gave the same within the spread, with 2.2 s for deleting with 8 processes. Why one of the four runs of 4 KB, each synced, gave only 1,224 isn't known. ⁴ With a mount of `a69f27b`, which sends the next part of a large file while the one before is recorded, and servers of `eddbe0c`. With both of `eddbe0c` writing took 19.0 s (18.9 to 19.8).
 
-**Where Sennit is ahead:** many small files, copies within the storage, clones, reading a large file, and small synced changes, so databases. **Where it is behind:** reading here and there, while writing a large file and deleting small files with 8 processes are about even.
+**Where SennitFS is ahead:** many small files, copies within the storage, clones, reading a large file, and small synced changes, so databases. **Where it is behind:** reading here and there, while writing a large file and deleting small files with 8 processes are about even.
 
 **What to know about these:**
 
-- **A file closed through Sennit's mount is still on its way** for some 10 ms, unless a program syncs it or the mount has `--sync`. MooseFS and CubeFS wait at each close. That is a large part of the lead with small files, and a mount that dies loses what was on its way. Without that wait MooseFS took 6.0 ms a file instead of 6.9, and CubeFS 15.4 instead of 17.3. Sennit with `--sync` took 6.2 ms a file on these servers with an earlier version.
-- **A 4 GB file that compresses to half** Sennit writes in 10.6 s and reads in 6.1 s. With compression off that is 17.5 and 7.5 s. For content that doesn't compress, turning it off gains next to nothing (17.6, 17.7 and 18.7 s to write, and 17.8, 18.0 and 18.0 s with it on). The other two weren't tried with such a file.
-- **Sennit stores the same content once.** So its files had new content for each run, but where a copy within the storage is measured, as that is known content by nature. With known content 4 GB are written in 6 s.
+- **A file closed through SennitFS's mount is still on its way** for some 10 ms, unless a program syncs it or the mount has `--sync`. MooseFS and CubeFS wait at each close. That is a large part of the lead with small files, and a mount that dies loses what was on its way. Without that wait MooseFS took 6.0 ms a file instead of 6.9, and CubeFS 15.4 instead of 17.3. SennitFS with `--sync` took 6.2 ms a file on these servers with an earlier version.
+- **A 4 GB file that compresses to half** SennitFS writes in 10.6 s and reads in 6.1 s. With compression off that is 17.5 and 7.5 s. For content that doesn't compress, turning it off gains next to nothing (17.6, 17.7 and 18.7 s to write, and 17.8, 18.0 and 18.0 s with it on). The other two weren't tried with such a file.
+- **SennitFS stores the same content once.** So its files had new content for each run, but where a copy within the storage is measured, as that is known content by nature. With known content 4 GB are written in 6 s.
 - **MooseFS moves deleted files to a trash**, for 24 hours by default.
-- **Reading here and there** is mostly a question of how much of the 256 MB file fits in the memory of the mount. With `--content-cache-mb 512` instead of 128 Sennit read 44,600 and 24,200 times a second in the same test. The other two weren't given more memory.
+- **Reading here and there** is mostly a question of how much of the 256 MB file fits in the memory of the mount. With `--content-cache-mb 512` instead of 128 SennitFS read 44,600 and 24,200 times a second in the same test. The other two weren't given more memory.
 - **The client stores chunks as well**, with all three systems. With 2 copies on 3 machines two of three reads find one on their own machine, which needs no network. **With many servers, or a client that stores nothing, that is rare or never so.** Then all three would be slower, and in what order wasn't measured.
-- **Reading here and there is somewhat faster since then**, which wasn't measured on these servers yet: 16 KiB are compressed by themselves instead of 64, and a block is found and sent with less waiting ([design.md](design.md#reading)). On another server, with three servers of Sennit and a mount in one container, a link of 2.5 Gbit/s with a ping of 0.51 ms simulated, a file of 256 MB, blocks of 4 KB and 4 readers, in reads a second:
+- **Reading here and there is somewhat faster since then**, which wasn't measured on these servers yet: 16 KiB are compressed by themselves instead of 64, and a block is found and sent with less waiting ([design.md](design.md#reading)). On another server, with three servers of SennitFS and a mount in one container, a link of 2.5 Gbit/s with a ping of 0.51 ms simulated, a file of 256 MB, blocks of 4 KB and 4 readers, in reads a second:
 
   | | Better | Before | Now |
   | --- | --- | --- | --- |
@@ -72,17 +72,17 @@ Middle of the runs, with the lowest and highest in brackets. The best is in bold
 
 - **Letting a client read the chunk server's files itself** was tried and taken out again. It gave 15,114 to 15,501 reads a second in the row "new file" of a client that is one of the three, and nothing at all to others, so it mostly made this benchmark look better.
 
-- **Synced means on two machines, for Sennit, but not on their disks at that moment.** How long that takes, and what it means if all lose power at once, is in [journals.md](journals.md).
+- **Synced means on two machines, for SennitFS, but not on their disks at that moment.** How long that takes, and what it means if all lose power at once, is in [journals.md](journals.md).
 - **The network** carried 295 MB/s from the client to the other two in a bare test, so 4 GB can't be written there in under 14.6 s.
-- **With chunks of 64 KiB**, before files had journals, Sennit read 13,224 times a second here and there, and did 558 and 3,403 inserts in MariaDB, one run.
+- **With chunks of 64 KiB**, before files had journals, SennitFS read 13,224 times a second here and there, and did 558 and 3,403 inserts in MariaDB, one run.
 - **A clone can be used at once.** The masters make the records of its files in the background, which took 9 s, and do those that are asked for first.
 - CubeFS's two runs of small changes differ a lot, and why wasn't looked into. Neither it nor MooseFS was tuned beyond what is said here.
 
 ### How safe the data is
 
-**Only from settings, source and documentation. For MooseFS and CubeFS none of it was tried**: no machine, disk or master was made to fail. What was tried with Sennit is in [testing.md](testing.md).
+**Only from settings, source and documentation. For MooseFS and CubeFS none of it was tried**: no machine, disk or master was made to fail. What was tried with SennitFS is in [testing.md](testing.md).
 
-| | Sennit | MooseFS Community | CubeFS |
+| | SennitFS | MooseFS Community | CubeFS |
 | --- | --- | --- | --- |
 | Metadata | a change counts once 2 of 3 masters have it | one master, a log of changes sent to others | a majority of 3 |
 | The active master fails | another takes over by itself | one is set up by hand, from another machine's log | another takes over by itself |
@@ -111,7 +111,7 @@ The last four of 0.2.x are from an earlier run. Why nothing to copy took longer 
 
 ### CephFS and SeaweedFS
 
-From before, with other versions of Sennit, for the same copy from one folder to another: CephFS took 149 s on hardware that isn't known here. SeaweedFS 4.59 with one filer was stopped after 90 s with 6,658 files, and with three filers copied 22,637 files in 1,311 s.
+From before, with other versions of SennitFS, for the same copy from one folder to another: CephFS took 149 s on hardware that isn't known here. SeaweedFS 4.59 with one filer was stopped after 90 s with 6,658 files, and with three filers copied 22,637 files in 1,311 s.
 
 ## Room on the disks
 
@@ -122,7 +122,7 @@ A PHP project with its uploads, without `.git`: 162,687 files in 23,655 folders.
 | **The source** | | |
 | Bytes in the files | 3,694 | 100% |
 | The same with folders on ext4, one copy | 4,200 | 114% |
-| **In Sennit, 2 copies, all three servers together** | | |
+| **In SennitFS, 2 copies, all three servers together** | | |
 | Chunks | 2,606 | 71% |
 | The lists of which chunks a disk has | 25 | 0.7% |
 | Metadata, on 3 masters | 202 | 5.5% |
@@ -173,7 +173,7 @@ The project's folder without `.git` and some large parts, 110,937 files with 815
 
 Small files take as long as before, as it isn't the network that holds them up. Large ones that get smaller gain about a third.
 
-Before choosing, all 162,687 files of the project, 3.7 GB, in chunks as Sennit makes them, on one core of the Mac:
+Before choosing, all 162,687 files of the project, 3.7 GB, in chunks as SennitFS makes them, on one core of the Mac:
 
 | | zstd, fastest | S2 |
 | --- | --- | --- |

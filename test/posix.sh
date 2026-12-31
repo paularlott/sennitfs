@@ -36,7 +36,7 @@ for s in pjdfstest-fuse fsx-fuse; do
 	python3 /t/run.py check $s /out/$s.tsv /t/$s.txt "$pattern" || status=1
 done
 cat /out/*.tsv 2>/dev/null | grep -q . || { echo "no test ran: does anything match '$pattern'?"; status=1; }
-[ -z "$SUITES_ON" ] || echo "note on $SUITES_ON, so the lists of what Sennit fails don't apply"
+[ -z "$SUITES_ON" ] || echo "note on $SUITES_ON, so the lists of what SennitFS fails don't apply"
 cp /data/dev/*.log /out/ 2>/dev/null || true
 [ $status = 0 ] && echo PASSED || echo FAILED
 exit $status

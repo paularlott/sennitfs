@@ -35,7 +35,7 @@ const copyMagic = "sennit-copy-1\n"
 
 // CopyInfo is what a copy says of itself.
 type CopyInfo struct {
-	Version string // of Sennit
+	Version string // of SennitFS
 	Master  string // it is from
 	At      int64  // when it was made, Unix ns
 	Unused  int64  // how long unused chunks were kept, ns
@@ -78,7 +78,7 @@ func WriteCopy(w io.Writer, key wire.ClusterKey, master string, s *meta.State) e
 func ReadCopyInfo(r io.Reader) (*CopyInfo, error) {
 	head := make([]byte, len(copyMagic)+4)
 	if _, err := io.ReadFull(r, head); err != nil || string(head[:len(copyMagic)]) != copyMagic {
-		return nil, errors.New("this isn't a copy of Sennit's metadata")
+		return nil, errors.New("this isn't a copy of SennitFS's metadata")
 	}
 	n := binary.BigEndian.Uint32(head[len(copyMagic):])
 	if n > 1<<16 {
@@ -144,7 +144,7 @@ func Rescue(dir, id, addr string, f *os.File, key wire.ClusterKey, log *slog.Log
 		return err
 	}
 	if version.Newer(info.Version) {
-		return fmt.Errorf("the copy was made by Sennit %s, and this is %s", info.Version, version.Version)
+		return fmt.Errorf("the copy was made by SennitFS %s, and this is %s", info.Version, version.Version)
 	}
 	tmp := dir + ".rescue"
 	if err := os.RemoveAll(tmp); err != nil {

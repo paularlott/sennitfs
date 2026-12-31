@@ -1,4 +1,4 @@
-// Package ui is the web pages of a Sennit cluster and the JSON API behind them.
+// Package ui is the web pages of a SennitFS cluster and the JSON API behind them.
 // Everything it serves is built into the binary; a page it serves asks nothing
 // of any other host.
 package ui

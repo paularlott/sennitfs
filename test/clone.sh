@@ -91,7 +91,7 @@ like "nor a new folder there" "$(clone /a/s/open /data/ro/new)" "read-only"
 like "but from it" "$(clone /data/ro /a/tmp/fromro)" "^copied"
 like "a folder mounted by itself" "$(clone /data/only /a/r3)" "^copied the folder as a whole"
 is "  all of it" "$(rsync -acni --delete /data/only/ /a/r3/ 2>&1)" ""
-like "a folder elsewhere" "$(clone /a/s /data/x)" "isn't under a Sennit mount"
+like "a folder elsewhere" "$(clone /a/s /data/x)" "isn't under a SennitFS mount"
 like "into itself" "$(clone /a/s /a/s/open/x)" "in the other"
 is "  and nothing is left of that" "$(ls -A /a/s/open | wc -l)" 200
 

@@ -1,6 +1,6 @@
 # Notices
 
-**Sennit itself has no licence yet.** That is for Paul Arlott to choose.
+**SennitFS itself has no licence yet.** That is for Paul Arlott to choose.
 
 ## From Knot Pro (commercial licence, copyright Paul Arlott)
 
@@ -8,7 +8,7 @@ The S3 server started from Knot Pro's `internal/filestore/s3`. It was changed a 
 
 - `internal/s3/server.go`, `list.go`, `multipart.go`, `sigv4.go`, `chunked.go`, `objects.go`
 
-Before Sennit gets an open licence, Paul has to decide that this code may be under it.
+Before SennitFS gets an open licence, Paul has to decide that this code may be under it.
 
 ## From knot (Apache 2.0)
 
@@ -27,6 +27,6 @@ Before Sennit gets an open licence, Paul has to decide that this code may be und
 | BSD | **cockroachdb/pebble**, fsnotify/fsnotify, gogo/protobuf, golang (snappy, x/exp, x/sys, x/text), google/uuid, **hanwen/go-fuse** (Linux only), klauspost/compress (parts Apache 2.0 and MIT), munnerz/goautoneg, pkg/errors, rogpeppe/go-internal, vmihailenco/msgpack, vmihailenco/tagparser, willscott/go-nfs-client, zeebo/xxh3, google.golang.org/protobuf |
 | ISC | rasky/go-xdr |
 
-Most of these come with Pebble, the store for metadata. `sentry-go` is one of them: Pebble's error package can use it to report crashes to a server. Sennit never sets that up, so it sends nothing.
+Most of these come with Pebble, the store for metadata. `sentry-go` is one of them: Pebble's error package can use it to report crashes to a server. SennitFS never sets that up, so it sends nothing.
 
 Their full texts have to go with any binary that is given to others. That isn't done yet.

@@ -1,6 +1,6 @@
-# Sennit: design
+# SennitFS: design
 
-Sennit is LAN shared storage: files kept in fixed-size chunks on several machines, reached over S3, NFS, or a mount of its own on Linux. One Go binary, no other services. A sennit is braided cordage, which holds when one strand parts.
+SennitFS is LAN shared storage: files kept in fixed-size chunks on several machines, reached over S3, NFS, or a mount of its own on Linux. One Go binary, no other services. A sennit is braided cordage, which holds when one strand parts.
 
 This is a proof of concept. What was checked, and how, is in [testing.md](testing.md). This file says how it is meant to work and why.
 
@@ -36,7 +36,7 @@ Paul's `gossip` library is used by all of them to find each other, and its `lead
 - Votes are kept in memory only. A restarted voter waits out a lease before voting, which prevents two leaders but not a stale one.
 - The term after a full restart is taken from the clock.
 
-So Sennit treats the leader as **advice: "you should try to be active"**. Nothing about safety depends on it. If it were wrong, or named two leaders at once, writes could stall but not be lost. The tests do exactly that: they appoint masters at random, several at a time.
+So SennitFS treats the leader as **advice: "you should try to be active"**. Nothing about safety depends on it. If it were wrong, or named two leaders at once, writes could stall but not be lost. The tests do exactly that: they appoint masters at random, several at a time.
 
 What makes it safe is a log on the masters, `internal/mlog`:
 
@@ -90,7 +90,7 @@ A majority only protects a write if masters don't forget what they acknowledged.
 
 A recovering master counts as a failed one. With 3 masters, a restored one plus another failure stops writes until that other one is back.
 
-**The gap that remains.** Sennit notices old data only if a master it can reach remembers more. If one is restored from a copy while the only other master that saw its last writes is cut off, nobody can tell, and those writes can be lost. With 3 masters that is two failures at once. So **start a master restored from a backup with `--recover-master`**, which has it catch up whatever the others say.
+**The gap that remains.** SennitFS notices old data only if a master it can reach remembers more. If one is restored from a copy while the only other master that saw its last writes is cut off, nobody can tell, and those writes can be lost. With 3 masters that is two failures at once. So **start a master restored from a backup with `--recover-master`**, which has it catch up whatever the others say.
 
 If more masters lost their data than may fail, none can be trusted and the cluster stays stopped. `--trust-master-data` starts one all the same, and says that acknowledged writes may be lost.
 
@@ -526,7 +526,7 @@ NFS clients aren't authenticated. NFS servers accept only listed addresses, loop
 
 ## Would CRDTs do for the file metadata?
 
-Paul's question. A CRDT is data that several machines change without asking each other, and that always merges to the same result.
+A CRDT is data that several machines change without asking each other, and that always merges to the same result.
 
 **For uid, gid, mode and S3 metadata: mostly yes.** Keep each with its own timestamp, newest wins, and a `chmod` on one master and a `chown` on another both survive, with no leader to wait for. That is a real gain, with limits: of two `chmod`s at once one is dropped silently, "newest" is only as good as the clocks, and `chown` clearing the setuid bit ties two attributes together. Size and mtime don't stand alone either, as they follow from the content.
 
@@ -574,7 +574,7 @@ Paul left the choice between Badger and files to what is faster, simpler, scales
 
 - **Chunks are in packs**, which write 1.0 to 1.2 bytes for each.
 - **Metadata is in Pebble**, the storage engine of CockroachDB: changes collect in memory and are written in batches. It isn't all kept in memory with snapshots, as Paul also suggested, because 100 million files would take tens of gigabytes on each master, and a snapshot would write all of it each time. Pebble writes what changed.
-- **The log is Sennit's own**, files that are only added to. The state can be behind it on disk: after a crash the log is applied again.
+- **The log is SennitFS's own**, files that are only added to. The state can be behind it on disk: after a crash the log is applied again.
 
 ## Not in this proof of concept
 

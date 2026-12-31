@@ -1,6 +1,8 @@
 <img src="internal/ui/assets/logo.svg" alt="" width="96">
 
-# Sennit
+# SennitFS
+
+**A distributed filesystem built for performance and resilience.**
 
 LAN shared storage over **S3**, **NFS** and a **mount for Linux**, on several machines that each have a disk or more to spare. One Go binary, nothing else to run.
 
@@ -84,18 +86,18 @@ sennit clone --chown 33:33 --exclude .git --exclude '*.log' /mnt/latest /mnt/3.2
 - It copies what is *in* the first folder into the second, as rsync does with a `/` at the end of the source.
 - `--exclude` can be given several times and takes rsync's patterns: `.git` anywhere, `cache/` for folders only, `/tmp` for one directly in the source, `*`, `**`, `?` and `[a-z]`. `--exclude-from FILE` has one on each line. A comma separates patterns, so one with a comma in it has to be in a file. There is no `--include`.
 - Files with the same size and time are left as they are, or copied as well with `--all`. `--delete` deletes what isn't in the source, but not what is excluded. `--dry-run` only shows what would be done.
-- Mode, times and symbolic links are kept. A file with several names becomes a file for each, as with `rsync -a`. Device nodes are only copied for root. Each file is there whole or not at all, but the copy as a whole isn't one moment of the source. If it is interrupted, run it again.
+- Owner and group are kept, unless `--chown` says otherwise (see below). Mode, times and symbolic links are kept as well. A file with several names becomes a file for each, as with `rsync -a`. Device nodes are only copied for root. Each file is there whole or not at all, but the copy as a whole isn't one moment of the source. If it is interrupted, run it again.
 - **For root, into a new or empty folder in the same bucket and without `--exclude`, it takes well under a second** whatever the size, and the copy is one moment of the source. It can be used at once. The masters go on filling it for some seconds, which `sennit status` shows.
 
 **Who may do it:**
 
 | | What is needed | What it may do |
 | --- | --- | --- |
-| Both folders under one Sennit mount, on Linux | Nothing: no configuration, no key | What this user could do with `cp` and `rm` |
+| Both folders under one SennitFS mount, on Linux | Nothing: no configuration, no key | What this user could do with `cp` and `rm` |
 | `demo:latest`, a bucket and path as in `knot file copy` (`demo::latest` is the same) | A [key](#keys) for `admin` or `mount`, or the cluster key | Everything, in the buckets the key is for |
 
 - **An ordinary user** gets the files they may read, and the copies belong to them, without setuid. What they may not read, replace or delete is left and named, and the command then fails at the end. The group is kept if they are in it.
-- **Root** keeps the owners, and can give the copy to others with `--chown`. In a container that is so for root with the capabilities for it (`CAP_CHOWN`, `CAP_DAC_OVERRIDE` and `CAP_FOWNER`), and not in a user namespace of its own.
+- **Root** keeps the uid and gid of every file and folder, and so does a key. `--chown USER:GROUP` forces all of the copy to others: `33:33`, `www-data:www-data`, or only one of the two with `33` or `:33`. In a container that is so for root with the capabilities for it (`CAP_CHOWN`, `CAP_DAC_OVERRIDE` and `CAP_FOWNER`), and not in a user namespace of its own.
 - **If something else is mounted inside one of the folders**, such as a read-only `conf` in a container, it is refused, as the copy would get past that. Leave that folder out with `--exclude`, and it works.
 - Anything without a bucket and a colon is a path on this machine.
 
@@ -122,7 +124,7 @@ sennit bucket copies media 3 --write-copies 3
 
 ### On which disks: tags
 
-Give servers and disks tags. A tag is any word you like, Sennit doesn't know what it means. Those of a server count for all its disks:
+Give servers and disks tags. A tag is any word you like, SennitFS doesn't know what it means. Those of a server count for all its disks:
 
 ```bash
 sennit server tag node1 dc=mel rack=1
@@ -180,14 +182,14 @@ By themselves chunks only move once a disk is 5 points from the average. `server
 
 ## Run it on several machines
 
-Each machine has one configuration with the roles it takes. Make the cluster key once with `sennit key` and put it on the machines with masters, readable only by the user Sennit runs as. Other machines get a [key of their own](#keys) instead.
+Each machine has one configuration with the roles it takes. Make the cluster key once with `sennit key` and put it on the machines with masters, readable only by the user SennitFS runs as. Other machines get a [key of their own](#keys) instead.
 
 ```toml
 name = "node1"                       # different on each
 cluster_key_file = "/etc/sennit/key" # with a master. Without: key_file = "/etc/sennit/node1.key"
 masters = ["node1=10.0.0.1:7700", "node2=10.0.0.2:7700", "node3=10.0.0.3:7700"]  # those it begins with, the same on all
 data = "/var/lib/sennit"
-listen = "10.0.0.1:7700"             # TCP for Sennit. UDP and TCP one port further for gossip, only with the cluster key
+listen = "10.0.0.1:7700"             # TCP for SennitFS. UDP and TCP one port further for gossip, only with the cluster key
 
 [master]                             # on those that are masters
 
@@ -289,8 +291,8 @@ Leave out the sections a machine shouldn't do. `sennit run --help` lists all set
 
 - **Which roles run is up to the file:** a role runs when its section is there. An environment variable for another role does nothing, and a flag for one is an error.
 - **Keys and the UI's password** can only be given this way as files, `--key-file`, `--cluster-key-file` and `--ui-password-file`, as others on the machine can see a command line.
-- **The size after a disk's folder** (`30GB`, `1.5TB`) is the most Sennit takes there, with all it needs besides content. New chunks go to the disks in proportion to what is left on each. With a smaller one than is in use, chunks move to other disks until it fits in with them; nothing moves if the others are no emptier. A change needs a restart of that chunk server.
-- **Folders and files** in the configuration are relative to it, and otherwise to where Sennit is started.
+- **The size after a disk's folder** (`30GB`, `1.5TB`) is the most SennitFS takes there, with all it needs besides content. New chunks go to the disks in proportion to what is left on each. With a smaller one than is in use, chunks move to other disks until it fits in with them; nothing moves if the others are no emptier. A change needs a restart of that chunk server.
+- **Folders and files** in the configuration are relative to it, and otherwise to where SennitFS is started.
 - `status`, `bucket`, `user`, `key`, `server`, `master` and `mount` take `--masters`, `--key-file`, `--cluster-key-file` and `--log-level`, and with the masters and a key need no file.
 - **`--key-file` and `--cluster-key-file`** exclude each other: one that is given replaces the other in the file.
 - `sennit dev` doesn't pass these variables on to its processes.

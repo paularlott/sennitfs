@@ -1,5 +1,5 @@
 #!/bin/sh
-# Mounts two of Sennit's NFS servers with Linux's client and uses them, or, for
+# Mounts two of SennitFS's NFS servers with Linux's client and uses them, or, for
 # the suites ending in f, two FUSE mounts, in privileged containers of its own.
 # Each suite has one, all at once.
 #   run.sh [suite...]    basic3 basic4 basicf users3 users4 usersf bulk3 bulk4

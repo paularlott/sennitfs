@@ -1,8 +1,8 @@
 #!/bin/sh
-# Test suites on Sennit's NFS server, in a container with a whole cluster: the
+# Test suites on SennitFS's NFS server, in a container with a whole cluster: the
 # Connectathon tests and pjdfstest through Linux's client, and for 4 also pynfs's
 # NFSv4.0 server tests against the server itself. All at once, each in a folder
-# of its own. The tests of pynfs that stop because Sennit refuses share denies run
+# of its own. The tests of pynfs that stop because SennitFS refuses share denies run
 # again in pynfs-nodeny, a copy that sends none. What is expected to fail is in test/suites/*-nfsN.txt and pynfs*.txt.
 #   test/nfs-suites.sh 3|4 [pattern]    only tests whose name matches, such as
 #                                       cthon/basic, pjdfstest/link or pynfs/LOCK

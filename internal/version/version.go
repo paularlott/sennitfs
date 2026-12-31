@@ -1,4 +1,4 @@
-// Package version says which version of Sennit this is, and which others it
+// Package version says which version of SennitFS this is, and which others it
 // works with: those with the same first two numbers.
 package version
 
@@ -52,7 +52,7 @@ var ErrOther = errors.New("the versions don't go together")
 
 // Refusal is the error for one it doesn't work with.
 func Refusal(other string) error {
-	return fmt.Errorf("%w: the other side is Sennit %q and this is %q, and the first two numbers have to be the same", ErrOther, other, Version)
+	return fmt.Errorf("%w: the other side is SennitFS %q and this is %q, and the first two numbers have to be the same", ErrOther, other, Version)
 }
 
 const file = "version"
@@ -74,7 +74,7 @@ func keep(dir, mine string) error {
 		}
 		y, _ := parse(mine)
 		if x[0] > y[0] || x[0] == y[0] && x[1] > y[1] {
-			return fmt.Errorf("%s was used by Sennit %s, and this is %s: going back isn't possible", dir, was, mine)
+			return fmt.Errorf("%s was used by SennitFS %s, and this is %s: going back isn't possible", dir, was, mine)
 		}
 		if was == mine {
 			return nil

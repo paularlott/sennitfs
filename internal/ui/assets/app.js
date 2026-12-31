@@ -1,4 +1,4 @@
-/* The Sennit web UI. Alpine's CSP build reads only simple expressions from the
+/* The SennitFS web UI. Alpine's CSP build reads only simple expressions from the
    page, so whatever needs more is a method here. */
 'use strict';
 

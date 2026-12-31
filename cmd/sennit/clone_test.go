@@ -33,3 +33,22 @@ func TestStored(t *testing.T) {
 		}
 	}
 }
+
+func TestChown(t *testing.T) {
+	n := func(p *uint32) int64 {
+		if p == nil {
+			return -1
+		}
+		return int64(*p)
+	}
+	for s, want := range map[string][2]int64{"": {-1, -1}, "33:34": {33, 34}, "33": {33, -1}, "33:": {33, -1}, ":34": {-1, 34}, "0:0": {0, 0}, "root": {0, -1}} {
+		if uid, gid, err := owners(s); err != nil || n(uid) != want[0] || n(gid) != want[1] {
+			t.Errorf("%q is %d:%d, %v", s, n(uid), n(gid), err)
+		}
+	}
+	for _, s := range []string{"-1", "no such user", "1:no such group", "4294967296"} {
+		if _, _, err := owners(s); err == nil {
+			t.Errorf("%q is taken", s)
+		}
+	}
+}

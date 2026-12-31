@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sennit</title>
+<title>SennitFS</title>
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="app.css">
 <script src="theme.js"></script>
@@ -16,7 +16,7 @@
 
 <!-- login -->
 <main class="login" x-show="screen === 'login'">
-  <h1 class="brand"><img src="logo.svg" alt="">Sennit</h1>
+  <h1 class="brand"><img src="logo.svg" alt="">SennitFS</h1>
   <form class="card pad stack" method="post" @submit.prevent="login">
     <label class="field" for="password">Password
       <input id="password" type="password" autocomplete="current-password" required x-model="password">
@@ -29,7 +29,7 @@
 <div x-show="screen === 'app'">
 <header class="bar">
   <div>
-    <a class="brand" href="#/overview"><img src="logo.svg" alt="">Sennit</a>
+    <a class="brand" href="#/overview"><img src="logo.svg" alt="">SennitFS</a>
     <nav class="nav" aria-label="Sections">
       <a href="#/overview" :aria-current="current('overview')">Overview</a>
       <a href="#/buckets" :aria-current="current('buckets')">Buckets</a>

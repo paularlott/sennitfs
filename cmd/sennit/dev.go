@@ -217,7 +217,7 @@ func dev(ctx context.Context, cmd *cli.Command) error {
 				}()
 				continue
 			}
-			fmt.Printf("\nSennit is running. Ctrl-C stops it; the data stays in %s\n\n", root)
+			fmt.Printf("\nSennitFS is running. Ctrl-C stops it; the data stays in %s\n\n", root)
 			fmt.Printf("  UI      http://%s  password: sennit\n", at(80))
 			for i := range s3 {
 				fmt.Printf("  S3      http://%s\n", at(90+i))

@@ -18,7 +18,7 @@ has() { w=$1 p=$2; shift 2; if out=$("$s" "$@" 2>&1) && echo "$out" | grep -Eq -
 no() { w=$1 p=$2; shift 2; if out=$("$s" "$@" 2>&1); then fail "$w"; elif echo "$out" | grep -Eq -- "$p"; then ok "$w"; else fail "$w"; fi; }
 
 "$s" dev --dir "$tmp/dev" --port "${PORT:-17700}" --masters 3 --chunks 3 --disks 1 --s3 1 --nfs=1 >"$tmp/out" 2>&1 & dev=$!
-i=0; until grep -q "Sennit is running" "$tmp/out"; do i=$((i + 1)); [ $i -lt 60 ] && kill -0 $dev || { cat "$tmp/out"; exit 1; }; sleep 1; done
+i=0; until grep -q "SennitFS is running" "$tmp/out"; do i=$((i + 1)); [ $i -lt 60 ] && kill -0 $dev || { cat "$tmp/out"; exit 1; }; sleep 1; done
 ok "dev"
 unset SENNIT_NAME SENNIT_DATA
 c=$tmp/dev/m1.toml

@@ -303,7 +303,7 @@ func (k *PartKey) File() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := fmt.Appendf(nil, "# Sennit key %q for: %s\n# Whoever has this file can do what the key may, until \"sennit key revoke %s\".\n", k.Name, JoinRoles(k.Roles), k.Name)
+	b := fmt.Appendf(nil, "# SennitFS key %q for: %s\n# Whoever has this file can do what the key may, until \"sennit key revoke %s\".\n", k.Name, JoinRoles(k.Roles), k.Name)
 	for _, x := range []pem.Block{{Type: pemKey, Bytes: priv}, {Type: pemCert, Bytes: k.cert}, {Type: pemAuthority, Bytes: authority}} {
 		b = append(b, pem.EncodeToMemory(&x)...)
 	}

@@ -24,15 +24,15 @@ import (
 var cloneCommand = &cli.Command{
 	Name:  "clone",
 	Usage: "Copy a folder within the storage, without its content being read or sent",
-	Description: "What is in FROM is then in TO, which is made if it isn't there. The new files share the stored chunks of the old ones, and changing one doesn't change the other. They keep their mode, time and, for root, owner.\n\n" +
-		"On Linux, for two folders under one Sennit mount, the mount does it, and nothing else is needed. Everybody can do with it what they could with cp and rm: files they may not read are left out, and the copies belong to them.\n\n" +
+	Description: "What is in FROM is then in TO, which is made if it isn't there. The new files share the stored chunks of the old ones, and changing one doesn't change the other. They keep their uid, gid, mode and time. --chown forces another owner or group on all of the copy.\n\n" +
+		"On Linux, for two folders under one SennitFS mount, the mount does it, and nothing else is needed. Everybody can do with it what they could with cp and rm: files they may not read are left out, and the copies belong to them.\n\n" +
 		"demo:code is the folder code in the bucket demo, and demo: all of it, written as for knot file copy. That asks the cluster and needs its key, so it may do everything. Anything without a bucket and a colon is a path on this machine. One with a colon in its first name is written with ./ before it.\n\n" +
 		"Files with the same size and time are left as they are, so an interrupted copy can be run again. Each file is replaced as a whole.",
 	Arguments: []cli.Argument{arg("from", "the folder to copy"), arg("to", "the folder its content goes to")},
 	Flags: []cli.Flag{
 		&cli.StringSliceFlag{Name: "exclude", Usage: "leave out what this matches, as with rsync: a name, *.log, cache/ for folders only, /top for one directly in FROM. Can be given several times"},
 		&cli.StringSliceFlag{Name: "exclude-from", Usage: "a file with one such pattern on each line"},
-		&cli.StringFlag{Name: "chown", Usage: "owner and group of the copy, such as 33:33. Only root can give files to others"},
+		&cli.StringFlag{Name: "chown", Usage: "force this owner and group on all of the copy instead of keeping them: 33:33, www-data:www-data, 33 for only the owner or :33 for only the group. On a mount only root can give files to others"},
 		&cli.BoolFlag{Name: "delete", Usage: "delete from TO what isn't in FROM, but for what is excluded"},
 		&cli.BoolFlag{Name: "all", Usage: "also copy files that have the same size and time"},
 		&cli.BoolFlag{Name: "dry-run", Aliases: []string{"n"}, Usage: "only show what would be done"},
@@ -213,7 +213,7 @@ func stored(p string) (string, error) {
 	}
 	s, ok := mounted(string(info), abs)
 	if !ok {
-		return "", fmt.Errorf("%s isn't under a Sennit mount. For one in a bucket write BUCKET:PATH, such as demo:code", p)
+		return "", fmt.Errorf("%s isn't under a SennitFS mount. For one in a bucket write BUCKET:PATH, such as demo:code", p)
 	}
 	return s, nil
 }

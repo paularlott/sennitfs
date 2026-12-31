@@ -83,7 +83,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	id := make([]byte, 8)
 	rand.Read(id)
 	w.Header().Set("X-Amz-Request-Id", strings.ToUpper(hex.EncodeToString(id)))
-	w.Header().Set("Server", "Sennit")
+	w.Header().Set("Server", "SennitFS")
 	start := time.Now()
 	defer func() {
 		// The connection may be used again.

@@ -1,12 +1,12 @@
 #!/bin/sh
-# Times copying a real tree of small files onto Sennit, over NFS or through a
+# Times copying a real tree of small files onto SennitFS, over NFS or through a
 # FUSE mount, and then rsync from there to another folder on it. Everything runs
 # in one container.
 #   test/tree.sh FOLDER [3|4|fuse] [SECONDS_PER_STEP]
 # The folder is only read; .git is left out. SENNIT is a binary to use instead
 # of building one, FILES copies only so many files, RSYNCS repeats the second step,
 # PARALLEL=8 also runs so many rsyncs at once, each on some of the folders, FLOOR=1
-# the same rsync in memory, without Sennit,
+# the same rsync in memory, without SennitFS,
 # MADE uses so many made up files of 1 to 4 KiB, 100 in a folder, instead of FOLDER,
 # DEV has more flags for "sennit dev", KEEP=1 profiles.
 set -eu
@@ -81,7 +81,7 @@ fi
 grep -h TRACE /data/dev/*.log 2>/dev/null | awk '{k=$2; for (i=3; i<NF-1; i++) k=k" "$i; v=$NF; sub("us","",v); n[k]+=$(NF-1); t[k]+=v*$(NF-1)} END {for (k in n) printf "  %-26s %8d %7.0f us\n", k, n[k], t[k]/n[k]}' | sort # by a binary made to
 [ $parallel = 0 ] || step "$parallel rsyncs at once" /mnt/s/p "mkdir /mnt/s/p; cd /mnt/s/a; find . -mindepth 1 -maxdepth 1 | xargs -P $parallel -I{} rsync -a {} /mnt/s/p/"
 [ $v != fuse ] || grep -E "VmHWM" /proc/$mnt/status
-[ -z "$floor" ] || { s=$(date +%s.%N); mkdir /mem2; mount -t tmpfs -o size=6g none /mem2; rsync -a /mem/ /mem2/; echo "the same in memory, without Sennit: $(echo "$(date +%s.%N) - $s" | bc) s"; }
+[ -z "$floor" ] || { s=$(date +%s.%N); mkdir /mem2; mount -t tmpfs -o size=6g none /mem2; rsync -a /mem/ /mem2/; echo "the same in memory, without SennitFS: $(echo "$(date +%s.%N) - $s" | bc) s"; }
 [ $v != fuse ] || { grep -v INFO /data/mount.log | tail -5; kill -INT $mnt; wait $mnt || echo "the mount ended badly"; }
 kill -INT $pid; wait $pid || true
 umount -l /mnt/s 2>/dev/null || true

@@ -340,3 +340,43 @@ func TestWholeListed(t *testing.T) {
 		t.Errorf("%d are listed, not the %d of the source", len(got), len(want))
 	}
 }
+
+// A copy keeps the owner and group of everything in it, and either or both can be
+// forced on all of it, copied as one or one by one.
+func TestOwners(t *testing.T) {
+	r := setup(t, 1, 1)
+	r.make("demo/src", meta.Dir, "")
+	r.make("demo/src/f", meta.File, "x")
+	r.make("demo/src/link", meta.Symlink, "f")
+	r.make("demo/src/d", meta.Dir, "")
+	r.make("demo/src/d/deep", meta.Dir, "")
+	r.make("demo/src/d/deep/er", meta.File, "y")
+	src, id, root := r.all("demo/src"), uint32(33), uint32(0)
+	n := 0
+	for _, o := range []tree.Options{{}, {UID: &id}, {GID: &id}, {UID: &id, GID: &id}, {UID: &root, GID: &root}} {
+		for _, whole := range []bool{true, false} {
+			if !whole {
+				o.Say = byEach.Say
+			}
+			want := map[string]string{}
+			for k, v := range src {
+				f := strings.SplitN(v, " ", 4)
+				uid, gid, _ := strings.Cut(f[2], ":")
+				if o.UID != nil {
+					uid = fmt.Sprint(*o.UID)
+				}
+				if o.GID != nil {
+					gid = fmt.Sprint(*o.GID)
+				}
+				want[k] = f[0] + " " + f[1] + " " + uid + ":" + gid + " " + f[3]
+			}
+			n++
+			to := fmt.Sprint("demo/c", n)
+			if res := r.cp("demo/src", to, o); res.Whole != whole {
+				t.Errorf("as a whole: %v, not %v", res.Whole, whole)
+			}
+			r.same(r.all(to), want)
+		}
+	}
+	r.same(r.all("demo/src"), src)
+}
