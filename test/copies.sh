@@ -71,7 +71,7 @@ r=$(settled 8200 20); echo "note $r"; is "of large ones as well" "$(word "$r")" 
 # the content, or less by what is kept there, and more if others fetched from it.
 out=$((($(sent) - before) / 1000000)); echo "note the writer's machine sent $out MB of 200"
 is "the other copies aren't fetched from the machine that writes" "$((out > 120 && out < 240))" 1
-is "nobody is told of too few" "$(s status | awk '/too few/ {print $NF}')" 0
+is "nobody is told of too few" "$(s status | awk '/^too few copies/ {print $NF}')" 0
 
 # With a chunk server down.
 pkill -9 -f c3.toml

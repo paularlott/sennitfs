@@ -11,6 +11,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/paularlott/cli"
 
+	"github.com/paularlott/sennitfs/internal/alert"
 	"github.com/paularlott/sennitfs/internal/client"
 	"github.com/paularlott/sennitfs/internal/meta"
 )
@@ -49,7 +50,7 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 		fmt.Fprintln(w, "OTHER VERSION, to be updated before the next one: "+strings.Join(s.Guests, ", "))
 	}
 	for _, a := range s.Alerts {
-		if a.Raised == 0 {
+		if a.Raised == 0 || a.Kind == alert.Full && s.Space.Full != "" { // said below
 			continue
 		}
 		word := "WARNING"

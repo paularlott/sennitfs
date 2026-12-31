@@ -48,7 +48,7 @@ for i in 1 2 3; do
 done
 run() { $2 run --config n$1.toml >>n$1.log 2>&1 & echo $! >n$1.pid; }
 s() { timeout 20 /t/sennit "$@" --config n1.toml; }
-healthy() { s status >st 2>/dev/null && [ "$(grep -cE ' (active|following) ' st)" = 3 ] && [ "$(grep -c ' up ' st)" = 3 ] && [ "$(awk '/too few/ {print $NF}' st)" = 0 ]; }
+healthy() { s status >st 2>/dev/null && [ "$(grep -cE ' (active|following) ' st)" = 3 ] && [ "$(grep -c ' up ' st)" = 3 ] && [ "$(awk '/^too few copies/ {print $NF}' st)" = 0 ]; }
 wait_ok() { for i in $(seq 120); do healthy && return; sleep 0.5; done; echo "FAIL $1: not healthy in 60 s"; fails=1; cat st; }
 for i in 1 2 3; do run $i $old; done
 wait_ok "at first"

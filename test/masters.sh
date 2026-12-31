@@ -52,7 +52,7 @@ active() { s $1 status | awk '$3 == "active" {print $1}'; }
 # healthy N COUNT: that many masters and chunk servers, all with what they should have
 healthy() {
 	s $1 status >st || return 1
-	[ "$(grep -cE ' (active|following) ' st)" = $2 ] && [ "$(grep -c ' up ' st)" = $3 ] && [ "$(awk '/too few/ {print $NF}' st)" = 0 ]
+	[ "$(grep -cE ' (active|following) ' st)" = $2 ] && [ "$(grep -c ' up ' st)" = $3 ] && [ "$(awk '/^too few copies/ {print $NF}' st)" = 0 ]
 }
 
 conf 1 '"n1=10.9.0.1:7000"'; run 1

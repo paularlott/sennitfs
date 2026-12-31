@@ -284,7 +284,7 @@ if part small "a small disk beside large ones, and draining without room"; then
 	stop c4 -KILL; sleep 30
 	has "status says that repair waits for room" "$(s status | grep '^NO ROOM')" "NO ROOM*"
 	checked "all is there with one copy each"
-	run c4; until_ok 90 "the lost one is back" sh -c "/t/sennit status --config /data/n/c1.toml | awk '/too few/ {exit \$NF != 0}'"
+	run c4; until_ok 90 "the lost one is back" sh -c "/t/sennit status --config /data/n/c1.toml | awk '/^too few copies/ {exit \$NF != 0}'"
 	checked "all is right"
 	echo "note took $(($(date +%s) - t1)) s"
 fi
