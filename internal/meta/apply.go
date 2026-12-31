@@ -287,7 +287,7 @@ func createBucket(t *tx, r *CreateBucket) (any, *Error) {
 		return nil, errf(Unavailable, "the cluster isn't set up yet")
 	}
 	if !validBucket(r.Name) {
-		return nil, errf(Invalid, "bucket name %q", r.Name)
+		return nil, errf(Invalid, "%q can't be the name of a bucket: it takes 3 to 63 lower-case letters, digits, dots and dashes, with a letter or digit at both ends", r.Name)
 	}
 	if r.Copies == 0 && len(r.Groups) == 0 {
 		// As many as fit: one while there is only one machine to have them.

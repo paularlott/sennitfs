@@ -151,7 +151,7 @@ func checkGrants(roles []string, limited bool, l []Grant) *Error {
 	}
 	for n, g := range l {
 		if !validBucket(g.Bucket) {
-			return errf(Invalid, "bucket name %q", g.Bucket)
+			return errf(Invalid, "%q can't be the name of a bucket: it takes 3 to 63 lower-case letters, digits, dots and dashes, with a letter or digit at both ends", g.Bucket)
 		}
 		if slices.ContainsFunc(l[:n], func(o Grant) bool { return o.Bucket == g.Bucket }) {
 			return errf(Invalid, "bucket %s is there twice", g.Bucket)
