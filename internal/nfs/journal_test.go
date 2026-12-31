@@ -487,6 +487,7 @@ func TestJournalLargeSave(t *testing.T) {
 	begin, held, letGo := x.holdSaves()
 	a, b := x.machine("a"), x.machine("b")
 	want := x.steps(a)
+	begin(1)                     // already here: on a busy machine a save begins by itself meanwhile
 	for n := range uint64(100) { // each in a piece of its own
 		w := []byte(fmt.Sprintf("large %d", n))
 		x.ok(a.write(x.ino, n*4096+500, w))
@@ -499,7 +500,6 @@ func TestJournalLargeSave(t *testing.T) {
 			a.s.unuse(f)
 		}
 	}
-	begin(1)
 	go a.s.commit(a.ctx, x.ino)
 	<-held
 	a.kill()
@@ -659,6 +659,9 @@ func (c *contents) settle(got []byte) error {
 	}
 }
 
+// modelSteps is how many steps are to be made safe, half of them in a journal.
+const modelSteps = 200
+
 func TestJournalModel(t *testing.T) {
 	for n := range 6 {
 		t.Run(fmt.Sprint(n), func(t *testing.T) { journalModel(t, n) })
@@ -676,7 +679,7 @@ func journalModel(t *testing.T, n int) {
 		return errors.New("bad luck at " + what)
 	}
 	file := &contents{}
-	ctx, stop := context.WithTimeout(context.Background(), 25*time.Second)
+	ctx, stop := context.WithTimeout(context.Background(), 75*time.Second)
 	defer stop()
 	var failed atomic.Bool
 	bad := func(f string, a ...any) {
@@ -906,6 +909,13 @@ func journalModel(t *testing.T, n int) {
 			}
 		}
 	})
+	go func() { // on a busy machine it takes longer to do enough
+		time.Sleep(25 * time.Second)
+		for ctx.Err() == nil && (steps.Load() < modelSteps || inJournal.Load() < modelSteps/2) {
+			time.Sleep(time.Second)
+		}
+		stop()
+	}()
 	wg.Wait()
 	noise.Store(false)
 	if failed.Load() {
@@ -922,7 +932,7 @@ func journalModel(t *testing.T, n int) {
 	x.ok(err)
 	x.ok(file.settle(got))
 	t.Logf("%d steps made safe, %d with a journal, %d looks, %d machines gone", steps.Load(), inJournal.Load(), taken.Load(), kills.Load())
-	if steps.Load() < 200 || inJournal.Load() < 100 {
+	if steps.Load() < modelSteps || inJournal.Load() < modelSteps/2 {
 		t.Error("that isn't enough to say anything")
 	}
 }
