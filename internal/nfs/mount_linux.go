@@ -105,6 +105,12 @@ type handle struct {
 	job  *job
 }
 
+func (h *handle) isBroken() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.broken
+}
+
 var (
 	tLookup      = timing.Of("fuse lookup")
 	tMkdir       = timing.Of("fuse mkdir")
@@ -122,6 +128,7 @@ var (
 	tWrite       = timing.Of("fuse write")
 	tFlush       = timing.Of("fuse flush")
 	tFsync       = timing.Of("fuse fsync")
+	tFallocate   = timing.Of("fuse fallocate")
 	tRelease     = timing.Of("fuse release")
 	tSetLk       = timing.Of("fuse setlk")
 	tSetLkw      = timing.Of("fuse setlkw")
@@ -877,13 +884,8 @@ func (m *Mount) Write(cancel <-chan struct{}, in *fuse.WriteIn, data []byte) (ui
 	st := m.do(cancel, func() error {
 		// If locks are lost after this, the write is refused and comes back here.
 		r.Epoch = m.b.Epoch()
-		if h != nil {
-			h.mu.Lock()
-			broken := h.broken
-			h.mu.Unlock()
-			if broken {
-				return fail(gonfs.NFSStatusIO, nil)
-			}
+		if h != nil && h.isBroken() {
+			return fail(gonfs.NFSStatusIO, nil)
 		}
 		_, _, err := m.b.Write(m.ctx, r)
 		return err
@@ -951,6 +953,38 @@ func (m *Mount) Fsync(cancel <-chan struct{}, in *fuse.FsyncIn) fuse.Status {
 		return fuse.OK
 	}
 	return m.save(cancel, h.f)
+}
+
+// Fallocate makes holes, which is what discard in a virtual machine comes to, and
+// zeros. It sets no room aside, so programs that want that are told it can't be
+// done, and write zeros themselves.
+func (m *Mount) Fallocate(cancel <-chan struct{}, in *fuse.FallocateIn) fuse.Status {
+	defer tFallocate.Since(time.Now())
+	switch in.Mode &^ unix.FALLOC_FL_KEEP_SIZE {
+	case unix.FALLOC_FL_PUNCH_HOLE, unix.FALLOC_FL_ZERO_RANGE:
+	default:
+		return fuse.Status(syscall.EOPNOTSUPP) // with ENOSYS the kernel wouldn't ask again for any
+	}
+	h := m.handle(in.Fh)
+	return m.do(cancel, func() error {
+		epoch := m.b.Epoch() // as for Write
+		if h != nil && h.isBroken() {
+			return fail(gonfs.NFSStatusIO, nil)
+		}
+		ino := m.ino(in.NodeId)
+		i, err := m.b.inode(m.ctx, ino)
+		if err != nil {
+			return err
+		}
+		a, end := m.data.attr(i, true), in.Offset+in.Length
+		if err := m.data.punch(m.ctx, ino, in.Offset, min(end, a.Size), a.Size, epoch); err != nil {
+			return err
+		}
+		if in.Mode&unix.FALLOC_FL_KEEP_SIZE == 0 && end > a.Size {
+			_, err = m.b.truncate(m.ctx, a, end, nil)
+		}
+		return err
+	})
 }
 
 func (m *Mount) Release(_ <-chan struct{}, in *fuse.ReleaseIn) {

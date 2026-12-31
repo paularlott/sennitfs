@@ -980,6 +980,7 @@ type change struct {
 	was    uint64      // Data before it
 	blocks []block     // whole pieces
 	adds   []meta.Add
+	holes  []uint64 // pieces that have nothing any more, in order
 	s      *stored
 }
 
@@ -994,6 +995,9 @@ func (ch *change) on(r *meta.PiecesReply) *meta.PiecesReply {
 	out := *r
 	out.Inode, out.Places = ch.i, slices.Clone(r.Places)
 	out.Servers = withServers(r.Servers, ch.s.servers)
+	if len(ch.holes) > 0 {
+		out.Places = without(out.Places, ch.holes)
+	}
 	at := func(idx uint64) *meta.Place {
 		n, ok := slices.BinarySearchFunc(out.Places, idx, func(p meta.Place, idx uint64) int { return cmp.Compare(p.Piece.Idx, idx) })
 		if !ok {

@@ -5,7 +5,7 @@
 cd "$(dirname "$0")/.." || exit 1
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 want=${1:-}
-run() { go test "$@" -count=1 -timeout 100s -run Journal ./internal/nfs ./internal/journal ./internal/meta ./internal/chunkd; }
+run() { go test "$@" -count=1 -timeout 100s -run 'Journal|Holes' ./internal/nfs ./internal/journal ./internal/meta ./internal/chunkd; }
 run >"$tmp/as-is.out" 2>&1 || { echo "BROKEN  the tests fail as they are"; grep -E '^ *--- FAIL|_test.go|^panic' "$tmp/as-is.out" | head -20; exit 1; }
 one() { # name file old new
   [ -z "$want" ] || [ "$want" = "$1" ] || return 0
@@ -77,4 +77,11 @@ one opened-while-saving nfs/journal.go '	case f.busy <- struct{}{}:
 	}' &
 one one-server-is-enough client/journal.go '		err = errors.Join(err, <-errs)' '		_ = errors.Join(err, <-errs)' &
 one parts-all-say-upto client/content.go 'by != nil && part[len(part)-1] != idxs[len(idxs)-1]' 'by != nil && false' &
+wait
+# Holes in a file that has one.
+one hole-before-older-writes nfs/holes.go '!ok || len(l) > 0 ||' '!ok || len(l) < 0 ||' &
+one hole-without-the-journal nfs/holes.go 'ctx = j.By(ctx, 0)' '_ = j' &
+wait
+one hole-after-the-lock nfs/holes.go 's.epoch != epoch {' 'false {' &
+one zeros-forgotten nfs/holes.go 'ok && len(l) == 0' 'ok && len(l) >= 0' &
 wait

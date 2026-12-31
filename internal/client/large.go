@@ -277,6 +277,10 @@ func (l *large) changed(ch *change) {
 		p := part(a.Idx)
 		p.adds = append(p.adds, a)
 	}
+	for _, idx := range ch.holes {
+		p := part(idx)
+		p.holes = append(p.holes, idx)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for w, x := range l.windows {
