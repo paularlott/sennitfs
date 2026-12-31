@@ -75,6 +75,16 @@ This is from their documentation and Quisora's code. Nothing was tried.
 - A mount killed by `kill -9` in the very moment that it tells the kernel of a changed name, while a program makes a file in that folder, could leave both hanging in the kernel. `umount -f` on the mount point frees them. Not seen but with a fault in the mount that is gone, which made that moment last. A small guard process could do it.
 
 - Fair waiting for locks.
+- **Less work, found in a look through everything on 2026-12-31 and not done yet:**
+  - The first 4 KB read of a chunk whose checksums aren't in memory reads and checks the whole chunk. They fit for some 50 GB of a disk
+    with 1 MiB chunks and 13 GB with 64 KiB, and are gone after a restart. `sums_mb` raises that. They could be kept in the index.
+  - Packs are compacted from 25% unused on once a disk has less than 20% free, and from 10% below 10%. In a small trial with a disk 70%
+    full, thresholds of 8% and 4% free wrote 2.0 bytes for each byte stored in place of 2.6. To be tried on a large disk that fills up
+    before it is changed, as it leaves less room for bursts.
+  - The master works each change out twice while any other client holds a folder. For small changes of a file one lookup would do, but
+    if that missed a folder somebody would see an old name.
+  - Deleting many files over S3 at once is one change for each.
+  - With 100 million files, comparing all chunks with the disks may take longer than the 10 minutes between two rounds. To be measured.
 - Right after a bucket's rules by tags change, "at the wrong place" still shows what the last full check found, so 0 can look like
   finished. It should say that the check isn't through yet, until one that began after the change has ended.
 - The disk cache leaves out what comes faster than it is written (32 MB may wait), so that no reader waits. Reading 2 GB at about
