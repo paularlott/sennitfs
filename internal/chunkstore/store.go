@@ -230,7 +230,7 @@ func (s *store) open() (err error) {
 	index := filepath.Join(s.dir, indexName)
 	_, err = os.Stat(index)
 	anew := errors.Is(err, fs.ErrNotExist)
-	if s.db, err = openIndex(index, cmp.Or(s.o.CacheBytes, indexCache), s.files, s.log); err != nil {
+	if s.db, err = openIndex(index, cmp.Or(s.o.CacheBytes, indexCache), packsFirst{s.files, s}, s.log); err != nil {
 		if !pebble.IsCorruptionError(err) && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("chunkstore: opening the index: %w", err)
 		}
@@ -239,7 +239,7 @@ func (s *store) open() (err error) {
 			return err
 		}
 		anew = true
-		if s.db, err = openIndex(index, cmp.Or(s.o.CacheBytes, indexCache), s.files, s.log); err != nil {
+		if s.db, err = openIndex(index, cmp.Or(s.o.CacheBytes, indexCache), packsFirst{s.files, s}, s.log); err != nil {
 			return err
 		}
 	}
@@ -270,7 +270,7 @@ func (s *store) recover() error {
 	if err != nil {
 		return err
 	}
-	missing := map[uint32]bool{}
+	missing := false
 	var old [][]byte
 	for ok := it.First(); ok; ok = it.Next() {
 		v, err := it.ValueAndErr()
@@ -288,7 +288,7 @@ func (s *store) recover() error {
 			s.total.chunks += u.chunks
 		} else {
 			if u.chunks > 0 {
-				missing[id] = true
+				missing = true
 			}
 			old = append(old, slices.Clone(it.Key()))
 		}
@@ -303,7 +303,24 @@ func (s *store) recover() error {
 	}
 
 	ids := slices.Sorted(maps.Keys(s.packs))
-	from, damaged := s.safe, len(missing) > 0
+	from, damaged := s.safe, missing
+	// What is read here is only in the system's memory perhaps, and the index
+	// mustn't have it on the disk before the packs do.
+	for _, id := range ids {
+		if id >= from.pack {
+			if err := flush(s.packs[id].f); err != nil {
+				return err
+			}
+		}
+	}
+	// Until all is done the index says of itself how far it ever was, or a second
+	// start after a crash in here wouldn't look for what the packs lack.
+	reached := known
+	reach := func(p place) {
+		if reached.before(p) {
+			reached = p
+		}
+	}
 	seen := map[place]bool{}
 	begun, records := time.Now(), 0
 	// A stamp that was kept from an old pack can come after the deletion of the
@@ -324,6 +341,7 @@ func (s *store) recover() error {
 		}
 		end, skipped, err := scan(p.f, id, at, func(at int64, r *record) error {
 			records++
+			reach(place{id, at + r.length()})
 			if r.hasData() {
 				seen[place{id, at + r.length() - int64(r.size)}] = from != place{}
 			}
@@ -336,7 +354,7 @@ func (s *store) recover() error {
 				delete(bare, r.hash)
 			}
 			if len(b.now) >= 10000 {
-				err := b.commit(s.safe, from)
+				err := b.commit(s.safe, reached)
 				b = s.newBatch()
 				return err
 			}
@@ -354,8 +372,15 @@ func (s *store) recover() error {
 			if err := p.f.Truncate(end); err != nil {
 				return err
 			}
+			if err := flush(p.f); err != nil {
+				return err
+			}
 			p.size = end
 		}
+	}
+	if p := s.packs[known.pack]; p != nil && known.at > p.size {
+		damaged = true
+		s.log.Warn("a pack ends before what the index has of it", "pack", p.f.Name(), "size", p.size, "index", known.at)
 	}
 	for h := range bare {
 		if _, err := b.get(h); err != nil {
@@ -363,25 +388,19 @@ func (s *store) recover() error {
 		}
 		b.now[h] = nil
 	}
-	if err := b.commit(s.safe, from); err != nil {
+	if err := b.commit(s.safe, reached); err != nil {
 		return err
 	}
 	if damaged && from != (place{}) {
-		if err := s.dropUnseen(from, seen, missing); err != nil {
+		if err := s.dropUnseen(from, reached, seen); err != nil {
 			return err
 		}
 	}
-	// What was read is only in the system's memory perhaps.
-	for _, id := range ids {
-		if id >= from.pack {
-			if err := flush(s.packs[id].f); err != nil {
-				return err
-			}
-		}
-	}
 	if n := len(ids); n > 0 {
+		s.mu.Lock() // the index may be being written out
 		s.cur = s.packs[ids[n-1]]
 		s.safe = place{s.cur.id, s.cur.size}
+		s.mu.Unlock()
 	} else if err := s.roll(); err != nil {
 		return err
 	}
@@ -399,11 +418,11 @@ func (s *store) recover() error {
 
 // dropUnseen removes chunks from the index that aren't in the packs: a power
 // cut took them before they were flushed.
-func (s *store) dropUnseen(from place, seen map[place]bool, missing map[uint32]bool) error {
+func (s *store) dropUnseen(from, reached place, seen map[place]bool) error {
 	b, n := s.newBatch(), 0
 	err := entries(s.db, []byte("c"), func(h Hash, e *entry) (bool, error) {
-		at := place{e.pack, int64(e.at)}
-		if e.pack == 0 || !missing[e.pack] && (at.before(from) || seen[at]) {
+		at, p := place{e.pack, int64(e.at)}, s.packs[e.pack]
+		if e.pack == 0 || p != nil && at.at+int64(e.size) <= p.size && (at.before(from) || seen[at]) {
 			return true, nil
 		}
 		n++
@@ -416,7 +435,7 @@ func (s *store) dropUnseen(from place, seen map[place]bool, missing map[uint32]b
 	if n > 0 {
 		s.log.Warn("chunks were lost, and will be copied from elsewhere", "disk", s.dir, "chunks", n)
 	}
-	return b.commit(s.safe, from)
+	return b.commit(s.safe, reached)
 }
 
 // batch collects changes to the index that go together.
@@ -871,6 +890,10 @@ func (s *store) Sync() error {
 // flushNow makes all that was written before it durable.
 func (s *store) flushNow() error {
 	s.mu.RLock()
+	if s.cur == nil { // still being opened, and what there is was flushed
+		s.mu.RUnlock()
+		return nil
+	}
 	p, at := s.cur, place{s.cur.id, s.cur.size}
 	done := s.safe == at
 	s.mu.RUnlock()

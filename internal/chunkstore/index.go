@@ -98,6 +98,31 @@ func openIndex(dir string, cache int64, files vfs.FS, log *slog.Logger) (*pebble
 	return pebble.Open(dir, o)
 }
 
+// packsFirst has the packs flushed before any of the index is written to the disk.
+// Else after a power cut it could say that chunks are there which never got there,
+// and no longer where one was that was being moved. The index writes out what it
+// has in memory once that is some 32 MB, so there are few more flushes by this.
+type packsFirst struct {
+	vfs.FS
+	s *store
+}
+
+// fromMemory is what Pebble calls the files it writes from memory. The others are
+// made of those.
+const fromMemory = "pebble-memtable-flush"
+
+func (f packsFirst) Create(name string, c vfs.DiskWriteCategory) (vfs.File, error) {
+	if c == fromMemory {
+		// If that fails nothing more is stored. Pebble would try again for ever.
+		if err := f.s.flushNow(); err != nil {
+			f.s.breaks(err)
+		}
+	}
+	return f.FS.Create(name, c)
+}
+
+func (f packsFirst) Unwrap() vfs.FS { return f.FS }
+
 type pebbleLog struct{ l *slog.Logger }
 
 func (pebbleLog) Infof(string, ...any) {}

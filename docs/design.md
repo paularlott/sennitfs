@@ -352,6 +352,8 @@ A mount has a key of its own, which can be held to some buckets: see [Keys](#key
 
 Chunks are added to the end of **packs**, files of up to 512 MiB. All that arrives at about the same time is written together. Each record has the chunk's name, stamps and checksums, so **the index can be made again from the packs alone**, and is, if it is missing or damaged. A damaged place costs the chunks it is in and no others.
 
+**The index never gets to the disk before the packs do.** It has no log of its own, and is written out once some 32 MB have changed; the pack is flushed right before that. So after a power cut the index can only lack something, which is then read from the packs. Were it ahead, it would say that chunks are there which aren't, and forget the old place of one that was being moved. Should a disk lose what it said it had flushed, a start still notices: the index notes how far into the packs it goes. If the pack ends before that, all chunks that aren't there are struck out.
+
 Deleting only makes a note. When enough of a pack is garbage, what is left is copied to the current pack, flushed, and then the old one is deleted. That goes on by itself.
 
 ### Compression
