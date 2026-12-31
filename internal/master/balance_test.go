@@ -34,10 +34,10 @@ type rig struct {
 	stored  map[diskKey]map[meta.Stamp]meta.Hash
 	pulls   int
 	join    func(id string, disks int)
-	ago     time.Duration                            // that much earlier entries say they are
-	ahead   time.Duration                            // that much later entries say they are
-	noSync  bool                                     // the chunk servers don't know of it
-	synced  map[meta.Stamp]bool                      // copies flushed since they were made
+	ago     time.Duration       // that much earlier entries say they are
+	ahead   time.Duration       // that much later entries say they are
+	noSync  bool                // the chunk servers don't know of it
+	synced  map[meta.Stamp]bool // copies flushed since they were made
 	key     wire.ClusterKey
 	poses   string                                   // the chunk server that all say they are, "" for who they are
 	fail    func(what, server string) error          // "pull", "condemn" (of the master, with no server)

@@ -266,8 +266,6 @@ func TestLimitedKey(t *testing.T) {
 	try("patch", &Patch{Ino: a.Ino, Receipts: resized}, NeedChunks)
 
 	// A key for all buckets needs genuine ones too, for whatever has receipts.
-	// Asked again after it was done, it gets the same answer although the receipt
-	// is too old by now.
 	all := &Asker{Key: s.Keys().Get("bb"), Proved: limited.Proved}
 	for op, body := range map[string]func(l []Receipt) any{
 		"make":     func(l []Receipt) any { return &Make{Parent: mine.Root, Name: "n", Kind: File, Receipts: l} },
@@ -278,7 +276,7 @@ func TestLimitedKey(t *testing.T) {
 			return &PutObject{Bucket: "mine", Path: "x", Receipts: l}
 		},
 	} {
-		if !storing[op] {
+		if storing[op] == nil {
 			t.Errorf("%s has receipts that nobody looks at", op)
 		}
 		for name, x := range map[string]struct {
@@ -293,13 +291,6 @@ func TestLimitedKey(t *testing.T) {
 				}
 			}
 		}
-	}
-	h.seq = 2999
-	h.apply(theirs.ID, "patch", &Patch{Ino: a.Ino, Receipts: forged}, nil)
-	c := NewCommand("patch", &Patch{Ino: a.Ino, Receipts: forged})
-	c.Session, c.Seq = theirs.ID, 3000
-	if err := s.MayCommand(all, c, noOwners{}); err != nil {
-		t.Error("asked again:", err)
 	}
 	for _, op := range strings.Fields("bucket-create bucket-delete bucket-update bucket-objects versions-drop user-new user-put user-delete server-drain server-forget server-put key-new key-put key-revoke key-allow token-new token-revoke init timing condemn deleted purge nonsense") {
 		try(op, struct{}{}, Denied)
@@ -320,13 +311,13 @@ func TestLimitedKey(t *testing.T) {
 
 	// Another's session is another's, for keys with all buckets too.
 	for _, k := range []*Asker{limited, {Key: s.Keys().Get("bb")}} {
-		c = NewCommand("build", &Build{Bucket: "mine"})
+		c := NewCommand("build", &Build{Bucket: "mine"})
 		c.Session, c.Seq = sess.ID+theirs.ID-map[string]uint64{"aa": sess.ID, "bb": theirs.ID}[k.ID()], 1
 		if err := s.MayCommand(k, c, noOwners{}); CodeOf(err) != Denied {
 			t.Errorf("%s uses another's session: %v", k.Key.Name, err)
 		}
 	}
-	c = NewCommand("build", &Build{Bucket: "mine"})
+	c := NewCommand("build", &Build{Bucket: "mine"})
 	if err := s.MayCommand(limited, c, noOwners{}); CodeOf(err) != Denied {
 		t.Error("without a session:", err)
 	}

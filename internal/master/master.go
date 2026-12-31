@@ -496,6 +496,9 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (rep *meta.Reply,
 	if !t.hub.Of(who, a.ID()) {
 		return nil, &meta.Error{Code: meta.Denied, Text: "that watcher is another's"}
 	}
+	if c, err = a.WithoutBad(c); err != nil {
+		return nil, err
+	}
 	if err := m.state.MayCommand(a, c, &t.owners); err != nil {
 		return nil, err
 	}
