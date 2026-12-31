@@ -166,6 +166,10 @@ func objectHeaders(h http.Header, i *meta.Inode) {
 	h.Set("Etag", quote(i.Tag()))
 	h.Set("Last-Modified", time.Unix(0, i.Mtime).UTC().Format(http.TimeFormat))
 	h.Set("Accept-Ranges", "bytes")
+	lockHeaders(h, i.Lock)
+	if len(i.Tags) > 0 {
+		h.Set("X-Amz-Tagging-Count", strconv.Itoa(len(i.Tags)))
+	}
 	h.Set(metaPrefix+"uid", strconv.FormatUint(uint64(i.UID), 10))
 	h.Set(metaPrefix+"gid", strconv.FormatUint(uint64(i.GID), 10))
 	// The leading 0 makes it octal for everybody who reads it.

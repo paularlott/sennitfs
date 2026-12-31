@@ -3,6 +3,7 @@
 package s3
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -49,7 +50,8 @@ func malformed(text string) error {
 }
 
 // parseSignature reads the signature from the Authorization header or, for
-// presigned URLs, the query. It checks the times but not the signature.
+// presigned URLs, the query. It checks the times but not the signature. Without
+// one there is no access key.
 func parseSignature(r *http.Request, q url.Values, now time.Time) (*sigRequest, error) {
 	sr := &sigRequest{}
 	var credential string
@@ -98,7 +100,12 @@ func parseSignature(r *http.Request, q url.Values, now time.Time) (*sigRequest, 
 	case q.Has("AWSAccessKeyId"):
 		return nil, malformed("Only AWS signature version 4 (" + algorithm + ") is supported")
 	default:
-		return nil, errAccessDenied
+		// Nobody in particular, whom a policy may let in.
+		sr.PayloadHash = cmp.Or(r.Header.Get("X-Amz-Content-Sha256"), unsignedPayload)
+		if sr.PayloadHash == streamingSigned || sr.PayloadHash == streamingSignedT {
+			return nil, errAccessDenied
+		}
+		return sr, nil
 	}
 
 	// The access key may itself contain "/": the scope is the last four parts.
@@ -330,10 +337,15 @@ func (s *server) askKey(ctx context.Context, id keyID) (*keyEntry, error) {
 }
 
 // authenticate checks the signature of a request, except those of its body.
+// authenticate finds out who made a request. There is no key for one that isn't
+// signed.
 func (s *server) authenticate(r *http.Request, q url.Values) (*sigRequest, *keyEntry, error) {
 	sr, err := parseSignature(r, q, s.now().UTC())
 	if err != nil {
 		return nil, nil, err
+	}
+	if sr.AccessKey == "" {
+		return sr, nil, nil
 	}
 	if s.o.Region != "" && sr.Region != s.o.Region {
 		return nil, nil, malformed("The authorization is for region '" + sr.Region + "', expecting '" + s.o.Region + "'")

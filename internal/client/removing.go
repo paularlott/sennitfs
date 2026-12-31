@@ -181,7 +181,7 @@ func (m *memory) mayRemove(dir uint64, name string, folder bool) *meta.Inode {
 		return nil
 	}
 	k := m.known(e.ino)
-	if k == nil || (k.i.Kind == meta.Dir) != folder || k.i.Links != 0 {
+	if k == nil || (k.i.Kind == meta.Dir) != folder || k.i.Links != 0 || k.i.Lock != nil {
 		return nil
 	}
 	if !folder {
@@ -225,7 +225,7 @@ func (m *memory) sendGone() {
 		cancel()
 		switch meta.CodeOf(err) {
 		case meta.OK:
-		case meta.Denied, meta.ReadOnly, meta.NoBucket, meta.Invalid, meta.TooBig, meta.Stale:
+		case meta.Denied, meta.ReadOnly, meta.Retained, meta.NoBucket, meta.Invalid, meta.TooBig, meta.Stale:
 			m.c.log.Error("what was removed here is still in the cluster, which refuses to remove it", "names", len(r.Items), "error", err)
 		default:
 			// It may have been done. Asked again, those are found to be gone.

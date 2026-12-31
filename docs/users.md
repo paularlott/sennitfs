@@ -17,6 +17,7 @@ sennit user access anna --write photos       # from now on this and nothing else
 
 - **All of it is in the web UI too**, under Users.
 - **Which files:** all in their buckets, unless the bucket has [POSIX permissions](buckets.md#permissions). Then owner, group and mode count too, and the user needs a uid.
+- **Only some folders, or without a key:** a [bucket policy](policies.md) can say that for S3.
 - **Rights change at once** for tokens, within 2 seconds in the web UI and within 30 over S3, without a new token or signing in again. Deleting a user ends the token as well.
 - **Secret key, made up password and token are shown once.** A user has one token: a new one ends the one before. For machines that should be shut out one by one, make a user for each, or [keys](keys.md).
 - **The first user** is made with `sennit user create admin --admin --ui write --control`, or by the [web UI](web-ui.md) with a password in its configuration. It is a user like any other.

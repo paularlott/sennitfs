@@ -152,6 +152,9 @@ func openJournal(t *tx, r *OpenJournal) (any, *Error) {
 	}
 	t.guard(i)
 	t.free(r.Ino)
+	if err := t.retained(i); err != nil {
+		return nil, err
+	}
 	if i.Unlinked != 0 || t.sess == 0 || len(r.Servers) == 0 || r.ID == (JournalID{}) {
 		return nil, errf(Invalid, "journal")
 	}

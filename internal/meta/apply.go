@@ -52,6 +52,11 @@ var ops = map[string]struct {
 	"remove":            {op(remove), false},
 	"remove-many":       {op(removeMany), false},
 	"remove-object":     {op(removeObject), false},
+	"mark-object":       {op(markObject), false},
+	"versions-drop":     {op(dropVersions), false},
+	"bucket-objects":    {op(setObjects), false},
+	"bucket-lifecycle":  {op(setLifecycle), false},
+	"bucket-policy":     {op(setPolicy), false},
 	"rename":            {op(rename), false},
 	"copy-pieces":       {op(copyPieces), false},
 	"copy":              {op(copyItems), false},
@@ -89,6 +94,8 @@ var ops = map[string]struct {
 	"condemn-leftovers": {op(condemnLeftovers), true},
 	"deleted":           {op(deleted), true},
 	"purge":             {op(purge), true},
+	"expire":            {op(expire), true},
+	"lifecycle-done":    {op(lifeDone), true},
 }
 
 // FromClients says whether an S3, NFS or UI server may ask for an operation.
@@ -297,6 +304,12 @@ func createBucket(t *tx, r *CreateBucket) (any, *Error) {
 	}
 	b := &Bucket{ID: uint32(t.newID()), Name: r.Name, Root: t.newIno(), Copies: where.Copies, Groups: where.Groups, Archive: where.Archive, WriteCopies: r.WriteCopies, Created: t.now,
 		FileMode: r.FileMode & 07777, DirMode: r.DirMode & 07777, UID: r.UID, GID: r.GID, ChunkSize: r.ChunkSize, Quota: r.Quota, Posix: r.Posix}
+	if r.Lock {
+		b.Lock = &LockRule{}
+	}
+	if r.Lock || r.Versioned {
+		b.Versioning = Versioned
+	}
 	t.in(b.ID)
 	t.save(key(kBucket, []byte(b.Name)), b)
 	t.put(key(kBucketID, be8(uint64(b.ID))), []byte(b.Name))
@@ -340,6 +353,11 @@ func deleteBucket(t *tx, r *DeleteBucket) (any, *Error) {
 	if !t.emptyDir(b.Root) {
 		return nil, errf(NotEmpty, "bucket %s", r.Name)
 	}
+	if b.Versioning != Unversioned {
+		if n, _ := t.oldCount(b.ID); n > 0 {
+			return nil, errf(NotEmpty, "bucket %s has %d older versions and delete markers of objects", r.Name, n)
+		}
+	}
 	if b.Snaps != nil {
 		if n := len((&View{t: t}).SnapshotsOf(b.ID)); n > 0 {
 			return nil, errf(NotEmpty, "bucket %s has %d snapshots", r.Name, n)
@@ -364,6 +382,8 @@ func deleteBucket(t *tx, r *DeleteBucket) (any, *Error) {
 	t.del(key(kBucket, []byte(b.Name)))
 	t.del(key(kBucketID, be8(uint64(b.ID))))
 	t.del(key(kCount, be8(uint64(b.ID))))
+	t.del(lifeKey(b.ID))
+	t.del(policyKey(b.ID))
 	t.del(key(kInode, be8(b.Root)))
 	return nil, nil
 }
@@ -416,6 +436,14 @@ func (t *tx) file(ino uint64) (*Inode, *Error) {
 	return i, nil
 }
 
+// readable is file for who only reads it.
+func (t *tx) readable(ino uint64) (*Inode, *Error) {
+	if i, ok := t.inode(ino); ok && i.Unlinked == Kept {
+		return i, nil
+	}
+	return t.file(ino)
+}
+
 func (t *tx) link(parent *Inode, name string, i *Inode) {
 	i.Parent, i.Name, i.Unlinked = parent.Ino, name, 0
 	t.put(entryKey(parent.Ino, name, i.Kind == Dir), be8(i.Ino))
@@ -435,6 +463,9 @@ func (t *tx) unlink(parent *Inode, name string, i *Inode) {
 	t.free(i.Ino)
 	t.del(entryKey(parent.Ino, name, i.Kind == Dir))
 	t.touch(parent)
+	if err := t.retained(i); err != nil {
+		panic(retained{err})
+	}
 	if i.Links > 0 {
 		t.dropLink(i, parent.Ino, name)
 		t.changed(i)
@@ -449,7 +480,11 @@ func (t *tx) unlink(parent *Inode, name string, i *Inode) {
 	t.removed(i)
 }
 
+// removed is where every file goes in the end, however it was deleted.
 func (t *tx) removed(i *Inode) {
+	if err := t.retained(i); err != nil {
+		panic(retained{err})
+	}
 	i.Unlinked, i.Parent, i.Name = Removed, 0, ""
 	t.changed(i)
 	t.put(key(kRemoved, be8(i.Ino)), be8(uint64(t.now)))
@@ -607,6 +642,9 @@ func setAttr(t *tx, r *SetAttr) (any, *Error) {
 	if !by.May(i, MayWrite) {
 		return nil, errf(Denied, "%d", r.Ino)
 	}
+	if err := t.retained(i); err != nil {
+		return nil, err
+	}
 	attrs := by.narrow(r.Attrs, i)
 	attrs.apply(i)
 	t.changed(i)
@@ -634,6 +672,9 @@ func remove(t *tx, r *Remove) (any, *Error) {
 		return nil, errf(IsDir, "%s", r.Name)
 	case i.Kind == Dir && !t.emptyDir(i.Ino):
 		return nil, errf(NotEmpty, "%s", r.Name)
+	}
+	if err := t.retained(i); err != nil {
+		return nil, err
 	}
 	t.unlink(p, r.Name, i)
 	return nil, nil
@@ -690,6 +731,9 @@ func rename(t *tx, r *Rename) (any, *Error) {
 			}
 		}
 	}
+	if err := t.mayMove(i); err != nil {
+		return nil, err
+	}
 	if old, ok := t.lookup(to.Ino, r.ToName); ok {
 		switch {
 		case old.Ino == i.Ino:
@@ -712,6 +756,7 @@ func rename(t *tx, r *Rename) (any, *Error) {
 	t.del(entryKey(from.Ino, r.FromName, i.Kind == Dir))
 	t.touch(from)
 	t.moveLink(i, from.Ino, r.FromName, to.Ino, r.ToName)
+	i.Ver = 0 // an id is of a path
 	t.put(entryKey(to.Ino, r.ToName, i.Kind == Dir), be8(i.Ino))
 	to.Implicit = false
 	t.touch(to)
@@ -745,6 +790,9 @@ func discard(t *tx, r *Discard) (any, *Error) {
 func patch(t *tx, r *Patch) (any, *Error) {
 	i, err := t.file(r.Ino)
 	if err != nil {
+		return nil, err
+	}
+	if err := t.retained(i); err != nil {
 		return nil, err
 	}
 	if n := len(r.Swaps) + len(r.Adds); n > MaxPieces {
@@ -825,10 +873,14 @@ func (t *tx) resize(i *Inode, size uint64, mtime int64) {
 			t.put(key(kRemoved, be8(i.Ino)), be8(uint64(t.now)))
 		}
 	}
+	if err := t.retained(i); err != nil {
+		panic(retained{err})
+	}
 	if mtime == 0 {
 		mtime = t.now
 	}
 	i.Size, i.Mtime, i.ETag, i.Data = size, mtime, "", t.index
+	i.Ver = 0 // an id always means the same content
 	t.changed(i)
 }
 
@@ -888,7 +940,7 @@ func truncate(t *tx, r *Truncate) (any, *Error) {
 }
 
 func copyPieces(t *tx, r *CopyPieces) (any, *Error) {
-	from, err := t.file(r.From)
+	from, err := t.readable(r.From)
 	if err != nil {
 		return nil, err
 	}
@@ -970,6 +1022,9 @@ func (c *copying) item(r *CopyItem) *Error {
 		if !r.If.is(i) {
 			return errf(Denied, "%d", r.Ino)
 		}
+		if err := t.retained(i); err != nil {
+			return err
+		}
 		r.Attrs.applyTo(i)
 		t.changed(i)
 		delete(c.dirs, r.Ino) // as it was before this
@@ -998,7 +1053,7 @@ func (c *copying) item(r *CopyItem) *Error {
 		return errf(Denied, "folder %d", r.Parent)
 	}
 	from, ok := t.inode(r.From)
-	if !ok || from.Unlinked == Building || from.Unlinked > Removed {
+	if !ok || from.Unlinked == Building || from.Unlinked > Removed && from.Unlinked != Kept {
 		return errf(Stale, "%d", r.From)
 	}
 	t.free(r.From)
@@ -1008,6 +1063,11 @@ func (c *copying) item(r *CopyItem) *Error {
 	old, exists := t.lookup(p.Ino, r.Name)
 	if exists && (old.Ino != r.Replace || old.Kind == Dir) {
 		return errf(Exists, "%s", r.Name)
+	}
+	if exists {
+		if err := t.retained(old); err != nil {
+			return err
+		}
 	}
 	var pieces []Piece
 	if from.Kind == File {
@@ -1029,7 +1089,7 @@ func (c *copying) item(r *CopyItem) *Error {
 		t.unlink(p, r.Name, old)
 	}
 	i := &Inode{Ino: r.Ino, Bucket: p.Bucket, Kind: from.Kind, Mode: from.Mode, UID: from.UID, GID: from.GID, Size: from.Size,
-		Mtime: from.Mtime, Atime: from.Atime, Data: t.index, Target: from.Target, Rdev: from.Rdev, ETag: from.ETag, Type: from.Type, Meta: from.Meta, ChunkSize: p.ChunkSize}
+		Mtime: from.Mtime, Atime: from.Atime, Data: t.index, Target: from.Target, Rdev: from.Rdev, ETag: from.ETag, Type: from.Type, Meta: from.Meta, Tags: from.Tags, ChunkSize: p.ChunkSize}
 	r.Attrs.applyTo(i)
 	for _, x := range pieces {
 		c.uses.addPiece(x)
@@ -1200,10 +1260,15 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 		p.Implicit = false
 		attrs := by.narrow(r.Attrs, p)
 		attrs.apply(p)
+		p.Tags = r.Tags
 		t.changed(p)
 		return p, nil
 	}
-	name := names[len(names)-1]
+	name, path := names[len(names)-1], r.Path
+	asS3 := b.Versioning != Unversioned && (r.Parent == 0 || r.Keep)
+	if asS3 && r.Parent != 0 {
+		path = t.pathOf(p, name)
+	}
 	old, exists := t.lookup(p.Ino, name)
 	switch {
 	case exists && old.Kind == Dir:
@@ -1248,7 +1313,7 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 		return nil, errf(Invalid, "pieces reach %d, beyond the size of %d", i.Size, r.Size)
 	}
 	grow := int64(r.Size)
-	if exists && old.Links == 0 {
+	if exists && old.Links == 0 && !(asS3 && b.keepable(old)) {
 		grow -= int64(old.Size)
 	}
 	if err := t.room(b, grow); err != nil {
@@ -1260,7 +1325,24 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 		if old.Kind == File { // replaced over S3, a file keeps its owner and mode
 			i.Mode, i.UID, i.GID = old.Mode, old.UID, old.GID
 		}
-		t.unlink(p, name, old)
+		if asS3 {
+			t.replace(b, path, p, name, old)
+		} else {
+			t.unlink(p, name, old)
+		}
+	}
+	if asS3 {
+		if b.Versioning == Suspended {
+			t.dropNull(b, path)
+		} else {
+			i.Ver = t.newVersion()
+		}
+	}
+	i.Tags = r.Tags
+	if r.Lock != nil || b.Lock != nil && asS3 {
+		if i.Lock, err = t.lockFor(b, r.Lock); err != nil {
+			return nil, err
+		}
 	}
 	attrs := by.narrow(r.Attrs, i)
 	attrs.apply(i)
@@ -1282,9 +1364,15 @@ func removeObject(t *tx, r *RemoveObject) (any, *Error) {
 	if err != nil {
 		return nil, err
 	}
+	if r.Version != "" {
+		return removeVersion(t, b, r)
+	}
 	by, err := b.For(r.By)
 	if err != nil {
 		return nil, err
+	}
+	if b.Versioning != Unversioned && !isDir {
+		return removeKeeping(t, b, r, by, names)
 	}
 	i, _ := t.inode(b.Root)
 	above := []*Inode{}
@@ -1350,7 +1438,12 @@ func startUpload(t *tx, r *StartUpload) (any, *Error) {
 	if _, ok := t.get(key(kUpload, []byte(r.ID))); ok {
 		return nil, errf(Exists, "upload %s", r.ID)
 	}
-	t.save(key(kUpload, []byte(r.ID)), &Upload{ID: r.ID, Bucket: b.ID, Path: r.Path, Type: r.Type, Meta: r.Meta, At: t.now, User: r.User, Key: r.Key})
+	if r.Lock != nil { // sooner than after all parts
+		if _, err := t.lockFor(b, r.Lock); err != nil {
+			return nil, err
+		}
+	}
+	t.save(key(kUpload, []byte(r.ID)), &Upload{ID: r.ID, Bucket: b.ID, Path: r.Path, Type: r.Type, Meta: r.Meta, At: t.now, User: r.User, Key: r.Key, Tags: r.Tags, Lock: r.Lock})
 	return nil, nil
 }
 

@@ -76,10 +76,13 @@ func allowed(*scope, []byte) *Error { return nil }
 var commands = map[string]access{
 	// S3 makes and deletes buckets for its admins. A limited key doesn't: its
 	// buckets are for others to make.
-	"bucket-create":  {[]string{"s3", "ui", "admin"}, nil},
-	"bucket-delete":  {[]string{"s3", "ui", "admin"}, nil},
-	"bucket-update":  {forPeople, nil},
-	"snapshot-rules": {forPeople, nil},
+	"bucket-create":    {[]string{"s3", "ui", "admin"}, nil},
+	"bucket-delete":    {[]string{"s3", "ui", "admin"}, nil},
+	"bucket-update":    {forPeople, nil},
+	"bucket-objects":   {[]string{"s3", "ui", "admin"}, nil}, // which S3 changes for its admins too
+	"bucket-lifecycle": {[]string{"s3", "ui", "admin"}, nil},
+	"bucket-policy":    {[]string{"s3", "ui", "admin"}, nil},
+	"snapshot-rules":   {forPeople, nil},
 	"snapshot": {forPeople, in(func(s *scope, r *TakeSnapshot) *Error {
 		if r.Due {
 			return errf(Denied, "only the active master makes those that are due")
@@ -149,6 +152,8 @@ var commands = map[string]access{
 		return nil
 	})},
 	"remove-object": {forFiles, in(func(s *scope, r *RemoveObject) *Error { return s.bucket(r.Bucket, true) })},
+	"mark-object":   {forFiles, in(func(s *scope, r *MarkObject) *Error { return s.bucket(r.Bucket, true) })},
+	"versions-drop": {forPeople, in(func(s *scope, r *DropVersions) *Error { return s.bucket(r.Bucket, true) })},
 	"rename": {forFiles, in(func(s *scope, r *Rename) *Error {
 		return firstOf(s.file(r.FromParent, true), s.file(r.ToParent, true))
 	})},
@@ -240,6 +245,8 @@ var commands = map[string]access{
 	"condemn-leftovers": {forMaster, nil},
 	"deleted":           {forMaster, nil},
 	"purge":             {forMaster, nil},
+	"expire":            {forMaster, nil},
+	"lifecycle-done":    {forMaster, nil},
 	"fill":              {forMaster, nil},
 	"journal-seal":      {forMaster, nil},
 	"journal-taken":     {forMaster, nil},
@@ -253,9 +260,13 @@ var asking = map[string]access{
 	"readdir": {forFiles, in(func(s *scope, q *QReadDir) *Error { return s.file(q.Ino, false) })},
 	"list":    {forFiles, in(func(s *scope, q *QList) *Error { return s.bucket(q.Bucket, false) })},
 	// Also is answered only for files in the same folder.
+	"version":     {forFiles, in(func(s *scope, q *QVersion) *Error { return s.bucket(q.Bucket, false) })},
+	"versions":    {forFiles, in(func(s *scope, q *QVersions) *Error { return s.bucket(q.Bucket, false) })},
 	"pieces":      {forFiles, in(func(s *scope, q *QPieces) *Error { return s.file(q.Ino, false) })},
 	"bucket":      {forFiles, in(func(s *scope, q *QBucket) *Error { return s.bucket(q.Name, false) })},
 	"buckets":     {forFiles, allowed}, // see Trim
+	"lifecycle":   {forFiles, in(func(s *scope, q *QLifecycle) *Error { return s.bucket(q.Bucket, false) })},
+	"policy":      {forFiles, in(func(s *scope, q *QPolicy) *Error { return s.bucket(q.Bucket, false) })}, // S3 servers with keys for some buckets too
 	"snapshots":   {forFiles, in(func(s *scope, q *QSnapshots) *Error { return s.bucket(q.Bucket, false) })},
 	"differences": {forFiles, in(func(s *scope, q *QDifferences) *Error { return s.bucket(q.Bucket, false) })},
 	"upload":      {forFiles, in(func(s *scope, q *QUpload) *Error { return s.upload(q.ID, false) })},
@@ -372,6 +383,9 @@ func (s *State) MayCommand(a *Asker, c *Command, owner Owners) error {
 	if e != nil {
 		return e
 	}
+	if e := a.mayBypass(c); e != nil {
+		return e
+	}
 	ids := []uint64{c.Session}
 	switch c.Op {
 	case "session-renew":
@@ -442,6 +456,25 @@ func (s *State) MayCommand(a *Asker, c *Command, owner Owners) error {
 		return err
 	}
 	return fail(no)
+}
+
+// mayBypass refuses to end a lock in governance mode for a key that isn't one of
+// an S3 server, which asks that only for its admins, or for looking after the
+// cluster.
+func (a *Asker) mayBypass(c *Command) *Error {
+	var r struct {
+		Bypass bool `msgpack:"bp"`
+	}
+	if c.Op != "remove-object" && c.Op != "mark-object" || a.Key.controls() {
+		return nil
+	}
+	if Decode(c.Body, &r) != nil {
+		return errf(Invalid, "request")
+	}
+	if r.Bypass && (a.Key.Limited || !slices.ContainsFunc(a.Key.Roles, func(r string) bool { return r == "s3" || r == "ui" || r == "admin" })) {
+		return errf(Denied, "the key %s may not end a lock before its time", a.Key.Name)
+	}
+	return nil
 }
 
 // Owners remembers whose sessions are.

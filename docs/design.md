@@ -204,6 +204,20 @@ macOS and Windows usually ignore case on their own disks. A project with names t
 
 A folder's link count is 1, as in btrfs, which says that the folders in it aren't counted.
 
+### Old versions and locks
+
+A bucket can keep what S3 replaces and deletes. **The present version is an ordinary file in its folder, and older ones are outside the tree**, in records of their own by bucket, path and position, the newest first. So listings, mounts, snapshots, clones and `sennit send` neither see them nor pay for them, and a bucket that doesn't use it pays one look at a field that was read anyway. The other way, all versions in the folder, would have had each of those skip them.
+
+- **An older version keeps its inode and its pieces**, which go on counting as uses of their chunks. Nothing is copied. Deleted, it goes the way of any removed file, and frees what nobody else uses.
+- **A position is the log's time in nanoseconds**, or one more than the last if that is later. So ids only go up, and every master gives the same. A **delete marker** is a record without a file. When the newest marker or version is deleted, the next one gets its place in the folder back.
+- **An id always means the same content.** A file loses its own when a mount changes it, and is then what S3 calls `null`. What mounts do is never kept: a version for each write would be of no use.
+- **A lock is in the inode**, and the state itself refuses, in the few places where any change of content and any removal ends up. No gateway is trusted with it. In a bucket with locks a folder that has something in it can't be renamed, as that would take what is locked away from its key without looking at each.
+- **Whether a lock is over** is decided by the time in the log entry, which never goes back, and so the same on all masters.
+
+### Lifecycle rules
+
+A bucket's rules are a record of their own, and the active master goes through each such bucket once a day. **What it puts in the log is what to look at, and not what to delete.** Whether something is due is decided when the entry is applied, by the rules, files, locks and time that there are then, so it can't delete what was changed in between, and doing it twice does nothing. A mount that holds the folder in memory hands it over first, as for anybody else's change. An entry has at most 100, so nobody waits long. That a day is done is noted with the rules; what a new active master does again finds nothing.
+
 ### Attributes
 
 Each has uid, gid, mode, size, mtime, ctime, a version, S3 user metadata and content type. The version is the index of the log entry that last changed it, so it only goes up, and never repeats. The time of the last access is what somebody set, or else that of the last change: reading doesn't change it.
@@ -477,6 +491,8 @@ Secrets are stored encrypted (AES-256-GCM) with a key derived from the cluster k
 
 **A user is one record for all ways in**: S3 keys, buckets, access to the web UI, and by the user's access key a token. So there is one place to look at and one to delete.
 
+**A bucket's policy is kept by the masters as text, and S3 servers go by it**, asking for it again after 5 seconds. The masters can't: they see an S3 server's requests, and not the address or the header that a condition is about. So it guards against S3 clients, and an S3 server itself could pass it over, as it could the rights of users. What nobody may pass over, the locks, is in the masters. A policy that a server doesn't understand, because a newer one took it, lets nobody in. The masters don't check the text either, or a new version that knows more would make their states differ.
+
 **Passwords for the web UI** are hashed by the active master (PBKDF2 with SHA-256, 600,000 rounds, a salt each), and only the hash gets into the log. The master compares them too, two at a time, so no web UI server ever has a hash. Those limit the wrong ones: 5 a minute from one address, 50 from all.
 
 **A login is a signed cookie** with the user's access key and the time when the password was set. What the user may do is not in it: a web UI server asks the masters, and keeps the answer for 2 seconds. So less rights, a new password or a deleted user count at once for who is signed in already. While no master answers, those who are signed in can go on looking at what is known.
@@ -596,7 +612,7 @@ The choice between Badger and files went to what is faster, simpler, scales to 1
 
 ## Not in this proof of concept
 
-- Versioned objects, lifecycle rules, S3 ACLs and policies beyond read or write for each bucket.
+- S3 ACLs, and policies beyond [what is written](policies.md).
 - NFS with Kerberos. A client's word is taken for who its users are.
 - NFS locks being reclaimed after a server restarts. They are lost, and the client is told.
 - Extended attributes and POSIX ACLs. Zones: it is for one LAN.

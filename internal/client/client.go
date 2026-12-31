@@ -257,7 +257,7 @@ func (c *Client) command(ctx context.Context, cmd *meta.Command, out any) (t tok
 				}
 				return t, r, r.Err
 			}
-			if out != nil {
+			if out != nil && len(r.Body) > 0 { // some have nothing to say in some cases
 				return t, r, meta.Decode(r.Body, out)
 			}
 			return t, r, nil

@@ -35,6 +35,18 @@ type (
 		Max                              int
 		By                               *Who // folders they may not read are left out
 	}
+	// QVersion asks for one version of an object, "" for the newest. "version" -> FoundVersion
+	QVersion struct {
+		Bucket, Path, ID string
+		By               *Who
+		Need             uint32
+	}
+	// QVersions lists the versions of objects: see View.Versions. "versions" -> VersionList
+	QVersions struct {
+		Bucket, Prefix, Delimiter, AfterPath, AfterID string
+		Max                                           int
+		By                                            *Who
+	}
 	QPieces struct { // "pieces" -> PiecesReply
 		Ino, First uint64
 		Count      int
@@ -370,6 +382,13 @@ var queries = map[string]func(v *View, body []byte) (any, error){
 	}),
 	"list": query(func(v *View, q *QList) (any, error) {
 		return v.list(q.Bucket, q.Prefix, q.Delimiter, q.After, min(q.Max, 1000), q.By)
+	}),
+	"policy":    query(func(v *View, q *QPolicy) (any, error) { return v.Policy(q.Bucket) }),
+	"lifecycle": query(func(v *View, q *QLifecycle) (any, error) { return v.Lifecycle(q.Bucket) }),
+	"version":   query(func(v *View, q *QVersion) (any, error) { return v.Version(q) }),
+	"versions": query(func(v *View, q *QVersions) (any, error) {
+		q.Max = min(q.Max, 1000)
+		return v.Versions(q)
 	}),
 	"pieces": query(func(v *View, q *QPieces) (any, error) {
 		i, places, err := v.Pieces(q.Ino, q.First, min(max(q.Count, 1), MaxPieces))

@@ -90,6 +90,7 @@ sennit mount --path photos /mnt/photos
 | [Users](docs/users.md) | [Tags and archiving](docs/tags-and-archiving.md) | |
 | [Snapshots](docs/snapshots.md) | [Web UI](docs/web-ui.md) | |
 | | [Monitoring and alerts](docs/monitoring.md) | |
+| [Old versions and locked objects](docs/versions.md) | [Deleting what is old](docs/lifecycle.md) | [Bucket policies](docs/policies.md) |
 | [Copying within the storage](docs/clone.md) | [Command line](docs/cli.md) | |
 | [Sending to another cluster](docs/send.md) | | |
 | [Databases and virtual machines](docs/databases.md) | [In a container](docs/docker.md) | [Building and releasing](docs/releasing.md) |

@@ -393,7 +393,7 @@ func fill(t *tx, r *Fill) (any, *Error) {
 				l.After = string(k[len(prefix):])
 				name := strings.TrimSuffix(l.After, "/")
 				i := &Inode{Ino: t.newIno(), Bucket: to.Bucket, Kind: from.Kind, Mode: from.Mode, UID: from.UID, GID: from.GID, Size: from.Size, Mtime: from.Mtime, Atime: from.Atime,
-					Data: t.index, Target: from.Target, Rdev: from.Rdev, ETag: from.ETag, Type: from.Type, Meta: from.Meta, ChunkSize: to.ChunkSize, Parent: ino, Name: name, Snap: to.Snap}
+					Data: t.index, Target: from.Target, Rdev: from.Rdev, ETag: from.ETag, Type: from.Type, Meta: from.Meta, Tags: from.Tags, ChunkSize: to.ChunkSize, Parent: ino, Name: name, Snap: to.Snap}
 				(&Attrs{UID: l.UID, GID: l.GID}).applyTo(i)
 				t.changed(i)
 				t.put(entryKey(ino, name, i.Kind == Dir), be8(i.Ino))

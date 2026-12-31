@@ -14,7 +14,7 @@ sennit status
 | `sennit mount` | Mount the storage, on Linux | [Mount](mount.md) |
 | `sennit status` | Is all well. With `--check` in one line and an exit code | [Monitoring](monitoring.md) |
 | `sennit alert test` | Send a test message to who is told of problems | [Monitoring](monitoring.md) |
-| `sennit bucket` `create`, `set`, `list`, `delete` | Buckets, their copies, archiving, quota and permissions | [Buckets](buckets.md) |
+| `sennit bucket` `create`, `set`, `list`, `delete`, `delete-versions`, `lifecycle`, `policy` | Buckets, their copies, archiving, quota, permissions, versions, locks, what is deleted when old, and S3 policies | [Buckets](buckets.md), [versions](versions.md), [lifecycle](lifecycle.md), [policies](policies.md) |
 | `sennit snapshot` `create`, `list`, `delete`, `schedule` | Keep what a bucket had | [Snapshots](snapshots.md) |
 | `sennit clone` | Copy a folder within the storage | [Copying](clone.md) |
 | `sennit send` | Keep a folder of another cluster the same | [Sending](send.md) |

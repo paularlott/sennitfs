@@ -30,9 +30,9 @@ var bucketCommand = &cli.Command{
 				if err != nil {
 					return err
 				}
-				fmt.Fprintln(w, "BUCKET\tCOPIES\tWRITE\tARCHIVE\tSNAPSHOTS\tCHUNKS\tITEMS\tSIZE\tQUOTA\tPERMISSIONS\tCREATED")
+				fmt.Fprintln(w, "BUCKET\tCOPIES\tWRITE\tARCHIVE\tSNAPSHOTS\tVERSIONS\tCHUNKS\tITEMS\tSIZE\tQUOTA\tPERMISSIONS\tCREATED")
 				for _, b := range l {
-					fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n", b.Name, b.Copying(), b.Writes(), archiveText(b.Archive), scheduleText(b), humanize.IBytes(uint64(cmp.Or(int(b.ChunkSize), cs))), b.Files, humanize.IBytes(uint64(b.Bytes)), quotaText(b.Quota), permissions(b), time.Unix(0, b.Created).Format(time.DateTime))
+					fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n", b.Name, b.Copying(), b.Writes(), archiveText(b.Archive), scheduleText(b), versionsText(b), humanize.IBytes(uint64(cmp.Or(int(b.ChunkSize), cs))), b.Files, humanize.IBytes(uint64(b.Bytes)), quotaText(b.Quota), permissions(b), time.Unix(0, b.Created).Format(time.DateTime))
 				}
 				return nil
 			}),
@@ -40,7 +40,7 @@ var bucketCommand = &cli.Command{
 		{
 			Name: "create", Usage: "Make a bucket",
 			Arguments: []cli.Argument{arg("name", "the new bucket")},
-			Flags: append(append(owner(), archiveFlags()...),
+			Flags: append(append(append(owner(), archiveFlags()...), objectFlags("off")...),
 				&cli.StringFlag{Name: "copies", Usage: "how many copies of each chunk, and on disks with which tags: 3, \"3 ssd\", \"2 dc=mel+ssd, 1 dc=syd/dc=per\" (default: 2, or 1 if there is only one machine with chunk servers)"},
 				writeCopies("2, or all if there are fewer"),
 				&cli.StringFlag{Name: "chunk-size", Usage: "what its files are cut in, a power of 2 from 4KiB to 4MiB, fixed from then on. 64KiB suits large databases and virtual disks: less is written to the disks (default: the cluster's)"},
@@ -56,7 +56,8 @@ var bucketCommand = &cli.Command{
 				archive, err6 := givenArchive(cmd, nil)
 				most, err7 := givenQuota(cmd)
 				posix, err8 := givenPermissions(cmd)
-				if err := errors.Join(err, err2, err3, err4, err5, err6, err7, err8); err != nil {
+				objects, err9 := givenObjects(cmd)
+				if err := errors.Join(err, err2, err3, err4, err5, err6, err7, err8, err9); err != nil {
 					return err
 				}
 				if w == 0 {
@@ -65,15 +66,21 @@ var bucketCommand = &cli.Command{
 				if most == nil {
 					most = new(uint64)
 				}
-				_, err = c.CreateBucket(ctx, &meta.CreateBucket{Quota: *most, Posix: posix != nil && *posix, Name: cmd.GetStringArg("name"), Copies: copies, Groups: groups, Archive: archive, WriteCopies: w,
-					FileMode: files, DirMode: dirs, UID: cmd.GetUint32("uid"), GID: cmd.GetUint32("gid"), ChunkSize: size})
+				b := &meta.CreateBucket{Quota: *most, Posix: posix != nil && *posix, Name: cmd.GetStringArg("name"), Copies: copies, Groups: groups, Archive: archive, WriteCopies: w,
+					FileMode: files, DirMode: dirs, UID: cmd.GetUint32("uid"), GID: cmd.GetUint32("gid"), ChunkSize: size}
+				if objects, err = forNew(objects, b); err != nil {
+					return err
+				}
+				if _, err = c.CreateBucket(ctx, b); err == nil && objects != nil {
+					_, err = c.SetObjects(ctx, objects)
+				}
 				return err
 			}),
 		},
 		{
-			Name: "set", Usage: "Change a bucket's copies, archiving, quota and permissions. With other copies what is there moves",
+			Name: "set", Usage: "Change a bucket's copies, archiving, quota, permissions, versions and locks. With other copies what is there moves",
 			Arguments: []cli.Argument{arg("name", "the bucket")},
-			Flags: append(archiveFlags(),
+			Flags: append(append(archiveFlags(), objectFlags("as it was")...),
 				&cli.StringFlag{Name: "copies", Usage: "how many copies of each chunk, and on disks with which tags, as with create (default: as it was)"},
 				writeCopies("as it was"), quotaFlag("as it was"), permissionsFlag("as it was")),
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
@@ -81,7 +88,8 @@ var bucketCommand = &cli.Command{
 				w, err2 := givenWrites(cmd, copies)
 				most, err3 := givenQuota(cmd)
 				posix, err4 := givenPermissions(cmd)
-				if err := errors.Join(err, err2, err3, err4); err != nil {
+				objects, err5 := givenObjects(cmd)
+				if err := errors.Join(err, err2, err3, err4, err5); err != nil {
 					return err
 				}
 				b, err := c.Bucket(ctx, cmd.GetStringArg("name"))
@@ -92,8 +100,15 @@ var bucketCommand = &cli.Command{
 				if err != nil {
 					return err
 				}
-				if copies == 0 && w == 0 && archive == nil && most == nil && posix == nil {
+				others := copies != 0 || w != 0 || archive != nil || most != nil || posix != nil
+				if !others && objects == nil {
 					return errors.New("nothing to change was given")
+				}
+				if objects != nil {
+					objects.Bucket = b.Name
+					if _, err := c.SetObjects(ctx, objects); err != nil || !others {
+						return err
+					}
 				}
 				_, err = c.UpdateBucket(ctx, &meta.UpdateBucket{Name: b.Name, Copies: copies, Groups: groups, WriteCopies: w, Archive: archive, Quota: most, Posix: posix})
 				return err
@@ -106,6 +121,9 @@ var bucketCommand = &cli.Command{
 				return c.DeleteBucket(ctx, cmd.GetStringArg("name"))
 			}),
 		},
+		deleteVersions,
+		lifecycleCommand,
+		policyCommand,
 	},
 }
 

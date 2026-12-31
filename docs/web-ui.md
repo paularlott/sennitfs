@@ -20,7 +20,7 @@ This prints the password. There is no special account: `admin` can be renamed, g
 | --- | --- |
 | Overview | Is all well, or what is wrong and for how long ([alerts](monitoring.md)), throughput and IOPS now and over the last day, and how many copies are missing |
 | Servers | Chunk servers with their disks: load, how full, tags, drain, balance. Masters and gateways |
-| Buckets | Make and edit them, with their [quota](buckets.md#quota), and for each: its files (upload, download, delete) and [snapshots](snapshots.md) |
+| Buckets | Make and edit them, with their [quota](buckets.md#quota), [versions](versions.md) and [what is deleted when old](lifecycle.md), and for each: its files (upload, download, delete) and [snapshots](snapshots.md) |
 | Users | S3 keys, buckets, web UI access and tokens |
 
 - **Who may only read** sees all but the users, opens files only in their own buckets, and changes nothing.

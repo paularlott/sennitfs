@@ -113,6 +113,7 @@ details > .grid3 { margin-top: 14px; }
 .gap-top { margin-top: 14px; }
 .third { max-width: 22rem; } .half { max-width: 15rem; } .unit { width: 5.5rem !important; }
 .tbl .meter { width: 90px; margin: 4px 0 0 auto; }
+.part { border: 1px solid var(--line); border-radius: 8px; padding: 14px; min-width: 0; } .part legend { padding: 0 6px; margin-left: -6px; font-weight: 600; }
 .rule input { width: 4.25rem !important; } .rule select { width: 7rem !important; }
 
 /* ---- the parts of a bucket */

@@ -512,6 +512,7 @@ var apiCalls = []struct{ method, target string }{
 	{"GET", "/api/buckets/abc/download?path=x"}, {"GET", "/api/users"}, {"POST", "/api/users"},
 	{"PUT", "/api/buckets/abc/files?name=x"}, {"POST", "/api/buckets/abc/folders?name=x"}, {"POST", "/api/buckets/abc/restore"}, {"GET", "/api/buckets/abc/snapshots"},
 	{"POST", "/api/buckets/abc/snapshots"}, {"PUT", "/api/buckets/abc/snapshots"}, {"DELETE", "/api/buckets/abc/snapshots/x"},
+	{"DELETE", "/api/buckets/abc/versions"}, {"GET", "/api/buckets/abc/lifecycle"}, {"PUT", "/api/buckets/abc/lifecycle"},
 	{"POST", "/api/users/K/token"}, {"DELETE", "/api/users/K/token"}, {"PATCH", "/api/users/K"}, {"DELETE", "/api/users/K"}, {"POST", "/api/servers/s1/drain"}, {"POST", "/api/servers/s1/tags"}, {"POST", "/api/balance"},
 }
 
@@ -740,6 +741,73 @@ func TestBuckets(t *testing.T) {
 	r.ok("GET", "/api/buckets", "", &l)
 	if len(l) != 0 {
 		t.Error(l)
+	}
+}
+
+func TestVersionsAndLocks(t *testing.T) {
+	r := newRig(t).login()
+	var b bucket
+	r.refused(400, "POST", "/api/buckets", `{"name":"media","copies":2,"versioning":"suspended"}`)
+	r.refused(400, "POST", "/api/buckets", `{"name":"media","copies":2,"lock":{"mode":"compliance"}}`)
+	r.ok("POST", "/api/buckets", `{"name":"locks","copies":2,"lock":{"mode":"governance","days":30}}`, &b)
+	if b.Versioning != "on" || b.Lock == nil || b.Lock.Mode != "governance" || b.Lock.Days != 30 {
+		t.Errorf("%+v %+v", b, b.Lock)
+	}
+	r.refused(403, "PATCH", "/api/buckets/locks", `{"copies":2,"versioning":"suspended"}`)
+	r.ok("PATCH", "/api/buckets/locks", `{"copies":2,"lock":{}}`, &b)
+	if b.Lock == nil || b.Lock.Mode != "" {
+		t.Errorf("%+v", b.Lock)
+	}
+	r.ok("POST", "/api/buckets", `{"name":"media","copies":2}`, &b)
+	if b.Versioning != "off" || b.Lock != nil {
+		t.Errorf("%+v", b)
+	}
+	r.refused(400, "PATCH", "/api/buckets/media", `{"copies":2,"versioning":"suspended"}`)
+	r.refused(400, "PATCH", "/api/buckets/media", `{"copies":2,"lock":{}}`)
+	r.ok("PATCH", "/api/buckets/media", `{"copies":2,"versioning":"on"}`, &b)
+	if b.Versioning != "on" {
+		t.Errorf("%+v", b)
+	}
+	// What is replaced and deleted here is kept as well.
+	r.ok("PUT", "/api/buckets/media/files?name=a.txt", "hello", nil)
+	r.ok("PUT", "/api/buckets/media/files?name=a.txt&replace=1", "hello again", nil)
+	r.ok("DELETE", "/api/buckets/media/files?path=a.txt", "", nil)
+	var l []bucket
+	r.ok("GET", "/api/buckets", "", &l)
+	if b = l[1]; b.Items != 0 || b.Old != 3 || b.OldBytes != 16 {
+		t.Errorf("%+v", b)
+	}
+	r.refused(409, "DELETE", "/api/buckets/media", "")
+	var gone struct{ Deleted, Locked int }
+	r.ok("DELETE", "/api/buckets/media/versions", "", &gone)
+	if gone.Deleted != 3 || gone.Locked != 0 {
+		t.Errorf("%+v", gone)
+	}
+	r.ok("DELETE", "/api/buckets/media", "", nil)
+}
+
+func TestLifecycle(t *testing.T) {
+	r := newRig(t).login()
+	r.ok("POST", "/api/buckets", `{"name":"media","copies":2}`, nil)
+	var l []lifeRule
+	r.ok("GET", "/api/buckets/media/lifecycle", "", &l)
+	if l == nil || len(l) != 0 {
+		t.Errorf("%+v", l)
+	}
+	set := `[{"name":"a","prefix":"logs/","days":30,"oldDays":7,"oldKeep":2,"uploads":3},{"name":"b","from":"2030-01-02","tags":{"k":"v"},"min":5}]`
+	r.ok("PUT", "/api/buckets/media/lifecycle", set, &l)
+	r.ok("GET", "/api/buckets/media/lifecycle", "", &l)
+	if len(l) != 2 || l[0].Days != 30 || l[0].OldKeep != 2 || l[0].Which != "logs/*" || l[1].From != "2030-01-02" || l[1].Tags["k"] != "v" || l[1].Min != 5 {
+		t.Errorf("%+v", l)
+	}
+	for _, bad := range []string{`[{"name":"a"}]`, `[{"name":"a","from":"soon"}]`, `[{"name":"a","days":1},{"name":"a","days":1}]`, `{}`} {
+		r.refused(400, "PUT", "/api/buckets/media/lifecycle", bad)
+	}
+	r.refused(404, "PUT", "/api/buckets/none/lifecycle", `[]`)
+	r.refused(404, "GET", "/api/buckets/none/lifecycle", "")
+	r.ok("PUT", "/api/buckets/media/lifecycle", `[]`, &l)
+	if len(l) != 0 {
+		t.Errorf("%+v", l)
 	}
 }
 

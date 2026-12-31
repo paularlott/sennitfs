@@ -38,10 +38,25 @@ func (rq *request) startUpload() error {
 	if _, err := toAttrs(typ, m); err != nil { // sooner than after all parts
 		return err
 	}
+	lock, err := rq.requestLock()
+	if err != nil {
+		return err
+	}
+	tags, err := headerTags(rq.r.Header.Get(hTags))
+	if err != nil {
+		return err
+	}
+	if lock != nil {
+		if b, err := rq.s.c.Bucket(rq.ctx, rq.bucket); err != nil {
+			return err
+		} else if b.Lock == nil {
+			return errLockBucket
+		}
+	}
 	b := make([]byte, 16)
 	rand.Read(b)
 	id := hex.EncodeToString(b)
-	if err := rq.s.c.StartUpload(rq.ctx, &meta.StartUpload{ID: id, Bucket: rq.bucket, Path: rq.object, Type: typ, Meta: m, User: rq.user.Name, Key: rq.user.Key, By: rq.user.Who()}); err != nil {
+	if err := rq.s.c.StartUpload(rq.ctx, &meta.StartUpload{ID: id, Bucket: rq.bucket, Path: rq.object, Type: typ, Meta: m, User: rq.user.Name, Key: rq.user.Key, By: rq.user.Who(), Tags: tags, Lock: lock}); err != nil {
 		return err
 	}
 	for _, k := range []string{"X-Amz-Checksum-Algorithm", "X-Amz-Checksum-Type"} {
@@ -248,10 +263,17 @@ func (rq *request) completeUpload() error {
 			Location, Bucket, Key, ETag string
 		}{Xmlns: xmlns, Location: rq.r.URL.EscapedPath(), Bucket: rq.bucket, Key: rq.object, ETag: quote(tag)}
 	}
+	b, err := rq.s.c.Bucket(rq.ctx, rq.bucket)
+	if err != nil {
+		return err
+	}
 	u, err := rq.upload(true)
 	if err == errNoSuchUpload {
 		// Asked again by a client that didn't get the answer?
 		if i, err := rq.path(rq.bucket, rq.object, meta.MayRead); err == nil && i.ETag == tag {
+			if v := versionOf(b, i); v != "" {
+				rq.w.Header().Set(hVersion, v)
+			}
 			return rq.xml(http.StatusOK, result(tag))
 		}
 	}
@@ -286,9 +308,9 @@ func (rq *request) completeUpload() error {
 	if p.Attrs, err = toAttrs(u.Upload.Type, u.Upload.Meta); err != nil {
 		return err
 	}
-	b, err := rq.s.c.Bucket(rq.ctx, rq.bucket)
-	if err != nil {
-		return err
+	p.Tags, p.Lock = u.Upload.Tags, u.Upload.Lock
+	if p.Lock != nil && p.Lock.Until <= rq.s.now().UnixNano() {
+		p.Lock.Retention = meta.Retention{} // it was over before the last part came
 	}
 	return rq.slow(func() (any, error) {
 		built, err := rq.s.c.Join(rq.ctx, b, inos)
@@ -306,7 +328,7 @@ func (rq *request) completeUpload() error {
 		if err != nil {
 			return nil, err
 		}
-		return result(i.Tag()), nil
+		return answered{result(i.Tag()), map[string]string{hVersion: versionOf(b, i)}}, nil
 	})
 }
 

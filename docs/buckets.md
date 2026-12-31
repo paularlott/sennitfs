@@ -64,9 +64,10 @@ sennit bucket set photos --quota none
 ```
 
 - **Each file counts once, with its size,** however many copies there are. A 10 GB file takes 10 GB of the quota, and 20 GB of the disks with 2 copies. The disk figures of `sennit status` and the web UI are of all copies.
+- **[Old versions](versions.md) count** as well.
 - **Snapshots don't count**, but take room on the disks. Files with holes, and content that is there twice, count in full.
 - **When it is full,** S3 answers `QuotaExceeded`, and on a mount and NFS a write fails with "disk quota exceeded". Changes within a file and deleting go on.
 - **It can be passed a little.** Several machines that write at the same time each find out about the others within a second or so, and a folder that is cloned as a whole can go over. What was accepted is always kept.
 - `df` in the bucket shows the quota as the size of the disk.
 
-See also [tags and archiving](tags-and-archiving.md), to say on which disks the copies are, and [snapshots](snapshots.md).
+See also [tags and archiving](tags-and-archiving.md), to say on which disks the copies are, [snapshots](snapshots.md), [old versions and locked objects](versions.md), [deleting what is old](lifecycle.md), and [bucket policies](policies.md).

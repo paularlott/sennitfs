@@ -207,7 +207,7 @@ func seed(ctx context.Context, cl *client.Client) error {
 	buckets := []meta.CreateBucket{
 		{Name: "backups", Copies: 3, Groups: []meta.Group{{N: 2, Any: [][]string{{"ssd"}}}, {N: 1, Any: [][]string{{"dc=mel", "hdd"}}}},
 			Archive: &meta.Archiving{Groups: []meta.Group{{N: 3, Any: [][]string{{"hdd"}}}}}},
-		{Name: "media", Copies: 2, Quota: 5e9, Posix: true, UID: 1000, GID: 1000},
+		{Name: "media", Copies: 2, Quota: 5e9, Posix: true, UID: 1000, GID: 1000, Versioned: true},
 		{Name: "scratch", Copies: 1, UID: 1000, GID: 100, FileMode: 0664, DirMode: 02775},
 	}
 	for _, b := range buckets {
@@ -246,6 +246,9 @@ func seed(ctx context.Context, cl *client.Client) error {
 	}
 	rules := []meta.SnapRule{{Every: int64(time.Hour), Keep: int64(48 * time.Hour)}, {Every: int64(24 * time.Hour), Keep: int64(30 * 24 * time.Hour)}}
 	if _, err := cl.SetSnapshots(ctx, &meta.SetSnapshots{Bucket: "media", Rules: &rules}); err != nil {
+		return err
+	}
+	if _, err := cl.SetLifecycle(ctx, "media", []meta.LifeRule{{ID: "rule-1", Prefix: "tmp/", Days: 30, Uploads: 7}, {ID: "rule-2", OldDays: 90, OldKeep: 3}}); err != nil {
 		return err
 	}
 	for name, keep := range map[string]time.Duration{"before-cleanup": 0, time.Now().Format("2006-01-02_1504"): 48 * time.Hour} {

@@ -95,6 +95,27 @@ has "  in the list" "^one .* posix " bucket list
 no "bucket set, no such permissions" "bucket or posix" bucket set one --permissions nfs
 has "bucket set, permissions back" "" bucket set one --permissions bucket
 has "bucket set, no quota" "" bucket set one --quota none
+has "bucket create, versions" "" bucket create --versioning on old1
+has "  in the list" "^old1 .* on " bucket list
+has "bucket set, no more versions" "" bucket set old1 --versioning suspended
+has "bucket set, locks" "" bucket set old1 --versioning on --object-lock "governance 30d"
+no "bucket set, versions of locked ones" "lock" bucket set old1 --versioning suspended
+no "bucket set, no such lock" "." bucket set old1 --object-lock forever
+has "bucket delete-versions" "^0 deleted" bucket delete-versions old1
+has "bucket lifecycle, none" "nothing is deleted" bucket lifecycle old1
+has "bucket lifecycle" "^tmp/ .*delete after 7 days" bucket lifecycle old1 --prefix tmp/ --expire 7d --uploads 3d
+has "bucket lifecycle, one more" "^all .*after 90 days but for the newest 3" bucket lifecycle old1 --old-versions 90d --keep 3
+no "bucket lifecycle, nothing said" "what is deleted, and when" bucket lifecycle old1 --rule x --keep 3
+no "bucket lifecycle, no such rule" "no rule" bucket lifecycle old1 --remove none
+has "bucket lifecycle --remove" "^all " bucket lifecycle old1 --remove tmp/
+has "bucket lifecycle --clear" "nothing is deleted" bucket lifecycle old1 --clear
+has "bucket policy, none" "no policy" bucket policy old1
+echo '{"Statement":{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::old1/pub/*"}}' >"$tmp/policy"
+has "bucket policy --set" "" bucket policy old1 --set "$tmp/policy"
+has "  is there" "old1/pub" bucket policy old1
+no "bucket policy, of another bucket" "Resource" bucket policy one --set "$tmp/policy"
+has "bucket policy --clear" "" bucket policy old1 --clear
+has "bucket delete, with locks" "" bucket delete old1
 disk1=$("$s" server list | awk '$1=="c1"{print $4}')
 has "server tag" "" server tag c1 dc=mel rack=1
 has "server tag, one disk" "" server tag c1 "$disk1" ssd
@@ -123,7 +144,7 @@ has "bucket set, back to any" "" bucket set rule1 --copies 2
 has "bucket for copies" "" bucket create cps
 has "clone, dry run" "would have copied 0 files" clone -n demo: cps:new
 has "clone" "^copied 0 files .* 0 folders" clone demo: cps:new --chown 33:34 --exclude .git --exclude "*.log"
-has "  is there" "^cps +2 +2 +- +none +1.0 MiB +1 " bucket list
+has "  is there" "^cps +2 +2 +- +none +- +1.0 MiB +1 " bucket list
 has "clone again, verbose" "^copied 0 files" clone -v --delete --all demo: cps:new
 no "clone, into itself" "in the other" clone cps: cps:new/x
 no "clone, no such folder" "isn't there" clone cps:none cps:x

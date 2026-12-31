@@ -24,7 +24,7 @@ const tries = 5
 // removed changes the version but not the content, and a removed file can be
 // read on. Any change to the content takes away an ETag that S3 stored.
 func same(was, now *meta.Inode) bool {
-	return was.Version == now.Version || was.Size == now.Size && was.ETag == now.ETag && was.Mtime == now.Mtime
+	return was.Version == now.Version || was.Size == now.Size && (was.ETag == now.ETag || was.Tag() == now.Tag()) && was.Mtime == now.Mtime
 }
 
 // moved says whether err means that what was being read has changed or gone, so
@@ -105,11 +105,16 @@ func (rq *request) path(bucket, key string, need uint32) (*meta.Inode, error) {
 
 func (rq *request) get() error {
 	c, h := rq.s.c, rq.w.Header()
+	version, err := rq.version()
+	if err != nil {
+		return err
+	}
 	for try := 1; ; try++ {
-		i, err := rq.path(rq.bucket, rq.object, meta.MayRead)
+		i, err := rq.lookup(rq.bucket, rq.object, version, meta.MayRead)
 		if err != nil {
 			return err
 		}
+		rq.versionHeader(i)
 		cs, err := c.FileChunk(rq.ctx, i)
 		if err != nil {
 			return err
@@ -305,6 +310,12 @@ func (rq *request) put() error {
 	if err != nil {
 		return err
 	}
+	if p.Lock, err = rq.requestLock(); err != nil {
+		return err
+	}
+	if p.Tags, err = headerTags(rq.r.Header.Get(hTags)); err != nil {
+		return err
+	}
 	if p.Attrs, err = requestAttrs(rq.r.Header); err != nil {
 		return err
 	}
@@ -315,6 +326,9 @@ func (rq *request) put() error {
 	b, err := rq.s.c.Bucket(rq.ctx, rq.bucket)
 	if err != nil {
 		return err
+	}
+	if p.Lock != nil && b.Lock == nil {
+		return errLockBucket
 	}
 	if p.IfAbsent && rq.r.Header.Get("Expect") != "" {
 		// The client waits to hear whether to send it at all. What counts is
@@ -338,8 +352,19 @@ func (rq *request) put() error {
 	}
 	content.echo(rq.w.Header())
 	rq.w.Header().Set("Etag", quote(i.Tag()))
+	if v := versionOf(b, i); v != "" {
+		rq.w.Header().Set(hVersion, v)
+	}
 	rq.w.WriteHeader(http.StatusOK)
 	return nil
+}
+
+// versionOf is what the answer to a write says of what was written, "" for nothing.
+func versionOf(b *meta.Bucket, i *meta.Inode) string {
+	if b.Versioning == meta.Unversioned {
+		return ""
+	}
+	return i.VersionID()
 }
 
 func (rq *request) delete() error {
@@ -350,22 +375,43 @@ func (rq *request) delete() error {
 	if err != nil {
 		return err
 	}
-	if err := rq.remove(rq.object, tag); err != nil {
+	version, err := rq.version()
+	if err != nil {
 		return err
+	}
+	bypass, err := rq.bypass()
+	if err != nil {
+		return err
+	}
+	g, err := rq.remove(rq.object, version, tag, bypass)
+	if err != nil {
+		return err
+	}
+	if g.Version != "" {
+		rq.w.Header().Set(hVersion, g.Version)
+	}
+	if g.Marker {
+		rq.w.Header().Set(hMarker, "true")
 	}
 	rq.w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
-func (rq *request) remove(key, tag string) error {
-	err := rq.s.c.RemoveObject(rq.ctx, &meta.RemoveObject{Bucket: rq.bucket, Path: key, IfMatch: tag, By: rq.user.Who()})
+func (rq *request) remove(key, version, tag string, bypass bool) (*meta.Gone, error) {
+	g, err := rq.s.c.RemoveVersion(rq.ctx, &meta.RemoveObject{Bucket: rq.bucket, Path: key, Version: version, IfMatch: tag, By: rq.user.Who(), Bypass: bypass})
 	if meta.CodeOf(err) == meta.Changed {
-		return errPrecondition
+		return nil, errPrecondition
 	}
-	return err
+	return g, err
 }
 
 func (rq *request) deleteObjects() error {
+	// Each object is asked about. Whom nothing could let in isn't read any further.
+	if p, err := rq.s.policy(rq.ctx, rq.bucket); err != nil {
+		return err
+	} else if p == nil && !rq.user.May(rq.bucket, true) {
+		return errAccessDenied
+	}
 	var in struct {
 		XMLName xml.Name `xml:"Delete"`
 		Quiet   bool
@@ -380,8 +426,12 @@ func (rq *request) deleteObjects() error {
 	if _, err := rq.s.c.Bucket(rq.ctx, rq.bucket); err != nil {
 		return err
 	}
+	bypass, err := rq.bypass()
+	if err != nil {
+		return err
+	}
 	return rq.slow(func() (any, error) {
-		errs := make([]error, len(in.Objects))
+		errs, gone := make([]error, len(in.Objects)), make([]*meta.Gone, len(in.Objects))
 		var wg sync.WaitGroup
 		slots := make(chan struct{}, 16)
 		for n, o := range in.Objects {
@@ -391,20 +441,34 @@ func (rq *request) deleteObjects() error {
 				if errs[n] = checkKey(o.Key); errs[n] != nil {
 					return
 				}
-				if o.VersionId != "" && o.VersionId != "null" {
-					errs[n] = notImplemented("versions")
+				if o.VersionId != "" && !meta.ValidVersion(o.VersionId) {
+					errs[n] = errNoSuchVersion
 					return
 				}
 				tag, err := oneTag(o.ETag)
 				if err == nil {
-					err = rq.remove(o.Key, tag)
+					err = rq.may(write, ofVersion("DeleteObject", o.VersionId), rq.bucket, o.Key)
+				}
+				if err == nil && bypass {
+					err = rq.may(admin, "BypassGovernanceRetention", rq.bucket, o.Key)
+				}
+				if err == nil {
+					gone[n], err = rq.remove(o.Key, o.VersionId, tag, bypass)
 				}
 				errs[n] = err
 			})
 		}
 		wg.Wait()
-		type deleted struct{ Key string }
-		type failed struct{ Key, Code, Message string }
+		type deleted struct {
+			Key                   string
+			VersionId             string `xml:",omitempty"`
+			DeleteMarker          bool   `xml:",omitempty"`
+			DeleteMarkerVersionId string `xml:",omitempty"`
+		}
+		type failed struct {
+			Key, Code, Message string
+			VersionId          string `xml:",omitempty"`
+		}
 		out := struct {
 			XMLName xml.Name  `xml:"DeleteResult"`
 			Xmlns   string    `xml:"xmlns,attr"`
@@ -415,9 +479,13 @@ func (rq *request) deleteObjects() error {
 			if errs[n] != nil {
 				se := mapError(errs[n])
 				rq.logError(se, errs[n])
-				out.Errors = append(out.Errors, failed{o.Key, se.Code, se.Message})
+				out.Errors = append(out.Errors, failed{o.Key, se.Code, se.Message, o.VersionId})
 			} else if !in.Quiet {
-				out.Deleted = append(out.Deleted, deleted{o.Key})
+				d := deleted{Key: o.Key, VersionId: o.VersionId}
+				if gone[n].Marker {
+					d.DeleteMarker, d.DeleteMarkerVersionId = true, gone[n].Version
+				}
+				out.Deleted = append(out.Deleted, d)
 			}
 		}
 		return out, nil
@@ -426,13 +494,17 @@ func (rq *request) deleteObjects() error {
 
 // ---- copies
 
-type source struct{ bucket, key string }
+type source struct{ bucket, key, version string }
 
 // source reads x-amz-copy-source and checks that the user may read it.
 func (rq *request) source() (s source, err error) {
 	v, version, _ := strings.Cut(rq.r.Header.Get("X-Amz-Copy-Source"), "?")
-	if version != "" && version != "versionId=null" {
-		return s, notImplemented("versions")
+	if version != "" {
+		id, ok := strings.CutPrefix(version, "versionId=")
+		if !ok || !meta.ValidVersion(id) {
+			return s, errVersionID
+		}
+		s.version = id
 	}
 	if v, err = url.PathUnescape(v); err != nil {
 		return s, invalid("x-amz-copy-source isn't properly encoded")
@@ -441,15 +513,21 @@ func (rq *request) source() (s source, err error) {
 	if s.bucket == "" || s.key == "" {
 		return s, invalid("x-amz-copy-source must name the source bucket and key")
 	}
-	if !rq.user.May(s.bucket, false) {
-		return s, errAccessDenied
-	}
-	return s, nil
+	return s, rq.may(read, ofVersion("GetObject", s.version), s.bucket, s.key)
 }
 
 // find looks the source up and checks the conditions on it.
 func (rq *request) find(s source) (*meta.Inode, error) {
-	i, err := rq.path(s.bucket, s.key, meta.MayRead)
+	i, err := rq.lookup(s.bucket, s.key, s.version, meta.MayRead)
+	if _, ok := err.(*markerError); ok {
+		return nil, &s3Error{http.StatusBadRequest, "InvalidRequest", "The source of a copy request may not specifically refer to a delete marker by version id"}
+	}
+	if err != nil && rq.hides(s.bucket, err) {
+		return nil, errAccessDenied
+	}
+	if meta.CodeOf(err) == meta.NoEntry {
+		return nil, errNoSuchKey // of the source, whatever is said about a marker
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -498,36 +576,72 @@ func (rq *request) copy() error {
 	default:
 		return invalid("Unknown metadata directive")
 	}
-	if attrs == nil && src == (source{rq.bucket, rq.object}) {
+	replaceTags, err := tagsDirective(rq.r.Header)
+	if err != nil {
+		return err
+	}
+	if attrs == nil && !replaceTags && src == (source{rq.bucket, rq.object, ""}) {
 		return &s3Error{http.StatusBadRequest, "InvalidRequest", "This copy request is illegal because it is trying to copy an object to itself without changing the object's metadata"}
 	}
 	var cond meta.PutObject
 	if err := rq.writeConditions(&cond); err != nil {
 		return err
 	}
+	if cond.Lock, err = rq.requestLock(); err != nil {
+		return err
+	}
+	if cond.Tags, err = headerTags(rq.r.Header.Get(hTags)); err != nil {
+		return err
+	}
+	b, err := rq.s.c.Bucket(rq.ctx, rq.bucket)
+	if err != nil {
+		return err
+	}
+	if cond.Lock != nil && b.Lock == nil {
+		return errLockBucket
+	}
 	return rq.slow(func() (any, error) {
 		for try := 1; ; try++ {
-			i, err := rq.copyOnce(src, attrs, cond)
+			i, si, err := rq.copyOnce(b, src, attrs, replaceTags, cond)
 			if moved(err) && try < tries {
 				continue
 			}
 			if err != nil {
 				return nil, err
 			}
-			return copyResult{xml.Name{Local: "CopyObjectResult"}, xmlns, s3Time(i.Mtime), quote(i.Tag())}, nil
+			return answered{copyResult{xml.Name{Local: "CopyObjectResult"}, xmlns, s3Time(i.Mtime), quote(i.Tag())},
+				map[string]string{hVersion: versionOf(b, i), hCopied: src.id(si)}}, nil
 		}
 	})
 }
 
-func (rq *request) copyOnce(src source, attrs *meta.Attrs, p meta.PutObject) (*meta.Inode, error) {
-	c := rq.s.c
-	si, err := rq.find(src)
-	if err != nil {
-		return nil, err
+const hCopied = "X-Amz-Copy-Source-Version-Id"
+
+// id is what an answer says of the version that was copied.
+func (s source) id(i *meta.Inode) string {
+	if s.version == "" && i.Ver == 0 {
+		return ""
 	}
-	itself := src == (source{rq.bucket, rq.object})
+	return i.VersionID()
+}
+
+func (rq *request) copyOnce(b *meta.Bucket, src source, attrs *meta.Attrs, replaceTags bool, p meta.PutObject) (made, si *meta.Inode, err error) {
+	c := rq.s.c
+	if si, err = rq.find(src); err != nil {
+		return nil, nil, err
+	}
+	itself := src == (source{rq.bucket, rq.object, ""})
 	if itself && (p.IfAbsent || p.IfMatch != "" && p.IfMatch != si.Tag()) {
-		return nil, errPrecondition
+		return nil, nil, errPrecondition
+	}
+	if !replaceTags && len(si.Tags) > 0 {
+		if err := rq.may(read, ofVersion("GetObjectTagging", src.version), src.bucket, src.key); err != nil {
+			return nil, nil, err
+		}
+		if err := rq.may(write, "PutObjectTagging", rq.bucket, rq.object); err != nil {
+			return nil, nil, err
+		}
+		p.Tags = si.Tags
 	}
 	if attrs != nil {
 		p.Attrs = *attrs
@@ -541,37 +655,35 @@ func (rq *request) copyOnce(src source, attrs *meta.Attrs, p meta.PutObject) (*m
 			p.Attrs.Mode = &si.Mode
 		}
 	}
-	if itself && (len(p.Attrs.Meta) > 0 || len(si.Meta) == 0) {
+	if itself && !replaceTags && b.Versioning == meta.Unversioned && (len(p.Attrs.Meta) > 0 || len(si.Meta) == 0) {
 		// Only the attributes change, and the file keeps its number. SetAttr
 		// can't take all metadata away, so that is left to a copy.
 		if p.Attrs.Mtime == nil {
 			now := time.Now().UnixNano()
 			p.Attrs.Mtime = &now
 		}
-		return c.SetAttr(rq.ctx, &meta.SetAttr{Ino: si.Ino, Attrs: p.Attrs, IfVersion: si.Version, By: rq.user.Who()})
+		made, err = c.SetAttr(rq.ctx, &meta.SetAttr{Ino: si.Ino, Attrs: p.Attrs, IfVersion: si.Version, By: rq.user.Who()})
+		return made, si, err
 	}
 
-	b, err := c.Bucket(rq.ctx, rq.bucket)
-	if err != nil {
-		return nil, err
-	}
 	var built *client.Built
 	if si.Kind == meta.Dir || si.Size == 0 {
 		if built, err = c.Build(rq.ctx, b, bytes.NewReader(nil), false); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		p.ETag = built.ETag()
 	} else {
 		if strings.HasSuffix(rq.object, "/") {
-			return nil, invalid("A key ending in / is a folder and can't have content")
+			return nil, nil, invalid("A key ending in / is a folder and can't have content")
 		}
 		if built, err = c.Join(rq.ctx, b, []uint64{si.Ino}); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		p.ETag = si.ETag // with none it gets one of its own
 	}
 	if err := rq.still(si, built); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return rq.name(&p, built)
+	made, err = rq.name(&p, built)
+	return made, si, err
 }

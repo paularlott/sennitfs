@@ -1,7 +1,6 @@
 package master
 
 import (
-	"context"
 	"errors"
 	"time"
 
@@ -65,16 +64,6 @@ func (t *term) snapshots(fill *watch.Filler) {
 // snapshot makes one as if somebody had asked for it, so that what others hold or
 // have in journals is in it.
 func (t *term) snapshot(r *meta.TakeSnapshot) (*meta.Snapshot, error) {
-	ctx, cancel := context.WithTimeout(t.ctx, time.Minute)
-	defer cancel()
-	c := meta.NewCommand("snapshot", r)
-	x, err := t.hub.Command(ctx, 0, c, t.m.state, func() (*meta.Reply, error) { return t.m.do(ctx, c) })
-	if err != nil {
-		return nil, err
-	}
-	if x.Err != nil {
-		return nil, x.Err
-	}
 	var s meta.Snapshot
-	return &s, meta.Decode(x.Body, &s)
+	return &s, t.asClient("snapshot", r, &s)
 }

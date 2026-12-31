@@ -142,7 +142,7 @@ func (v *View) Damaged(good func(Copy) bool, max int) (paths []string, files int
 			return true
 		}
 		last = ino
-		if i, ok := v.t.inode(ino); ok && i.Unlinked == 0 {
+		if i, ok := v.t.inode(ino); ok && (i.Unlinked == 0 || i.Unlinked == Kept) {
 			if files++; len(paths) < max {
 				paths = append(paths, v.pathOf(i))
 			}
@@ -174,6 +174,9 @@ func (v *View) pathOf(i *Inode) string {
 	bucket := "?"
 	if b, ok := v.t.bucketByID(i.Bucket); ok {
 		bucket = b.Name
+	}
+	if i.Unlinked == Kept {
+		return bucket + "/" + i.Name + " (an older version)"
 	}
 	return strings.Join(append([]string{bucket}, names...), "/")
 }

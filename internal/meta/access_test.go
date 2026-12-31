@@ -38,7 +38,7 @@ func TestAllHaveAccess(t *testing.T) {
 		}
 	}
 	// What no gateway or mount may ever ask for, written out once more.
-	for _, name := range strings.Fields("bucket-update user-new user-put user-delete server-drain server-forget journal-give-up key-new key-put key-revoke key-allow token-new token-revoke") {
+	for _, name := range strings.Fields("bucket-update versions-drop user-new user-put user-delete server-drain server-forget journal-give-up key-new key-put key-revoke key-allow token-new token-revoke") {
 		for _, r := range []string{"s3", "nfs", "mount", "chunks"} {
 			if slices.Contains(commands[name].may, r) {
 				t.Errorf("%s may ask for %s", r, name)
@@ -209,6 +209,12 @@ func TestLimitedKey(t *testing.T) {
 			return &RemoveMany{Items: []Remove{{Parent: mine.Root, Name: "none"}, {Parent: 1 << 40, Name: "x"}, {Parent: b.Root, Name: i.Name}}}
 		}, false},
 		{"remove-object", func(b *Bucket, i *Inode, _ string) any { return &RemoveObject{Bucket: b.Name, Path: i.Name} }, false},
+		{"remove-object", func(b *Bucket, i *Inode, _ string) any {
+			return &RemoveObject{Bucket: b.Name, Path: i.Name, Version: NullVersion}
+		}, false},
+		{"mark-object", func(b *Bucket, i *Inode, _ string) any {
+			return &MarkObject{Bucket: b.Name, Path: i.Name, SetTags: true}
+		}, false},
 		{"rename", func(b *Bucket, i *Inode, _ string) any {
 			return &Rename{FromParent: b.Root, FromName: i.Name, ToParent: mine.Root, ToName: "x"}
 		}, false},
@@ -258,8 +264,16 @@ func TestLimitedKey(t *testing.T) {
 	try("make", &Make{Parent: mine.Root, Name: "n", Kind: File, Ino: o.Ino}, Stale)
 	try("make", &Make{Parent: mine.Root, Name: "n", Kind: File, Ino: given.First, Receipts: forged}, NeedChunks)
 	try("patch", &Patch{Ino: a.Ino, Receipts: resized}, NeedChunks)
-	for _, op := range strings.Fields("bucket-create bucket-delete bucket-update user-new user-put user-delete server-drain server-forget server-put key-new key-put key-revoke key-allow token-new token-revoke init timing condemn deleted purge nonsense") {
+	for _, op := range strings.Fields("bucket-create bucket-delete bucket-update bucket-objects versions-drop user-new user-put user-delete server-drain server-forget server-put key-new key-put key-revoke key-allow token-new token-revoke init timing condemn deleted purge nonsense") {
 		try(op, struct{}{}, Denied)
+	}
+	try("remove-object", &RemoveObject{Bucket: "mine", Path: "a", Version: NullVersion, Bypass: true}, Denied)
+	try("mark-object", &MarkObject{Bucket: "mine", Path: "a", Retain: &Retention{}, Bypass: true}, Denied)
+	for role, want := range map[string]Code{"mount": Denied, "nfs": Denied, "s3": OK, "ui": OK} {
+		k := &Asker{Key: &Key{ID: "ee", Name: role, Roles: []string{role}}}
+		if err := s.MayCommand(k, NewCommand("remove-object", &RemoveObject{Bucket: "mine", Path: "a", Bypass: true}), noOwners{}); CodeOf(err) != want {
+			t.Errorf("%s ends a lock: %v", role, err)
+		}
 	}
 	try("inos", &Inos{Count: 1}, OK)
 	try("unlock-all", &DropLocks{}, OK)
@@ -304,6 +318,8 @@ func TestLimitedKey(t *testing.T) {
 		{"path", func(b *Bucket, i *Inode, _ string) any { return &QPath{Bucket: b.Name, Path: i.Name} }},
 		{"readdir", func(b *Bucket, _ *Inode, _ string) any { return &QReadDir{Ino: b.Root} }},
 		{"list", func(b *Bucket, _ *Inode, _ string) any { return &QList{Bucket: b.Name} }},
+		{"version", func(b *Bucket, i *Inode, _ string) any { return &QVersion{Bucket: b.Name, Path: i.Name} }},
+		{"versions", func(b *Bucket, _ *Inode, _ string) any { return &QVersions{Bucket: b.Name} }},
 		{"pieces", func(_ *Bucket, i *Inode, _ string) any { return &QPieces{Ino: i.Ino} }},
 		{"bucket", func(b *Bucket, _ *Inode, _ string) any { return &QBucket{b.Name} }},
 		{"uploads", func(b *Bucket, _ *Inode, _ string) any { return &QUploads{b.Name} }},
