@@ -65,7 +65,7 @@ const (
 func ParseCache(s string) (folder string, size int64, err error) {
 	i := strings.LastIndexByte(s, '=')
 	if i <= 0 {
-		return "", 0, fmt.Errorf("disk cache %q: it has to be a folder and a size, like /var/cache/sennit=10GB", s)
+		return "", 0, fmt.Errorf("disk cache %q: it has to be a folder and a size, like /var/cache/sennitfs=10GB", s)
 	}
 	n, err := humanize.ParseBytes(s[i+1:])
 	if err != nil || n > 1<<60 {

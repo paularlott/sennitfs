@@ -188,7 +188,7 @@ Each machine has one configuration with the roles it takes. Make the cluster key
 name = "node1"                       # different on each
 cluster_key_file = "/etc/sennitfs/key" # with a master. Without: key_file = "/etc/sennitfs/node1.key"
 masters = ["node1=10.0.0.1:7700", "node2=10.0.0.2:7700", "node3=10.0.0.3:7700"]  # those it begins with, the same on all
-data = "/var/lib/sennit"
+data = "/var/lib/sennitfs"
 listen = "10.0.0.1:7700"             # TCP for SennitFS. UDP and TCP one port further for gossip, only with the cluster key
 
 [master]                             # on those that are masters
@@ -312,7 +312,7 @@ A cluster can begin with one machine and grow while it is used. This is all it t
 name = "node1"
 cluster_key_file = "/etc/sennitfs/key"
 masters = ["node1=10.0.0.1:7700"]
-data = "/var/lib/sennit"
+data = "/var/lib/sennitfs"
 listen = "10.0.0.1:7700"
 
 [master]

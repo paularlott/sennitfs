@@ -177,7 +177,7 @@ type S3Config struct {
 	// ContentCacheMB is the memory for files' content.
 	ContentCacheMB int `toml:"content_cache_mb,omitempty" usage:"MB of files' content to keep in memory" default:"128, or 32 with a disk cache"`
 	// DiskCache is a folder on this machine that keeps more of it, and how much.
-	DiskCache string `toml:"disk_cache,omitempty" usage:"folder on this machine to keep more of files' content in, and how much: /var/cache/sennit=10GB. Others can share it" default:"none" path:"yes"`
+	DiskCache string `toml:"disk_cache,omitempty" usage:"folder on this machine to keep more of files' content in, and how much: /var/cache/sennitfs=10GB. Others can share it" default:"none" path:"yes"`
 	// Compression is "s2" or "off". What is stored can be read either way.
 	Compression string `toml:"compression,omitempty" usage:"compress what is stored, where that helps: s2 or off" default:"s2"`
 }
@@ -203,7 +203,7 @@ type NFSConfig struct {
 	// ContentCacheMB is the memory for files' content.
 	ContentCacheMB int `toml:"content_cache_mb,omitempty" usage:"MB of files' content to keep in memory" default:"128, or 32 with a disk cache"`
 	// DiskCache is a folder on this machine that keeps more of it, and how much.
-	DiskCache string `toml:"disk_cache,omitempty" usage:"folder on this machine to keep more of files' content in, and how much: /var/cache/sennit=10GB. Others can share it" default:"none" path:"yes"`
+	DiskCache string `toml:"disk_cache,omitempty" usage:"folder on this machine to keep more of files' content in, and how much: /var/cache/sennitfs=10GB. Others can share it" default:"none" path:"yes"`
 	// Compression is "s2" or "off". What is stored can be read either way.
 	Compression string `toml:"compression,omitempty" usage:"compress what is stored, where that helps: s2 or off" default:"s2"`
 }

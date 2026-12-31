@@ -107,9 +107,9 @@ func (c *cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 		s := &st.Servers[n]
 		s.Traffic = c.done[n]
 		s.Addr = fmt.Sprintf("10.0.0.%d:7100", 21+n)
-		s.DiskStats = []meta.DiskStatus{{ID: s.Disks[0].ID, Path: "/srv/sennit/disk1", Total: 2e12, Free: uint64(2e12) - uint64(n+3)*137e9, Used: uint64(n+3) * 130e9, Chunks: uint64(c.Stored(s.ID)), Up: true}}
+		s.DiskStats = []meta.DiskStatus{{ID: s.Disks[0].ID, Path: "/srv/sennitfs/disk1", Total: 2e12, Free: uint64(2e12) - uint64(n+3)*137e9, Used: uint64(n+3) * 130e9, Chunks: uint64(c.Stored(s.ID)), Up: true}}
 	}
-	st.Servers[1].DiskStats = append(st.Servers[1].DiskStats, meta.DiskStatus{ID: "disk-s2b", Path: "/srv/sennit/disk2", Total: 1e12, Free: 60e9, Used: 900e9, Chunks: 88000, Up: true})
+	st.Servers[1].DiskStats = append(st.Servers[1].DiskStats, meta.DiskStatus{ID: "disk-s2b", Path: "/srv/sennitfs/disk2", Total: 1e12, Free: 60e9, Used: 900e9, Chunks: 88000, Up: true})
 	for _, s := range st.Servers {
 		for _, d := range s.DiskStats {
 			if slices.Contains(s.DrainDisks, d.ID) {
