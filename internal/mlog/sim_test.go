@@ -33,6 +33,7 @@ type world struct {
 	members []string // all there are, whether they are masters or not
 	nodes   map[string]*simNode
 	cut     map[[2]string]bool // packets from the first to the second are lost
+	losing  bool               // a change of the masters has to wait
 	calm    bool
 	orac    *oracle
 	acked   []string
@@ -492,6 +493,11 @@ func (w *world) change(ctx context.Context) {
 		c, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		w.mu.Lock()
+		for w.losing { // one that is asked now may lose its disk before it is relied on
+			w.mu.Unlock()
+			time.Sleep(time.Millisecond)
+			w.mu.Lock()
+		}
 		if _, busy := w.intents[id]; busy {
 			w.mu.Unlock()
 			return
@@ -524,6 +530,10 @@ func (w *world) change(ctx context.Context) {
 }
 
 func (w *world) event(ctx context.Context) {
+	// What mayLose allows has to hold until it is done.
+	losing := func(yes bool) { w.mu.Lock(); w.losing = yes; w.mu.Unlock() }
+	losing(true)
+	defer losing(false)
 	id := w.members[w.rnd(len(w.members))]
 	sn := w.nodes[id]
 	for _, m := range w.members {
