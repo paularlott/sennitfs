@@ -58,8 +58,10 @@ spit() { rm -f /d/$1/other /d/$1/other2; }
 
 # ---- the cluster
 
-run() { /t/sennit run --config /data/n/$1.toml >>/data/n/$1.log 2>&1 & }
-stop() { pkill ${2:--TERM} -f "run --config /data/n/$1.toml" || true; for k in $(seq 300); do pgrep -f "run --config /data/n/$1.toml" >/dev/null || return 0; sleep 0.1; done; echo "FAIL $1 doesn't stop"; fails=1; pkill -9 -f "run --config /data/n/$1.toml"; sleep 0.5; }
+run() { /t/sennit run --config /data/n/$1.toml >>/data/n/$1.log 2>&1 & eval "pid_$1=$!"; }
+# One that is ending is hidden from pgrep a moment before it has given its files and
+# its lock back, so that is waited for as well.
+stop() { pkill ${2:--TERM} -f "run --config /data/n/$1.toml" || true; for k in $(seq 300); do pgrep -f "run --config /data/n/$1.toml" >/dev/null || { eval "wait \$pid_$1" 2>/dev/null || true; return 0; }; sleep 0.1; done; echo "FAIL $1 doesn't stop"; fails=1; pkill -9 -f "run --config /data/n/$1.toml"; sleep 0.5; }
 alive() { pgrep -f "run --config /data/n/$1.toml" >/dev/null; }
 s() { timeout 60 /t/sennit "$@" --config /data/n/c1.toml; }
 active() { s status 2>/dev/null | awk '$3 ~ /^active/ {print $1}'; }
@@ -303,7 +305,7 @@ if part masters "masters' disks are full"; then
 		r=$(python3 w.py one /a/bkt/three$full 50000 60); is "with all full too" "$r" ENOSPC
 		for i in 1 2 3; do alive m$i && r=yes || r=no; is "m$i runs" $r yes; done
 		stop $(active) -KILL; for i in 1 2 3; do alive m$i || run m$i; done; sleep 5
-		for i in 1 2 3; do alive m$i && r=yes || r=no; is "m$i runs after the active one was killed" $r yes; done
+		for i in 1 2 3; do alive m$i && r=yes || r=no; is "m$i runs after the active one was killed" $r yes; [ $r = yes ] || tail -n 5 n/m$i.log; done
 		for i in 1 2 3; do spit m$i; done
 		until_ok 60 "with room writing goes on by itself" writes /a/bkt/four$full
 		checked "all that was acknowledged is there"
@@ -315,7 +317,9 @@ if part masters "masters' disks are full"; then
 	for i in 1 2 3; do spit m$i; done; sleep 1; for i in 1 2 3; do alive m$i || run m$i; done
 	until_ok 60 "all killed while full, and with room they go on" writes /a/bkt/five
 	checked "all that was acknowledged is there"
-	sleep 2; is "all masters are at the same entry" "$(s status | awk '$1 ~ /^m[123]$/ {print $6}' | sort -u | wc -l)" 1
+	# They are asked one after another, so one more entry meanwhile isn't a difference.
+	same() { s status >st; [ "$(awk '$1 ~ /^m[123]$/ {print $6}' st | sort -u | wc -l)" = 1 ] && [ "$(grep -c '^m[123] ' st)" = 3 ]; }
+	until_ok 20 "all masters are at the same entry" same
 	echo "note took $(($(date +%s) - t1)) s"
 fi
 
