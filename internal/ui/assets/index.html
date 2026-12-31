@@ -513,13 +513,13 @@
     <p class="hint" x-show="bucketForm.was">Changing copies moves data.</p>
     <template x-if="!bucketForm.was">
       <div class="stack">
-        <label class="field">Chunk size
+        <label class="field">Meant for
           <select aria-describedby="b-chunk-hint" x-model="bucketForm.chunkSize">
-            <option value="0">The cluster’s default, right for nearly everything</option>
-            <option value="65536">64 KiB</option>
-            <option value="262144">256 KiB</option>
-            <option value="1048576">1 MiB</option>
-            <option value="4194304">4 MiB, for large files only</option>
+            <option value="0">Files of all kinds</option>
+            <option value="65536">Databases and virtual disks (64 KiB chunks)</option>
+            <option value="262144">256 KiB chunks</option>
+            <option value="1048576">1 MiB chunks</option>
+            <option value="4194304">Large files only (4 MiB chunks)</option>
           </select>
           <span class="hint" id="b-chunk-hint">This can’t be changed later.</span>
         </label>

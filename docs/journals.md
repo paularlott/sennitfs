@@ -84,7 +84,7 @@ One machine with an AMD 4800U and one NVMe disk, all in one container: three mac
 | MariaDB, 16 clients | KB an insert | lower | 3.5 | **1.4** | 1.7 |
 
 - ext4 flushes the disk for each change, one to six times. SennitFS does once a second, as other machines have the change too (see "Writing to disk" in [design.md](design.md)). So it can be faster than the disk alone, and flushes some 100 times less often.
-- With chunks of 64 KiB all of it is much the same.
+- With chunks of 64 KiB all of it is much the same, as this file is small. In a large one far less is written with those: see [databases](databases.md).
 - SQLite with a journal of its own makes a file and removes it for each change. That is up to the masters, so journals here don't help it. WAL mode is ten times as fast.
 - What is in a journal is saved after 15 seconds, or 48 MB, or 5 seconds without changes. Saving after 2 seconds wrote 64.8 KB for each change of 4 KB, not 34.4.
 
