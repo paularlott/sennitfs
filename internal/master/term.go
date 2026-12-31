@@ -47,7 +47,6 @@ type term struct {
 	bal    balance
 	// toPlace are chunks with copies that belong elsewhere.
 	toPlace toPlace
-	wakes   wakes
 	hosts   map[uint64]string // by session, where it asks from
 
 	statMu sync.Mutex
@@ -73,7 +72,7 @@ func (m *Master) startTerm(epoch uint64) {
 	t := &term{m: m, log: m.log.With("epoch", epoch), epoch: epoch, begun: time.Now(), live: map[string]*live{},
 		scan: make(chan struct{}, 1), bad: make(chan wire.Bad, 1000), repairs: make(chan struct{}, m.cfg.Timing.Repairs),
 		jobs: map[meta.Hash]bool{}, late: newLate(m.cfg.Timing.LateCopies), hosts: map[uint64]string{}, pace: pace{rate: float64(m.cfg.Timing.RepairRate)},
-		toPlace: newToPlace(), wakes: newWakes(), bal: balance{pace: pace{rate: float64(m.cfg.Timing.BalanceRate)}, refused: map[diskKey]time.Time{}}}
+		toPlace: newToPlace(), bal: balance{pace: pace{rate: float64(m.cfg.Timing.BalanceRate)}, refused: map[diskKey]time.Time{}}}
 	t.ctx, t.cancel = context.WithCancel(m.ctx)
 	t.own = m.own
 	fill := &watch.Filler{State: m.state, Do: func(ctx context.Context, op string, body any) error { return m.own(ctx, op, body, nil) }}
@@ -91,7 +90,6 @@ func (m *Master) startTerm(epoch uint64) {
 	t.wg.Go(t.recording)
 	t.wg.Go(t.balancing)
 	t.wg.Go(t.placing)
-	t.wg.Go(t.waking)
 	t.wg.Go(func() { t.keeper.Run(t.ctx) })
 	t.wg.Go(func() { fill.Run(t.ctx, func(err error) { t.log.Warn("filling a cloned folder", "error", err) }) })
 }

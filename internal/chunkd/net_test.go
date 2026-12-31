@@ -203,7 +203,7 @@ func TestPackedOnTheWay(t *testing.T) {
 	}
 	stored := func(s *Server, h meta.Hash, want bool) {
 		t.Helper()
-		if _, packed, _, err := s.get(h); err != nil || packed != want {
+		if _, packed, err := s.get(h); err != nil || packed != want {
 			t.Errorf("%s has it compressed: %v, %v", s.cfg.Name, packed, err)
 		}
 	}

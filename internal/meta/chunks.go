@@ -34,11 +34,12 @@ type uses struct {
 	sizes    map[Hash]uint32 // as receipts say
 	bad      *Error
 	machines map[string]string
-	shared   bool // with files of the same bucket, so chunks are stored as well as for those
+	shared   bool  // with files of the same bucket, so chunks are stored as well as for those
+	at       int64 // when what is added was written, in Unix seconds, 0 for as long ago as it was
 }
 
 func (t *tx) newUses(bucket uint32, receipts []Receipt, ticket int64) *uses {
-	u := &uses{t: t, bucket: bucket, receipts: map[Hash][]Copy{}, chunks: map[Hash]*Chunk{}, added: map[Hash]bool{}, sizes: map[Hash]uint32{}}
+	u := &uses{t: t, bucket: bucket, at: t.now / 1e9, receipts: map[Hash][]Copy{}, chunks: map[Hash]*Chunk{}, added: map[Hash]bool{}, sizes: map[Hash]uint32{}}
 	if b, ok := t.bucketByID(bucket); ok {
 		u.b, u.copies, u.writes = b, b.Copies, b.Writes()
 	}
@@ -102,10 +103,17 @@ func (u *uses) add(h Hash, size uint32) {
 	}
 	at, found := slices.BinarySearchFunc(c.Uses, u.bucket, func(x Use, b uint32) int { return int(x.Bucket) - int(b) })
 	if !found {
-		c.Uses = slices.Insert(c.Uses, at, Use{Bucket: u.bucket})
+		x := Use{Bucket: u.bucket}
+		if u.at == 0 {
+			for _, o := range c.Uses {
+				x.At = max(x.At, o.At)
+			}
+		}
+		c.Uses = slices.Insert(c.Uses, at, x)
 	}
 	c.Uses[at].N++
-	c.Unused, c.Idle = 0, false
+	c.Uses[at].At = max(c.Uses[at].At, u.at)
+	c.Unused = 0
 }
 
 func (u *uses) enough(copies []Copy, n int) bool {
@@ -209,11 +217,11 @@ func (t *tx) addCopy(c *Chunk, n Copy, of *Bucket, instead []Stamp) {
 
 // need is how many machines a chunk is to be on: the most any bucket using it
 // asks for.
-func (t *tx) need(c *Chunk, of func(*Bucket) int) int {
+func (t *tx) need(c *Chunk, of func(*Bucket, Use) int) int {
 	n := 0
 	for _, u := range c.Uses {
 		if b, ok := t.asking(u.Bucket); ok {
-			n = max(n, of(b))
+			n = max(n, of(b, u))
 		} else {
 			n = max(n, 1) // of a deleted bucket, not purged yet
 		}
@@ -279,38 +287,93 @@ func condemn(t *tx, r *Condemn) (any, *Error) {
 	return done, nil
 }
 
-// idleChunks changes only what every bucket using a chunk has a place for.
-func idleChunks(t *tx, r *IdleChunks) (any, *Error) {
-	n := 0
-	for _, h := range r.Hashes {
-		c, ok := t.chunk(h)
-		if !ok || !c.Used() || c.Idle == r.Idle || r.Idle && t.idles(c) == nil {
-			continue
+// promote changes only what is due to be archived later than it was.
+func promote(t *tx, r *Promote) (any, *Error) {
+	out := &Promoted{From: r.From}
+	left := MaxPieces
+	for _, ino := range r.Inos {
+		i, ok := t.inode(ino)
+		if ok && i.Kind == File && i.Unlinked == 0 {
+			b, ok := t.bucketByID(i.Bucket)
+			if !ok || b.Archive == nil {
+				return nil, errf(Invalid, "the bucket has no rule for archiving, so nothing in it is archived")
+			}
+			cs := uint64(t.chunkSize(i))
+			for n := (i.Size + cs - 1) / cs; out.From < n; out.From++ {
+				if left == 0 {
+					return out, nil
+				}
+				left--
+				p, ok := t.piece(ino, out.From)
+				if !ok {
+					continue
+				}
+				if p.Size > 0 && t.written(p.Hash, b) {
+					out.Hashes = append(out.Hashes, p.Hash)
+				}
+				for _, l := range p.Layers {
+					if t.written(l.Hash, b) {
+						out.Hashes = append(out.Hashes, l.Hash)
+					}
+				}
+			}
 		}
-		c.Idle = r.Idle
-		t.save(chunkKey(h), c)
-		n++
+		out.Files, out.From = out.Files+1, 0
 	}
-	return n, nil
+	return out, nil
 }
 
-// idles says when a chunk is idle and when no longer: what the bucket has that
-// is slowest to say so. nil if one that uses it has nothing of the kind.
-func (t *tx) idles(c *Chunk) *Idling {
-	var x *Idling
-	for _, u := range c.Uses {
-		b, ok := t.asking(u.Bucket)
-		if !ok {
-			continue
-		}
-		if b.Idle == nil {
-			return nil
-		}
-		if x == nil || b.Idle.After > x.After {
-			x = b.Idle
+// written has a chunk count as written now, and says whether it was archived.
+func (t *tx) written(h Hash, b *Bucket) bool {
+	c, ok := t.chunk(h)
+	if !ok {
+		return false
+	}
+	for n := range c.Uses {
+		if u := &c.Uses[n]; u.Bucket == b.ID && u.At < t.now/1e9 {
+			was := t.aged(b, *u)
+			u.At = t.now / 1e9
+			t.save(chunkKey(h), c)
+			return was
 		}
 	}
-	return x
+	return false
+}
+
+// again notes that a piece was written with what it had.
+func (u *uses) again(p Piece) {
+	see := func(h Hash) {
+		c := u.chunk(h)
+		for n := range c.Uses {
+			if c.Uses[n].Bucket == u.bucket {
+				c.Uses[n].At = max(c.Uses[n].At, u.at)
+			}
+		}
+	}
+	if p.Size > 0 {
+		see(p.Hash)
+	}
+	for _, l := range p.Layers {
+		see(l.Hash)
+	}
+}
+
+// newest is when a file of the bucket was last written with one of these chunks.
+func (u *uses) newest(p Piece) (at int64) {
+	see := func(h Hash) {
+		for _, x := range u.chunk(h).Uses {
+			if x.Bucket == u.bucket {
+				at = max(at, x.At)
+			}
+		}
+	}
+	if p.Size > 0 {
+		see(p.Hash)
+	}
+	for _, l := range p.Layers {
+		see(l.Hash)
+	}
+	return at
 }
 
 func condemnUnused(t *tx, r *CondemnUnused) (any, *Error) {

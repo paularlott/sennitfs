@@ -434,15 +434,13 @@ Where a copy may go and which of several is in the worst place are decided in on
 - **Evening out** looks at the disks of each rule by themselves: full SSDs and empty HDDs aren't uneven if nothing may move between them. For chunks without a rule it is as before.
 - A disk being emptied is emptied within the rule. If there is no room there, a copy goes anywhere, and moves back later.
 
-### Chunks nobody reads
+### Archiving
 
-Chunk servers note when each chunk was last read by a client, in memory, about 40 bytes for each that was read in the time that matters, and save it every 5 minutes. They do so only if a bucket has a rule for idle chunks. The times are up to a fiftieth of `--idle-after` too late, so that most reads change nothing.
+With each bucket that uses a chunk its record has when a file there was last written with it, by the log's clock. A bucket with a rule for archiving asks for other places once that is long enough ago. Nothing is recorded when the time comes: every look through all chunks finds those that are due, and moves them like any that are at the wrong place, at `balance_mbps`.
 
-The active master gets these times with the lists of what is on the disks. A chunk is idle if none of its copies was read in that time, all of them were heard of, the time has passed since the oldest was stored, and reads were noted for all of it. That is an entry in the log, for many chunks at once, and the bucket's rule for idle chunks counts from then on.
+Clones take the time over from what they are made of, and so does a chunk that small changes were put together in. Writing the same content again sets it, as `sennit promote` does, which also has the chunks moved at once.
 
-Reads from disks where idle chunks are go to the active master with the next message, and it counts them in memory. Several within 10 s count as one, as a program reads a chunk in parts. When it is in use again, that is an entry too, and the chunk is moved at once. Writing a file with the same content also makes it so. No entry is made for a read as such.
-
-A crash loses up to 5 minutes of these notes. At worst a chunk goes to the slower disks too soon, and comes back when it is read.
+Chunk servers noted reads before, and chunks that were read came back by themselves. That took memory on each, a daily backup kept all in use, and nobody could tell where a file was.
 
 ### Deleting
 

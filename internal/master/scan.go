@@ -135,7 +135,7 @@ func (t *term) round() error {
 	for !last {
 		var chunks []*meta.Chunk
 		need, atOnce := map[meta.Hash]needs{}, map[meta.Hash]int{}
-		idles, going := map[meta.Hash]time.Duration{}, map[meta.Hash]bool{}
+		archived, going := map[meta.Hash]bool{}, map[meta.Hash]bool{}
 		var timing meta.Timing
 		var now int64
 		// The records first: what they had then must still be listed after.
@@ -147,8 +147,8 @@ func (t *term) round() error {
 				if v.Going(c) {
 					going[c.Hash] = true
 				}
-				if x := v.Idles(c); x != nil {
-					idles[c.Hash] = time.Duration(x.After)
+				if v.Archived(c) {
+					archived[c.Hash] = true
 				}
 			}
 			return nil
@@ -180,7 +180,7 @@ func (t *term) round() error {
 						return
 					}
 					mu.Lock()
-					for n, i := range l.Items {
+					for _, i := range l.Items {
 						// What is beyond this page is listed again after the
 						// next records are read. Used now, it would lack what
 						// was stored in between.
@@ -190,11 +190,7 @@ func (t *term) round() error {
 						if have[i.Hash] == nil {
 							have[i.Hash] = map[meta.Stamp]found{}
 						}
-						f := found{Info: i, at: d.k, since: l.Since}
-						if n < len(l.Read) {
-							f.read = l.Read[n]
-						}
-						have[i.Hash][i.Stamp] = f
+						have[i.Hash][i.Stamp] = found{Info: i, at: d.k}
 						d.after = i.Hash
 					}
 					mu.Unlock()
@@ -211,19 +207,14 @@ func (t *term) round() error {
 		}
 
 		var lost, leftovers []meta.Receipt
-		var unused, idle []meta.Hash
+		var unused []meta.Hash
 		for _, c := range chunks {
 			st.Scanned++
 			on := have[c.Hash]
 			keep := c.Copies[:0:0]
-			var use lastUse
-			heard := len(c.Copies) > 0 // of all its copies
 			for _, x := range c.Copies {
 				at, s := p.of(x)
-				f, there := on[x.Stamp]
-				if heard = heard && there; there {
-					use.add(f)
-				}
+				_, there := on[x.Stamp]
 				switch {
 				case at == up && listed[diskKey{x.Server, x.Disk}] && !there:
 					lost = append(lost, meta.Receipt{Hash: c.Hash, Copy: x})
@@ -248,11 +239,8 @@ func (t *term) round() error {
 				st.Unused++ // all its copies go soon, so none is made or taken away
 				continue
 			}
-			if after := idles[c.Hash]; c.Idle {
-				st.Idle++
-			} else if after > 0 && heard && use.idle(after) {
-				idle = append(idle, c.Hash)
-				st.Idle++
+			if archived[c.Hash] {
+				st.Archived++
 			}
 			if x := need[c.Hash]; x.wants != nil {
 				t.judgePlaced(p, c, x, atOnce[c.Hash], on, &st)
@@ -280,9 +268,6 @@ func (t *term) round() error {
 			}
 		}
 		t.strike(p, lost)
-		if err := t.idled(idle); err != nil {
-			return err
-		}
 		if len(unused) > 0 {
 			if err := t.own(t.ctx, "condemn-unused", &meta.CondemnUnused{Hashes: unused}, nil); err != nil {
 				return err
@@ -324,8 +309,7 @@ func (t *term) round() error {
 
 type found struct {
 	chunkstore.Info
-	at          diskKey
-	read, since int64 // see wire.ChunkList
+	at diskKey
 }
 
 func named(s *server, disk string) bool {

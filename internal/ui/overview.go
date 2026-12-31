@@ -70,7 +70,7 @@ type (
 		Unused       uint64   `json:"unused"`
 		Misplaced    uint64   `json:"misplaced"` // not where they belong
 		Sharing      uint64   `json:"sharing"`   // with copies on one machine
-		Idle         uint64   `json:"idle"`
+		Archived     uint64   `json:"archived"`
 		Waiting      uint64   `json:"waiting"` // just written, getting their other copies
 		Repairing    int      `json:"repairing"`
 		CopiesMade   uint64   `json:"copiesMade"`
@@ -138,7 +138,7 @@ func summarise(st *meta.Status) *overview {
 
 	rp := st.Repair
 	o.Repair = repair{Checked: max(rp.LastRound/1e6, 0), Scanned: rp.Scanned, Under: rp.Under, Over: rp.Over, Lost: rp.Lost,
-		Unused: rp.Unused, Misplaced: rp.Misplaced, Sharing: rp.Sharing, Idle: rp.Idle, Waiting: rp.Waiting, Repairing: rp.Repairing, CopiesMade: rp.CopiesMade, CopiesCut: rp.CopiesCut,
+		Unused: rp.Unused, Misplaced: rp.Misplaced, Sharing: rp.Sharing, Archived: rp.Archived, Waiting: rp.Waiting, Repairing: rp.Repairing, CopiesMade: rp.CopiesMade, CopiesCut: rp.CopiesCut,
 		LostExamples: append([]string{}, rp.LostExamples...)}
 	b := st.Balance
 	o.Balance = balance{Off: b.Off, Asked: b.Asked, Moving: b.Moving, Left: b.Left, Drains: []drain{}}

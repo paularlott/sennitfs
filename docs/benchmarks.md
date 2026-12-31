@@ -56,7 +56,20 @@ Middle of the runs, with the lowest and highest in brackets. The best is in bold
 - **SennitFS stores the same content once.** So its files had new content for each run, but where a copy within the storage is measured, as that is known content by nature. With known content 4 GB are written in 6 s.
 - **MooseFS moves deleted files to a trash**, for 24 hours by default.
 - **Reading here and there** is mostly a question of how much of the 256 MB file fits in the memory of the mount. With `--content-cache-mb 512` instead of 128 SennitFS read 44,600 and 24,200 times a second in the same test. The other two weren't given more memory.
-- **The client stores chunks as well**, with all three systems. With 2 copies on 3 machines two of three reads find one on their own machine, which needs no network. **With many servers, or a client that stores nothing, that is rare or never so.** Then all three would be slower, and in what order wasn't measured.
+- **The client stores chunks as well**, with all three systems. With 2 copies on 3 machines two of three reads find one on their own machine, which needs no network. **With many servers, or a client that stores nothing, that is rare or never so.** For SennitFS that was measured with `a3eef21`, by emptying the client's own disk first. The other two weren't tried like that:
+
+  | Test | Unit | Better | Stores chunks | Stores nothing |
+  | --- | --- | --- | --- | --- |
+  | 4 KB written, each synced, two runs | writes a second | higher | 2,403, 2,481 | 2,159, 2,148 |
+  | The same, 8 at once in one file, two runs | writes a second | higher | 1,937, 2,427 | 1,574, 1,618 |
+  | 4 KB read here and there, 4 at once, two runs | reads a second | higher | 11,196, 13,373 | 14,142, 12,426 |
+  | SQLite in WAL mode, two runs | inserts a second | higher | 1,301, 1,305 | 1,173, 1,215 |
+  | MariaDB, 1 client, two runs | inserts a second | higher | 1,632, 1,814 | 1,680, 1,670 |
+  | MariaDB, 16 clients, two runs | inserts a second | higher | 7,273, 7,304 | 7,335, 7,273 |
+  | 4 GB written, three runs | seconds | lower | 18.0 to 18.4 ⁵ | 20.2 to 20.5 |
+  | 4 GB read, nothing cached, three runs | seconds | lower | 7.4 to 7.6 ⁵ | 15.3 to 15.6 |
+
+  ⁵ With `e3a66e5`, the version before. Reading 4 GB takes 14 s at best over this network, so there it is the network that sets the time. While the client stored nothing its disk was still busy deleting what it had, which may have cost a little.
 - **Reading here and there is somewhat faster since then**, which wasn't measured on these servers yet: 16 KiB are compressed by themselves instead of 64, and a block is found and sent with less waiting ([design.md](design.md#reading)). On another server, with three servers of SennitFS and a mount in one container, a link of 2.5 Gbit/s with a ping of 0.51 ms simulated, a file of 256 MB, blocks of 4 KB and 4 readers, in reads a second:
 
   | | Better | Before | Now |

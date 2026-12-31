@@ -194,7 +194,7 @@
             <div><dt>Unused</dt><dd x-text="count('unused')"></dd></div>
             <div x-show="status.repair.misplaced"><dt>At the wrong place</dt><dd x-text="count('misplaced')"></dd></div>
             <div x-show="status.repair.sharing"><dt>With copies on one machine</dt><dd x-text="count('sharing')"></dd></div>
-            <div x-show="status.repair.idle"><dt>Idle</dt><dd x-text="count('idle')"></dd></div>
+            <div x-show="status.repair.archived"><dt>Archived</dt><dd x-text="count('archived')"></dd></div>
             <div><dt>Repairing now</dt><dd x-text="number(status.repair.repairing)"></dd></div>
           </dl>
           <p class="dim pad" x-text="checkedText()"></p>
@@ -245,11 +245,11 @@
           <label class="field">A write waits for
             <input type="number" required min="1" max="9" x-model="bucketForm.writeCopies">
           </label>
-          <label class="field">Copies of idle chunks (optional)
-            <input type="text" maxlength="500" placeholder="3 hdd" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="bucketForm.idleRule">
+          <label class="field">Archive copies (optional)
+            <input type="text" maxlength="500" placeholder="3 hdd" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="bucketForm.archiveRule">
           </label>
-          <label class="field">Idle when not read for (days)
-            <input type="number" required min="0.001" step="any" x-model="bucketForm.idleDays">
+          <label class="field">Archived when not written for (days)
+            <input type="number" required min="0.001" step="any" x-model="bucketForm.archiveDays">
           </label>
           <label class="field">Owner uid
             <input type="number" required min="0" max="4294967295" x-model="bucketForm.uid">
@@ -292,7 +292,7 @@
             <template x-for="b in buckets" :key="b.name">
               <tr>
                 <td data-label="Name"><a class="strong any" :href="bucketLink(b)" x-text="b.name"></a></td>
-                <td class="num" data-label="Copies"><span x-text="copiesText(b)"></span><br x-show="b.idle"><span class="dim" x-text="idleText(b)"></span></td>
+                <td class="num" data-label="Copies"><span x-text="copiesText(b)"></span><br x-show="b.archive"><span class="dim" x-text="archiveText(b)"></span></td>
                 <td class="num" data-label="Items" x-text="number(b.items)"></td>
                 <td class="num" data-label="Size" x-text="bytes(b.bytes)"></td>
                 <td data-label="Owner" x-text="b.uid + ':' + b.gid"></td>
@@ -439,11 +439,11 @@
         <option value="7">7</option><option value="8">8</option><option value="9">9</option>
       </select>
     </label>
-    <label class="field" x-show="asksCopies()">Copies of idle chunks, empty to leave them where they are
-      <input type="text" maxlength="500" placeholder="3 hdd" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="ask.idleRule">
+    <label class="field" x-show="asksCopies()">Archive copies, empty to leave chunks where they are
+      <input type="text" maxlength="500" placeholder="3 hdd" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="ask.archiveRule">
     </label>
-    <label class="field" x-show="asksCopies() && ask.idleRule">Idle when not read for (days)
-      <input type="number" min="0.001" step="any" x-model="ask.idleDays">
+    <label class="field" x-show="asksCopies() && ask.archiveRule">Archived when not written for (days)
+      <input type="number" min="0.001" step="any" x-model="ask.archiveDays">
     </label>
     <p class="dim" x-show="asksCopies()" x-text="tagsText()"></p>
     <label class="field" x-show="asksTags()">Tags

@@ -34,8 +34,8 @@ type rig struct {
 	stored  map[diskKey]map[meta.Stamp]meta.Hash
 	pulls   int
 	join    func(id string, disks int)
-	since   int64 // see wire.ChunkList
-	read    map[meta.Hash]int64
+	ago     time.Duration                            // that much earlier entries say they are
+	ahead   time.Duration                            // that much later entries say they are
 	noSync  bool                                     // the chunk servers don't know of it
 	synced  map[meta.Stamp]bool                      // copies flushed since they were made
 	fail    func(what, server string) error          // "pull", "condemn" (of the master, with no server)
@@ -66,7 +66,7 @@ func newRig(t *testing.T, copies int, disks ...int) *rig {
 	m.cfg.Timing.defaults()
 	ctx, cancel := context.WithCancel(context.Background())
 	x := &term{m: m, log: slog.New(slog.DiscardHandler), epoch: 1, begun: time.Now(), ctx: ctx, cancel: cancel, live: map[string]*live{},
-		jobs: map[meta.Hash]bool{}, late: newLate(1), toPlace: newToPlace(), wakes: newWakes(), repairs: make(chan struct{}, 8), scan: make(chan struct{}, 1), bad: make(chan wire.Bad, 100),
+		jobs: map[meta.Hash]bool{}, late: newLate(1), toPlace: newToPlace(), repairs: make(chan struct{}, 8), scan: make(chan struct{}, 1), bad: make(chan wire.Bad, 100),
 		pace: pace{rate: 1e15}, bal: balance{pace: pace{rate: 1e15}, refused: map[diskKey]time.Time{}}}
 	x.own = r.own
 	r.term = x
@@ -140,16 +140,13 @@ func (r *rig) serve(mux *http.ServeMux, id string) {
 	wire.Handle(mux, "/chunks/list", func(_ context.Context, l *wire.ListChunks) (any, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		out := &wire.ChunkList{Since: r.since}
+		out := &wire.ChunkList{}
 		for s, h := range r.stored[diskKey{id, l.Disk}] {
 			if bytes.Compare(h[:], l.After[:]) > 0 {
 				out.Items = append(out.Items, chunkstore.Info{Hash: h, Stamp: s, Size: piece, StoredAt: 1000})
 			}
 		}
 		slices.SortFunc(out.Items, func(a, b chunkstore.Info) int { return bytes.Compare(a.Hash[:], b.Hash[:]) })
-		for _, i := range out.Items {
-			out.Read = append(out.Read, r.read[i.Hash])
-		}
 		return out, nil
 	})
 	wire.Handle(mux, "/chunks/verify", func(_ context.Context, v *wire.Verify) (any, error) {
@@ -188,7 +185,7 @@ func (r *rig) put(c meta.Copy, h meta.Hash) {
 
 func (r *rig) apply(op string, body any) *meta.Reply {
 	cmd := meta.NewCommand(op, body)
-	cmd.Now = time.Now().UnixNano()
+	cmd.Now = time.Now().Add(r.ahead).UnixNano()
 	r.log.Lock() // one after the other, as in the real one
 	defer r.log.Unlock()
 	res, err := r.state.Apply([]mlog.Entry{{Index: r.index + 1, Epoch: 1, Data: meta.Encode(cmd)}})
@@ -264,7 +261,7 @@ func (r *rig) write(n int, on ...diskKey) (hashes []meta.Hash) {
 			d.Free -= piece
 		}
 		r.must("put-object", &meta.PutObject{Bucket: "files", Path: h.String(), Pieces: []meta.Piece{{Hash: h, Size: piece}}, Size: piece,
-			Receipts: receipts, Ticket: time.Now().UnixNano()})
+			Receipts: receipts, Ticket: time.Now().Add(r.ahead).UnixNano()})
 		hashes = append(hashes, h)
 	}
 	return hashes

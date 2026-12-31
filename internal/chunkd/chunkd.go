@@ -82,7 +82,6 @@ type Server struct {
 	read, reads, written, writes, copied, copiesHad atomic.Uint64
 
 	meter meter
-	idle  *reads // when chunks were read, if that matters
 
 	mu    sync.Mutex
 	epoch uint64
@@ -113,7 +112,6 @@ func New(cfg Config) (*Server, error) {
 	if err := os.MkdirAll(cfg.State, 0700); err != nil {
 		return nil, err
 	}
-	s.idle = newReads(readsFile(cfg.State))
 	var err error
 	if s.known, err = openKnown(cfg.State); err != nil {
 		return nil, err
@@ -210,7 +208,6 @@ func (s *Server) knownDisk(path string) (id string, err error) {
 
 func (s *Server) Start() {
 	s.wg.Go(s.hello)
-	s.wg.Go(s.savingReads)
 	s.wg.Go(s.oldJournals)
 	for _, d := range s.disks {
 		s.wg.Go(func() { s.watch(d) })
@@ -380,7 +377,7 @@ func (s *Server) traffic() meta.Traffic {
 // hello keeps the active master told that this server is here.
 func (s *Server) hello() {
 	for {
-		h := &wire.Hello{Instance: s.instance, Server: meta.Server{ID: s.cfg.Name, Machine: s.cfg.Machine, Addr: s.cfg.Addr}, Second: s.cfg.Second, Traffic: s.traffic(), Read: s.idle.telling(), KeysSum: s.known.sum()}
+		h := &wire.Hello{Instance: s.instance, Server: meta.Server{ID: s.cfg.Name, Machine: s.cfg.Machine, Addr: s.cfg.Addr}, Second: s.cfg.Second, Traffic: s.traffic(), KeysSum: s.known.sum()}
 		h.Disks, h.Server.Disks = s.status()
 		ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
 		var w wire.Welcome
@@ -399,7 +396,6 @@ func (s *Server) hello() {
 			s.mu.Lock()
 			s.draining = w.Draining
 			s.mu.Unlock()
-			s.idle.welcome(w.Keep, w.Watch)
 			if err := s.known.told(&w, sent); err != nil {
 				s.log.Error("saving which keys are good", "error", err)
 			}
@@ -478,24 +474,24 @@ func score(h meta.Hash, disk string, free uint64) float64 {
 
 // get returns a chunk as it is stored, which can be compressed, and the disk it
 // is on.
-func (s *Server) get(h meta.Hash) (b []byte, packed bool, disk string, err error) {
-	disk, err = s.find(func(st chunkstore.Store) (e error) { b, packed, e = st.GetPacked(h); return e })
-	return b, packed, disk, err
+func (s *Server) get(h meta.Hash) (b []byte, packed bool, err error) {
+	err = s.find(func(st chunkstore.Store) (e error) { b, packed, e = st.GetPacked(h); return e })
+	return b, packed, err
 }
 
 // find reads a chunk by fn from the disk it is on.
-func (s *Server) find(fn func(chunkstore.Store) error) (disk string, err error) {
-	err = chunkstore.ErrNotFound
+func (s *Server) find(fn func(chunkstore.Store) error) error {
+	err := chunkstore.ErrNotFound
 	for _, d := range s.disks {
-		e := d.use(func(st chunkstore.Store) error { disk = st.ID(); return fn(st) })
+		e := d.use(fn)
 		if e == nil {
-			return disk, nil
+			return nil
 		}
 		if !errors.Is(e, chunkstore.ErrNotFound) {
 			err = e
 		}
 	}
-	return "", err
+	return err
 }
 
 // Register adds this server's requests to mux.
@@ -572,7 +568,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 			wire.Fail(w, err)
 			return
 		}
-		b, packed, disk, err := s.get(h)
+		b, packed, err := s.get(h)
 		if err != nil {
 			wire.Fail(w, err)
 			return
@@ -580,7 +576,6 @@ func (s *Server) Register(mux *http.ServeMux) {
 		if r.Header.Get(wire.Copying) == "" {
 			s.read.Add(uint64(len(b)))
 			s.reads.Add(1)
-			s.idle.note(h, disk)
 		}
 		wire.AnswerChunk(w, b, packed)
 	})
@@ -595,14 +590,13 @@ func (s *Server) Register(mux *http.ServeMux) {
 			return
 		}
 		var p *chunkstore.Part
-		disk, err := s.find(func(st chunkstore.Store) (e error) { p, e = st.GetPart(h, int(off), int(n)); return e })
+		err = s.find(func(st chunkstore.Store) (e error) { p, e = st.GetPart(h, int(off), int(n)); return e })
 		if err != nil {
 			wire.Fail(w, err)
 			return
 		}
 		s.read.Add(uint64(len(p.Data)))
 		s.reads.Add(1)
-		s.idle.note(h, disk)
 		wire.AnswerPart(w, p)
 	})
 	s.registerCopies(mux)
@@ -614,7 +608,6 @@ func (s *Server) Register(mux *http.ServeMux) {
 		}
 		l := &wire.ChunkList{}
 		err := d.use(func(st chunkstore.Store) (err error) { l.Items, err = st.List(r.After, min(r.Max, 5000)); return err })
-		l.Read, l.Since = s.idle.of(l.Items)
 		return l, err
 	})
 	wire.Handle(mux, "/chunks/verify", func(_ context.Context, r *wire.Verify) (any, error) {
@@ -679,7 +672,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 			var packed bool
 			if from.ID == s.cfg.Name {
 				// From one of its disks to another.
-				b, packed, _, err = s.get(r.Hash)
+				b, packed, err = s.get(r.Hash)
 			} else {
 				b, packed, err = s.fetch(ctx, r.Hash, from, r.Second[from.ID])
 			}

@@ -186,6 +186,7 @@ func fold(t *tx, r *Fold) (any, *Error) {
 		}
 	}
 	u := t.newUses(i.Bucket, r.Receipts, r.Ticket)
+	u.at = u.newest(p) // this isn't writing
 	u.addPiece(n)
 	u.dropPiece(p)
 	if err := u.finish(); err != nil {

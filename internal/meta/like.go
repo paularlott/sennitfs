@@ -294,7 +294,7 @@ func fill(t *tx, r *Fill) (any, *Error) {
 		}
 		if u == nil {
 			u = t.newUses(to.Bucket, nil, 0)
-			u.shared, bucket = true, to.Bucket
+			u.shared, u.at, bucket = true, 0, to.Bucket
 		}
 		// more gives a new file pieces of the one it is like, and says whether
 		// that was all.

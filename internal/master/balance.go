@@ -174,8 +174,8 @@ func (t *term) pools(p *place) (l [][]diskKey) {
 	t.view(func(v *meta.View) error {
 		for _, b := range v.Buckets() {
 			groups := b.Rule(false)
-			if b.Idle != nil {
-				groups = append(slices.Clone(groups), b.Idle.Groups...)
+			if b.Archive != nil {
+				groups = append(slices.Clone(groups), b.Archive.Groups...)
 			}
 			for _, g := range groups {
 				g.N = 1

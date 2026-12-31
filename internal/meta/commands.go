@@ -97,15 +97,15 @@ type (
 		// changed later.
 		ChunkSize uint32 `msgpack:"cs,omitempty"`
 		// Groups, instead of Copies, say where they belong as well.
-		Groups []Group `msgpack:"gs,omitempty"`
-		Idle   *Idling `msgpack:"id,omitempty"`
+		Groups  []Group    `msgpack:"gs,omitempty"`
+		Archive *Archiving `msgpack:"id,omitempty"`
 	} // Bucket
 	UpdateBucket struct { // what is 0 or nil stays as it is
-		Name        string  `msgpack:"n"`
-		Copies      int     `msgpack:"c"` // on any disks
-		WriteCopies int     `msgpack:"wc,omitempty"`
-		Groups      []Group `msgpack:"gs,omitempty"`
-		Idle        *Idling `msgpack:"id,omitempty"` // with no groups for none
+		Name        string     `msgpack:"n"`
+		Copies      int        `msgpack:"c"` // on any disks
+		WriteCopies int        `msgpack:"wc,omitempty"`
+		Groups      []Group    `msgpack:"gs,omitempty"`
+		Archive     *Archiving `msgpack:"id,omitempty"` // with no groups for none
 	} // Bucket
 	DeleteBucket struct {
 		Name string `msgpack:"n"`
@@ -402,6 +402,19 @@ type (
 		Key string `msgpack:"k"`
 	}
 
+	// Promote has the content of files count as written now, from piece From of
+	// the first on, as far as one entry goes.
+	Promote struct {
+		Inos []uint64 `msgpack:"i"`
+		From uint64   `msgpack:"f,omitempty"`
+	}
+	// Promoted says how many files are done, and where to go on in the next.
+	Promoted struct {
+		Files  int
+		From   uint64
+		Hashes []Hash // that belong elsewhere now
+	}
+
 	// The rest come from the active master itself.
 	PutServer struct {
 		Server Server `msgpack:"s"`
@@ -418,11 +431,6 @@ type (
 		Disk   string   `msgpack:"k,omitempty"`
 		Add    []string `msgpack:"a,omitempty"`
 		Remove []string `msgpack:"r,omitempty"`
-	}
-	// IdleChunks notes that chunks haven't been read for long, or were.
-	IdleChunks struct {
-		Hashes []Hash `msgpack:"h"`
-		Idle   bool   `msgpack:"i"`
 	}
 	ForgetServer struct { // only one with no copies left
 		ID string `msgpack:"i"`

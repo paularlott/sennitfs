@@ -152,19 +152,20 @@ sennit bucket copies media "3 ssd"        # what is there moves
 - A tag that no disk has is refused in a rule, with a list of those there are.
 - Tags are kept by the masters: no configuration to change and nothing to restart. The UI shows and sets them, and `sennit server list` shows them, with how full each disk is.
 
-### Chunks that nobody reads: SSD to HDD and back
+### Archiving: SSD to HDD
 
 ```bash
-sennit bucket copies media "2 ssd" --idle-copies "3 hdd" --idle-after 7d
+sennit bucket copies media "2 ssd" --archive-copies "3 hdd" --archive-after 7d
+sennit promote media:2026/trip      # a file, or all in a folder, back to SSD
 ```
 
-Chunks not read for 7 days move to HDD. One that is read twice within 15 minutes moves back (`--wake-reads`, `--wake-within`). `--idle-copies none` ends it.
+New files go to SSD. What wasn't written for 7 days moves to HDD. `--archive-copies none` ends it, and without a rule nothing is archived.
 
-- **It goes by chunk, not by file.** Of a large file only the parts that are read come back.
-- **Anything that reads all content keeps all of it in use**, such as a daily backup of the files. So does `rsync --checksum`; without that option it reads only what changed.
-- Reads that a client answers from its own memory aren't seen. A file read all the time but never fetched again can go to HDD, and is still read from memory.
-- A disk cache (`--disk-cache`) answers more of them, so it makes that more likely.
-- After it is switched on nothing moves until the time has passed once, as nobody knows what was read before.
+- **Only writing counts, not reading.** So a backup or a search changes nothing, and it can be told beforehand where a file will be. Renaming, `chmod`, `chown` and `sennit clone` don't count either: a clone is as old as what it was made from.
+- **Two things bring content back:** writing it again, and `sennit promote`. Both start the time anew.
+- **It goes by chunk, not by file.** Of a large file only the parts that are written come back.
+- **Leave the rule off a bucket whose files are read a lot but seldom written**, such as the code of a website. Else they are read from HDD after that time.
+- Files that share a chunk in one bucket share its time: the latest counts. **Buckets go by their own rule and time**, so a chunk used by two can be on SSD for one and on HDD for the other. Copies are on different machines, so with few of them each bucket gets a part of what it asks for.
 
 ## Disks and servers that come and go
 
@@ -172,7 +173,7 @@ Add a chunk server or a disk, or change a disk's limit, and chunks move by thems
 
 ```bash
 sennit server drain node2 /mnt/ssd1   # empty one disk, or leave out the folder for the whole server
-sennit status                         # "empty, can be taken away"
+sennit status                         # "nothing there is needed any more, can be taken away"
 sennit server balance                 # even out now, --stop to stop it
 ```
 
@@ -386,7 +387,7 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/locks.sh` | Locks between two mounts, while the active master is killed, and after a mount that has one is |
 | `test/network.sh` | Three machines on two networks: what goes over which, with the second one down, and after a lost disk |
 | `test/balance.sh` | Chunks moving: a server and a disk added, a limit shrunk, a disk drained, with the active master and a chunk server killed meanwhile |
-| `test/place.sh` | Copies by tags: rules change, idle chunks move and come back, copies share a server and part, with the active master and a chunk server killed meanwhile |
+| `test/place.sh` | Copies by tags: rules change, old chunks are archived and come back, copies share a server and part, with the active master and a chunk server killed meanwhile |
 | `test/cache.sh` | A disk cache that two mounts share: read with all chunk servers stopped, pruned, damaged, and its disk full |
 | `test/db.sh` | How fast MariaDB, SQLite and small synced writes are on a mount, and that nothing is lost when they are killed |
 | `test/read.sh` | How fast small reads here and there, a large file and many small files are with nothing cached, over a network with a delay |

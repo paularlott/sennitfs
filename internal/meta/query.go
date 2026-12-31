@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 )
 
 // View is the state at one moment, for reading.
@@ -35,6 +36,7 @@ func (s *State) View(fn func(*View) error) (err error) {
 	if x, ok := load[Timing](t, key(kInfo, []byte("timing"))); ok {
 		t.time = *x
 	}
+	t.now = max(t.info.Now, time.Now().UnixNano())
 	return fn(&View{t})
 }
 
@@ -327,7 +329,7 @@ func (v *View) copies(ino uint64, h Hash) []Copy {
 
 func (v *View) Chunk(h Hash) (*Chunk, bool) { return v.t.chunk(h) }
 func (v *View) Need(c *Chunk) int {
-	return v.t.need(c, func(b *Bucket) int { return Total(b.Rule(c.Idle && v.t.idles(c) != nil)) })
+	return v.t.need(c, func(b *Bucket, u Use) int { return Total(b.Rule(v.t.aged(b, u))) })
 }
 
 // Going says whether a chunk is only in files of deleted buckets, which are still
@@ -336,11 +338,18 @@ func (v *View) Going(c *Chunk) bool {
 	return c.Used() && !slices.ContainsFunc(c.Uses, func(u Use) bool { _, ok := v.t.asking(u.Bucket); return ok })
 }
 
-// Idles says when a chunk is idle, nil if never.
-func (v *View) Idles(c *Chunk) *Idling { return v.t.idles(c) }
+// Archived says whether a chunk is where a bucket keeps what was written long ago.
+func (v *View) Archived(c *Chunk) bool {
+	return slices.ContainsFunc(c.Uses, func(u Use) bool {
+		b, ok := v.t.asking(u.Bucket)
+		return ok && v.t.aged(b, u)
+	})
+}
 
 // NeedNow is Need for the copies that a write waits for.
-func (v *View) NeedNow(c *Chunk) int { return v.t.need(c, (*Bucket).Writes) }
+func (v *View) NeedNow(c *Chunk) int {
+	return v.t.need(c, func(b *Bucket, _ Use) int { return b.Writes() })
+}
 
 // Chunks walks the records of chunks after a hash.
 func (v *View) Chunks(after *Hash, max int) (list []*Chunk) {

@@ -200,14 +200,14 @@ type (
 		Lost      uint64 // chunks in use with no copy recorded
 		Unused    uint64
 		// Misplaced have copies elsewhere than their buckets ask for, Sharing
-		// several on one machine as there are too few, and Idle weren't read for
+		// several on one machine as there are too few, and Archived weren't written for
 		// long. Placed counts moves to where copies belong.
-		Misplaced, Sharing, Idle, Placed uint64
-		Waiting                          uint64 // chunks just written that get their other copies now
-		Repairing                        int
-		CopiesMade                       uint64 // since this master became active
-		CopiesCut                        uint64
-		LostExamples                     []string
+		Misplaced, Sharing, Archived, Placed uint64
+		Waiting                              uint64 // chunks just written that get their other copies now
+		Repairing                            int
+		CopiesMade                           uint64 // since this master became active
+		CopiesCut                            uint64
+		LostExamples                         []string
 		// Unknown are chunks from before the cluster was rescued from a copy of
 		// its metadata, which that doesn't have.
 		Unknown, UnknownBytes uint64

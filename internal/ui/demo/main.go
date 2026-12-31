@@ -104,7 +104,7 @@ func (c *cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 		{ID: "m3", Addr: "10.0.0.13:7000", Mode: "following", Epoch: 195, LastIndex: 48209, Applied: 48209, Reachable: true, SecondsSinceSeen: 0.3},
 	}
 	st.Balance = meta.BalanceStatus{Asked: c.asked.Load(), Moving: true, Left: 184e9}
-	st.Repair = meta.RepairStatus{Scanned: 812345, LastRound: time.Now().Add(-40 * time.Second).UnixNano(), Unused: 214, Misplaced: 512, Idle: 90211, CopiesMade: 1302, CopiesCut: 96}
+	st.Repair = meta.RepairStatus{Scanned: 812345, LastRound: time.Now().Add(-40 * time.Second).UnixNano(), Unused: 214, Misplaced: 512, Archived: 90211, CopiesMade: 1302, CopiesCut: 96}
 	for n := range st.Servers {
 		s := &st.Servers[n]
 		s.Traffic = c.done[n]
@@ -198,7 +198,7 @@ func seed(ctx context.Context, cl *client.Client) error {
 	}
 	buckets := []meta.CreateBucket{
 		{Name: "backups", Copies: 3, Groups: []meta.Group{{N: 2, Any: [][]string{{"ssd"}}}, {N: 1, Any: [][]string{{"dc=mel", "hdd"}}}},
-			Idle: &meta.Idling{Groups: []meta.Group{{N: 3, Any: [][]string{{"hdd"}}}}}},
+			Archive: &meta.Archiving{Groups: []meta.Group{{N: 3, Any: [][]string{{"hdd"}}}}}},
 		{Name: "media", Copies: 2, UID: 1000, GID: 1000},
 		{Name: "scratch", Copies: 1, UID: 1000, GID: 100, FileMode: 0664, DirMode: 02775},
 	}

@@ -422,12 +422,12 @@ func TestBuckets(t *testing.T) {
 	if s := o.Servers[0]; !slices.Equal(s.Tags, []string{"dc=mel", "hdd"}) || !slices.Equal(s.Disks[0].Tags, []string{"ssd"}) {
 		t.Errorf("tags %+v", s)
 	}
-	r.ok("PATCH", "/api/buckets/media", `{"rule":"1 ssd+dc=mel, 2","writeCopies":2,"idle":{"rule":"3","after":3600}}`, &b)
-	if b.Rule != "1 ssd+dc=mel, 2" || b.Copies != 3 || b.Idle == nil || b.Idle.Rule != "3" || b.Idle.After != 3600 || b.Idle.Reads != 2 || b.Idle.Within != 900 {
-		t.Errorf("%+v %+v", b, b.Idle)
+	r.ok("PATCH", "/api/buckets/media", `{"rule":"1 ssd+dc=mel, 2","writeCopies":2,"archive":{"rule":"3","after":3600}}`, &b)
+	if b.Rule != "1 ssd+dc=mel, 2" || b.Copies != 3 || b.Archive == nil || b.Archive.Rule != "3" || b.Archive.After != 3600 {
+		t.Errorf("%+v %+v", b, b.Archive)
 	}
-	r.ok("PATCH", "/api/buckets/media", `{"rule":"3","idle":{"rule":""}}`, &b)
-	if b.Rule != "3" || b.Idle != nil {
+	r.ok("PATCH", "/api/buckets/media", `{"rule":"3","archive":{"rule":""}}`, &b)
+	if b.Rule != "3" || b.Archive != nil {
 		t.Errorf("%+v", b)
 	}
 	r.put("media", "a.txt", []byte("hello"))

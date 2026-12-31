@@ -172,61 +172,71 @@ func newServer(t *testing.T, r *rig, id string, disks int) time.Time {
 	return r.term.live[id].seen
 }
 
-func TestIdle(t *testing.T) {
+func TestArchive(t *testing.T) {
 	r := newRig(t, 2, 2, 2, 2)
 	r.term.m.cfg.Timing.NoBalance = true
 	for _, s := range []string{"s1", "s2", "s3"} {
 		r.tag(s, s+"-d0", "ssd")
 		r.tag(s, s+"-d1", "hdd")
 	}
-	now := time.Now().Unix()
-	r.must("bucket-update", &meta.UpdateBucket{Name: "files", Groups: groups(t, "2 ssd"),
-		Idle: &meta.Idling{Groups: groups(t, "3 hdd"), After: int64(time.Hour)}})
-	l := r.write(10, diskKey{"s1", "s1-d0"}, diskKey{"s2", "s2-d0"})
-	hot, cold := l[:4], l[4:]
-	r.read = map[meta.Hash]int64{}
-	for _, h := range hot {
-		r.read[h] = now - 1800
+	rule := &meta.Archiving{Groups: groups(t, "3 hdd"), After: int64(time.Hour)}
+	on := []diskKey{{"s1", "s1-d0"}, {"s2", "s2-d0"}}
+	fast, slow := map[string]int{"ssd": 2, "hdd": 0}, map[string]int{"ssd": 0, "hdd": 3}
+	r.must("bucket-update", &meta.UpdateBucket{Name: "files", Groups: groups(t, "2 ssd"), Archive: rule})
+	r.must("bucket-create", &meta.CreateBucket{Name: "other", Copies: 2, Groups: groups(t, "2 ssd")})
+	old := r.write(6, on...)
+	put := func(bucket string, h meta.Hash) {
+		t.Helper()
+		r.must("put-object", &meta.PutObject{Bucket: bucket, Path: "again/" + h.String(), Pieces: []meta.Piece{{Hash: h, Size: piece}}, Size: piece, Ticket: time.Now().Add(r.ahead).UnixNano()})
 	}
-	r.since = 0 // nobody noted reads
+	put("other", old[0])
+	r.ahead = 150 * time.Minute
+	young := r.write(4, on...)
+	put("files", old[1])
+	r.ahead = 3 * time.Hour
 	r.work()
-	r.have("not known", l, map[string]int{"ssd": 2, "hdd": 0})
-	r.since = now - 1800 // not for long enough
-	r.work()
-	r.have("noted since lately", l, map[string]int{"ssd": 2, "hdd": 0})
-	r.since = now - 7200
-	r.work()
-	r.have("idle", cold, map[string]int{"ssd": 0, "hdd": 3})
-	r.have("read lately", hot, map[string]int{"ssd": 2, "hdd": 0})
-	if r.term.stat.Idle != 6 {
-		t.Error("status says", r.term.stat)
+	r.have("written long ago", old[2:], slow)
+	r.have("written lately", young, fast)
+	r.have("written again before it was due", old[1:2], fast)
+	// Each bucket gets what it asks for as far as there are machines, of which
+	// three have these disks.
+	r.have("not archived in another bucket", old[:1], map[string]int{"ssd": 1, "hdd": 2})
+	if n := r.term.stat.Archived; n != 5 {
+		t.Error("status says", n)
 	}
 
-	at := time.Now()
-	x := r.term
-	if up := x.awake(cold[:2], at); len(up) > 0 {
-		t.Error("in use after one read")
-	}
-	if up := x.awake(cold[:1], at.Add(16*time.Minute)); len(up) > 0 {
-		t.Error("in use after two reads far apart")
-	}
-	up := x.awake([]meta.Hash{cold[0], hot[0]}, at.Add(20*time.Minute))
-	if !slices.Equal(up, cold[:1]) {
-		t.Fatal("in use", up)
-	}
-	r.must("chunks-idle", &meta.IdleChunks{Hashes: up})
-	r.since = now // else it is idle at once, as here the reads aren't noted
+	put("files", old[2])
 	r.work()
-	r.have("read again", cold[:1], map[string]int{"ssd": 2, "hdd": 0})
-	r.have("still idle", cold[1:], map[string]int{"ssd": 0, "hdd": 3})
+	r.have("written again", old[2:3], fast)
+	r.have("still archived", old[3:], slow)
 
-	w := x.welcome(&x.live["s1"].hello, nil)
-	if w.Keep != time.Hour || !slices.Equal(w.Watch, []string{"s1-d1"}) {
-		t.Error("to note", w)
+	ino := func(h meta.Hash) (n uint64) {
+		r.state.View(func(v *meta.View) error {
+			b, _ := v.Bucket("files")
+			i, err := v.Lookup(b.Root, h.String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			n = i.Ino
+			return nil
+		})
+		return n
 	}
-	r.must("bucket-update", &meta.UpdateBucket{Name: "files", Idle: &meta.Idling{}})
+	x := r.apply("promote", &meta.Promote{Inos: []uint64{ino(old[3]), ino(young[0])}})
+	var did meta.Promoted
+	if x.Err != nil || meta.Decode(x.Body, &did) != nil || did.Files != 2 || !slices.Equal(did.Hashes, old[3:4]) {
+		t.Fatal("promoted", did, x.Err)
+	}
 	r.work()
-	r.have("no idle rule", l, map[string]int{"ssd": 2, "hdd": 0})
+	r.have("promoted", old[3:4], fast)
+	r.have("not promoted", old[4:], slow)
+
+	r.must("bucket-update", &meta.UpdateBucket{Name: "files", Archive: &meta.Archiving{}})
+	r.work()
+	r.have("no rule any more", append(old, young...), fast)
+	if x := r.apply("promote", &meta.Promote{Inos: []uint64{ino(old[3])}}); meta.CodeOf(x.Err) != meta.Invalid {
+		t.Error("promoted without a rule:", x.Err)
+	}
 }
 
 // Whatever is asked for in whatever order, all ends up where it belongs as far

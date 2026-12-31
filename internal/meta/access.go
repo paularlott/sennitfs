@@ -175,6 +175,15 @@ var commands = map[string]access{
 	})},
 	"clone": {forFiles, in(func(s *scope, r *Clone) *Error { return firstOf(s.file(r.From, false), s.file(r.Ino, true)) })},
 
+	"promote": {forFiles, in(func(s *scope, r *Promote) *Error {
+		for _, ino := range r.Inos {
+			if err := s.file(ino, true); err != nil {
+				return err
+			}
+		}
+		return nil
+	})},
+
 	"upload-start": {forFiles, in(func(s *scope, r *StartUpload) *Error { return s.bucket(r.Bucket, true) })},
 	"upload-part": {forFiles, in(func(s *scope, r *PutPart) *Error {
 		return firstOf(s.upload(r.Upload, true), s.file(r.Part.Ino, true))
@@ -211,7 +220,6 @@ var commands = map[string]access{
 	"server-put":        {forMaster, nil},
 	"copies-add":        {forMaster, nil},
 	"copies-lose":       {forMaster, nil},
-	"chunks-idle":       {forMaster, nil},
 	"condemn":           {forMaster, nil},
 	"condemn-unused":    {forMaster, nil},
 	"condemn-leftovers": {forMaster, nil},

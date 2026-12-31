@@ -25,7 +25,7 @@ func main() {
 		},
 		Commands: []*cli.Command{
 			devCommand, runCommand, keyCommand, connecting(mountCommand),
-			connecting(cloneCommand), connecting(statusCommand), connecting(bucketCommand), connecting(userCommand), connecting(serverCommand), connecting(masterCommand),
+			connecting(cloneCommand), connecting(promoteCommand), connecting(statusCommand), connecting(bucketCommand), connecting(userCommand), connecting(serverCommand), connecting(masterCommand),
 			cli.GenerateCompletionCommand(),
 		},
 	}

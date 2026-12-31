@@ -1,8 +1,6 @@
 package wire
 
 import (
-	"time"
-
 	"github.com/paularlott/sennit/internal/chunkstore"
 	"github.com/paularlott/sennit/internal/meta"
 )
@@ -18,19 +16,12 @@ type (
 		// their own, if there is one.
 		Second  string
 		Traffic meta.Traffic
-		// Read are chunks read since the last time that may have been idle: see
-		// Welcome.Watch.
-		Read    []meta.Hash
 		KeysSum []byte // of the keys it knows, see meta.Keys
 	}
 	Welcome struct {
 		Epoch uint64
 		// Draining are the disks of the server that are to get no new chunks.
 		Draining []string
-		// Keep is for how long to remember when chunks were last read, 0 for not
-		// at all, and Watch the disks of which reads are told at once.
-		Keep  time.Duration
-		Watch []string
 		// Keys are the ids of all that are good, if the server has others.
 		Keys *GoodKeys
 		// ReceiptKey is for its receipts, and Now the log's time: see meta.Receipt.
@@ -92,11 +83,6 @@ type (
 	}
 	ChunkList struct {
 		Items []chunkstore.Info
-		// Read is when each was last read by a client, in Unix seconds and at
-		// times a little later, 0 for not known. It is noted since Since, 0 for
-		// not at all.
-		Read  []int64
-		Since int64
 	}
 
 	// Verify reads copies and says what is wrong. /chunks/verify -> Verified

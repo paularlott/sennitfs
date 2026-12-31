@@ -52,6 +52,7 @@ var ops = map[string]struct {
 	"copy-pieces":       {op(copyPieces), false},
 	"copy":              {op(copyItems), false},
 	"clone":             {op(clone), false},
+	"promote":           {op(promote), false},
 	"fill":              {op(fill), true},
 	"upload-start":      {op(startUpload), false},
 	"upload-part":       {op(putPart), false},
@@ -71,7 +72,6 @@ var ops = map[string]struct {
 	"server-put":        {op(putServer), true},
 	"server-drain":      {op(drainServer), false},
 	"server-tag":        {op(tagServer), false},
-	"chunks-idle":       {op(idleChunks), true},
 	"server-forget":     {op(forgetServer), true},
 	"copies-add":        {op(addCopies), true},
 	"copies-lose":       {op(loseCopies), true},
@@ -246,7 +246,7 @@ func createBucket(t *tx, r *CreateBucket) (any, *Error) {
 		return nil, errf(Invalid, "%d copies to write", r.WriteCopies)
 	}
 	where := &Bucket{WriteCopies: r.WriteCopies}
-	if err := t.place(where, r.Copies, r.Groups, r.Idle); err != nil {
+	if err := t.place(where, r.Copies, r.Groups, r.Archive); err != nil {
 		return nil, err
 	}
 	if r.ChunkSize != 0 && !ValidChunkSize(uint64(r.ChunkSize)) {
@@ -264,7 +264,7 @@ func createBucket(t *tx, r *CreateBucket) (any, *Error) {
 	if r.DirMode == 0 {
 		r.DirMode = 0755
 	}
-	b := &Bucket{ID: uint32(t.newID()), Name: r.Name, Root: t.newIno(), Copies: where.Copies, Groups: where.Groups, Idle: where.Idle, WriteCopies: r.WriteCopies, Created: t.now,
+	b := &Bucket{ID: uint32(t.newID()), Name: r.Name, Root: t.newIno(), Copies: where.Copies, Groups: where.Groups, Archive: where.Archive, WriteCopies: r.WriteCopies, Created: t.now,
 		FileMode: r.FileMode & 07777, DirMode: r.DirMode & 07777, UID: r.UID, GID: r.GID, ChunkSize: r.ChunkSize}
 	t.in(b.ID)
 	t.save(key(kBucket, []byte(b.Name)), b)
@@ -284,7 +284,7 @@ func updateBucket(t *tx, r *UpdateBucket) (any, *Error) {
 	if r.WriteCopies > 0 {
 		b.WriteCopies = r.WriteCopies
 	}
-	if err := t.place(b, r.Copies, r.Groups, r.Idle); err != nil {
+	if err := t.place(b, r.Copies, r.Groups, r.Archive); err != nil {
 		return nil, err
 	}
 	t.in(b.ID)
@@ -743,6 +743,7 @@ func (t *tx) swap(u *uses, i *Inode, swaps []Swap, size *uint64) *Error {
 		}
 		*size = max(*size, w.Idx*uint64(cs)+uint64(end))
 		if had && old.ID() == p.ID() {
+			u.again(old)
 			continue
 		}
 		u.addPiece(p)
@@ -850,6 +851,7 @@ func copyPieces(t *tx, r *CopyPieces) (any, *Error) {
 	}
 	size := to.Size
 	u := t.newUses(to.Bucket, nil, 0)
+	u.at = 0
 	if err := t.swap(u, to, swaps, &size); err != nil {
 		return nil, err
 	}
@@ -923,6 +925,7 @@ func (c *copying) item(r *CopyItem) *Error {
 	}
 	if c.uses == nil {
 		c.uses = t.newUses(p.Bucket, nil, 0)
+		c.uses.at = 0
 	} else if c.uses.bucket != p.Bucket {
 		return errf(Invalid, "copy to several buckets")
 	}

@@ -529,7 +529,7 @@ document.addEventListener('alpine:init', () => {
       const t = b.moving ? ['Moving chunks to even out disks, about ' + this.bytes(b.left) + ' left.'] : [];
       for (const d of b.drains) {
         const what = d.server + (d.disk ? ' ' + d.disk : '');
-        t.push('Draining ' + what + ': ' + (!d.known ? 'being counted.' : d.left ? this.number(d.left) + ' chunks left' + (d.copied ? ', all copied elsewhere, being deleted here.' : '.') : 'empty, can be taken away.'));
+        t.push('Draining ' + what + ': ' + (!d.known ? 'being counted.' : d.left ? this.number(d.left) + ' chunks left' + (d.copied ? ', all copied elsewhere, being deleted here.' : '.') : 'nothing there is needed any more, can be taken away.'));
       }
       return t.join(' ');
     },
@@ -620,7 +620,7 @@ document.addEventListener('alpine:init', () => {
     diskDrain(s, d) {
       const x = this.status.balance.drains.find((x) => x.server === s.id && (x.disk === d.path || x.disk === d.id));
       if (!x || !x.known) return 'draining';
-      return x.left ? 'draining, ' + this.number(x.left) + ' chunks left' : 'empty, can be taken away';
+      return x.left ? 'draining, ' + this.number(x.left) + ' chunks left' : 'nothing there is needed any more, can be taken away';
     },
 
     // ---- buckets
@@ -636,7 +636,7 @@ document.addEventListener('alpine:init', () => {
     newBucket() {
       this.error = this.notice = '';
       const machines = new Set(((this.status && this.status.servers) || []).map(s => s.machine)).size;
-      this.bucketForm = { name: '', rule: machines === 1 ? '1' : '2', writeCopies: 2, idleRule: '', idleDays: 7, chunkSize: '0', uid: 0, gid: 0, fileMode: '0644', dirMode: '0755' };
+      this.bucketForm = { name: '', rule: machines === 1 ? '1' : '2', writeCopies: 2, archiveRule: '', archiveDays: 7, chunkSize: '0', uid: 0, gid: 0, fileMode: '0644', dirMode: '0755' };
       this.focus('b-name');
     },
 
@@ -647,7 +647,7 @@ document.addEventListener('alpine:init', () => {
     async createBucket() {
       const f = this.bucketForm;
       await this.change(async () => {
-        await this.api('POST', 'api/buckets', { name: f.name, rule: f.rule, writeCopies: Math.min(f.writeCopies, this.total(f.rule)), idle: this.idleOf(f), chunkSize: Number(f.chunkSize), uid: Number(f.uid), gid: Number(f.gid), fileMode: f.fileMode, dirMode: f.dirMode });
+        await this.api('POST', 'api/buckets', { name: f.name, rule: f.rule, writeCopies: Math.min(f.writeCopies, this.total(f.rule)), archive: this.archiveOf(f), chunkSize: Number(f.chunkSize), uid: Number(f.uid), gid: Number(f.gid), fileMode: f.fileMode, dirMode: f.dirMode });
         this.bucketForm = null;
         this.notice = 'Bucket ' + f.name + ' created.';
       });
@@ -659,17 +659,17 @@ document.addEventListener('alpine:init', () => {
       return rule.split(',').reduce((n, x) => n + (parseInt(x, 10) || 0), 0) || 1;
     },
 
-    idleOf(f, was) {
-      if (!f.idleRule.trim()) return { rule: '' };
-      return { rule: f.idleRule, after: Math.round(f.idleDays * 86400), reads: was ? was.reads : 0, within: was ? was.within : 0 };
+    archiveOf(f) {
+      if (!f.archiveRule.trim()) return { rule: '' };
+      return { rule: f.archiveRule, after: Math.round(f.archiveDays * 86400) };
     },
 
     copiesText(b) {
       return b.rule + (b.writeCopies < b.copies ? ' (' + b.writeCopies + ' at once)' : '');
     },
 
-    idleText(b) {
-      return b.idle ? 'idle: ' + b.idle.rule + ' after ' + Math.round(b.idle.after / 8640) / 10 + ' days' : '';
+    archiveText(b) {
+      return b.archive ? 'archive: ' + b.archive.rule + ' after ' + Math.round(b.archive.after / 8640) / 10 + ' days' : '';
     },
 
     tagsText() {
@@ -691,7 +691,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     askCopies(b) {
-      this.open({ kind: 'copies', target: b.name, value: b.rule, writes: b.writeCopies, was: b.idle, idleRule: b.idle ? b.idle.rule : '', idleDays: b.idle ? b.idle.after / 86400 : 7, title: 'Copies of ' + b.name, text: 'How many copies each chunk has, each on another machine as far as there are enough, and on disks with which tags: 3, or 3 ssd, or 2 dc=mel+ssd, 1 dc=syd/dc=per. Changing it moves data. A write waits for some of them, and the chunk servers make the others right after.', ok: 'Change' });
+      this.open({ kind: 'copies', target: b.name, value: b.rule, writes: b.writeCopies, archiveRule: b.archive ? b.archive.rule : '', archiveDays: b.archive ? b.archive.after / 86400 : 7, title: 'Copies of ' + b.name, text: 'How many copies each chunk has, each on another machine as far as there are enough, and on disks with which tags: 3, or 3 ssd, or 2 dc=mel+ssd, 1 dc=syd/dc=per. Changing it moves data. A write waits for some of them, and the chunk servers make the others right after.', ok: 'Change' });
     },
 
     askDeleteBucket(b) {
@@ -869,7 +869,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     async confirm() {
-      const { kind, target, value, writes, was, idleRule, idleDays } = this.ask;
+      const { kind, target, value, writes, archiveRule, archiveDays } = this.ask;
       this.closeAsk();
       await this.change(async () => {
         if (kind === 'drain') {
@@ -882,7 +882,7 @@ document.addEventListener('alpine:init', () => {
           await this.api('POST', 'api/servers/' + encodeURIComponent(target.id) + '/tags', { disk: target.disk, tags: value.split(/\s+/).filter(Boolean) });
           this.notice = 'Tags of ' + target.name + ' set.';
         } else if (kind === 'copies') {
-          await this.api('PATCH', 'api/buckets/' + encodeURIComponent(target), { rule: value, writeCopies: Math.min(writes, this.total(value)), idle: this.idleOf({ idleRule, idleDays }, was) });
+          await this.api('PATCH', 'api/buckets/' + encodeURIComponent(target), { rule: value, writeCopies: Math.min(writes, this.total(value)), archive: this.archiveOf({ archiveRule, archiveDays }) });
           this.notice = 'Copies of ' + target + ' set to ' + value + '.';
         } else if (kind === 'bucket') {
           await this.api('DELETE', 'api/buckets/' + encodeURIComponent(target));

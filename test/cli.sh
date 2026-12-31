@@ -92,14 +92,14 @@ no "server tag, no such disk" "disk /nowhere on c1" server tag c1 /nowhere ssd
 has "bucket create, a rule" "" bucket create --copies "1 dc=mel+ssd, 1" rule1
 has "  in the list" "^rule1 +1 dc=mel.ssd, 1 +2 +- " bucket list
 no "bucket create, unknown tag" "There are: dc=mel, ssd" bucket create --copies "2 sdd" xyz
-has "bucket copies, idle" "" bucket copies rule1 --idle-copies 2 --idle-after 12h --wake-reads 3 --wake-within 5m
+has "bucket copies, archive" "" bucket copies rule1 --archive-copies 2 --archive-after 12h 
 has "  in the list" "^rule1 .* 2 after 12h" bucket list
-has "bucket copies, idle later" "" bucket copies rule1 --idle-after 3d
+has "bucket copies, archive later" "" bucket copies rule1 --archive-after 3d
 has "  in the list" "^rule1 .* 2 after 3d" bucket list
-no "bucket copies, too few idle" "fewer than the 2 that a write waits for" bucket copies rule1 --idle-copies "1 ssd"
-no "bucket copies, wrong time" "isn't a time" bucket copies rule1 --idle-after soon
-no "bucket copies, idle without where" "idle-copies is missing" bucket copies one --idle-after 3d
-has "bucket copies, no idle ones" "" bucket copies rule1 --idle-copies none
+no "bucket copies, too few archived" "fewer than the 2 that a write waits for" bucket copies rule1 --archive-copies "1 ssd"
+no "bucket copies, wrong time" "isn't a time" bucket copies rule1 --archive-after soon
+no "bucket copies, archive without where" "archive-copies is missing" bucket copies one --archive-after 3d
+has "bucket copies, no archive" "" bucket copies rule1 --archive-copies none
 has "  in the list" "^rule1 .* 2 +- " bucket list
 has "bucket copies, back to any" "" bucket copies rule1 2
 has "bucket for copies" "" bucket create cps
@@ -113,6 +113,7 @@ no "clone, one name" "missing required argument: to" clone cps:
 no "clone, wrong pattern" "without its \\]" clone demo: cps: --exclude "[a"
 no "clone, no such file of patterns" "exclude-from" clone demo: cps: --exclude-from /nowhere
 no "clone, no such user" "chown" clone demo: cps: --chown nobody-like-this
+no "promote, no rule" "no rule for archiving" promote demo:
 has "clone, two colons" "^copied 0 files" clone demo:: cps::new
 no "clone, no colon is a path here" "write BUCKET:PATH" clone demo cps/new
 no "clone, not a mount" "path" clone /tmp cps:

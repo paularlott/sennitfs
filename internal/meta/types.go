@@ -156,8 +156,8 @@ type Bucket struct {
 	GID         uint32 `msgpack:"g"`
 	ChunkSize   uint32 `msgpack:"cs,omitempty"` // 0 for the cluster's
 	// Groups say on which disks the copies belong; none for any.
-	Groups []Group `msgpack:"gs,omitempty"`
-	Idle   *Idling `msgpack:"id,omitempty"` // for chunks not in use
+	Groups  []Group    `msgpack:"gs,omitempty"`
+	Archive *Archiving `msgpack:"id,omitempty"` // for chunks written long ago
 
 	// Filled when read.
 	Files int64 `msgpack:"f,omitempty"`
@@ -187,6 +187,9 @@ type Copy struct {
 type Use struct {
 	Bucket uint32 `msgpack:"b"`
 	N      uint64 `msgpack:"n"`
+	// At is when a file of the bucket was last written with it, in Unix seconds,
+	// 0 for before that was noted. Copying a file isn't writing.
+	At int64 `msgpack:"a,omitempty"`
 }
 
 // Chunk is what is known of one chunk. A chunk with no record isn't stored, as
@@ -197,7 +200,6 @@ type Chunk struct {
 	Uses   []Use  `msgpack:"u"` // by bucket, in order of its number
 	Copies []Copy `msgpack:"c"`
 	Unused int64  `msgpack:"z,omitempty"` // since when nothing uses it, 0 while something does
-	Idle   bool   `msgpack:"l,omitempty"` // it hasn't been read for long
 }
 
 func (c *Chunk) Used() bool { return len(c.Uses) > 0 }

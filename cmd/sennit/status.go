@@ -59,8 +59,8 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 		if r.Sharing > 0 {
 			fmt.Fprintf(w, "on one server\t%d have copies on several of its disks, as there are too few servers\n", r.Sharing)
 		}
-		if r.Idle > 0 {
-			fmt.Fprintf(w, "idle\t%d\n", r.Idle)
+		if r.Archived > 0 {
+			fmt.Fprintf(w, "archived\t%d\n", r.Archived)
 		}
 	}
 	fmt.Fprintf(w, "just written\t%d get their other copies now\n", r.Waiting)
@@ -87,7 +87,7 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 			what += " " + d.Disk
 		}
 		if d.Known && d.Left == 0 {
-			state = "empty, can be taken away"
+			state = "nothing there is needed any more, can be taken away"
 		} else if d.Known {
 			state = fmt.Sprintf("%d chunks left", d.Left)
 			if d.Copied {

@@ -19,13 +19,14 @@ What others would need before they trust it with files they care about:
 
 ## 1. More for tags
 
-Tags, rules, and moving idle chunks are built: see the README. Left out:
+Tags, rules, and archiving are built: see the README. Left out:
 
 - **"Each copy in another rack", whichever racks there are.** Now racks have to be named. Tags like `rack=1` allow for it, without giving new ones.
 - **Not on disks with a tag.**
 - **Refusing a write that a rule can't be met for**, for "must be in two places".
 - **Reading from the faster of the copies.** With `1 ssd, 2 hdd` a client picks any of the three.
-- **A least size for idle files.** Many small ones fit in little space, and disks that turn are at their worst with them.
+- **More steps than one**, such as SSD, then HDD, then HDD elsewhere.
+- **A least size for archived files.** Many small ones fit in little space, and disks that turn are at their worst with them.
 
 Between data centres each change waits for a majority of masters. With masters in two places, the one with fewer stops when the link is down. That needs a third place, if only for one master.
 

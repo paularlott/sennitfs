@@ -387,7 +387,7 @@ func (m *Master) Register(mux *http.ServeMux) {
 		if err != nil {
 			return nil, err
 		}
-		w := t.welcome(h, draining)
+		w := &wire.Welcome{Epoch: t.epoch, Draining: draining}
 		w.ReceiptKey, w.Now = m.cfg.Key.Derive(meta.ReceiptPurpose(h.Server.ID)), time.Now().UnixNano()
 		if k := m.state.Keys(); !bytes.Equal(k.Sum, h.KeysSum) {
 			w.Keys = &wire.GoodKeys{IDs: k.IDs}
@@ -528,6 +528,12 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (rep *meta.Reply,
 	}
 	if err == nil && r.Err == nil && (c.Op == "server-drain" || c.Op == "bucket-update" || c.Op == "server-tag") {
 		t.scanSoon()
+	}
+	if err == nil && r.Err == nil && c.Op == "promote" {
+		var p meta.Promoted
+		if meta.Decode(r.Body, &p) == nil && len(p.Hashes) > 0 {
+			t.place(p.Hashes...)
+		}
 	}
 	return r, err
 }

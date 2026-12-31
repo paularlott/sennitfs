@@ -217,6 +217,18 @@ func TestLayersFolded(t *testing.T) {
 		t.Errorf("%d layers", l)
 	}
 	before, _ := cl.Inode(t.Context(), i.Ino)
+	written := func() (at int64) {
+		c.State.View(func(v *meta.View) error {
+			for _, x := range v.Chunks(nil, meta.MaxPieces) {
+				for _, u := range x.Uses {
+					at = max(at, u.At)
+				}
+			}
+			return nil
+		})
+		return at
+	}
+	last := written()
 	for stop := time.Now().Add(20 * time.Second); ; time.Sleep(200 * time.Millisecond) {
 		if l, _ := most(t, c, i); l < 8 {
 			break
@@ -228,6 +240,9 @@ func TestLayersFolded(t *testing.T) {
 	now, _ := c.Client("y").Inode(t.Context(), i.Ino)
 	if now.Data != before.Data || now.Mtime != before.Mtime || now.Version != before.Version {
 		t.Error("folding changed the file")
+	}
+	if at := written(); at != last || last == 0 {
+		t.Errorf("folding counts as writing: %d, not %d", at, last)
 	}
 	if !bytes.Equal(content(t, cl, now), want) {
 		t.Error("content differs")

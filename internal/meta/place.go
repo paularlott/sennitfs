@@ -102,24 +102,24 @@ func First(l []Group, n int) (out []Group) {
 	return out
 }
 
-// Idling is what becomes of chunks that nobody has read for long.
-type Idling struct {
+// Archiving is what becomes of chunks that weren't written for long. Reading them
+// makes no difference.
+type Archiving struct {
 	Groups []Group `msgpack:"g"` // where their copies belong then
-	After  int64   `msgpack:"a"` // not read for this long, in nanoseconds
-	// Read this often within that time, a chunk goes back.
-	Reads  int   `msgpack:"r"`
-	Within int64 `msgpack:"w"`
+	After  int64   `msgpack:"a"` // not written for this long, in nanoseconds
 }
 
-// The values where none are given.
-const (
-	IdleAfter  = 7 * 24 * time.Hour
-	WakeReads  = 2
-	WakeWithin = 15 * time.Minute
-)
+// ArchiveAfter is the time where none is given.
+const ArchiveAfter = 7 * 24 * time.Hour
+
+// aged says whether a bucket's use of a chunk is one to be archived. Each bucket
+// goes by its own rule and by when it was written there.
+func (t *tx) aged(b *Bucket, u Use) bool {
+	return b.Archive != nil && t.now-u.At*1e9 >= b.Archive.After
+}
 
 // place sets where a bucket's copies belong, as far as something is given.
-func (t *tx) place(b *Bucket, copies int, groups []Group, idle *Idling) *Error {
+func (t *tx) place(b *Bucket, copies int, groups []Group, archive *Archiving) *Error {
 	if len(groups) > 0 {
 		if err := cmp.Or(validGroups(groups), t.known(groups)); err != nil {
 			return err
@@ -131,21 +131,21 @@ func (t *tx) place(b *Bucket, copies int, groups []Group, idle *Idling) *Error {
 		}
 		b.Copies, b.Groups = copies, nil
 	}
-	if idle != nil && len(idle.Groups) == 0 {
-		b.Idle = nil
-	} else if idle != nil {
-		if err := cmp.Or(validGroups(idle.Groups), t.known(idle.Groups)); err != nil {
+	if archive != nil && len(archive.Groups) == 0 {
+		b.Archive = nil
+	} else if archive != nil {
+		if err := cmp.Or(validGroups(archive.Groups), t.known(archive.Groups)); err != nil {
 			return err
 		}
-		x := *idle
-		x.After, x.Within, x.Reads = cmp.Or(x.After, int64(IdleAfter)), cmp.Or(x.Within, int64(WakeWithin)), cmp.Or(x.Reads, WakeReads)
-		if x.After < int64(time.Second) || x.Within < 0 || x.Reads < 1 || x.Reads > 1000 {
-			return errf(Invalid, "when chunks are idle: after %s, back with %d reads within %s", time.Duration(x.After), x.Reads, time.Duration(x.Within))
+		x := *archive
+		x.After = cmp.Or(x.After, int64(ArchiveAfter))
+		if x.After < int64(time.Second) {
+			return errf(Invalid, "chunks can't be archived after %s", time.Duration(x.After))
 		}
-		b.Idle = &x
+		b.Archive = &x
 	}
-	if b.Idle != nil && Total(b.Idle.Groups) < b.Writes() {
-		return errf(Invalid, "%d copies of idle chunks are fewer than the %d that a write waits for", Total(b.Idle.Groups), b.Writes())
+	if b.Archive != nil && Total(b.Archive.Groups) < b.Writes() {
+		return errf(Invalid, "%d copies of archived chunks are fewer than the %d that a write waits for", Total(b.Archive.Groups), b.Writes())
 	}
 	return nil
 }
@@ -347,12 +347,12 @@ func spread(groups []Group, servers []*Server) int {
 	return max(len(machines), 1)
 }
 
-// Rule is the groups a bucket asks for, for a chunk that is in use or for one
-// that hasn't been read for long.
-func (b *Bucket) Rule(idle bool) []Group {
+// Rule is the groups a bucket asks for, for a chunk that was written lately or for
+// one that is archived.
+func (b *Bucket) Rule(archived bool) []Group {
 	switch {
-	case idle && b.Idle != nil:
-		return b.Idle.Groups
+	case archived && b.Archive != nil:
+		return b.Archive.Groups
 	case len(b.Groups) > 0:
 		return b.Groups
 	}
@@ -360,12 +360,12 @@ func (b *Bucket) Rule(idle bool) []Group {
 }
 
 // wantOf is what a bucket asks for.
-func (t *tx) wantOf(b *Bucket, idle bool) Demand {
-	k := wantKey{b.ID, idle && b.Idle != nil}
+func (t *tx) wantOf(b *Bucket, archived bool) Demand {
+	k := wantKey{b.ID, archived && b.Archive != nil}
 	if w, ok := t.wants[k]; ok {
 		return w
 	}
-	w := Demand{Groups: b.Rule(idle)}
+	w := Demand{Groups: b.Rule(archived)}
 	w.Spread = spread(w.Groups, (&View{t: t}).Servers())
 	if t.wants == nil {
 		t.wants = map[wantKey]Demand{}
@@ -375,25 +375,18 @@ func (t *tx) wantOf(b *Bucket, idle bool) Demand {
 }
 
 type wantKey struct {
-	bucket uint32
-	idle   bool
+	bucket   uint32
+	archived bool
 }
 
 // wanted is what all buckets that use a chunk ask for.
 func (t *tx) wanted(c *Chunk) (l []Demand) {
-	var in []*Bucket
-	idle := c.Idle
 	for _, u := range c.Uses {
 		b, ok := t.asking(u.Bucket)
 		if !ok {
 			b = &Bucket{ID: u.Bucket, Copies: 1} // deleted, not purged yet
-		} else if b.Idle == nil {
-			idle = false // in one that keeps all in the same place
 		}
-		in = append(in, b)
-	}
-	for _, b := range in {
-		l = append(l, t.wantOf(b, idle))
+		l = append(l, t.wantOf(b, t.aged(b, u)))
 	}
 	return l
 }
@@ -424,7 +417,7 @@ func (t *tx) enoughFor(copies []Copy, c *Chunk) bool {
 // shares says whether copies of a chunk may be on several disks of one machine.
 func (t *tx) shares(c *Chunk, of *Bucket) bool {
 	more := func(w Demand) bool { return w.Spread < Total(w.Groups) }
-	return of != nil && more(t.wantOf(of, c.Idle)) || slices.ContainsFunc(t.wanted(c), more)
+	return of != nil && more(t.wantOf(of, false)) || slices.ContainsFunc(t.wanted(c), more)
 }
 
 // Plain says whether copies may be on any disks, on as many machines as there
