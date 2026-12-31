@@ -489,7 +489,7 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	req := &meta.PutObject{Bucket: b.Name, Parent: at.Ino, Path: name, UID: at.UID, GID: at.GID}
+	req := &meta.PutObject{Bucket: b.Name, Parent: at.Ino, Path: name, Inherit: true}
 	switch old, err := s.c.Lookup(ctx, at.Ino, name); {
 	case errors.Is(err, meta.Err(meta.NoEntry)):
 	case err != nil:

@@ -776,7 +776,7 @@ func TestListingPages(t *testing.T) {
 func TestUsers(t *testing.T) {
 	r := newRig(t).login()
 	var made map[string]string
-	r.ok("POST", "/api/users", `{"name":"bob","uid":5,"gid":6,"grants":[{"bucket":"media","write":true}]}`, &made)
+	r.ok("POST", "/api/users", `{"name":"bob","grants":[{"bucket":"media","write":true}]}`, &made)
 	key, secret := made["key"], made["secret"]
 	if key == "" || len(secret) < 20 {
 		t.Fatal(made)
@@ -796,15 +796,15 @@ func TestUsers(t *testing.T) {
 	}
 	var l []user
 	r.ok("GET", "/api/users", "", &l)
-	if len(l) != 1 || l[0].Name != "bob" || l[0].UID != 5 || len(l[0].Grants) != 1 || !l[0].Grants[0].Write {
+	if len(l) != 1 || l[0].Name != "bob" || len(l[0].Grants) != 1 || !l[0].Grants[0].Write {
 		t.Fatalf("%+v", l)
 	}
-	w = r.send("PATCH", "/api/users/"+key, `{"name":"rob","admin":true,"uid":9,"gid":9,"grants":[]}`)
+	w = r.send("PATCH", "/api/users/"+key, `{"name":"rob","admin":true,"grants":[]}`)
 	if w.Code != 200 || strings.Contains(w.Body.String(), secret) {
 		t.Fatal(w.Code, w.Body)
 	}
 	r.ok("GET", "/api/users", "", &l)
-	if len(l) != 1 || l[0].Name != "rob" || !l[0].Admin || l[0].UID != 9 || len(l[0].Grants) != 0 || l[0].Key != key {
+	if len(l) != 1 || l[0].Name != "rob" || !l[0].Admin || len(l[0].Grants) != 0 || l[0].Key != key {
 		t.Fatalf("%+v", l)
 	}
 	if !bytes.Equal(before, signing()) {

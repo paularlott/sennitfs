@@ -256,8 +256,6 @@ type User struct {
 	Key    string  `msgpack:"k"` // access key
 	Secret []byte  `msgpack:"s"` // encrypted
 	Admin  bool    `msgpack:"a"` // may do anything, and make and delete buckets
-	UID    uint32  `msgpack:"u"` // owner of files made over S3
-	GID    uint32  `msgpack:"g"`
 	Grants []Grant `msgpack:"r"`
 
 	// UI is what they may do in the web UI: nothing, UIRead or UIWrite. For that

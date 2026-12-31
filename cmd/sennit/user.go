@@ -19,7 +19,7 @@ import (
 var userCommand = &cli.Command{
 	Name:        "user",
 	Usage:       "Manage users: their S3 keys, web UI access and tokens",
-	Description: "One user is one person or program. It has S3 keys, the buckets it may use, a uid and gid for the files it makes over S3, and if wanted access to the web UI and a token to mount its buckets with. USER is the name, or the access key if several have that name.",
+	Description: "One user is one person or program. It has S3 keys, the buckets it may use, and if wanted access to the web UI and a token to mount its buckets with. USER is the name, or the access key if several have that name.",
 	Commands: []*cli.Command{
 		{
 			Name: "list", Usage: "List users, without their secrets",
@@ -28,9 +28,9 @@ var userCommand = &cli.Command{
 				if err != nil {
 					return err
 				}
-				fmt.Fprintln(w, "NAME\tACCESS KEY\tUID:GID\tWEB UI\tTOKEN\tACCESS")
+				fmt.Fprintln(w, "NAME\tACCESS KEY\tWEB UI\tTOKEN\tACCESS")
 				for _, u := range l {
-					fmt.Fprintf(w, "%s\t%s\t%d:%d\t%s\t%s\t%s\n", u.Name, u.Key, u.UID, u.GID, cmp.Or(u.UI, "-"), cmp.Or(u.Token, "-"), can(u))
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", u.Name, u.Key, cmp.Or(u.UI, "-"), cmp.Or(u.Token, "-"), can(u))
 				}
 				return nil
 			}),
@@ -38,7 +38,7 @@ var userCommand = &cli.Command{
 		{
 			Name: "create", Usage: "Make a user and show the secret, once",
 			Arguments: []cli.Argument{arg("name", "the new user")},
-			Flags: append(append(access(), owner()...), passwordFile(),
+			Flags: append(access(), passwordFile(),
 				&cli.StringFlag{Name: "key", Usage: "access key; made up unless given"},
 				&cli.StringFlag{Name: "secret-file", Usage: "file with the secret; made up unless given"}),
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, w *tabwriter.Writer) error {
@@ -46,7 +46,7 @@ var userCommand = &cli.Command{
 				if err != nil {
 					return err
 				}
-				u := meta.User{Name: cmd.GetStringArg("name"), Key: cmd.GetString("key"), UID: cmd.GetUint32("uid"), GID: cmd.GetUint32("gid")}
+				u := meta.User{Name: cmd.GetStringArg("name"), Key: cmd.GetString("key")}
 				if err := setAccess(cmd, &u); err != nil {
 					return err
 				}

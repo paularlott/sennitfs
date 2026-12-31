@@ -276,7 +276,7 @@ func oneTag(v string) (string, error) {
 
 // name gives the object's key what was built, and drops that if it can't.
 func (rq *request) name(p *meta.PutObject, b *client.Built) (*meta.Inode, error) {
-	p.Bucket, p.Path, p.UID, p.GID = rq.bucket, rq.object, rq.user.UID, rq.user.GID
+	p.Bucket, p.Path, p.Inherit = rq.bucket, rq.object, true
 	i, err := rq.s.c.Put(rq.ctx, p, b)
 	if p.Upload != "" && p.IfMatch == "" && meta.CodeOf(err) == meta.NoEntry {
 		err = errNoSuchUpload // aborted meanwhile

@@ -16,8 +16,6 @@ type user struct {
 	Name   string       `json:"name"`
 	Key    string       `json:"key"`
 	Admin  bool         `json:"admin"`
-	UID    uint32       `json:"uid"`
-	GID    uint32       `json:"gid"`
 	Grants []meta.Grant `json:"grants"`
 	UI     string       `json:"ui"`    // "", read or write
 	Token  string       `json:"token"` // "", mount or control
@@ -26,8 +24,6 @@ type user struct {
 type userInput struct {
 	Name   string       `json:"name"`
 	Admin  bool         `json:"admin"`
-	UID    uint32       `json:"uid"`
-	GID    uint32       `json:"gid"`
 	Grants []meta.Grant `json:"grants"`
 	UI     string       `json:"ui"`
 	// Password is a new one for the web UI. With none the user keeps their own,
@@ -36,7 +32,7 @@ type userInput struct {
 }
 
 func toUser(u *meta.User) user {
-	return user{Name: u.Name, Key: u.Key, Admin: u.Admin, UID: u.UID, GID: u.GID, Grants: append([]meta.Grant{}, u.Grants...), UI: u.UI, Token: u.Token}
+	return user{Name: u.Name, Key: u.Key, Admin: u.Admin, Grants: append([]meta.Grant{}, u.Grants...), UI: u.UI, Token: u.Token}
 }
 
 func (in *userInput) check() error {
@@ -96,7 +92,7 @@ func (s *server) createUser(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
-	n, err := s.c.PutAccount(ctx, meta.User{Name: in.Name, Admin: in.Admin, UID: in.UID, GID: in.GID, Grants: in.Grants, UI: in.UI}, "", in.Password, true)
+	n, err := s.c.PutAccount(ctx, meta.User{Name: in.Name, Admin: in.Admin, Grants: in.Grants, UI: in.UI}, "", in.Password, true)
 	if err != nil {
 		return err
 	}
@@ -141,7 +137,7 @@ func (s *server) updateUser(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	u.Name, u.Admin, u.UID, u.GID, u.Grants, u.Secret = in.Name, in.Admin, in.UID, in.GID, in.Grants, nil
+	u.Name, u.Admin, u.Grants, u.Secret = in.Name, in.Admin, in.Grants, nil
 	fresh := u.UI == ""
 	u.UI = in.UI
 	// With no secret given the user keeps the one it has.

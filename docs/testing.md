@@ -2,7 +2,7 @@
 
 All on one Mac (18 cores), in December 2026, with Linux in containers (OrbStack). **Not tested here: real servers, the SATA SSDs it is meant for, a real power cut, days of use, terabytes, or more than 10 million files.**
 
-Another session tried commit `9bd83f3` on three of Paul's own servers: the active master was cut off 24 times (91,954 files) and killed 4 times (18,957 files), and no file was lost. With `3743ff0` it was killed 12 times while a mount wrote: the longest wait was 4.6 s, and none of 50,439 files was lost or wrong. With `9f7d2d1` the real project was copied four times, about 650,000 files, and all contents were right, but one folder had the wrong time.
+Another session tried commit `9bd83f3` on three servers: the active master was cut off 24 times (91,954 files) and killed 4 times (18,957 files), and no file was lost. With `3743ff0` it was killed 12 times while a mount wrote: the longest wait was 4.6 s, and none of 50,439 files was lost or wrong. With `9f7d2d1` the real project was copied four times, about 650,000 files, and all contents were right, but one folder had the wrong time.
 
 ## Found on the servers
 
@@ -190,3 +190,42 @@ Tests also cover: a machine that is cut off while it removes doesn't remove what
 ## The rest
 
 `go vet` is clean, and all unit tests pass with the race detector. The web UI was tried in one browser against a running cluster: sign-in, overview, buckets and users were looked at. Its changes were tested against the cluster in memory, not by hand on a running one. The new look was checked in light and dark and at a phone's width with made-up figures (`go run ./internal/ui/demo`), and its counters on a real cluster: for 300 MB written with 3 copies and read once they said 600 MB written, 300 copied and 300 read.
+
+## How to run them
+
+All but the first four need Docker. They use containers of their own and remove them.
+
+| Command | What it does |
+| --- | --- |
+| `go test -race ./...` | Unit tests, a simulation of the masters' log, S3 with rclone if it is installed |
+| `test/cli.sh` | Every command but `mount`, on a small cluster of its own |
+| `test/keys.sh` | A key for each part: what mounts and S3 servers held to some buckets can't do, also with requests made by hand, and what is left of a revoked key |
+| `test/mutate-mlog.sh` | Breaks each safety rule of the log in turn, to see that a test notices |
+| `test/journal.sh` | Kills the mount that SQLite and MariaDB write on, alone and with a chunk server or master, and has them checked on another |
+| `test/mutate-journal.sh` | Breaks each rule of files' journals, to see that the tests notice |
+| `test/mutate-ahead.sh` | The same for working on changes ahead, and for the records that masters keep in memory |
+| `test/mutate-holds.sh` | The same for the rules by which a mount makes files in its own memory |
+| `test/mutate-sync.sh` | The same for the locks that a mount gives out by itself |
+| `test/fault/run.sh 8 4 -chunks 4` | **The failure test:** 8 runs, 4 at once. Real processes are killed, paused, cut off and brought back with old data during writes |
+| `test/locks.sh` | Locks between two mounts, while the active master is killed, and after a mount that has one is |
+| `test/network.sh` | Three machines on two networks: what goes over which, with the second one down, and after a lost disk |
+| `test/balance.sh` | Chunks moving: a server and a disk added, a limit shrunk, a disk drained, with the active master and a chunk server killed meanwhile |
+| `test/place.sh` | Copies by tags: rules change, old chunks are archived and come back, copies share a server and part, with the active master and a chunk server killed meanwhile |
+| `test/cache.sh` | A disk cache that two mounts share: read with all chunk servers stopped, pruned, damaged, and its disk full |
+| `test/db.sh` | How fast MariaDB, SQLite and small synced writes are on a mount, and that nothing is lost when they are killed |
+| `test/read.sh` | How fast small reads here and there, a large file and many small files are with nothing cached, over a network with a delay |
+| `test/sync.sh` | Small synced writes and databases with a delay on the network, and how long each kind of request took |
+| `test/db-one.sh` | The same in one folder, also on the mount of a real cluster |
+| `test/copies.sh` | Copies made after the write, with a chunk server down and the active master killed |
+| `test/masters.sh` | A cluster that begins as one process, grows to three machines, loses the first for good, and shrinks again, with files written all along |
+| `test/rescue.sh` | All masters lost for good, and the cluster started again from a copy of the metadata |
+| `test/mutate-rescue.sh` | Breaks each rule of that in turn, to see that a test notices |
+| `test/clone.sh` | Who may do what with `sennit clone` |
+| `test/whole.sh` | How long `sennit clone` of a whole folder takes, and using the copy at once |
+| `test/mutate-clone.sh` | Breaks each rule of that in turn, to see that a test notices |
+| `test/posix.sh` | pjdfstest and fsx with mmap on a mount. What is expected to fail is listed in `test/suites/` |
+| `test/nfs-suites.sh 4` | The Connectathon tests, pjdfstest and pynfs on the NFS server, over NFSv4.0 (or `3`, without pynfs) |
+| `test/nfs.sh 4` | A whole cluster in a container, mounted over NFSv4.0 (or `3`) and used over S3 as well, also during a failover |
+| `internal/nfs/linuxtest/run.sh` | The NFS server and the mount in detail, with Linux's kernel |
+| `test/mount.sh` | Two mounts of a whole cluster: one killed, one stopped in use, and a failover |
+| `test/tree.sh FOLDER fuse` | Times copying a folder in, and rsync from there to another |

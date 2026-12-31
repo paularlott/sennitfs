@@ -447,7 +447,7 @@ func (rq *request) createBucket() error {
 			return invalid("x-sennitfs-chunk-size must be a power of 2 from 4096 to 4194304")
 		}
 	}
-	_, err := rq.s.c.CreateBucket(rq.ctx, &meta.CreateBucket{Name: rq.bucket, Copies: copies, Groups: groups, WriteCopies: writes, ChunkSize: uint32(chunk), UID: rq.user.UID, GID: rq.user.GID})
+	_, err := rq.s.c.CreateBucket(rq.ctx, &meta.CreateBucket{Name: rq.bucket, Copies: copies, Groups: groups, WriteCopies: writes, ChunkSize: uint32(chunk)})
 	switch meta.CodeOf(err) {
 	case meta.OK:
 	case meta.Exists:

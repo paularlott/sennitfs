@@ -153,8 +153,8 @@ no "send, a path here" "BUCKET:PATH" send $to /tmp cps:x
 has "bucket delete" "" bucket delete one
 no "bucket delete, again" "." bucket delete one
 
-has "user create" "^secret key" user create anna --read two,demo --write "*" --uid 1000 --gid 1001
-has "  has its rights" "^anna .* 1000:1001 +- +- +two \(read\), demo \(read\), \* \(write\)" user list
+has "user create" "^secret key" user create anna --read two,demo --write "*"
+has "  has its rights" "^anna .* - +- +two \(read\), demo \(read\), \* \(write\)" user list
 head -c 30 /dev/urandom | base64 >"$tmp/secret"
 has "user create, own key and secret" "^access key +SENNITCLITEST" user create ben --admin --key SENNITCLITEST --secret-file "$tmp/secret"
 if echo "$out" | grep -q secret; then fail "  doesn't show the secret"; else ok "  doesn't show the secret"; fi

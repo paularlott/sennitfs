@@ -354,7 +354,7 @@
     <!-- its files -->
     <div class="stack" x-show="tab === 'files'">
       <div class="row" x-show="snapshot">
-        <p class="note grow"><strong x-text="snapshotTitle()"></strong> <span>Nothing here can be changed. Download a file, or restore a file or folder as a copy beside the present ones.</span></p>
+        <p class="note grow"><strong x-text="snapshotTitle()"></strong> <span x-text="me.write ? 'Nothing here can be changed. Download a file, or restore a file or folder as a copy beside the present ones.' : 'Nothing here can be changed.'"></span></p>
       </div>
       <div class="row" x-show="me.write && !snapshot && entries">
         <button class="btn btn-main" type="button" @click="pickFiles">Upload</button>
@@ -538,12 +538,6 @@
           <label class="field">Name
             <input id="u-name" type="text" required maxlength="100" autocomplete="off" x-model="userForm.name">
           </label>
-          <label class="field">uid of files it makes
-            <input type="number" required min="0" max="4294967295" x-model="userForm.uid">
-          </label>
-          <label class="field">gid of files it makes
-            <input type="number" required min="0" max="4294967295" x-model="userForm.gid">
-          </label>
         </div>
         <div class="grid3">
           <label class="field">Web UI
@@ -585,7 +579,7 @@
       <p class="empty" x-show="users && !users.length">There are no users. Nobody can sign S3 requests until one is made.</p>
       <template x-if="users && users.length">
         <table class="tbl stacks">
-          <thead><tr><th>Name</th><th>Access key</th><th>Buckets</th><th>Web UI</th><th>Token</th><th>uid:gid</th><th><span class="sr-only">Actions</span></th></tr></thead>
+          <thead><tr><th>Name</th><th>Access key</th><th>Buckets</th><th>Web UI</th><th>Token</th><th><span class="sr-only">Actions</span></th></tr></thead>
           <tbody>
             <template x-for="u in users" :key="u.key">
               <tr>
@@ -594,7 +588,6 @@
                 <td data-label="Buckets" x-text="access(u)"></td>
                 <td data-label="Web UI" x-text="uiText(u)"></td>
                 <td data-label="Token" x-text="tokenText(u)"></td>
-                <td data-label="uid:gid" x-text="u.uid + ':' + u.gid"></td>
                 <td class="actions">
                   <button class="btn" type="button" @click="editUser(u)">Edit</button>
                   <button class="btn" type="button" @click="askToken(u)">Token</button>

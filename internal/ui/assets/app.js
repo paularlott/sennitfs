@@ -1058,7 +1058,7 @@ document.addEventListener('alpine:init', () => {
       const names = ['*'].concat((this.buckets || []).map(b => b.name));
       for (const n of has.keys()) if (!names.includes(n)) names.push(n);
       this.userForm = {
-        key: u ? u.key : '', was: u ? u.name : '', ui: u ? u.ui : '', had: u ? u.ui !== '' : false, password: '', name: u ? u.name : '', admin: u ? u.admin : false, uid: u ? u.uid : 0, gid: u ? u.gid : 0,
+        key: u ? u.key : '', was: u ? u.name : '', ui: u ? u.ui : '', had: u ? u.ui !== '' : false, password: '', name: u ? u.name : '', admin: u ? u.admin : false,
         rows: names.map((n, i) => ({ bucket: n, id: 'grant-' + i, label: n === '*' ? 'All buckets' : n, access: has.get(n) || 'none' })),
       };
       this.focus('u-name');
@@ -1091,7 +1091,7 @@ document.addEventListener('alpine:init', () => {
     async saveUser() {
       const f = this.userForm;
       const body = {
-        name: f.name, admin: f.admin, uid: Number(f.uid), gid: Number(f.gid), ui: f.ui, password: f.ui ? f.password : '',
+        name: f.name, admin: f.admin, ui: f.ui, password: f.ui ? f.password : '',
         grants: f.rows.filter(r => r.access !== 'none').map(r => ({ bucket: r.bucket, write: r.access === 'write' })),
       };
       await this.change(async () => {

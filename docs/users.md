@@ -1,0 +1,30 @@
+# Users
+
+A user is one person or program, with all that they may do in one place:
+
+```bash
+sennit user create anna --write photos --read music --ui read
+sennit user token anna                       # writes ACCESSKEY.token
+sennit user access anna --write photos       # from now on this and nothing else
+```
+
+| What | How it is set | What it does |
+| --- | --- | --- |
+| Buckets | `--read`, `--write`, `--admin` | Which ones the user can read, or read and write, over S3 and with the token. None unless given. `--admin` is all, and making and deleting them over S3 |
+| Web UI | `--ui read` or `--ui write` | `read` sees the state of the cluster and all buckets, and opens files only in the user's own. It changes nothing. `write` may do everything there, also give rights. None unless given |
+| Token | `sennit user token` | A `key_file` for `sennit mount` and NFS servers, for the user's buckets |
+| Control | `--control` with `token` | The token may also look after the cluster on the command line. **That includes making users and keys, so in effect it is everything** |
+
+- **All of it is in the web UI too**, under Users.
+- **Who owns their files:** made over S3 or uploaded in the web UI, a file belongs to the owner of the folder it is put in, at the top that of the bucket (`sennit bucket create --uid 1000 --gid 1000`). A program that sends `x-amz-meta-uid` and `-gid`, as rclone does with `--metadata`, sets another. A mount and NFS give each file the uid of who makes it on that machine, as on any disk.
+- **Rights change at once** for tokens, within 2 seconds in the web UI and within 30 over S3, without a new token or signing in again. Deleting a user ends the token as well.
+- **Secret key, made up password and token are shown once.** A user has one token: a new one ends the one before. For machines that should be shut out one by one, make a user for each, or [keys](keys.md).
+- **The account in `[ui]`** is separate from these, and works also while no master is active. Leave out its password to have only users. There is no password unless one is set.
+
+```bash
+sennit user list
+sennit user password anna        # a new one for the web UI
+sennit user delete anna
+```
+
+With the token: see [mount](mount.md). NFS itself knows no tokens: the token says what the NFS server may do, and everybody the server lets in can do that.

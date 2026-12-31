@@ -1087,6 +1087,12 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 			return nil, errf(Denied, "%s", r.Path)
 		}
 	}
+	own := func() (uint32, uint32) {
+		if r.Inherit {
+			return p.UID, p.GID
+		}
+		return r.UID, r.GID
+	}
 	there := false // the folder named
 	for k, n := range names {
 		if k == len(names)-1 && !isDir {
@@ -1095,7 +1101,8 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 		next, ok := t.lookup(p.Ino, n)
 		there = ok
 		if !ok {
-			next = &Inode{Ino: t.newIno(), Bucket: b.ID, Kind: Dir, Mode: b.DirMode, UID: r.UID, GID: r.GID, Mtime: t.now, Implicit: true, ChunkSize: b.ChunkSize}
+			uid, gid := own()
+			next = &Inode{Ino: t.newIno(), Bucket: b.ID, Kind: Dir, Mode: b.DirMode, UID: uid, GID: gid, Mtime: t.now, Implicit: true, ChunkSize: b.ChunkSize}
 			t.link(p, n, next)
 			t.changed(next)
 		} else if next.Kind != Dir {
@@ -1167,7 +1174,8 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 	if i.Size > r.Size {
 		return nil, errf(Invalid, "pieces reach %d, beyond the size of %d", i.Size, r.Size)
 	}
-	i.Size, i.Mode, i.UID, i.GID, i.Mtime = r.Size, b.FileMode, r.UID, r.GID, t.now
+	i.Size, i.Mode, i.Mtime = r.Size, b.FileMode, t.now
+	i.UID, i.GID = own()
 	if exists {
 		if old.Kind == File { // replaced over S3, a file keeps its owner and mode
 			i.Mode, i.UID, i.GID = old.Mode, old.UID, old.GID

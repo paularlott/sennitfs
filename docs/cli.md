@@ -1,0 +1,27 @@
+# Command line
+
+```bash
+export SENNIT_CONFIG=/etc/sennitfs/admin.toml    # its masters, and a key for the role admin or the cluster key
+sennit status
+```
+
+`--help` after any command says what it takes. A user's token with `--control` will do as a key: `sennit status --masters node1=10.0.0.1:7700 --key-file anna.token`.
+
+| Command | What it is for | Guide |
+| --- | --- | --- |
+| `sennit dev` | A whole cluster on this machine, to try it | [Getting started](getting-started.md) |
+| `sennit run` | Run the roles that the configuration has | [Configuration](configuration.md) |
+| `sennit mount` | Mount the storage, on Linux | [Mount](mount.md) |
+| `sennit status` | Is all well | |
+| `sennit bucket` `create`, `set`, `list`, `delete` | Buckets, their copies and archiving | [Buckets](buckets.md) |
+| `sennit snapshot` `create`, `list`, `delete`, `schedule` | Keep what a bucket had | [Snapshots](snapshots.md) |
+| `sennit clone` | Copy a folder within the storage | [Copying](clone.md) |
+| `sennit send` | Keep a folder of another cluster the same | [Sending](send.md) |
+| `sennit promote` | Bring archived files back | [Tags and archiving](tags-and-archiving.md) |
+| `sennit user` `create`, `list`, `access`, `password`, `token`, `delete` | Who may use it | [Users](users.md) |
+| `sennit key` `cluster`, `create`, `list`, `allow`, `revoke` | Keys for its parts | [Keys](keys.md) |
+| `sennit server` `list`, `tag`, `untag`, `drain`, `undrain`, `balance`, `forget` | Chunk servers and disks | [Servers and disks](servers-and-disks.md) |
+| `sennit master` `list`, `add`, `remove`, `backup`, `rescue` | Masters and their metadata | [Masters](masters.md), [backup](backup.md) |
+| `sennit repair` `damaged`, `give-up-journal` | After machines were lost for good | [Servers and disks](servers-and-disks.md) |
+
+`source <(sennit completion zsh)` (or `bash`, `fish`, `powershell`) completes commands and flags, once `sennit` is in your `PATH`.

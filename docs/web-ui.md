@@ -1,0 +1,24 @@
+# Web UI
+
+```toml
+[ui]
+listen = "10.0.0.1:8080"
+# user = "admin"
+password_file = "/etc/sennitfs/ui-password"
+# tls_cert = "/etc/sennitfs/ui.crt"
+# tls_key = "/etc/sennitfs/ui.key"
+```
+
+The account in the configuration may do everything. Others are [users](users.md) with `--ui read` or `--ui write`.
+
+| Page | What is there |
+| --- | --- |
+| Overview | Is all well, throughput and IOPS now and over the last day, and how many copies are missing |
+| Servers | Chunk servers with their disks: load, how full, tags, drain, balance. Masters and gateways |
+| Buckets | Make one, and for each: its files (upload, download, delete), [snapshots](snapshots.md) and settings |
+| Users | S3 keys, buckets, web UI access and tokens |
+
+- **Who may only read** sees all but the users, opens files only in their own buckets, and changes nothing.
+- **Uploading** is for files, one after another. For whole folders use a mount, NFS or S3.
+- **Without `tls_cert`** passwords go over the network as they are: put it behind a proxy with HTTPS, or use it only in a network you trust.
+- Several can run, and who is signed in at one is at all, if they have the cluster key.

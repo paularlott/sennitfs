@@ -26,7 +26,7 @@ What can still be lost is listed under [What can be lost](#what-can-be-lost).
 
 One process can run any mix of roles; a mount is a process of its own. S3 and NFS servers and mounts, called gateways below, ask the active master about files and move chunks to and from chunk servers directly, so file data never passes through a master.
 
-Paul's `gossip` library is used by all of them to find each other, and its `leader` package, among the masters, chooses which one should be active.
+The `gossip` library is used by all of them to find each other, and its `leader` package, among the masters, chooses which one should be active.
 
 ## Why the leader alone isn't enough, and what makes it safe
 
@@ -160,7 +160,7 @@ A majority only means something while it is clear of whom. So the set of masters
 
 ### One master
 
-One master is a majority of itself, and one chunk server can have buckets with one copy, so a cluster can begin on one machine and grow. That isn't treated as a fault: `sennit status` and the web UI say what there is only one of. A bucket made without a number of copies gets two, or one while the chunk servers are all on one machine. Raising it later is `sennit bucket copies`, and repair makes them.
+One master is a majority of itself, and one chunk server can have buckets with one copy, so a cluster can begin on one machine and grow. That isn't treated as a fault: `sennit status` and the web UI say what there is only one of. A bucket made without a number of copies gets two, or one while the chunk servers are all on one machine. Raising it later is `sennit bucket set`, and repair makes them.
 
 ### If the chosen master can't work
 
@@ -557,7 +557,7 @@ They would earn their place if each half of a split had to go on accepting write
 
 ## Writing to disk
 
-Paul wants few writes and flushes, as consumer SSDs are slow at flushing (fsync) and wear, **and no lost files**. So what protects a write is that it is on several machines, and disks are told to store it in the background:
+Few writes and flushes are wanted, as consumer SSDs are slow at flushing (fsync) and wear, **and no lost files**. So what protects a write is that it is on several machines, and disks are told to store it in the background:
 
 `flush_every`, for `[master]` and `[chunks]` each, is **"1s"** by default. Everything written in that time is flushed at once. `"0s"` flushes before each answer.
 

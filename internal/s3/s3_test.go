@@ -431,7 +431,7 @@ func TestBuckets(t *testing.T) {
 	}
 	for name, copies := range map[string]int{"bkt": 2, "three": 3} {
 		b, err := g.c.Bucket(t.Context(), name)
-		if err != nil || b.Copies != copies || b.UID != 1000 {
+		if err != nil || b.Copies != copies {
 			t.Errorf("%s: %+v %v", name, b, err)
 		}
 	}
@@ -610,7 +610,7 @@ func TestMetadata(t *testing.T) {
 	g, a := setup(t)
 	x := a.want(200, "PUT", "/bkt/plain", nil, []byte("x"))
 	x = a.want(200, "HEAD", "/bkt/plain", nil, nil)
-	for k, v := range map[string]string{"Uid": "1000", "Gid": "1001", "Mode": "0100644"} {
+	for k, v := range map[string]string{"Uid": "0", "Gid": "0", "Mode": "0100644"} {
 		if x.h.Get("X-Amz-Meta-"+k) != v {
 			t.Errorf("%s: %v", k, x.h)
 		}
@@ -1199,5 +1199,29 @@ func TestChangedWhileRead(t *testing.T) {
 				t.Errorf("ended well after %d bytes", len(got))
 			}
 		})
+	}
+}
+
+// What is made belongs to whoever has the folder it is put in.
+func TestOwnerOfFolder(t *testing.T) {
+	g, a := setup(t)
+	uid, gid := uint32(33), uint32(34)
+	a.want(200, "PUT", "/bkt/site/", nil, nil)
+	i, err := g.c.Path(t.Context(), "bkt", "site/")
+	if err == nil {
+		_, err = g.c.SetAttr(t.Context(), &meta.SetAttr{Ino: i.Ino, Attrs: meta.Attrs{UID: &uid, GID: &gid}})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.want(200, "PUT", "/bkt/site/new/file", nil, []byte("x"))
+	a.want(200, "PUT", "/bkt/top", nil, []byte("x"))
+	for p, want := range map[string]uint32{"site/new/file": uid, "top": 0} {
+		if i, err := g.c.Path(t.Context(), "bkt", p); err != nil || i.UID != want {
+			t.Errorf("%s: %+v %v", p, i, err)
+		}
+	}
+	if i, err := g.c.Lookup(t.Context(), i.Ino, "new"); err != nil || i.UID != uid || i.GID != gid {
+		t.Errorf("%+v %v", i, err)
 	}
 }

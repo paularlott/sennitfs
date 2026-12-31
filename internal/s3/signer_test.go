@@ -211,7 +211,7 @@ func (g *rig) user(u meta.User) *user {
 // setup gives an admin and a bucket "bkt".
 func setup(t *testing.T) (*rig, *user) {
 	g := newRig(t, cs)
-	a := g.user(meta.User{Name: "root", Admin: true, UID: 1000, GID: 1001})
+	a := g.user(meta.User{Name: "root", Admin: true})
 	a.want(200, "PUT", "/bkt", nil, nil)
 	return g, a
 }

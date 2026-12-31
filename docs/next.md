@@ -11,15 +11,15 @@ What others would need before they trust it with files they care about:
 3. **Being told when something is wrong.** `status` and the UI show it to who looks. Metrics for Prometheus, and an exit code of `sennit status` for monitoring, would show it to who doesn't: a master or disk that is down, chunks with too few copies, a disk nearly full.
 4. **A full cluster.** What programs, masters and compaction do when all disks are full, and that deleting gets it going again, needs a test of its own.
 5. **Losing a disk, a server and power on real machines**, not only in containers: pull the plug on one and on all, and compare all content after.
-6. **A failed disk replaced**, step by step in the README, by somebody who hasn't built this.
+6. **A failed disk replaced**, step by step in the docs, by somebody who hasn't built this.
 7. **Packages:** a systemd unit, `.deb` and an image, with defaults that suit three small machines, and releases that are signed.
 8. **A licence**, and what is to become of the parts that came from elsewhere.
 9. **A new cluster key for a running cluster.** There is no way yet.
-10. **Two masters:** with one of them dead nothing can be written. The README should say three from the start.
+10. **Two masters:** with one of them dead nothing can be written. [Getting started](getting-started.md) says so.
 
 ## 1. More for tags
 
-Tags, rules, and archiving are built: see the README. Left out:
+Tags, rules, and archiving are built: see [tags-and-archiving.md](tags-and-archiving.md). Left out:
 
 - **"Each copy in another rack", whichever racks there are.** Now racks have to be named. Tags like `rack=1` allow for it, without giving new ones.
 - **Not on disks with a tag.**
@@ -34,27 +34,15 @@ Between data centres each change waits for a majority of masters. With masters i
 
 Chunks up to 64 KiB are uploaded without asking first where they are, to the servers that follow from their hash. After evening out, draining, or a server that was away, the copies may be on others. Writing the same content again then gives such a chunk one copy too many, which is removed later: in a test 1,463 of 3,000 files, written again through a new mount. Nothing is at risk, but it is traffic and wear for nothing, and it undoes part of the evening out. The master could answer a change with which of the new copies it doesn't need, and the least worn way is to ask first where many chunks of a folder turn out to be there.
 
-## 1c. Snapshots that go by themselves
+## 1c. More for snapshots and sending
 
-Copies of a folder or bucket that nobody can change, and that are removed when they reach an age. Nothing of this is built.
+Both are built: see [snapshots.md](snapshots.md) and [send.md](send.md). Left out:
 
-- **On `sennit clone` of a whole folder**, which is one log entry and shares all content. A snapshot would be such a copy in `.snapshots/TIME` of the same bucket, marked read-only for everybody, which the masters enforce, with the time when it goes. The active master makes and removes them by the rule of the bucket, such as every day, for 30 days.
-- **It should stay unfilled.** Today the active master writes a record for each file of a copy soon after it was made: with 400,000 files and 30 snapshots 12 million records. It needn't. What is changed in the source has its folder filled first anyway, so a snapshot that is left alone costs only the folders that changed since, and those that somebody looks into.
-- **To be solved for that**: a folder that didn't change for 30 snapshots is like the source in all 30, and the first change would fill it 30 times. Each snapshot has to be like the next one instead, and only the newest like the source.
-- **Another bucket** can't be done in one entry: each file is copied, though without content if the number of copies and the chunk size allow. So a snapshot belongs in the same bucket.
-- It takes room for whatever changed or was deleted, until it goes. It is no backup: it is lost with the cluster.
-- To decide: whether an admin may remove one before its time.
-
-## 1d. Sending to another cluster
-
-`rsync` between a mount of each cluster works today. It looks at every file on both sides each time, and reads and sends changed files as a whole or compares them block by block.
-
-A command of its own, `sennit send BUCKET/PATH --to CLUSTER`, could do much less, once there are snapshots:
-
-- **What changed** is known from two snapshots, without looking at the rest.
-- **Content**: chunks are named by their hash, so the other side says which it lacks. Only those are sent, compressed as they are stored. For that both buckets need the same chunk size.
-- **The other side** gets a snapshot that is there whole or not at all, can keep it for longer than the source does, and goes on where it was cut off. It is asked with a token of a user there, for one bucket.
-- It doesn't need to be always connected, and neither cluster depends on the other.
+- **A snapshot of one folder.** They are of whole buckets.
+- **Snapshots that not even an admin can delete before their time**, against somebody who got hold of an admin's key.
+- **Sending through a proxy or one open port.** The sender has to reach every chunk server of the other cluster.
+- **Asking which chunks the other side has** before sending a new file: a file that was only renamed here is found by its number, but one copied from elsewhere is sent though its content may be there.
+- **The first change in a folder with very many files** after a snapshot waits until a record for each is written. It could be done bit by bit.
 
 ## 2. An identity provider, such as Quisora or authentik
 

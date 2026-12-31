@@ -24,8 +24,8 @@ func TestRclone(t *testing.T) {
 	}
 	t.Parallel()
 	g := newRig(t, 1<<20)
-	a := g.user(meta.User{Name: "root", Admin: true, UID: 501, GID: 20})
-	w := g.user(meta.User{Name: "writer", UID: 502, Grants: []meta.Grant{{Bucket: "files", Write: true}}})
+	a := g.user(meta.User{Name: "root", Admin: true})
+	w := g.user(meta.User{Name: "writer", Grants: []meta.Grant{{Bucket: "files", Write: true}}})
 	home := t.TempDir()
 	run := func(u *user, args ...string) (string, error) {
 		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)

@@ -245,6 +245,9 @@ type (
 		// UID and GID own it when Attrs doesn't say and it is new.
 		UID uint32 `msgpack:"u"`
 		GID uint32 `msgpack:"g"`
+		// Inherit has it, and the folders made for it, belong to whoever the
+		// folder it is put in belongs to, whatever UID and GID are.
+		Inherit bool `msgpack:"in,omitempty"`
 
 		IfAbsent bool   `msgpack:"ia,omitempty"`
 		IfMatch  string `msgpack:"im,omitempty"` // its Tag
