@@ -82,6 +82,9 @@ type store struct {
 	written int64 // since the system was last told to begin writing out
 
 	spaceM  sync.Mutex
+	slackM  sync.Mutex
+	slackTo time.Time // until then slack is right enough
+	slack   int64     // what compacting would give back
 	spaceAt time.Time
 	spaceT  uint64
 	spaceF  uint64
@@ -863,7 +866,7 @@ func (s *store) put(h Hash, data []byte, packed bool) (Stamp, error) {
 	if len(data) > MaxSize {
 		return Stamp{}, ErrTooLarge
 	}
-	if c, err := content(data, packed); err != nil || Sum(c) != h {
+	if !h.is(data, packed) {
 		return Stamp{}, ErrMismatch
 	}
 	if err := s.enter(); err != nil {
@@ -880,7 +883,7 @@ func (s *store) put(h Hash, data []byte, packed bool) (Stamp, error) {
 	}
 	o := &op{kind: opPut, hash: h, data: data, packed: packed, stamp: newStamp()}
 	// Content that is there already has to be good to be relied on.
-	switch _, _, _, at, err := s.read(h); {
+	switch _, _, at, err := s.checked(h); {
 	case errors.Is(err, ErrCorrupt):
 		o.fresh, o.from = true, at
 	case err != nil && !errors.Is(err, ErrNotFound):
@@ -922,6 +925,25 @@ func (s *store) stored(h Hash, fn func(e *entry, f *os.File) error) (e *entry, e
 
 // read returns a chunk's content, and what is stored for it.
 func (s *store) read(h Hash) (data, b []byte, packed bool, at place, err error) {
+	if b, packed, at, err = s.raw(h); err != nil {
+		return nil, nil, false, at, err
+	}
+	if data, err = content(b, packed); err != nil || Sum(data) != h {
+		return nil, nil, false, at, ErrCorrupt
+	}
+	return data, b, packed, at, nil
+}
+
+// checked is read without the content, for who needs to know that it is right.
+func (s *store) checked(h Hash) (b []byte, packed bool, at place, err error) {
+	if b, packed, at, err = s.raw(h); err == nil && !h.is(b, packed) {
+		return nil, false, at, ErrCorrupt
+	}
+	return b, packed, at, err
+}
+
+// raw returns what is stored for a chunk, not looked at.
+func (s *store) raw(h Hash) (b []byte, packed bool, at place, err error) {
 	e, err := s.stored(h, func(e *entry, f *os.File) error {
 		b = make([]byte, e.size, e.size+1)
 		s.reads.Add(1)
@@ -929,16 +951,13 @@ func (s *store) read(h Hash) (data, b []byte, packed bool, at place, err error) 
 		return err
 	})
 	if e == nil {
-		return nil, nil, false, at, err
+		return nil, false, at, err
 	}
 	at = place{e.pack, int64(e.at)}
 	if err != nil {
-		return nil, nil, false, at, fmt.Errorf("%w: %v", ErrCorrupt, err)
+		return nil, false, at, fmt.Errorf("%w: %v", ErrCorrupt, err)
 	}
-	if data, err = content(b, e.packed); err != nil || Sum(data) != h {
-		return nil, nil, false, at, ErrCorrupt
-	}
-	return data, b, e.packed, at, nil
+	return b, e.packed, at, nil
 }
 
 func (s *store) Get(h Hash) ([]byte, error) {
@@ -955,7 +974,7 @@ func (s *store) GetPacked(h Hash) (b []byte, packed bool, err error) {
 		return nil, false, err
 	}
 	defer s.closeM.RUnlock()
-	_, b, packed, _, err = s.read(h)
+	b, packed, _, err = s.checked(h)
 	return b, packed, err
 }
 
@@ -1048,9 +1067,22 @@ func (s *store) Usage() (u Usage, err error) {
 	// What only compacting gives back is as good as free. That of the pack
 	// being written to as well: without it a disk that chunks were moved off
 	// would look as full as before.
-	for _, p := range s.packs {
-		free += max(p.size-s.needed(p), 0)
+	// To add it up takes milliseconds when many packs have deletions in many
+	// others, and this is asked for each chunk stored: then it is kept a while.
+	s.slackM.Lock()
+	if now := time.Now(); !now.Before(s.slackTo) {
+		s.slack = 0
+		for _, p := range s.packs {
+			s.slack += max(p.size-s.needed(p), 0)
+		}
+		took := time.Since(now)
+		s.slackTo = now
+		if took > 50*time.Microsecond {
+			s.slackTo = now.Add(min(200*took, 5*time.Second))
+		}
 	}
+	free += s.slack
+	s.slackM.Unlock()
 	u.Free = uint64(max(free, 0))
 	return u, s.broken
 }
@@ -1163,7 +1195,7 @@ func (s *store) compact(ctx context.Context, p *pack) error {
 				return nil
 			}
 			o := &op{kind: opMove, hash: r.hash, data: slices.Clone(r.data), packed: r.kind == kindPacked, from: from}
-			if c, err := content(o.data, o.packed); err != nil || Sum(c) != r.hash {
+			if !r.hash.is(o.data, o.packed) {
 				o.kind = opLose
 			}
 			ops, size = append(ops, o), size+len(o.data)

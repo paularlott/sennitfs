@@ -70,6 +70,24 @@ func UnpackedLen(b []byte) (int, error) {
 }
 
 // content returns what a stored chunk is.
+// is says whether b, packed or not, is the content that h names.
+func (h Hash) is(b []byte, packed bool) bool {
+	if !packed {
+		return Sum(b) == h
+	}
+	n, err := s2.DecodedLen(b)
+	if err != nil || n > MaxSize {
+		return false
+	}
+	buf := packBufs.Get().(*[]byte) // it is only looked at
+	defer packBufs.Put(buf)
+	if cap(*buf) < n {
+		*buf = make([]byte, n)
+	}
+	data, err := s2.Decode((*buf)[:n], b)
+	return err == nil && Sum(data) == h
+}
+
 func content(b []byte, packed bool) ([]byte, error) {
 	if packed {
 		return Unpack(b)

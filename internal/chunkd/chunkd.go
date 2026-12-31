@@ -6,7 +6,9 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -644,19 +646,27 @@ func (s *Server) Register(mux *http.ServeMux) {
 		if err := s.fence(r.Epoch); err != nil {
 			return nil, err
 		}
-		v := &wire.Verified{}
-		for _, i := range r.Items {
-			s.yield()
-			state := wire.Unsure
-			if d := s.disk(i.Copy.Disk); d != nil && i.Copy.Server == s.cfg.Name {
-				if err := d.use(func(st chunkstore.Store) error { return st.Delete(i.Hash, i.Copy.Stamp) }); err == nil {
-					state = wire.Missing
-				} else {
-					s.log.Warn("deleting a chunk", "chunk", i.Hash, "error", err)
-				}
+		v := &wire.Verified{States: make([]wire.CopyState, len(r.Items))}
+		slots := make(chan struct{}, 32) // a disk puts those that come at once in one batch
+		var wg sync.WaitGroup
+		for n, i := range r.Items {
+			if n%cap(slots) == 0 {
+				s.yield()
 			}
-			v.States = append(v.States, state)
+			slots <- struct{}{}
+			wg.Go(func() {
+				defer func() { <-slots }()
+				v.States[n] = wire.Unsure
+				if d := s.disk(i.Copy.Disk); d != nil && i.Copy.Server == s.cfg.Name {
+					if err := d.use(func(st chunkstore.Store) error { return st.Delete(i.Hash, i.Copy.Stamp) }); err == nil {
+						v.States[n] = wire.Missing
+					} else {
+						s.log.Warn("deleting a chunk", "chunk", i.Hash, "error", err)
+					}
+				}
+			})
 		}
+		wg.Wait()
 		return v, nil
 	})
 	wire.Handle(mux, "/chunks/pull", func(ctx context.Context, r *wire.Pull) (any, error) {
@@ -758,17 +768,43 @@ func (s *Server) verify(i wire.Item, look bool) wire.CopyState {
 	return state
 }
 
-// scrub reads everything on a disk, slowly, and reports what is damaged.
+const (
+	scrubNap  = 50 * time.Millisecond // to sleep for each small chunk costs more than reading it
+	scrubNote = time.Minute
+)
+
+// scrubMark is a disk's mark. Disks can have the same name in different folders.
+func scrubMark(state, path string) string {
+	sum := sha256.Sum256([]byte(path))
+	return filepath.Join(state, "scrubbed-"+filepath.Base(path)+"-"+hex.EncodeToString(sum[:4]))
+}
+
+// scrubFrom is the last chunk read, if not all were.
+func scrubFrom(mark string) (after meta.Hash, going bool) {
+	b, err := os.ReadFile(mark)
+	if err != nil || len(b) != 2*len(after) {
+		return after, false
+	}
+	if _, err := hex.Decode(after[:], b); err != nil {
+		return meta.Hash{}, false
+	}
+	return after, true
+}
+
+// scrub reads everything on a disk, slowly, and reports what is damaged. Its mark
+// is empty since the time all was read, or has the last chunk that was: after a
+// restart it goes on there.
 func (s *Server) scrub(d *disk) {
-	mark := filepath.Join(s.cfg.State, "scrubbed-"+filepath.Base(d.path))
-	if fi, err := os.Stat(mark); err == nil {
+	mark := scrubMark(s.cfg.State, d.path)
+	after, going := scrubFrom(mark)
+	if fi, err := os.Stat(mark); err == nil && !going {
 		if !s.sleep(max(time.Until(fi.ModTime().Add(s.cfg.ScrubEvery)), 0)) {
 			return
 		}
 	}
 	for s.sleep(time.Second) {
-		var after meta.Hash
 		n, bad, begun := 0, 0, time.Now()
+		noted, owed := time.Now(), time.Duration(0)
 		for {
 			var l []chunkstore.Info
 			err := d.use(func(st chunkstore.Store) (err error) { l, err = st.List(after, 500); return err })
@@ -786,8 +822,11 @@ func (s *Server) scrub(d *disk) {
 				if k > 0 && l[k-1].Hash == i.Hash {
 					continue // the same content
 				}
-				if !s.sleep(time.Duration(float64(i.Size) / float64(s.cfg.Scrub) * 1e9)) {
-					return
+				if owed += time.Duration(float64(i.Size) / float64(s.cfg.Scrub) * 1e9); owed >= scrubNap {
+					if !s.sleep(owed) {
+						return
+					}
+					owed = 0
 				}
 				s.yield()
 				n++
@@ -803,10 +842,15 @@ func (s *Server) scrub(d *disk) {
 					}
 				}
 			}
+			if time.Since(noted) >= scrubNote {
+				noted = time.Now()
+				os.WriteFile(mark, []byte(hex.EncodeToString(after[:])), 0600)
+			}
 		}
 		if n > 0 {
 			s.log.Info("read every chunk", "disk", d.path, "chunks", n, "damaged", bad, "took", time.Since(begun).Round(time.Second))
 		}
+		after = meta.Hash{}
 		os.WriteFile(mark, nil, 0600)
 		if !s.sleep(s.cfg.ScrubEvery) {
 			return
