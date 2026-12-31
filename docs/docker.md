@@ -6,7 +6,7 @@ There is no published image yet. Build one for this machine, with docker, podman
 task container-local
 ```
 
-It is called `paularlott/sennit` with the version as its tag. It runs as the user `sennit` (uid 7700), and does `sennit run --config /etc/sennitfs/sennit.toml` unless told otherwise.
+It is called `paularlott/sennitfs` with the version as its tag. It runs as the user `sennit` (uid 7700), and does `sennit run --config /etc/sennitfs/sennit.toml` unless told otherwise.
 
 ## A server
 
@@ -17,7 +17,7 @@ chown -R 7700:7700 /etc/sennitfs
 ```
 
 ```bash
-docker run -d --name sennit --restart unless-stopped --network host --stop-timeout 30 -v /etc/sennitfs:/etc/sennitfs:ro -v sennitfs:/var/lib/sennitfs -v /mnt/ssd1:/mnt/ssd1 paularlott/sennit:0.4.0
+docker run -d --name sennit --restart unless-stopped --network host --stop-timeout 30 -v /etc/sennitfs:/etc/sennitfs:ro -v sennitfs:/var/lib/sennitfs -v /mnt/ssd1:/mnt/ssd1 paularlott/sennitfs:0.5.0
 ```
 
 - **Data** belongs in volumes: `data` in `/var/lib/sennitfs`, and each disk of a chunk server in a volume or folder of its own, which uid 7700 has to own. What isn't in one is gone with the container.
@@ -30,7 +30,7 @@ docker run -d --name sennit --restart unless-stopped --network host --stop-timeo
 That needs root in the container, and FUSE:
 
 ```bash
-docker run --rm -it --user 0 --cap-add SYS_ADMIN --device /dev/fuse --security-opt apparmor=unconfined --network host -v /etc/sennitfs:/etc/sennitfs:ro --entrypoint sh paularlott/sennit:0.4.0
+docker run --rm -it --user 0 --cap-add SYS_ADMIN --device /dev/fuse --security-opt apparmor=unconfined --network host -v /etc/sennitfs:/etc/sennitfs:ro --entrypoint sh paularlott/sennitfs:0.5.0
 ```
 
 Others don't see what is mounted in there. For the machine itself, or for other containers, run `sennit mount` on the machine and give them the folder.

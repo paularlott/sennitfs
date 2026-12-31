@@ -12,7 +12,7 @@ vars:
   LICENSE_ID: Apache-2.0
   REGISTRY: '{{.REGISTRY | default "paularlott"}}'
   HUB: '{{.HUB | default "registry-1.docker.io/"}}'
-  IMAGE: "{{.REGISTRY}}/{{.PROJECT_NAME}}"
+  IMAGE: "{{.REGISTRY}}/sennitfs"
   IMAGE_PLATFORMS: linux/amd64,linux/arm64
   BUILD_WITH:
     sh: |
