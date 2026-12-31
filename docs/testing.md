@@ -227,5 +227,6 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/nfs-suites.sh 4` | The Connectathon tests, pjdfstest and pynfs on the NFS server, over NFSv4.0 (or `3`, without pynfs) |
 | `test/nfs.sh 4` | A whole cluster in a container, mounted over NFSv4.0 (or `3`) and used over S3 as well, also during a failover |
 | `internal/nfs/linuxtest/run.sh` | The NFS server and the mount in detail, with Linux's kernel |
+| `test/limits.sh` | Quotas, permissions over S3 and on the mount, snapshots of a database that is being written to, and sending to another cluster |
 | `test/mount.sh` | Two mounts of a whole cluster: one killed, one stopped in use, and a failover |
 | `test/tree.sh FOLDER fuse` | Times copying a folder in, and rsync from there to another |

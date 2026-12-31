@@ -455,7 +455,7 @@ func errno(err error) fuse.Status {
 	}
 	switch s := codeOf(err); s {
 	case gonfs.NFSStatusPerm, gonfs.NFSStatusNoEnt, gonfs.NFSStatusAccess, gonfs.NFSStatusExist, gonfs.NFSStatusXDev,
-		gonfs.NFSStatusNotDir, gonfs.NFSStatusIsDir, gonfs.NFSStatusInval, gonfs.NFSStatusFBig, gonfs.NFSStatusNoSPC, gonfs.NFSStatusMlink:
+		gonfs.NFSStatusNotDir, gonfs.NFSStatusIsDir, gonfs.NFSStatusInval, gonfs.NFSStatusFBig, gonfs.NFSStatusNoSPC, gonfs.NFSStatusROFS, gonfs.NFSStatusMlink:
 		return fuse.Status(s) // the same numbers
 	case gonfs.NFSStatusNameTooLong:
 		return fuse.Status(syscall.ENAMETOOLONG)
