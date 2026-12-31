@@ -14,6 +14,23 @@ By themselves chunks only move once a disk is 5 points from the average. `server
 
 **To take a server or disk away:** drain it, wait until `status` says it can be taken away, stop it, remove it from the configuration, and `sennit server forget NAME` if the server is gone for good.
 
+## When it is full
+
+Programs get "no space left on device" at once, and S3 answers 507 `InsufficientStorage`. Nothing that was written before is lost, reading goes on, and writing goes on by itself once there is room. `sennit status` says `NEARLY FULL` before, and `FULL` or `NO ROOM` when something doesn't work any more; servers say it in their logs.
+
+A cluster is full when fewer servers have room than a chunk needs to be written to. So one large disk beside small ones can't be filled.
+
+1. **Add a disk or a server** if you can. That helps at once.
+2. **Or delete files.** Their room comes back after somewhat more than 80 minutes: they are kept for an hour (`removed_time`), and then come two waits of 10 minutes each (`unused_time`, `delete_wait`). The exact time is still being measured. What snapshots keep stays: delete those as well (`sennit snapshot`).
+3. **To have it sooner,** set `removed_time = "1m"` in `[master]` of all masters, restart them one after another, and set it back later. Programs that still have a deleted file open may then no longer read it. Leave `unused_time` and `delete_wait` alone: they protect content.
+4. **If something else fills the disk,** take that away. Nothing needs to be restarted.
+
+**Never delete anything in SennitFS's own folders.** That includes the files `reserve` and `reserve-start`: they are what deleting and starting work with when nothing else is left, and are made again by themselves.
+
+**The masters' disks:** below 512 MiB `status` warns. Below 256 MiB a master takes no more changes that need room; with a majority of them like that all writes fail, though deleting still works. One full master alone stops nothing. Make room there and it goes on by itself.
+
+**Draining and repair** wait when there is no room elsewhere, say so in `status`, and go on once there is.
+
 ## When something breaks
 
 - **A chunk server is down:** reading and writing go on. After 5 minutes (`down_wait` in `[master]`) its chunks get new copies elsewhere. If it comes back, copies too many are removed later.

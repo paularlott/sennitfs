@@ -368,11 +368,13 @@ if [ "${PARTS:-}" = times ]; then
 	cluster 1200 1200 1200
 	python3 w.py one /a/bkt/changed 300000000 60 >/dev/null
 	r=$(python3 w.py fill /a/bkt/f big 20000000 1000 90); echo "note $r"; has "it is full" "$r" "ENOSPC *"
-	python3 w.py one /a/bkt/changed 1000 60 >/dev/null
-	until_ok 3600 "a file of 300 MB emptied, and writing works again" writes /a/bkt/again 20000000
-	r=$(python3 w.py fill /a/bkt/g big 20000000 1000 90); echo "note $r"
+	t2=$(date +%s); python3 w.py forget /a/bkt/changed
+	is "a file of 300 MB can be emptied" "$(timeout 60 sh -c ': >/a/bkt/changed' && stat -c %s /a/bkt/changed)" 0
 	delete $(ls -d /a/bkt/f/big* | head -20)
-	until_ok 7200 "20 files deleted, and writing works again" writes /a/bkt/again2 20000000
+	until_ok 3600 "writing works again with the room of the one emptied" writes /a/bkt/again 20000000
+	r=$(python3 w.py fill /a/bkt/g big 20000000 1000 90); echo "note $r, $(($(date +%s) - t2)) s after it"
+	until_ok 7200 "and with that of 20 files deleted at the same time" writes /a/bkt/again2 20000000
+	echo "note that is $(($(date +%s) - t2)) s after deleting them"
 	checked "all is right"
 	echo "note took $(($(date +%s) - t1)) s"
 fi

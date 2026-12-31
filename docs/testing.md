@@ -71,7 +71,28 @@ Since then 80 more runs after changes to the mount, for `sennit clone` and for w
 - **Found by the container and not by the first unit test:** nobody was active after a rescue, as gossip elects nobody until a majority is ready. Since then a rescued cluster has one master.
 - **One million small files** in a container with 4 cores for everything: a copy has 126 MiB and takes 1.3 to 1.8 s. Making files went on at 3,800 to 5,700 a second with one copy after another without a pause, against 4,900 to 6,200 without, as the machine was busy with other tests too. In one round of five it was only 2,000. So a daily copy isn't slowed down on purpose. A rescue took 2.2 s, and a master was active 4 s after they were started.
 
-Not tried: copies between versions of SennitFS, a chunk server's disk that is full, machines that are really apart, more than 2.1 million files, and old masters starting while the new ones can't be reached, which is a known gap.
+Not tried: copies between versions of SennitFS, machines that are really apart, more than 2.1 million files, and old masters starting while the new ones can't be reached, which is a known gap.
+
+## Full disks
+
+**`test/full.sh`** passed: a real cluster in a container, each chunk server and master with a small ext4 of its own, filled through a mount, with synced writes, over S3 and by other files. What was acknowledged was compared by checksum each time, and nothing was missing or wrong.
+
+| Tried | Before | Now |
+| --- | --- | --- |
+| All chunk disks full | Writes and even listing the folder hung for ever | "No space left" at once, S3 answers 507. Reading, deleting and new folders work |
+| Files deleted then | Not reached, as listing them hung | Writing works again without a restart |
+| A disk filled to the last byte by something else | Two of three chunk servers crashed and didn't start | They run, start, and go on once there is room |
+| A small disk beside large ones, draining and repair without room | Writes hung with the large ones nearly full, 2 of 78 files couldn't be read in time, and `status` didn't say why draining stood still | Full only when the large ones are. `status` says what waits, and it goes on by itself |
+| Disks of the masters full: one, two, all three | Another took over from one. With two or three writes hung and reading failed, and it didn't go on by itself | Writes fail at once, reading goes on, and so does writing once there is room |
+| Chunk server and active master killed while full | Not reached with full chunk disks | Both start, and nothing is missing |
+| SQLite, with and without WAL | Both hung, and so did listing the folder | "Database or disk is full". It goes on once there is room, sound and with every row |
+| A mount's disk cache full | Worked | Works |
+
+The script sets the waits before deleting to 8 s, and writing worked again 26 to 29 s after files were deleted. With the times set by default it should be somewhat more than 80 minutes for deleted files, and 20 for content that was overwritten or cut off. That is still being measured (`PARTS=times test/full.sh`).
+
+- **Found by SQLite only:** an unlock that failed for lack of room locked the database for good, and refusing what the kernel saves of mapped memory made it look damaged, though it wasn't.
+- **The simulation of the masters' log** fills disks at random moments in half of its runs: 6,000 passed.
+- **Not tried:** disks of a real size that were in use for long, other file systems than ext4, MariaDB on a full cluster, and running out of inodes.
 
 ## The mount
 
@@ -225,6 +246,7 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/network.sh` | Three machines on two networks: what goes over which, with the second one down, and after a lost disk |
 | `test/balance.sh` | Chunks moving: a server and a disk added, a limit shrunk, a disk drained, with the active master and a chunk server killed meanwhile |
 | `test/place.sh` | Copies by tags: rules change, old chunks are archived and come back, copies share a server and part, with the active master and a chunk server killed meanwhile |
+| `test/full.sh` | Disks of chunk servers, masters and a mount's cache that are full, one after another and all together, with SQLite, kills and restarts meanwhile, and that deleting gives room back |
 | `test/cache.sh` | A disk cache that two mounts share: read with all chunk servers stopped, pruned, damaged, and its disk full |
 | `test/db.sh` | How fast MariaDB, SQLite and small synced writes are on a mount, and that nothing is lost when they are killed |
 | `test/read.sh` | How fast small reads here and there, a large file and many small files are with nothing cached, over a network with a delay |
