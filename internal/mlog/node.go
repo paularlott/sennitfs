@@ -283,6 +283,7 @@ type Status struct {
 	Commit   uint64
 	Applied  uint64
 	Match    map[string]uint64 `json:",omitempty"`
+	Version  string            // of SennitFS, if whoever passes this on says it
 }
 
 func (n *Node) Status() Status {

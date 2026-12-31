@@ -1,10 +1,13 @@
 package meta
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/vmihailenco/msgpack/v5"
+
+	"github.com/paularlott/sennitfs/internal/version"
 )
 
 type handler func(t *tx, body []byte) (any, *Error)
@@ -27,6 +30,7 @@ var ops = map[string]struct {
 }{
 	"init":              {op(doInit), true},
 	"timing":            {op(setTiming), true},
+	"level":             {op(setLevel), true},
 	"bucket-create":     {op(createBucket), false},
 	"bucket-update":     {op(updateBucket), false},
 	"bucket-delete":     {op(deleteBucket), false},
@@ -126,7 +130,9 @@ func (t *tx) run(c *Command) *Reply {
 	o, ok := ops[c.Op]
 	var rep Reply
 	if !ok {
-		rep.Err = errf(Invalid, "unknown operation %q", c.Op)
+		// No client gets such a thing into the log: see FromClients. Going on without
+		// it would make this master's state another than that of the others.
+		panic(storeError{fmt.Errorf("the log has %q, which SennitFS %s doesn't know: start a newer one here", c.Op, version.Version)})
 	} else if v, err := t.carryOut(o.run, c.Body); err != nil {
 		if err.Code == Unfilled || err.Code == Journaled { // it is to be done again
 			t.dirty, t.order = map[string][]byte{}, nil
@@ -210,6 +216,21 @@ func ValidChunkSize(n uint64) bool { return n >= 4096 && n <= 4<<20 && n&(n-1) =
 func setTiming(t *tx, r *SetTiming) (any, *Error) {
 	t.save(key(kInfo, []byte("timing")), &r.Timing)
 	return nil, nil
+}
+
+// SetLevel raises Info.Level.
+type SetLevel struct{ Level int }
+
+func setLevel(t *tx, r *SetLevel) (any, *Error) {
+	if r.Level > version.Level() {
+		panic(storeError{tooOld(r.Level)})
+	}
+	t.info.Level = max(t.info.Level, r.Level)
+	return nil, nil
+}
+
+func tooOld(level int) error {
+	return fmt.Errorf("this cluster is at version 0.%d, and this is SennitFS %s: start the newer one here", level, version.Version)
 }
 
 // ---- buckets

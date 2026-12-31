@@ -29,6 +29,10 @@ func (h *Hub) Freeze() []Passed {
 	h.frozen = true
 	now, l := Now(), make([]Passed, 0, len(h.m))
 	for id, w := range h.m {
+		select {
+		case w.wake <- struct{}{}: // who waits here is to ask the next one
+		default:
+		}
 		p := Passed{ID: id, Left: w.expires - now, Pending: w.pending, By: w.by, Session: w.session}
 		if p.Left <= 0 {
 			continue

@@ -231,6 +231,7 @@ var commands = map[string]access{
 
 	"init":              {forMaster, nil},
 	"timing":            {forMaster, nil},
+	"level":             {forMaster, nil},
 	"server-put":        {forMaster, nil},
 	"copies-add":        {forMaster, nil},
 	"copies-lose":       {forMaster, nil},

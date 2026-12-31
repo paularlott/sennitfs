@@ -61,6 +61,7 @@ type Identity struct {
 	Name    string
 	Roles   []Role
 	Cluster bool // holds the cluster key, and may do anything
+	Version string
 }
 
 func (i *Identity) Is(r Role) bool { return slices.Contains(i.Roles, r) }
@@ -231,6 +232,7 @@ func (k *PartKey) peer(cs tls.ConnectionState) (*Identity, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the other side: %w", err)
 	}
+	i.Version = l[0].Subject.SerialNumber
 	return i, nil
 }
 
@@ -377,7 +379,9 @@ func peerOf(cs *tls.ConnectionState) *Identity {
 	if cs == nil || !cs.HandshakeComplete || len(cs.PeerCertificates) != 2 {
 		return nil
 	}
-	return identity(cs.PeerCertificates[1])
+	i := identity(cs.PeerCertificates[1])
+	i.Version = cs.PeerCertificates[0].Subject.SerialNumber
+	return i
 }
 
 // NewKey makes a key for a part. The private key is made here and goes nowhere: do

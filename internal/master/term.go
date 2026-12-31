@@ -60,9 +60,10 @@ type term struct {
 
 // live is a chunk server as last heard.
 type live struct {
-	hello wire.Hello
-	seen  time.Time
-	keyed bool // it has a key of its own
+	hello   wire.Hello
+	seen    time.Time
+	keyed   bool // it has a key of its own
+	version string
 	// checked is set once what this instance has was compared with the state.
 	// Until then the copies on it don't count: a machine that lost power may
 	// have lost some.
@@ -91,6 +92,7 @@ func (m *Master) startTerm(epoch uint64) {
 	t.wg.Go(t.checkBad)
 	t.wg.Go(t.finishing)
 	t.wg.Go(t.recording)
+	t.wg.Go(t.leveling)
 	t.wg.Go(t.balancing)
 	t.wg.Go(t.placing)
 	t.wg.Go(func() { t.keeper.Run(t.ctx) })
@@ -178,6 +180,9 @@ func (t *term) hello(ctx context.Context, h *wire.Hello) (draining []string, err
 	}
 	who := wire.Who(ctx)
 	l.hello, l.seen, l.keyed = *h, time.Now(), who != nil && !who.Cluster
+	if who != nil {
+		l.version = who.Version
+	}
 	return rec.DrainDisks, nil
 }
 

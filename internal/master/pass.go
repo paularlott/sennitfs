@@ -39,6 +39,7 @@ type passedServer struct {
 	Hello          wire.Hello
 	Age            time.Duration
 	Keyed, Checked bool
+	Version        string
 }
 
 const (
@@ -212,7 +213,7 @@ func (t *term) known() (l []passedServer) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, x := range t.live {
-		l = append(l, passedServer{Hello: x.hello, Age: time.Since(x.seen), Keyed: x.keyed, Checked: x.checked})
+		l = append(l, passedServer{Hello: x.hello, Age: time.Since(x.seen), Keyed: x.keyed, Checked: x.checked, Version: x.version})
 	}
 	return l
 }
@@ -248,7 +249,7 @@ func (m *Master) adopt(t *term) {
 	t.hub.Adopt(p.Watchers, p.Last.Index)
 	t.ready = t.begun
 	for _, x := range p.Servers {
-		t.live[x.Hello.Server.ID] = &live{hello: x.Hello, seen: time.Now().Add(-x.Age), keyed: x.Keyed, checked: x.Checked}
+		t.live[x.Hello.Server.ID] = &live{hello: x.Hello, seen: time.Now().Add(-x.Age), keyed: x.Keyed, checked: x.Checked, version: x.Version}
 	}
 	t.log.Info("taken over from one that handed over", "watchers", len(p.Watchers), "servers", len(p.Servers))
 }

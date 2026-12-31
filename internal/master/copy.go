@@ -143,8 +143,8 @@ func Rescue(dir, id, addr string, f *os.File, key wire.ClusterKey, log *slog.Log
 	if err != nil {
 		return err
 	}
-	if version.Newer(info.Version) {
-		return fmt.Errorf("the copy was made by SennitFS %s, and this is %s", info.Version, version.Version)
+	if err := version.Reads(info.Version); err != nil {
+		return fmt.Errorf("the copy: %w", err)
 	}
 	tmp := dir + ".rescue"
 	if err := os.RemoveAll(tmp); err != nil {

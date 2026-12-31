@@ -22,6 +22,8 @@ import (
 	"github.com/cockroachdb/pebble/v2/sstable"
 
 	"github.com/paularlott/sennitfs/internal/mlog"
+
+	"github.com/paularlott/sennitfs/internal/version"
 )
 
 // State is the masters' state, in Pebble. It implements mlog.StateMachine.
@@ -104,6 +106,9 @@ func Open(dir string, cache int64, log *slog.Logger) (*State, error) {
 		err = s.View(func(v *View) error {
 			if v.t.info.Carried > 0 {
 				return errCarried
+			}
+			if l := v.t.info.Level; l > version.Level() {
+				return tooOld(l)
 			}
 			return nil
 		})

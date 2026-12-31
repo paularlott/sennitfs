@@ -43,7 +43,7 @@ var bucketCommand = &cli.Command{
 			Flags: append(append(owner(), archiveFlags()...),
 				&cli.StringFlag{Name: "copies", Usage: "how many copies of each chunk, and on disks with which tags: 3, \"3 ssd\", \"2 dc=mel+ssd, 1 dc=syd/dc=per\" (default: 2, or 1 if there is only one machine with chunk servers)"},
 				writeCopies("2, or all if there are fewer"),
-				&cli.StringFlag{Name: "chunk-size", Usage: "what its files are cut in, a power of 2 from 4KiB to 4MiB, fixed from then on. 64KiB suits databases and virtual disks (default: the cluster's)"},
+				&cli.StringFlag{Name: "chunk-size", Usage: "what its files are cut in, a power of 2 from 4KiB to 4MiB, fixed from then on. The default is right for nearly everything (default: the cluster's)"},
 				quotaFlag("none"), permissionsFlag("bucket"),
 				mode("file-mode", "0644", "of files made over S3"),
 				mode("dir-mode", "0755", "of folders made over S3")),

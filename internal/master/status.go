@@ -8,6 +8,7 @@ import (
 
 	"github.com/paularlott/sennitfs/internal/meta"
 	"github.com/paularlott/sennitfs/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/version"
 )
 
 // peers is what the other masters last said of themselves.
@@ -117,5 +118,6 @@ func (t *term) status() (*meta.Status, error) {
 	t.jobsMu.Unlock()
 	t.balanced(s)
 	s.Stuck = t.keeper.Stuck()
+	s.Level, s.Behind, s.Guests = version.Level(), t.behind(), t.m.guests.list()
 	return s, nil
 }

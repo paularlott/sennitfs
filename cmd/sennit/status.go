@@ -31,6 +31,12 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 	for _, l := range s.Single() {
 		fmt.Fprintln(w, "NO REDUNDANCY: "+l)
 	}
+	if s.Info.Level < s.Level && len(s.Behind) > 0 {
+		fmt.Fprintf(w, "UPGRADE TO 0.%d not complete: %s\n", s.Level, strings.Join(s.Behind, ", "))
+	}
+	if len(s.Guests) > 0 {
+		fmt.Fprintln(w, "OTHER VERSION, to be updated before the next one: "+strings.Join(s.Guests, ", "))
+	}
 	fmt.Fprintln(w, "MASTER\tADDRESS\tSTATE\tEPOCH\tLAST ENTRY\tAPPLIED")
 	for _, m := range s.Masters {
 		mode := m.Mode

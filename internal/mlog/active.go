@@ -86,6 +86,12 @@ func (n *Node) Activate(ctx context.Context) error {
 		return errors.New("already taking over")
 	}
 	epoch := n.nextEpoch(max(n.promised.Load(), n.seen))
+	if epoch <= max(n.promised.Load(), n.seen) {
+		// 2^48 takeovers don't happen, but a damaged number could be that high.
+		// Beginning again from below would undo what epochs are for.
+		n.mu.Unlock()
+		return errors.New("there is no higher epoch left: a master must have a damaged one")
+	}
 	if err := n.promiseLocked(epoch); err != nil {
 		n.mu.Unlock()
 		return err

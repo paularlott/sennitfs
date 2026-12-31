@@ -25,6 +25,7 @@ import (
 	"github.com/paularlott/sennitfs/internal/logstore"
 	"github.com/paularlott/sennitfs/internal/meta"
 	"github.com/paularlott/sennitfs/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/version"
 	"github.com/paularlott/sennitfs/internal/wire"
 )
 
@@ -126,6 +127,7 @@ type Master struct {
 	poke   chan struct{}
 	leave  chan chan error // asks lead to hand over: see pass.go
 	gate   gate
+	guests guests
 	heir   atomic.Pointer[passed]
 
 	term  atomic.Pointer[term] // while active
@@ -360,7 +362,11 @@ func (m *Master) Register(mux *http.ServeMux) {
 	wire.Handle(mux, "/master/query", func(ctx context.Context, q *meta.Query) (any, error) { return m.query(ctx, q) })
 	wire.Handle(mux, "/master/watch", func(ctx context.Context, w *meta.Watch) (any, error) { return m.watch(ctx, w) })
 	wire.Handle(mux, "/master/takeover", func(ctx context.Context, p *passed) (any, error) { return nil, m.takeOver(ctx, p) })
-	wire.Handle(mux, "/master/ping", func(context.Context, *struct{}) (any, error) { return m.node.Status(), nil })
+	wire.Handle(mux, "/master/ping", func(context.Context, *struct{}) (any, error) {
+		s := m.node.Status()
+		s.Version = version.Version
+		return s, nil
+	})
 	wire.Handle(mux, "/master/check", func(context.Context, *struct{}) (any, error) {
 		c := &wire.Checked{}
 		at, sum, err := m.state.Digest()

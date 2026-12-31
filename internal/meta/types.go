@@ -392,6 +392,10 @@ type Info struct {
 	Carried uint64 `msgpack:"a,omitempty"`
 	// Journals is how many files have one.
 	Journals uint64 `msgpack:"j,omitempty"`
+	// Level is the version (its second number) that all masters and chunk servers
+	// had reached when it was raised. What the version before can't deal with is
+	// only done from then on. See package version.
+	Level int `msgpack:"lv,omitempty"`
 }
 
 // Timing is how long things take to be given up. It is kept in the state, so all

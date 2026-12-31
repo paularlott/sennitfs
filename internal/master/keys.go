@@ -19,6 +19,7 @@ func (m *Master) asker(ctx context.Context) (*meta.Asker, error) {
 	if who == nil {
 		return nil, &meta.Error{Code: meta.Denied, Text: "nobody may ask that"}
 	}
+	m.guests.saw(who.Version, wire.Host(ctx))
 	if who.Cluster {
 		return &meta.Asker{Cluster: true}, nil
 	}
@@ -146,6 +147,13 @@ func (m *Master) watch(ctx context.Context, w *meta.Watch) (*meta.Watched, error
 		}
 		return nil
 	})
+	if meta.CodeOf(err) == meta.NotActive {
+		// Perhaps as it is just being handed over: then who to ask is known soon.
+		if m.gate.enter(ctx) == nil {
+			m.gate.left()
+		}
+		return nil, m.notActive()
+	}
 	if err != nil {
 		return nil, err
 	}

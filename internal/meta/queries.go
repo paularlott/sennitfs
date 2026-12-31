@@ -137,6 +137,12 @@ type (
 		Locked  int // files with locks, counted up to MaxLocked
 		Balance BalanceStatus
 		Stuck   []Stuck
+		// Level is what the cluster's could be, with this master, and Behind who
+		// has to get that version first. Guests are clients with another version
+		// than this master, which work as they are.
+		Level  int
+		Behind []string
+		Guests []string
 	}
 	// BalanceStatus is about chunks moving between disks.
 	BalanceStatus struct {

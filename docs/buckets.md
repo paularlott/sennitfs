@@ -52,7 +52,7 @@ sennit bucket set media --copies 3 --write-copies 3
 
 ## Chunk size
 
-**`--chunk-size`** sets what the files of a new bucket are cut in, from 4KiB to 4MiB, and can't be changed later (over S3 `x-sennitfs-chunk-size`, in bytes). The default, 1 MiB, is right for files. With 64KiB, reading here and there in large files is faster, as databases do, but there is 16 times as much metadata for them. Use it for databases that are larger than their own memory, and virtual disks. Large files are written about half as fast. See [databases and virtual machines](databases.md).
+**`--chunk-size`** sets what the files of a new bucket are cut in, from 4KiB to 4MiB, and can't be changed later (over S3 `x-sennitfs-chunk-size`, in bytes). The default, 1 MiB, is right for nearly everything, databases and virtual disks too. With 64KiB large files are written about half as fast, and there is 16 times as much metadata for them. See [databases and virtual machines](databases.md).
 
 ## Quota
 

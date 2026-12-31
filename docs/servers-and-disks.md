@@ -24,4 +24,17 @@ By themselves chunks only move once a disk is 5 points from the average. `server
 
 ## A new version
 
-Those with the same first two numbers (0.1.0 and 0.1.5) work together, so machines can be updated one after another. Others refuse each other: unmount, stop all, and start all with the new one. There is no way back to an older one, as it can't read what the new one stored. `sennit --version` says which it is.
+A cluster with three masters gets a new version while it is used, one machine after another:
+
+1. Put the new `sennit` on one machine and restart it there. `systemctl restart` or any `SIGTERM` will do: if the active master is there, another takes over first, within some milliseconds.
+2. Wait until `sennit status` shows its master and chunk server up again, and no chunks with too few copies.
+3. Go on with the next one. At the end the line `UPGRADE TO ... not complete` is gone.
+4. Then the mounts, whenever it suits: `status` names those with another version. A mount has to be unmounted for it.
+
+- **Neighbours work together:** 0.5 with 0.6, but not with 0.7. So don't leave out a version, and update the mounts before the next one.
+- **There is no way back** once a machine has started the new one, as the older can't read what that stored. Make a [backup](backup.md) first.
+- **New features** that the old version doesn't know can be used once all masters and chunk servers have the new one.
+- **S3 and NFS servers** end what they are doing and stop. Who uses them needs another one meanwhile: several S3 servers behind a load balancer, or an address that moves. An NFS client otherwise waits until its server is back.
+- **With one master** everything waits while it restarts, and with one copy of the data so does what is only on that chunk server.
+- **From 0.4 or older:** unmount, stop all, and start all with 0.5. This is the last time.
+

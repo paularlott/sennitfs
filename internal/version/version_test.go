@@ -10,9 +10,13 @@ func TestWorks(t *testing.T) {
 	if !Works(Version) {
 		t.Fatal("not even with itself")
 	}
-	for other, want := range map[string]bool{"0.1.0": true, "0.1.9": true, "0.2.0": false, "0.0.9": false, "1.1.0": false, "": false, "0.1": false, "0.1.x": false} {
-		if works("0.1.3", other) != want {
-			t.Errorf("0.1.3 with %q: %v", other, !want)
+	for _, x := range []struct {
+		a, b string
+		want bool
+	}{{"0.6.3", "0.6.0", true}, {"0.6.3", "0.7.9", true}, {"0.6.3", "0.5.0", true}, {"0.6.3", "0.8.0", false}, {"0.7.0", "0.5.0", false},
+		{"0.5.0", "0.4.0", false}, {"0.4.0", "0.4.2", true}, {"0.9.0", "0.10.0", true}, {"1.6.0", "0.6.0", false}, {"0.6.0", "", false}, {"0.6.0", "0.6", false}, {"0.6.0", "0.6.x", false}} {
+		if works(x.a, x.b) != x.want || works(x.b, x.a) != x.want {
+			t.Errorf("%q with %q: not %v", x.a, x.b, x.want)
 		}
 	}
 }
@@ -22,7 +26,7 @@ func TestKeep(t *testing.T) {
 	for _, s := range []struct {
 		v  string
 		ok bool
-	}{{"0.1.0", true}, {"0.1.2", true}, {"0.1.1", true}, {"0.2.0", true}, {"0.1.2", false}, {"0.10.0", true}, {"0.9.0", false}, {"1.0.0", true}, {"0.11.0", false}} {
+	}{{"0.4.0", true}, {"0.4.2", true}, {"0.4.1", true}, {"0.5.0", true}, {"0.4.2", false}, {"0.7.0", false}, {"0.6.0", true}, {"0.7.3", true}, {"0.6.9", false}} {
 		if err := keep(dir, s.v); (err == nil) != s.ok {
 			t.Errorf("%s: %v", s.v, err)
 		}
@@ -30,7 +34,7 @@ func TestKeep(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, file), []byte("?"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if keep(dir, "1.0.0") == nil {
+	if keep(dir, "0.7.3") == nil {
 		t.Error("a damaged one is taken")
 	}
 }

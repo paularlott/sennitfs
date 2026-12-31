@@ -267,6 +267,9 @@ func (h *Hub) Poll(ctx context.Context, r *meta.Watch, confirm func(context.Cont
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.frozen {
+		return nil, errFrozen
+	}
 	if h.m[id] != w {
 		return nil, &meta.Error{Code: meta.NoWatcher}
 	}

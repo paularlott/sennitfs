@@ -186,6 +186,12 @@ Folder entries are stored so that they sort as S3 wants (`a-b` before `a/`), so 
 
 Renaming between buckets is refused on NFS (`EXDEV`), and `mv` then copies.
 
+### Names
+
+Names are **case sensitive** and kept as they were given: `Photo.jpg` and `photo.jpg` are two files, through a mount, NFS and S3 alike. They are compared byte for byte, so two ways of writing the same accented letter in Unicode are two names as well. A name has 1 to 255 bytes, without `/` and the zero byte. Any other byte will do, but S3 takes only UTF-8.
+
+macOS and Windows usually ignore case on their own disks. A project with names that differ only in case is fine here, and loses files when it is copied there.
+
 ### Several names, and special files
 
 **A file can have several names** (hard links), in any folders of its bucket. Its inode has one of them, as each has, and a count of the others. The others are records under the file's number, so a file with very many names costs no more to change. When the name in the inode goes, the first of the others takes its place. The file goes with its last name, and until then it counts once for the bucket's size.
@@ -284,7 +290,7 @@ So a gateway that hangs holds up changes for about a second, and then its lease 
 
 `sennit mount` talks to masters and chunk servers directly. The kernel checks permissions. `flock` and `fcntl` locks work between machines.
 
-**Making many small files** is what it is best at, and for that it does what CephFS does. A mount that fills a folder **holds** it: nobody else has anything of it in memory then. It makes new files there in its own memory, with their writes, renames and attributes, and saves each complete and in one change about 10 ms after it is closed. If anybody else, over S3, NFS or another mount, asks for anything in that folder, the master first has the mount hand over all it made. So all others see files as soon as they are closed, and never half of one.
+**Making many small files** is what it is best at. A mount that fills a folder **holds** it: nobody else has anything of it in memory then. It makes new files there in its own memory, with their writes, renames and attributes, and saves each complete and in one change about 10 ms after it is closed. If anybody else, over S3, NFS or another mount, asks for anything in that folder, the master first has the mount hand over all it made. So all others see files as soon as they are closed, and never half of one.
 
 **A file that replaces another** is renamed over it in memory too, as rsync does with a new version. The old one stays as it is in the cluster until the new one is saved, and one change then does both. So whoever looks, also after this machine crashed, finds the old file or the new one, each whole. A large file is saved in steps under a name of its own (`.NAME.new-NUMBER`) and renamed at the end; after a crash that one can be left over. If another machine replaced the same file while this one was cut off, both are kept.
 
@@ -528,7 +534,9 @@ NFS clients aren't authenticated. NFS servers accept only listed addresses, loop
 
 **A second network** can be used between chunk servers (`replication_listen`). Each tells the active master its address there. The master puts the addresses into its requests to fetch a chunk if both sides have one, and doesn't store them. The server that fetches tries that way first. If it doesn't work it uses the first network, and doesn't try the second again for 30 seconds. Writes from clients, and what masters send each other, stay on the first.
 
-**Versions.** All parts have to be of versions with the same first two numbers: 0.1.0 works with 0.1.5, not with 0.2.0. The version is in what each side shows of itself (see above) and in gossip, and each side refuses another one and says why. The second number goes up when anything changes in what is stored or said, so between those the whole cluster is stopped and started again with the new version. There is only a way up: each part notes its version in its data folder, and an older one refuses to start there.
+**Versions.** Each version works with the one before and the one after, by the second number. The version is in what each side shows of itself (see above) and in gossip, and each side refuses one that is further away and says which it is. So machines are updated one after another. Masters are the delicate part, as all must make the same of each entry in the log. So the state has a *level*, the version that all masters and chunk servers have reached. The active master raises it once it has heard so from every one of them, and only from then on may it put entries in the log that the version before doesn't know. A master that finds one it doesn't know stops, rather than going on with another state than the rest. `test/upgrade.sh` goes from one version to the next under load.
+
+**Stopping the active master.** It hands over first. New requests wait at it, those begun end, and its own work stops. Then it tells the next one who has which lease, what each watcher hasn't heard yet, who holds which folder, and which chunk servers are up. The next one needn't wait for leases to run out, as it knows them all, and what mounts have in memory stays good. That is only right if nobody else was active in between. Another would have begun its epoch with an entry in the log, so the next one compares: if its log, before its own first entry, doesn't end exactly where the other said, it forgets all that and waits as after a failure. And who has handed over, or tried to, is never active in that epoch again.
 
 **The web UI's graphs** come from counters: chunk servers count what clients read and write and what they fetch from each other, and tell the active master with the rest of their state. The UI asks for the status every 5 seconds and keeps the figures itself, in memory: an hour of them, and a day by the minute. So they go on when another master takes over, and start anew when that UI is restarted. Each UI has its own.
 

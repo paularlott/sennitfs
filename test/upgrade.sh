@@ -3,21 +3,28 @@
 # after another while programs work on a mount: nothing fails, nobody waits for
 # long, and all that was acknowledged is there. All in one container, each machine
 # an address.
-#   test/upgrade.sh [OLD]     OLD is the binary to come from, else it is the same
+#   test/upgrade.sh [OLD]     OLD is the binary to come from. Else it goes from this version to one that says
+#                             it is the next
 set -eu
 if [ "${1:-}" != inside ]; then
 	cd "$(dirname "$0")/.."
 	tmp=$(mktemp -d); name=sennit-upgrade-$$
 	trap 'docker rm -fv $name >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
 	trap 'exit 1' INT TERM
-	CGO_ENABLED=0 GOOS=linux GOARCH=$(docker version -f '{{.Server.Arch}}') go build -o "$tmp/sennit" ./cmd/sennit
-	[ -z "${1:-}" ] || cp "$1" "$tmp/old"
+	export CGO_ENABLED=0 GOOS=linux GOARCH=$(docker version -f '{{.Server.Arch}}')
+	v=$(sed -n 's/^var Version = "0\.\([0-9]*\)\..*/\1/p' internal/version/version.go)
+	if [ -n "${1:-}" ]; then
+		cp "$1" "$tmp/old"; go build -o "$tmp/sennit" ./cmd/sennit
+	else
+		go build -o "$tmp/old" ./cmd/sennit
+		go build -ldflags "-X github.com/paularlott/sennitfs/internal/version.Version=0.$((v + 1)).0" -o "$tmp/sennit" ./cmd/sennit
+	fi
 	cp test/upgrade.sh "$tmp/"; chmod 755 "$tmp" "$tmp"/sennit*
 	timeout 290 docker run --rm --privileged --cpus 4 --memory 4g --name $name -v "$tmp:/t:ro" -v /data alpine:latest sh /t/upgrade.sh inside
 	exit
 fi
 
-MOST=${MOST:-1.0} # seconds that anything may wait
+MOST=${MOST:-0.8} # seconds that anything may wait
 fails=0
 apk add -q python3 coreutils procps iproute2
 cd /data
@@ -113,6 +120,16 @@ for i in 1 2 3; do
 	echo "n$i (active: $was) stopped at $at in $(((e - b) / 1000000)) ms"
 	sleep 2; wait_ok "after n$i"; sleep 3
 done
+# The mount still is of the old version, and goes on.
+for i in $(seq 20); do s status >st; grep -q "^UPGRADE" st || break; [ $i = 20 ] && { echo "FAIL still not complete: $(grep ^UPGRADE st)"; fails=1; }; sleep 0.5; done
+[ "$($old --version | cut -d. -f2)" = "$(/t/sennit --version | cut -d. -f2)" ] || { grep -q "^OTHER VERSION" st && echo "ok it says that the mount is older"; } || { echo "FAIL the mount's version isn't told"; fails=1; }
+grep -qh "all masters and chunk servers have this version" n?.log && echo "ok the cluster is at the new version" || { echo "FAIL the cluster isn't at the new version"; fails=1; }
+# A master with the old one is refused by its own data.
+kill $(cat n1.pid); wait $(cat n1.pid) 2>/dev/null || true
+if [ $old = /t/old ] && [ "$($old --version | cut -d. -f2)" != "$(/t/sennit --version | cut -d. -f2)" ]; then
+	timeout 5 $old run --config n1.toml 2>&1 | grep -q "going back isn't possible" && echo "ok the old version refuses the new one's data" || { echo "FAIL the old version started again"; fails=1; }
+fi
+run 1 /t/sennit; wait_ok "after n1 again"
 touch enough; wait $load || fails=1
 cat load.log; ! grep -q "^FAIL\|Traceback" load.log || fails=1
 [ $fails = 0 ] || { grep -hE "WARN|ERROR" n?.log mount.log | cut -c1-220 | tail -20; }
