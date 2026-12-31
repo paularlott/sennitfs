@@ -343,3 +343,20 @@ A Mac with macOS 27.2.1 had crashed in such a test. The crash report shows that 
 An active master restarted as planned held writes up for at most 0.1 s. That run was not traced.
 
 Locks between programs held over 4.0, and three programs writing to one SQLite database lost nothing. A program that opens a file twice gets the same `flock` twice: macOS doesn't tell the two apart over NFS.
+
+## A mount on macOS through macFUSE
+
+On 1 January 2027, in the same kind of virtual machine, with a trial build that isn't in the program. macFUSE 5.5.0 can do without a kernel extension there, through Apple's FSKit. It has to be installed and then allowed in the System Settings. 2,000 small files are 15 MB. Two runs each, seconds, less is better.
+
+| | macFUSE with FSKit | NFS |
+| --- | ---: | ---: |
+| Copy 2,000 small files in | 11.0 and 12.5 | **7.0 and 6.2** |
+| `rsync` them again over the same | 14.1 and 14.4 | **12.0 and 11.9** |
+| `ls -lR` of them | 2.0 and 2.0 | **0.04 and 0.04** |
+| Read them | 1.9 and 1.9 | **0.8 and 0.8** |
+| Delete them | 2.7 and 2.7 | **1.7 and 1.7** |
+
+- **The time is lost in FSKit and macFUSE.** Asking again for the same file's attributes takes 0.07 ms, and with NFS 0.002 ms, as macOS keeps those itself there.
+- **It is robust:** with all servers frozen programs waited and went on afterwards. `umount -f` meanwhile worked, and so did killing the mount in the middle of a copy.
+
+So NFS stays the way for a Mac.
