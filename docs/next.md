@@ -8,7 +8,7 @@ What others would need before they trust it with files they care about:
 
 1. **Time under real use.** It has run on real machines for days, not months. A few weeks as the storage of something with a backup elsewhere tells more than another test.
 2. **Upgrading without stopping everything.** Until now all parts are stopped and started together. A release needs one part at a time, at least from one patch version to the next, and a test of it.
-3. **Being told when something is wrong.** `status` and the UI show it to who looks. Metrics for Prometheus, and an exit code of `sennit status` for monitoring, would show it to who doesn't: a master or disk that is down, chunks with too few copies, a disk nearly full.
+3. **Being told when something is wrong** is built: see [monitoring.md](monitoring.md). Left out: metrics of mounts, and of NFS requests by themselves.
 4. **A full cluster.** What programs, masters and compaction do when all disks are full, and that deleting gets it going again, needs a test of its own.
 5. **Losing a disk, a server and power on real machines**, not only in containers: pull the plug on one and on all, and compare all content after.
 6. **A failed disk replaced**, step by step in the docs, by somebody who hasn't built this.

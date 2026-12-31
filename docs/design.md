@@ -530,6 +530,8 @@ NFS clients aren't authenticated. NFS servers accept only listed addresses, loop
 
 **Versions.** All parts have to be of versions with the same first two numbers: 0.1.0 works with 0.1.5, not with 0.2.0. The version is in what each side shows of itself (see above) and in gossip, and each side refuses another one and says why. The second number goes up when anything changes in what is stored or said, so between those the whole cluster is stopped and started again with the new version. There is only a way up: each part notes its version in its data folder, and an older one refuses to start there.
 
+**Alerts.** The active master looks at its status every 10 seconds, notes what is wrong, and tells it by email or webhook once that has lasted. What was told is in a small list that it gives the other masters after each change and every minute. Each keeps it in its data folder, and who becomes active takes the newest that any of them has. It isn't in the log, as a master of an older version would refuse a command it doesn't know, and then no longer have the same state as the others. The price is that a message can come twice. Metrics show what that same look saw, so a scrape asks nothing of a master. [Monitoring](monitoring.md) has the rest.
+
 **The web UI's graphs** come from counters: chunk servers count what clients read and write and what they fetch from each other, and tell the active master with the rest of their state. The UI asks for the status every 5 seconds and keeps the figures itself, in memory: an hour of them, and a day by the minute. So they go on when another master takes over, and start anew when that UI is restarted. Each UI has its own.
 
 ## Would CRDTs do for the file metadata?

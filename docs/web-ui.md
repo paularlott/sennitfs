@@ -13,7 +13,7 @@ The account in the configuration may do everything. Others are [users](users.md)
 
 | Page | What is there |
 | --- | --- |
-| Overview | Is all well, throughput and IOPS now and over the last day, and how many copies are missing |
+| Overview | Is all well, or what is wrong and for how long ([alerts](monitoring.md)), throughput and IOPS now and over the last day, and how many copies are missing |
 | Servers | Chunk servers with their disks: load, how full, tags, drain, balance. Masters and gateways |
 | Buckets | Make and edit them, with their [quota](buckets.md#quota), and for each: its files (upload, download, delete) and [snapshots](snapshots.md) |
 | Users | S3 keys, buckets, web UI access and tokens |
