@@ -52,6 +52,16 @@ func Table() string {
 	return b.String()
 }
 
+// Each calls fn with all that were done, by name.
+func Each(fn func(name string, n int64, took time.Duration)) {
+	all.Range(func(k, v any) bool {
+		if o := v.(*Op); o.n.Load() > 0 {
+			fn(k.(string), o.n.Load(), time.Duration(o.ns.Load()))
+		}
+		return true
+	})
+}
+
 // Reset sets all of them to nothing.
 func Reset() {
 	all.Range(func(_, v any) bool {
