@@ -142,7 +142,7 @@ password = "for this test"
 T
 /t/sennit run --config web.toml >web.log 2>&1 &
 ui() { m=$1 p=$2; shift 2; curl -sf -b jar -c jar -X $m -H "X-SennitFS: 1" -H "Content-Type: application/json" "$@" "http://127.0.0.1:7980/api/$p"; }
-soon 20 "a web UI with its own key" ui POST login -d '{"password":"for this test"}'
+soon 20 "a web UI with its own key" ui POST login -d '{"name":"admin","password":"for this test"}'
 has "  shows the servers" "$(ui GET overview)" '"c1"'
 has "  and who is there" "$(ui GET overview)" '"gate"'
 has "  the buckets" "$(ui GET buckets)" other
@@ -196,6 +196,43 @@ is "nothing is lost when a master fails" "$(cat during; cat /all/mine/many/m* | 
 fails_ "the next one knows the rights" cat /lim/other/top
 fails_ "  also those for reading" sh -c 'echo x >/view/readonly/x && sync -f /view/readonly'
 run $active
+
+# A user's token: mounts with the user's buckets, and an NFS server.
+echo "looking at it" >view.password
+s user create --write mine --read readonly --ui read --password-file view.password tom >/dev/null
+s user token tom --out tom.key 2>/dev/null; is "a token is one line" "$(wc -l <tom.key)" 1
+with tom; up /tom tom.toml
+is "a token's mount has the user's buckets" "$(ls /tom | tr '\n' ' ')" "mine readonly "
+echo t >/tom/mine/tom; sync -f /tom/mine; is "  writes where the user may" "$(cat /all/mine/tom)" t
+fails_ "  and nowhere else" sh -c 'echo x >/tom/readonly/x && sync -f /tom/readonly'
+fails_ "  nor makes a bucket" /t/sennit bucket create --copies 1 toms --config tom.toml
+s user access tom --write readonly --ui read
+is "the user's rights change, and so do the token's" "$(echo t >/tom/readonly/tom && sync -f /tom/readonly && cat /all/readonly/tom)" t
+fails_ "  also those taken away" cat /tom/mine/top
+cat >tomnfs.toml <<-T
+name = "tomnfs"
+key_file = "/data/tom.key"
+$(grep ^masters dev/s3-1.toml)
+data = "/data/tomnfs"
+listen = "127.0.0.1:7951"
+[nfs]
+listen = "127.0.0.1:7961"
+T
+/t/sennit run --config tomnfs.toml >tomnfs.log 2>&1 &
+soon 20 "an NFS server takes a token" grep -q "nfs is ready" tomnfs.log
+login() { curl -s -o /dev/null -w '%{http_code}' -c $1.jar -H "X-SennitFS: 1" -H "Content-Type: application/json" -d "$2" http://127.0.0.1:7980/api/login; }
+api() { curl -s -o /dev/null -w '%{http_code}' -b $1.jar -X $2 -H "X-SennitFS: 1" -H "Content-Type: application/json" ${4:+-d "$4"} http://127.0.0.1:7980/api/$3; }
+is "a user signs in to the web UI" "$(login tom '{"name":"tom","password":"looking at it"}')" 200
+is "  not with another password" "$(login no '{"name":"tom","password":"looking at that"}')" 401
+is "  sees the cluster" "$(api tom GET overview)" 200
+is "  files of the user's bucket" "$(api tom GET 'buckets/readonly/files')" 200
+is "  not of others" "$(api tom GET 'buckets/other/files')" 403
+is "  and changes nothing" "$(api tom POST buckets '{"name":"toms","copies":1}')" 403
+s user token tom --control --out tom2.key 2>/dev/null; with tom2
+fails_ "a new token ends the one before" ls /tom/readonly/d
+is "one for control looks after the cluster" "$(/t/sennit bucket create --copies 1 toms --config tom2.toml && s bucket list | grep -c ^toms)" 1
+s user delete tom; fails_ "without the user it is good for nothing" timeout 8 /t/sennit status --config tom2.toml
+is "  nor is the password" "$(login no '{"name":"tom","password":"looking at it"}')" 401
 
 # Revoked.
 s key revoke laptop

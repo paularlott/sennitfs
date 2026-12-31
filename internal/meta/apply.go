@@ -69,6 +69,7 @@ var ops = map[string]struct {
 	"key-put":           {op(putKey), true},
 	"key-revoke":        {op(revokeKey), false},
 	"key-allow":         {op(allowKey), false},
+	"token-revoke":      {op(revokeToken), false},
 	"server-put":        {op(putServer), true},
 	"server-drain":      {op(drainServer), false},
 	"server-tag":        {op(tagServer), false},

@@ -251,7 +251,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		if c.key != nil {
 			session = c.key.Derive("ui")
 		}
-		if err := serve("ui", u.Listen, u.TLSCert, u.TLSKey, ui.New(gateway("ui", nil), ui.Options{Context: ctx, Logger: log, Password: pw, SessionKey: session})); err != nil {
+		if err := serve("ui", u.Listen, u.TLSCert, u.TLSKey, ui.New(gateway("ui", nil), ui.Options{Context: ctx, Logger: log, Name: u.User, Password: pw, SessionKey: session})); err != nil {
 			return err
 		}
 	}

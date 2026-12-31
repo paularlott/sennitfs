@@ -18,9 +18,13 @@
 <main class="login" x-show="screen === 'login'">
   <h1 class="brand"><img src="logo.svg" alt="">SennitFS</h1>
   <form class="card pad stack" method="post" @submit.prevent="login">
+    <label class="field" for="user">User name
+      <input id="user" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="100" x-model="loginName">
+    </label>
     <label class="field" for="password">Password
       <input id="password" type="password" autocomplete="current-password" required x-model="password">
     </label>
+    <p x-show="nobody">Nobody can sign in yet. Set a password in the [ui] section of this server’s configuration, or make a user with <span class="mono">sennit user create NAME --ui write</span>.</p>
     <p class="bad-text" role="alert" x-show="loginError" x-text="loginError"></p>
     <button class="btn btn-main wide" type="submit" :disabled="busy">Sign in</button>
   </form>
@@ -33,7 +37,8 @@
     <nav class="nav" aria-label="Sections">
       <a href="#/overview" :aria-current="current('overview')">Overview</a>
       <a href="#/buckets" :aria-current="current('buckets')">Buckets</a>
-      <a href="#/users" :aria-current="current('users')">S3 users</a>
+      <a href="#/users" x-show="me.write" :aria-current="current('users')">Users</a>
+      <span class="pill looks" x-show="!me.write">Read only</span>
     </nav>
     <span class="pill push" :class="healthClass()" x-text="health()" role="status"></span>
     <button class="btn btn-quiet icon" type="button" @click="nextTheme" :aria-label="themeLabel()" :title="themeLabel()">
@@ -41,7 +46,7 @@
       <svg viewBox="0 0 24 24" aria-hidden="true" x-show="theme === 'dark'"><path d="M20 14.2A8.2 8.2 0 0 1 9.8 4 8.2 8.2 0 1 0 20 14.2z"/></svg>
       <svg viewBox="0 0 24 24" aria-hidden="true" x-show="theme === 'auto'"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M9 20h6M12 16.5V20"/></svg>
     </button>
-    <button class="btn btn-quiet" type="button" @click="logout">Sign out</button>
+    <button class="btn btn-quiet" type="button" @click="logout" :title="'Signed in as ' + me.name">Sign out</button>
   </div>
 </header>
 
@@ -124,7 +129,7 @@
 
         <section class="card">
           <div class="head"><h2>Chunk servers</h2><span class="dim" x-text="serversText()"></span>
-            <button class="btn push" type="button" x-show="status.servers.length" :disabled="busy || stale()" @click="askBalance()" x-text="status.balance.asked ? 'Stop balancing' : 'Balance now'"></button></div>
+            <button class="btn push" type="button" x-show="me.write && status.servers.length" :disabled="busy || stale()" @click="askBalance()" x-text="status.balance.asked ? 'Stop balancing' : 'Balance now'"></button></div>
           <p class="empty" x-show="!status.servers.length">No chunk server has joined. Start one and it appears here.</p>
           <ul class="servers">
             <template x-for="s in status.servers" :key="s.id">
@@ -132,12 +137,12 @@
                 <div class="row">
                   <strong class="any" x-text="s.id"></strong>
                   <span class="pill" :class="serverClass(s)" x-text="serverState(s)"></span>
-                  <button class="btn push" type="button" x-show="canDrain(s)" :disabled="busy || stale()" @click="askDrain(s)" x-text="s.draining ? 'Stop draining' : 'Drain'"></button>
+                  <button class="btn push" type="button" x-show="me.write && canDrain(s)" :disabled="busy || stale()" @click="askDrain(s)" x-text="s.draining ? 'Stop draining' : 'Drain'"></button>
                 </div>
                 <p class="dim any" x-text="s.machine + ' · ' + s.addr"></p>
                 <div class="row">
                   <span class="dim any" x-text="s.tags.length ? 'Tags: ' + s.tags.join(', ') : 'No tags'"></span>
-                  <button class="btn push" type="button" :disabled="busy || stale()" @click="askTags(s)" :aria-label="'Tags of ' + s.id">Tags</button>
+                  <button class="btn push" type="button" x-show="me.write" :disabled="busy || stale()" @click="askTags(s)" :aria-label="'Tags of ' + s.id">Tags</button>
                 </div>
                 <dl class="flows">
                   <div><dt><i class="key key-1"></i>Read</dt><dd x-text="rate(s.read)"></dd><dd class="times" x-text="times(s.reads, 'reads')"></dd></div>
@@ -155,8 +160,8 @@
                     <span class="dim any" x-show="d.tags.length" x-text="'Tags: ' + d.tags.join(', ')"></span>
                     <div class="row disk-drain">
                       <span class="pill pill-warn" x-show="d.draining" x-text="diskDrain(s, d)"></span>
-                      <button class="btn push" type="button" :disabled="busy || stale()" @click="askTags(s, d)" :aria-label="'Tags of ' + (d.path || d.id) + ' on ' + s.id">Tags</button>
-                      <button class="btn" type="button" x-show="canDrainDisk(s, d)" :disabled="busy || stale()" @click="askDrainDisk(s, d)" x-text="d.draining ? 'Stop draining' : 'Drain disk'"></button>
+                      <button class="btn push" type="button" x-show="me.write" :disabled="busy || stale()" @click="askTags(s, d)" :aria-label="'Tags of ' + (d.path || d.id) + ' on ' + s.id">Tags</button>
+                      <button class="btn" type="button" x-show="me.write && canDrainDisk(s, d)" :disabled="busy || stale()" @click="askDrainDisk(s, d)" x-text="d.draining ? 'Stop draining' : 'Drain disk'"></button>
                     </div>
                   </div>
                 </template>
@@ -229,7 +234,7 @@
   <section class="stack" x-show="tab === 'buckets'" aria-label="Buckets">
     <div class="row">
       <h1>Buckets</h1>
-      <button class="btn btn-main push" type="button" @click="newBucket">New bucket</button>
+      <button class="btn btn-main push" type="button" x-show="me.write" @click="newBucket">New bucket</button>
     </div>
 
     <template x-if="bucketForm">
@@ -291,15 +296,15 @@
           <tbody>
             <template x-for="b in buckets" :key="b.name">
               <tr>
-                <td data-label="Name"><a class="strong any" :href="bucketLink(b)" x-text="b.name"></a></td>
-                <td class="num" data-label="Copies"><span x-text="copiesText(b)"></span><br x-show="b.archive"><span class="dim" x-text="archiveText(b)"></span></td>
+                <td data-label="Name"><a class="strong any" x-show="b.open" :href="bucketLink(b)" x-text="b.name"></a><span class="strong any" x-show="!b.open" x-text="b.name"></span></td>
+                <td class="num" data-label="Copies"><span><span x-text="copiesText(b)"></span><br x-show="b.archive"><span class="dim" x-text="archiveText(b)"></span></span></td>
                 <td class="num" data-label="Items" x-text="number(b.items)"></td>
                 <td class="num" data-label="Size" x-text="bytes(b.bytes)"></td>
                 <td data-label="Owner" x-text="b.uid + ':' + b.gid"></td>
                 <td data-label="Modes" class="mono" x-text="b.fileMode + ' / ' + b.dirMode"></td>
                 <td class="actions">
-                  <button class="btn" type="button" @click="askCopies(b)">Copies</button>
-                  <button class="btn btn-danger" type="button" @click="askDeleteBucket(b)">Delete</button>
+                  <button class="btn" type="button" x-show="me.write" @click="askCopies(b)">Copies</button>
+                  <button class="btn btn-danger" type="button" x-show="me.write" @click="askDeleteBucket(b)">Delete</button>
                 </td>
               </tr>
             </template>
@@ -343,7 +348,7 @@
                 <td data-label="uid:gid" x-text="e.uid + ':' + e.gid"></td>
                 <td class="actions">
                   <template x-if="e.kind === 'file'"><a class="btn" :href="downloadLink(e)" download>Download</a></template>
-                  <template x-if="e.kind !== 'dir'"><button class="btn btn-danger" type="button" @click="askDeleteFile(e)">Delete</button></template>
+                  <template x-if="me.write && e.kind !== 'dir'"><button class="btn btn-danger" type="button" @click="askDeleteFile(e)">Delete</button></template>
                 </td>
               </tr>
             </template>
@@ -355,9 +360,9 @@
   </section>
 
   <!-- users -->
-  <section class="stack" x-show="tab === 'users'" aria-label="S3 users">
+  <section class="stack" x-show="tab === 'users'" aria-label="Users">
     <div class="row">
-      <h1>S3 users</h1>
+      <h1>Users</h1>
       <button class="btn btn-main push" type="button" @click="newUser">New user</button>
     </div>
 
@@ -375,9 +380,21 @@
             <input type="number" required min="0" max="4294967295" x-model="userForm.gid">
           </label>
         </div>
-        <label class="row"><input type="checkbox" x-model="userForm.admin"> Admin: may do anything, including making and deleting buckets</label>
+        <div class="grid3">
+          <label class="field">Web UI
+            <select x-model="userForm.ui">
+              <option value="">No access</option>
+              <option value="read">Read only</option>
+              <option value="write">Everything</option>
+            </select>
+          </label>
+          <label class="field" x-show="userForm.ui">Web UI password
+            <input type="password" maxlength="1000" autocomplete="new-password" :placeholder="passwordHint()" x-model="userForm.password">
+          </label>
+        </div>
+        <label class="row"><input type="checkbox" x-model="userForm.admin"> S3 admin: all buckets, and may make and delete them over S3</label>
         <fieldset x-show="!userForm.admin">
-          <legend class="strong gap">Buckets</legend>
+          <legend class="strong gap">Buckets, over S3 and with the token</legend>
           <div class="grid3">
             <template x-for="r in userForm.rows" :key="r.id">
               <div class="row">
@@ -400,19 +417,22 @@
 
     <div class="card">
       <p class="empty" x-show="users === null">Loading.</p>
-      <p class="empty" x-show="users && !users.length">There are no S3 users. Nobody can sign S3 requests until one is made.</p>
+      <p class="empty" x-show="users && !users.length">There are no users. Nobody can sign S3 requests until one is made.</p>
       <template x-if="users && users.length">
         <table class="tbl stacks">
-          <thead><tr><th>Name</th><th>Access key</th><th>Access</th><th>uid:gid</th><th><span class="sr-only">Actions</span></th></tr></thead>
+          <thead><tr><th>Name</th><th>Access key</th><th>Buckets</th><th>Web UI</th><th>Token</th><th>uid:gid</th><th><span class="sr-only">Actions</span></th></tr></thead>
           <tbody>
             <template x-for="u in users" :key="u.key">
               <tr>
                 <td data-label="Name"><span class="strong name" x-text="u.name"></span></td>
                 <td data-label="Access key" class="mono any" x-text="u.key"></td>
-                <td data-label="Access" x-text="access(u)"></td>
+                <td data-label="Buckets" x-text="access(u)"></td>
+                <td data-label="Web UI" x-text="uiText(u)"></td>
+                <td data-label="Token" x-text="tokenText(u)"></td>
                 <td data-label="uid:gid" x-text="u.uid + ':' + u.gid"></td>
                 <td class="actions">
                   <button class="btn" type="button" @click="editUser(u)">Edit</button>
+                  <button class="btn" type="button" @click="askToken(u)">Token</button>
                   <button class="btn btn-danger" type="button" @click="askDeleteUser(u)">Delete</button>
                 </td>
               </tr>
@@ -449,7 +469,10 @@
     <label class="field" x-show="asksTags()">Tags
       <input type="text" maxlength="1000" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="ask.value">
     </label>
+    <label class="row" x-show="asksToken()"><input type="checkbox" x-model="ask.value"> May also control the cluster on the command line</label>
+    <p class="dim" x-show="asksToken() && ask.value">That includes making users and keys, so it is for somebody who may do everything.</p>
     <div class="row end">
+      <button class="btn btn-danger" type="button" x-show="asksToken() && ask.had" @click="revokeToken">Revoke token</button>
       <button class="btn" type="button" autofocus @click="closeAsk">Cancel</button>
       <button class="btn" :class="ask.danger ? 'btn-danger' : 'btn-main'" type="submit" x-text="ask.ok"></button>
     </div>
@@ -458,16 +481,18 @@
 
 <dialog id="secret-dialog" aria-labelledby="secret-title" @close="closeSecret">
   <div class="stack">
-    <h2 id="secret-title">User created</h2>
-    <p><strong>Copy the secret key now.</strong> It isn’t shown again.</p>
-    <label class="field">Access key
-      <input class="mono" type="text" readonly :value="secretKey()">
-    </label>
-    <label class="field">Secret key
-      <input class="mono" id="secret-value" type="text" readonly :value="secretValue()">
-    </label>
+    <h2 id="secret-title" x-text="secretTitle()"></h2>
+    <p><strong>Copy this now.</strong> It isn’t shown again.</p>
+    <template x-for="s in secretRows()" :key="s.id">
+      <div class="row nowrap-row">
+        <label class="field grow"><span x-text="s.label"></span>
+          <input class="mono" type="text" readonly :id="s.id" :value="s.value">
+        </label>
+        <button class="btn low" type="button" @click="copySecret(s)" x-text="copied === s.id ? 'Copied' : 'Copy'" :aria-label="'Copy ' + s.label"></button>
+      </div>
+    </template>
+    <p class="dim any" x-show="secretIsToken()">Put it in a file only its user can read, and give that to <span class="mono">sennit mount --key-file FILE --masters …</span>, or name it as key_file in the configuration of an NFS server.</p>
     <div class="row end">
-      <button class="btn btn-main" type="button" @click="copySecret" x-text="copyLabel()"></button>
       <button class="btn" type="button" @click="closeSecret">Done</button>
     </div>
   </div>

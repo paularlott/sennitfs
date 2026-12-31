@@ -245,6 +245,8 @@ type Grant struct {
 	Write  bool   `msgpack:"w" json:"write"`
 }
 
+// User is somebody, or a program, with all that they may do: in S3, in the web UI,
+// and with the token, which is a key of theirs for mounts.
 type User struct {
 	Name   string  `msgpack:"n"`
 	Key    string  `msgpack:"k"` // access key
@@ -253,7 +255,25 @@ type User struct {
 	UID    uint32  `msgpack:"u"` // owner of files made over S3
 	GID    uint32  `msgpack:"g"`
 	Grants []Grant `msgpack:"r"`
+
+	// UI is what they may do in the web UI: nothing, UIRead or UIWrite. For that
+	// they need a password, and a name that is nobody else's.
+	UI       string `msgpack:"w,omitempty"`
+	Password []byte `msgpack:"p,omitempty"` // see HashPassword
+	Since    int64  `msgpack:"c,omitempty"` // when it was set, which ends what was signed in before
+
+	// Token is only in answers: what the user's token is for, TokenMount or
+	// TokenControl, or "" if there is none.
+	Token string `msgpack:"t,omitempty"`
 }
+
+const (
+	UIRead  = "read"
+	UIWrite = "write"
+
+	TokenMount   = "mount"
+	TokenControl = "control"
+)
 
 // May says whether the user can read or write a bucket.
 func (u *User) May(bucket string, write bool) bool {

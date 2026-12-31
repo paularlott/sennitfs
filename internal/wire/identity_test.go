@@ -95,6 +95,15 @@ func TestKeyFile(t *testing.T) {
 	if strings.Contains(string(b), k.String()) {
 		t.Error("the cluster key is in it")
 	}
+	line := p.Token()
+	if q, err := ParsePartKey([]byte(line + "\n")); err != nil || q.ID != p.ID || !slices.Equal(q.Roles, p.Roles) || strings.ContainsAny(line, " \n") {
+		t.Fatalf("%q: %+v, %v", line, q, err)
+	}
+	for _, n := range []int{len(tokenStart), len(tokenStart) + 50, len(line) - 1, len(line) - 40} {
+		if _, err := ParsePartKey([]byte(line[:n])); err == nil {
+			t.Errorf("%d characters of a token were taken for all", n)
+		}
+	}
 	other, _ := partKey(t, k, "gate-1", RoleS3, RoleNFS).File()
 	cut := func(b []byte) (key, rest string) {
 		n := strings.Index(string(b), "-----BEGIN CERT")

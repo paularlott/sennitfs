@@ -187,7 +187,10 @@ document.addEventListener('alpine:init', () => {
     users: null,
     userForm: null,
     secret: null,
-    copied: false,
+    copied: '',
+    me: { name: '', write: false },
+    loginName: '',
+    nobody: false,
 
     theme: document.documentElement.dataset.theme || 'auto',
     ranges: [{ id: '15m', label: '15 min' }, { id: '1h', label: '1 hour' }, { id: '24h', label: '24 hours' }],
@@ -198,7 +201,7 @@ document.addEventListener('alpine:init', () => {
     rows: [],
     sizes: null,
 
-    ask: { title: '', text: '', ok: '', kind: '', danger: false, target: null, value: 0, writes: 0 },
+    ask: { title: '', text: '', ok: '', kind: '', danger: false, target: null, value: 0, writes: 0, had: false },
 
     async init() {
       window.addEventListener('hashchange', () => this.route());
@@ -208,7 +211,8 @@ document.addEventListener('alpine:init', () => {
       this.sizes = new ResizeObserver(() => this.draw());
       try {
         const s = await this.api('GET', 'api/session');
-        if (s.authenticated) this.enter(); else this.toLogin();
+        if (s.authenticated) this.enter(s); else this.toLogin();
+        this.nobody = s.empty;
       } catch (e) {
         this.toLogin();
         this.loginError = e.message;
@@ -247,16 +251,16 @@ document.addEventListener('alpine:init', () => {
       this.bucketForm = this.userForm = null;
       this.closeSecret();
       this.closeAsk();
-      this.focus('password');
+      this.focus(this.loginName ? 'password' : 'user');
     },
 
     async login() {
       this.busy = true;
       this.loginError = '';
       try {
-        await this.api('POST', 'api/login', { password: this.password });
+        const s = await this.api('POST', 'api/login', { name: this.loginName, password: this.password });
         this.password = '';
-        this.enter();
+        this.enter(s);
       } catch (e) {
         this.loginError = e.message;
         this.focus('password');
@@ -273,7 +277,9 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
-    enter() {
+    enter(who) {
+      this.me = who;
+      this.nobody = false;
       this.screen = 'app';
       this.route();
       this.poll();
@@ -301,7 +307,7 @@ document.addEventListener('alpine:init', () => {
       } else if (parts[0] === 'buckets') {
         this.tab = 'buckets';
         this.loadBuckets();
-      } else if (parts[0] === 'users') {
+      } else if (parts[0] === 'users' && this.me.write) {
         this.tab = 'users';
         this.loadUsers();
       } else {
@@ -758,7 +764,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     access(u) {
-      if (u.admin) return 'Admin: everything';
+      if (u.admin) return 'S3 admin: all';
       if (!u.grants.length) return 'No buckets';
       return u.grants.map(g => (g.bucket === '*' ? 'all buckets' : g.bucket) + (g.write ? ' (read, write)' : ' (read)')).join(', ');
     },
@@ -769,7 +775,7 @@ document.addEventListener('alpine:init', () => {
       const names = ['*'].concat((this.buckets || []).map(b => b.name));
       for (const n of has.keys()) if (!names.includes(n)) names.push(n);
       this.userForm = {
-        key: u ? u.key : '', name: u ? u.name : '', admin: u ? u.admin : false, uid: u ? u.uid : 0, gid: u ? u.gid : 0,
+        key: u ? u.key : '', ui: u ? u.ui : '', had: u ? u.ui !== '' : false, password: '', name: u ? u.name : '', admin: u ? u.admin : false, uid: u ? u.uid : 0, gid: u ? u.gid : 0,
         rows: names.map((n, i) => ({ bucket: n, id: 'grant-' + i, label: n === '*' ? 'All buckets' : n, access: has.get(n) || 'none' })),
       };
       this.focus('u-name');
@@ -784,22 +790,35 @@ document.addEventListener('alpine:init', () => {
     },
 
     userTitle() {
-      return this.userForm.key ? 'Edit ' + this.userForm.key : 'New S3 user';
+      return this.userForm.key ? 'Edit ' + this.userForm.key : 'New user';
+    },
+
+    passwordHint() {
+      return this.userForm.had ? 'empty keeps it' : 'empty makes one up';
+    },
+
+    uiText(u) {
+      return { read: 'Read only', write: 'Everything' }[u.ui] || '–';
+    },
+
+    tokenText(u) {
+      return { mount: 'Mounts', control: 'Mounts, control' }[u.token] || '–';
     },
 
     async saveUser() {
       const f = this.userForm;
       const body = {
-        name: f.name, admin: f.admin, uid: Number(f.uid), gid: Number(f.gid),
+        name: f.name, admin: f.admin, uid: Number(f.uid), gid: Number(f.gid), ui: f.ui, password: f.ui ? f.password : '',
         grants: f.rows.filter(r => r.access !== 'none').map(r => ({ bucket: r.bucket, write: r.access === 'write' })),
       };
       await this.change(async () => {
         if (f.key) {
-          await this.api('PATCH', 'api/users/' + encodeURIComponent(f.key), body);
+          const now = await this.api('PATCH', 'api/users/' + encodeURIComponent(f.key), body);
+          if (now.password) this.showSecret({ title: 'New web UI password', password: now.password });
           this.notice = 'User saved. S3 servers apply it within 30 s.';
         } else {
           const made = await this.api('POST', 'api/users', body);
-          this.showSecret(made);
+          this.showSecret(Object.assign({ title: 'User created' }, made));
         }
         this.userForm = null;
       });
@@ -807,12 +826,31 @@ document.addEventListener('alpine:init', () => {
     },
 
     askDeleteUser(u) {
-      this.open({ kind: 'user', target: u.key, danger: true, title: 'Delete user ' + u.name + '?', text: 'Access key ' + u.key + ' stops working within 30 s. This can’t be undone.', ok: 'Delete user' });
+      this.open({ kind: 'user', target: u.key, danger: true, title: 'Delete user ' + u.name + '?', text: 'Access key ' + u.key + ' stops working within 30 s, and the token at once. This can’t be undone.', ok: 'Delete user' });
+    },
+
+    askToken(u) {
+      const text = 'It mounts the buckets of ' + u.name + ', for reading only where they may only read.' + (u.token ? ' There is a token now, which ends when a new one is made.' : '');
+      this.open({ kind: 'token', target: u.key, title: 'Token of ' + u.name, text, ok: u.token ? 'Make a new token' : 'Make token', value: u.token === 'control', had: u.token !== '' });
+    },
+
+    asksToken() {
+      return this.ask.kind === 'token';
+    },
+
+    async revokeToken() {
+      const key = this.ask.target;
+      this.closeAsk();
+      await this.change(async () => {
+        await this.api('DELETE', 'api/users/' + encodeURIComponent(key) + '/token');
+        this.notice = 'Token revoked.';
+      });
+      this.loadUsers();
     },
 
     showSecret(made) {
       this.secret = made;
-      this.copied = false;
+      this.copied = '';
       document.getElementById('secret-dialog').showModal();
     },
 
@@ -822,36 +860,38 @@ document.addEventListener('alpine:init', () => {
       if (d && d.open) d.close();
     },
 
-    secretKey() {
-      return this.secret ? this.secret.key : '';
+    secretTitle() {
+      return this.secret ? this.secret.title : '';
     },
 
-    secretValue() {
-      return this.secret ? this.secret.secret : '';
+    secretRows() {
+      const s = this.secret || {};
+      return [['key', 'Access key'], ['secret', 'Secret key'], ['password', 'Web UI password'], ['token', 'Token']]
+        .filter(x => s[x[0]]).map(x => ({ id: 'secret-' + x[0], label: x[1], value: s[x[0]] }));
     },
 
-    async copySecret() {
-      const field = document.getElementById('secret-value');
+    secretIsToken() {
+      return !!(this.secret && this.secret.token);
+    },
+
+    async copySecret(s) {
+      const field = document.getElementById(s.id);
       try {
-        await navigator.clipboard.writeText(this.secret.secret);
-        this.copied = true;
+        await navigator.clipboard.writeText(s.value);
+        this.copied = s.id;
       } catch (e) {
         // Without HTTPS there is no clipboard to write to.
         field.focus();
         field.select();
-        this.copied = document.execCommand('copy');
+        this.copied = document.execCommand('copy') ? s.id : '';
       }
-    },
-
-    copyLabel() {
-      return this.copied ? 'Copied' : 'Copy';
     },
 
     // ---- confirming and doing
 
     open(ask) {
       this.error = this.notice = '';
-      this.ask = Object.assign({ title: '', text: '', ok: 'OK', kind: '', danger: false, target: null, value: 0, writes: 0 }, ask);
+      this.ask = Object.assign({ title: '', text: '', ok: 'OK', kind: '', danger: false, target: null, value: 0, writes: 0, had: false }, ask);
       document.getElementById('ask-dialog').showModal();
     },
 
@@ -893,11 +933,14 @@ document.addEventListener('alpine:init', () => {
         } else if (kind === 'user') {
           await this.api('DELETE', 'api/users/' + encodeURIComponent(target));
           this.notice = 'User deleted.';
+        } else if (kind === 'token') {
+          const made = await this.api('POST', 'api/users/' + encodeURIComponent(target) + '/token', { control: !!value });
+          this.showSecret({ title: 'Token made', token: made.token });
         }
       });
       if (kind === 'drain' || kind === 'balance' || kind === 'tags') this.poll();
       else if (kind === 'file') this.loadFiles();
-      else if (kind === 'user') this.loadUsers();
+      else if (kind === 'user' || kind === 'token') this.loadUsers();
       else this.loadBuckets();
     },
 

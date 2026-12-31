@@ -3,6 +3,7 @@ package master
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -51,24 +52,40 @@ func (m *Master) proved(r *meta.Receipt) bool {
 
 // newKey signs a part's certificate. Only the public key was sent.
 func (m *Master) newKey(c *meta.Command) (*meta.Command, error) {
-	bad := func(err error) error { return &meta.Error{Code: meta.Invalid, Text: err.Error()} }
 	var n meta.NewKey
 	if err := meta.Decode(c.Body, &n); err != nil {
-		return nil, bad(err)
+		return nil, &meta.Error{Code: meta.Invalid, Text: err.Error()}
 	}
+	return m.sign(c, meta.Key{Name: n.Name, Roles: n.Roles, Limited: n.Limited, Grants: n.Grants}, n.Public)
+}
+
+func (m *Master) sign(c *meta.Command, k meta.Key, public ed25519.PublicKey) (*meta.Command, error) {
 	var roles []wire.Role
-	for _, r := range n.Roles {
+	for _, r := range k.Roles {
 		roles = append(roles, wire.Role(r))
 	}
-	p := &meta.PutKey{Key: meta.Key{Name: n.Name, Roles: n.Roles, Limited: n.Limited, Grants: n.Grants}}
+	p := &meta.PutKey{Key: k}
 	var err error
-	if p.Made.Cert, p.Made.Authority, err = m.cfg.Key.Sign(ed25519.PublicKey(n.Public), n.Name, roles); err != nil {
-		return nil, bad(err)
+	if p.Made.Cert, p.Made.Authority, err = m.cfg.Key.Sign(public, k.Name, roles); err != nil {
+		return nil, &meta.Error{Code: meta.Invalid, Text: err.Error()}
 	}
-	p.Key.ID = wire.KeyID(ed25519.PublicKey(n.Public))
+	p.Key.ID = wire.KeyID(public)
 	x := *c
 	x.Op, x.Body = "key-put", meta.Encode(p)
 	return &x, nil
+}
+
+// newToken does so with a user's token.
+func (m *Master) newToken(c *meta.Command) (*meta.Command, error) {
+	var n meta.NewToken
+	err := meta.Decode(c.Body, &n)
+	if err == nil && n.User == "" {
+		err = errors.New("a token needs a user")
+	}
+	if err != nil {
+		return nil, &meta.Error{Code: meta.Invalid, Text: err.Error()}
+	}
+	return m.sign(c, meta.Key{Name: meta.TokenName(n.User), Roles: meta.TokenRoles(n.Control), User: n.User}, n.Public)
 }
 
 // owners has the keys that sessions were opened with, of those that asked since

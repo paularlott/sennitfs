@@ -1,10 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -12,11 +13,13 @@ import (
 
 	"github.com/paularlott/sennit/internal/client"
 	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/wire"
 )
 
 var userCommand = &cli.Command{
-	Name:  "user",
-	Usage: "Manage S3 users",
+	Name:        "user",
+	Usage:       "Manage users: their S3 keys, web UI access and tokens",
+	Description: "One user is one person or program. It has S3 keys, the buckets it may use, a uid and gid for the files it makes over S3, and if wanted access to the web UI and a token to mount its buckets with. USER is the name, or the access key if several have that name.",
 	Commands: []*cli.Command{
 		{
 			Name: "list", Usage: "List users, without their secrets",
@@ -25,9 +28,9 @@ var userCommand = &cli.Command{
 				if err != nil {
 					return err
 				}
-				fmt.Fprintln(w, "NAME\tACCESS KEY\tUID:GID\tACCESS")
+				fmt.Fprintln(w, "NAME\tACCESS KEY\tUID:GID\tWEB UI\tTOKEN\tACCESS")
 				for _, u := range l {
-					fmt.Fprintf(w, "%s\t%s\t%d:%d\t%s\n", u.Name, u.Key, u.UID, u.GID, can(u))
+					fmt.Fprintf(w, "%s\t%s\t%d:%d\t%s\t%s\t%s\n", u.Name, u.Key, u.UID, u.GID, cmp.Or(u.UI, "-"), cmp.Or(u.Token, "-"), can(u))
 				}
 				return nil
 			}),
@@ -35,59 +38,127 @@ var userCommand = &cli.Command{
 		{
 			Name: "create", Usage: "Make a user and show the secret, once",
 			Arguments: []cli.Argument{arg("name", "the new user")},
-			Flags: append(append(access(), owner()...),
+			Flags: append(append(access(), owner()...), passwordFile(),
 				&cli.StringFlag{Name: "key", Usage: "access key; made up unless given"},
 				&cli.StringFlag{Name: "secret-file", Usage: "file with the secret; made up unless given"}),
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, w *tabwriter.Writer) error {
-				secret := ""
-				if f := cmd.GetString("secret-file"); f != "" {
-					b, err := os.ReadFile(f)
-					if err != nil {
-						return err
-					}
-					if secret = strings.TrimSpace(string(b)); secret == "" {
-						return fmt.Errorf("%s has no secret in it", f)
-					}
-				}
-				u, err := c.PutUser(ctx, meta.User{Name: cmd.GetStringArg("name"), Key: cmd.GetString("key"), Admin: cmd.GetBool("admin"),
-					UID: cmd.GetUint32("uid"), GID: cmd.GetUint32("gid"), Grants: grants(cmd)}, secret)
+				secret, err := secretIn(cmd, "secret-file")
 				if err != nil {
 					return err
 				}
-				fmt.Fprintf(w, "access key\t%s\n", u.User.Key)
+				u := meta.User{Name: cmd.GetStringArg("name"), Key: cmd.GetString("key"), UID: cmd.GetUint32("uid"), GID: cmd.GetUint32("gid")}
+				if err := setAccess(cmd, &u); err != nil {
+					return err
+				}
+				password, err := passwordFor(cmd, &u)
+				if err != nil {
+					return err
+				}
+				n, err := c.PutAccount(ctx, u, secret, password, true)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(w, "access key\t%s\n", n.User.Key)
 				if secret == "" {
-					fmt.Fprintf(w, "secret key\t%s\n", u.Secret)
-					fmt.Fprintln(w, "The secret can't be shown again.")
+					fmt.Fprintf(w, "secret key\t%s\n", n.Secret)
+				}
+				if password == "" && n.Password != "" {
+					fmt.Fprintf(w, "web UI password\t%s\n", n.Password)
+				}
+				if secret == "" || password == "" && n.Password != "" {
+					fmt.Fprintln(w, "This can't be shown again.")
 				}
 				return nil
 			}),
 		},
 		{
 			Name: "access", Usage: "Change what a user may do",
-			Description: "The flags say all that the user may do from now on. What isn't given is taken away.",
-			Arguments:   []cli.Argument{arg("key", "the user's access key")},
-			Flags:       access(),
-			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
-				l, err := c.Users(ctx)
+			Description: "The flags say all that the user may do from now on, in S3, with the token and in the web UI. What isn't given is taken away.",
+			Arguments:   []cli.Argument{arg("user", "the user")},
+			Flags:       append(access(), passwordFile()),
+			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, w *tabwriter.Writer) error {
+				u, err := findUser(ctx, c, cmd)
 				if err != nil {
 					return err
 				}
-				key := cmd.GetStringArg("key")
-				i := slices.IndexFunc(l, func(u *meta.User) bool { return u.Key == key })
-				if i < 0 {
-					return fmt.Errorf("no user has access key %q", key)
+				fresh := u.UI == ""
+				if err := setAccess(cmd, u); err != nil {
+					return err
 				}
-				u := *l[i]
-				u.Admin, u.Grants = cmd.GetBool("admin"), grants(cmd)
-				_, err = c.PutUser(ctx, u, "")
-				return err
+				password, err := passwordFor(cmd, u)
+				if err != nil {
+					return err
+				}
+				return putPassword(ctx, c, w, u, password, fresh)
 			}),
 		},
 		{
-			Name: "delete", Usage: "Delete a user",
-			Arguments: []cli.Argument{arg("key", "the user's access key")},
+			Name: "password", Usage: "Give a user of the web UI a new password",
+			Description: "Whoever is signed in with the old one is signed out.",
+			Arguments:   []cli.Argument{arg("user", "the user")},
+			Flags:       []cli.Flag{passwordFile()},
+			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, w *tabwriter.Writer) error {
+				u, err := findUser(ctx, c, cmd)
+				if err != nil {
+					return err
+				}
+				if u.UI == "" {
+					return fmt.Errorf("%s has no access to the web UI: see \"sennit user access --help\"", u.Name)
+				}
+				password, err := passwordFor(cmd, u)
+				if err != nil {
+					return err
+				}
+				return putPassword(ctx, c, w, u, password, true)
+			}),
+		},
+		{
+			Name: "token", Usage: "Make a user's token, to mount their buckets with",
+			Description: "The file is a key_file for \"sennit mount\" and for NFS servers. It gives access to the user's buckets, for reading only where the user may only read, and follows every change of that. A user has one token: a new one ends the one before.",
+			Arguments:   []cli.Argument{arg("user", "the user")},
+			Flags: []cli.Flag{
+				&cli.BoolFlag{Name: "control", Usage: "the token may also look after the cluster on the command line. That includes making users and keys, so give it only to who may do everything"},
+				&cli.StringFlag{Name: "out", Usage: "file to write, which can't be there yet; - shows the token instead", DefaultText: "ACCESSKEY.token"},
+				&cli.BoolFlag{Name: "revoke", Usage: "end the token, and make no new one"}},
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
-				return c.DeleteUser(ctx, cmd.GetStringArg("key"))
+				u, err := findUser(ctx, c, cmd)
+				if err != nil {
+					return err
+				}
+				if cmd.GetBool("revoke") {
+					return c.RevokeToken(ctx, u.Key)
+				}
+				make := func() ([]byte, error) {
+					p, err := wire.NewToken(ctx, u.Key, cmd.GetBool("control"), c.Do)
+					if err != nil {
+						return nil, err
+					}
+					return []byte(p.Token() + "\n"), nil
+				}
+				out := cmp.Or(cmd.GetString("out"), u.Key+".token")
+				if out == "-" {
+					b, err := make()
+					if err == nil {
+						_, err = os.Stdout.Write(b)
+					}
+					return err
+				}
+				if err := writeNew(out, "sennit user token "+u.Key+" --revoke", make); err != nil {
+					return err
+				}
+				fmt.Fprintf(os.Stderr, "The token of %s is in %s. Whoever has the file can do what the token may.\n", u.Name, out)
+				return nil
+			}),
+		},
+		{
+			Name: "delete", Usage: "Delete a user, with the token",
+			Arguments: []cli.Argument{arg("user", "the user")},
+			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
+				u, err := findUser(ctx, c, cmd)
+				if err != nil {
+					return err
+				}
+				return c.DeleteUser(ctx, u.Key)
 			}),
 		},
 	},
@@ -95,10 +166,84 @@ var userCommand = &cli.Command{
 
 func access() []cli.Flag {
 	return []cli.Flag{
-		&cli.BoolFlag{Name: "admin", Usage: "may do anything"},
+		&cli.BoolFlag{Name: "admin", Usage: "may use all buckets, and make and delete them over S3"},
 		&cli.StringFlag{Name: "read", Usage: "buckets to read, by comma; \"*\" for all"},
 		&cli.StringFlag{Name: "write", Usage: "buckets to read and write, by comma; \"*\" for all"},
+		&cli.StringFlag{Name: "ui", Usage: "web UI: read for looking only, write for everything there; none unless given"},
 	}
+}
+
+func setAccess(cmd *cli.Command, u *meta.User) error {
+	u.Admin, u.Grants, u.UI = cmd.GetBool("admin"), grants(cmd), cmd.GetString("ui")
+	switch u.UI {
+	case "none":
+		u.UI = ""
+	case "", meta.UIRead, meta.UIWrite:
+	default:
+		return fmt.Errorf("--ui %q: it is read, write or none", u.UI)
+	}
+	return nil
+}
+
+func passwordFile() cli.Flag {
+	return &cli.StringFlag{Name: "password-file", Usage: "file with the password for the web UI; made up unless given"}
+}
+
+func passwordFor(cmd *cli.Command, u *meta.User) (string, error) {
+	p, err := secretIn(cmd, "password-file")
+	if err == nil && p != "" && u.UI == "" {
+		err = errors.New("--password-file is for the web UI, so --ui is needed with it")
+	}
+	return p, err
+}
+
+// secretIn reads the file that a flag names.
+func secretIn(cmd *cli.Command, flag string) (string, error) {
+	f := cmd.GetString(flag)
+	if f == "" {
+		return "", nil
+	}
+	b, err := os.ReadFile(f)
+	if err != nil {
+		return "", err
+	}
+	s := strings.TrimSpace(string(b))
+	if s == "" {
+		return "", fmt.Errorf("%s has nothing in it", f)
+	}
+	return s, nil
+}
+
+func putPassword(ctx context.Context, c *client.Client, w *tabwriter.Writer, u *meta.User, password string, fresh bool) error {
+	n, err := c.PutAccount(ctx, *u, "", password, fresh)
+	if err == nil && password == "" && n.Password != "" {
+		fmt.Fprintf(w, "web UI password\t%s\nThis can't be shown again.\n", n.Password)
+	}
+	return err
+}
+
+// findUser finds a user by access key, or by a name that only one has.
+func findUser(ctx context.Context, c *client.Client, cmd *cli.Command) (*meta.User, error) {
+	l, err := c.Users(ctx)
+	if err != nil {
+		return nil, err
+	}
+	who := cmd.GetStringArg("user")
+	var found *meta.User
+	for _, u := range l {
+		switch {
+		case u.Key == who:
+			return u, nil
+		case u.Name == who && found != nil:
+			err = fmt.Errorf("several users are named %q: give the access key", who)
+		case u.Name == who:
+			found = u
+		}
+	}
+	if err == nil && found == nil {
+		err = fmt.Errorf("no user has the name or access key %q", who)
+	}
+	return found, err
 }
 
 func grants(cmd *cli.Command) (l []meta.Grant) {

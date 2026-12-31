@@ -210,6 +210,11 @@ var commands = map[string]access{
 	"journal-give-up": {forPeople, nil}, // which isn't put in the log as such
 	"server-forget":   {forPeople, nil}, // the master looks first whether it may be
 
+	// Whoever has the UI's key can make a token that looks after the cluster, and
+	// with that keys. See "What a stolen key can do" in docs/design.md.
+	"token-new":    {forPeople, nil}, // becomes key-put
+	"token-revoke": {forPeople, nil},
+
 	"key-new":    {forAdmin, nil}, // becomes key-put
 	"key-put":    {forMaster, nil},
 	"key-revoke": {forAdmin, nil},
@@ -246,6 +251,7 @@ var asking = map[string]access{
 	"test-lock": {forFiles, in(func(s *scope, q *QTestLock) *Error { return s.file(q.Ino, false) })},
 	"info":      {forFiles, allowed},
 	"users":     {forPeople, nil},
+	"login":     {forPeople, nil},
 	"keys":      {forAdmin, nil},
 
 	"allocate":    {forFiles, in(func(s *scope, q *QAllocate) *Error { return s.bucketID(q.Bucket, true, NoBucket) })},
@@ -337,7 +343,7 @@ func (a *Asker) role(t map[string]access, what string) (access, *Error) {
 	if !ok || !slices.ContainsFunc(a.Key.Roles, func(r string) bool { return slices.Contains(x.may, r) }) {
 		return x, errf(Denied, "the key %s may not ask for %s", a.Key.Name, what)
 	}
-	if a.Key.Limited && x.limited == nil {
+	if a.Key.Limited && x.limited == nil && !(a.Key.controls() && slices.Contains(x.may, "admin")) {
 		return x, errf(Denied, "the key %s is for some buckets only, and may not ask for %s", a.Key.Name, what)
 	}
 	return x, nil
@@ -398,7 +404,7 @@ func (s *State) MayCommand(a *Asker, c *Command, owner Owners) error {
 				sess = x
 			}
 		}
-		if !a.Key.Limited {
+		if !a.Key.Limited || x.limited == nil {
 			return nil
 		}
 		if c.Session == 0 {
@@ -441,7 +447,7 @@ func (s *State) MayQuery(a *Asker, q *Query) error {
 	if e != nil {
 		return e
 	}
-	if !a.Key.Limited {
+	if !a.Key.Limited || x.limited == nil {
 		return nil
 	}
 	var no *Error
@@ -475,8 +481,8 @@ func (s *State) ReadOnly(a *Asker) (out []uint32, err error) {
 		return nil, nil
 	}
 	err = s.View(func(v *View) error {
-		for _, g := range a.Key.Grants {
-			if b, ok := v.t.bucket(g.Bucket); ok && !g.Write {
+		for _, b := range v.Buckets() {
+			if a.Key.sees(b.Name) && !a.Key.writes(b.Name) {
 				out = append(out, b.ID)
 			}
 		}
@@ -498,6 +504,9 @@ func (a *Asker) Trim(query string, body []byte) ([]byte, error) {
 		}
 		return Encode(slices.DeleteFunc(l, func(b *Bucket) bool { return !a.Key.sees(b.Name) })), nil
 	case "status":
+		if a.Key.controls() {
+			return body, nil
+		}
 		// An NFS server shows how much room there is.
 		var s Status
 		if err := Decode(body, &s); err != nil {

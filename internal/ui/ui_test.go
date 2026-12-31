@@ -24,6 +24,7 @@ import (
 	"github.com/paularlott/sennit/internal/client"
 	"github.com/paularlott/sennit/internal/clienttest"
 	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/wire"
 )
 
 const password = "correct horse"
@@ -119,7 +120,7 @@ func (r *rig) refused(status int, method, target, body string) string {
 
 func (r *rig) login() *rig {
 	r.t.Helper()
-	w := r.send("POST", "/api/login", `{"password":"`+password+`"}`)
+	w := r.send("POST", "/api/login", `{"name":"admin","password":"`+password+`"}`)
 	if w.Code != 200 {
 		r.t.Fatalf("login: %d %s", w.Code, w.Body)
 	}
@@ -143,19 +144,183 @@ func (r *rig) put(bucket, path string, data []byte) {
 	}
 }
 
+// With no account in the configuration only users that the masters know get in.
 func TestNoPassword(t *testing.T) {
-	h := New(nil, Options{})
-	for _, target := range []string{"/", "/app.js", "/api/buckets", "/api/login"} {
-		for _, method := range []string{"GET", "POST"} {
-			w := httptest.NewRecorder()
-			h.ServeHTTP(w, httptest.NewRequest(method, target, nil))
-			if w.Code != 503 || !strings.Contains(w.Body.String(), "needs a password") {
-				t.Errorf("%s %s: %d %s", method, target, w.Code, w.Body)
-			}
-			if w.Header().Get("Content-Security-Policy") == "" || len(w.Result().Cookies()) != 0 {
-				t.Errorf("%s %s: headers %v", method, target, w.Header())
+	r := newRig(t)
+	r.h = New(r.cl, Options{})
+	var sess session
+	if r.ok("GET", "/api/session", "", &sess); !sess.Empty || sess.Authenticated {
+		t.Errorf("%+v", sess)
+	}
+	for _, body := range []string{`{}`, `{"name":"admin","password":""}`, `{"name":"admin","password":"admin"}`} {
+		r.refused(401, "POST", "/api/login", body)
+	}
+	r.user(meta.User{Name: "ann", UI: meta.UIWrite}, "")
+	time.Sleep(knownFor)
+	if r.ok("GET", "/api/session", "", &sess); sess.Empty {
+		t.Error("nobody can sign in, it says")
+	}
+	r.as("ann")
+	r.ok("GET", "/api/users", "", nil)
+}
+
+// user makes a user whose password is "password of NAME".
+func (r *rig) user(u meta.User, key string) *meta.User {
+	r.t.Helper()
+	u.Key = key
+	secret := ""
+	if key != "" {
+		secret = "secret"
+	}
+	n, err := r.cl.PutAccount(r.t.Context(), u, secret, "password of "+u.Name, false)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return &n.User
+}
+
+func (r *rig) as(name string) *rig {
+	r.t.Helper()
+	r.cookie = nil
+	w := r.send("POST", "/api/login", `{"name":"`+name+`","password":"password of `+name+`"}`)
+	if w.Code != 200 {
+		r.t.Fatalf("login of %s: %d %s", name, w.Code, w.Body)
+	}
+	r.cookie = w.Result().Cookies()[0]
+	return r
+}
+
+// Who may only look changes nothing, whatever is asked for, and sees files only of
+// their buckets.
+func TestReadOnly(t *testing.T) {
+	r := newRig(t).login()
+	for _, b := range []string{"mine", "other"} {
+		r.ok("POST", "/api/buckets", `{"name":"`+b+`","copies":1}`, nil)
+		r.put(b, "file", []byte("content of "+b))
+	}
+	admin := r.cookie
+	u := r.user(meta.User{Name: "eve", UI: meta.UIRead, Grants: []meta.Grant{{Bucket: "mine", Write: true}}}, "EVE")
+	r.as("eve")
+	var sess session
+	if r.ok("GET", "/api/session", "", &sess); sess != (session{Authenticated: true, Name: "eve"}) {
+		t.Errorf("%+v", sess)
+	}
+	for _, c := range apiCalls {
+		if c.method != "GET" || strings.HasPrefix(c.target, "/api/users") {
+			target := strings.Replace(c.target, "abc", "mine", 1)
+			if why := r.refused(403, c.method, target, `{}`); why != readOnly.text {
+				t.Errorf("%s %s: %s", c.method, target, why)
 			}
 		}
+	}
+	r.ok("GET", "/api/overview", "", nil)
+	var l []bucket
+	if r.ok("GET", "/api/buckets", "", &l); len(l) != 2 || !l[0].Open || l[1].Open {
+		t.Errorf("%+v", l)
+	}
+	r.ok("GET", "/api/buckets/mine/files", "", nil)
+	if w := r.send("GET", "/api/buckets/mine/download?path=file", ""); w.Body.String() != "content of mine" {
+		t.Error(w.Code, w.Body)
+	}
+	r.refused(403, "GET", "/api/buckets/other/files", "")
+	r.refused(403, "GET", "/api/buckets/other/download?path=file", "")
+
+	// What changes counts for who is signed in already.
+	eve := r.cookie
+	change := func(body string) {
+		t.Helper()
+		r.cookie = admin
+		r.ok("PATCH", "/api/users/EVE", body, nil)
+		r.cookie = eve
+	}
+	change(`{"name":"eve","ui":"write"}`)
+	r.ok("GET", "/api/buckets/other/files", "", nil)
+	r.ok("POST", "/api/buckets", `{"name":"hers","copies":1}`, nil)
+	change(`{"name":"eve","ui":"read"}`)
+	r.refused(403, "POST", "/api/buckets", `{"name":"more","copies":1}`)
+	change(`{"name":"eve","ui":"read","password":"another one"}`)
+	r.refused(401, "GET", "/api/buckets", "")
+	r.refused(401, "POST", "/api/login", `{"name":"eve","password":"password of eve"}`)
+	w := r.send("POST", "/api/login", `{"name":"eve","password":"another one"}`)
+	eve = w.Result().Cookies()[0]
+	change(`{"name":"eve","ui":""}`)
+	r.refused(401, "GET", "/api/buckets", "")
+	r.refused(401, "POST", "/api/login", `{"name":"eve","password":"another one"}`)
+	if r.cookie = admin; u.UI != meta.UIRead {
+		t.Error(u.UI)
+	}
+	r.ok("DELETE", "/api/users/EVE", "", nil)
+}
+
+// While the cluster doesn't answer, who is signed in can go on looking.
+func TestUsersWithoutCluster(t *testing.T) {
+	r := newRig(t)
+	r.user(meta.User{Name: "eve", UI: meta.UIWrite}, "EVE")
+	r.as("eve")
+	r.ok("GET", "/api/session", "", nil)
+	r.cluster.Fail = func(what string) error {
+		if what == "query:users" {
+			return &meta.Error{Code: meta.Internal, Text: "away"}
+		}
+		return nil
+	}
+	time.Sleep(knownFor + 100*time.Millisecond)
+	var sess session
+	if r.ok("GET", "/api/session", "", &sess); !sess.Authenticated {
+		t.Error("signed out")
+	}
+	time.Sleep(knownFor + 100*time.Millisecond)
+	if w := r.send("DELETE", "/api/users/EVE", ""); w.Code < 500 {
+		t.Error(w.Code, w.Body)
+	}
+}
+
+func TestPasswordsAndTokens(t *testing.T) {
+	r := newRig(t).login()
+	var made struct{ Key, Secret, Password, Token string }
+	r.ok("POST", "/api/users", `{"name":"ann","ui":"read","grants":[{"bucket":"mine","write":true}]}`, &made)
+	if len(made.Password) != 20 {
+		t.Errorf("made up: %q", made.Password)
+	}
+	admin, password := r.cookie, made.Password
+	r.cookie = nil
+	r.ok("POST", "/api/login", `{"name":"ann","password":"`+password+`"}`, nil)
+	r.cookie = admin
+	if msg := r.refused(400, "POST", "/api/users", `{"name":"bob","ui":"read","password":"short"}`); !strings.Contains(msg, "at least 8") {
+		t.Error(msg)
+	}
+	r.refused(400, "POST", "/api/users", `{"name":"bob","ui":"all"}`)
+	r.refused(409, "POST", "/api/users", `{"name":"ann","ui":"read"}`)
+	r.ok("POST", "/api/users", `{"name":"ann"}`, nil) // only for S3, where the key says who it is
+
+	tokens := map[string]bool{}
+	for _, control := range []string{"false", "true"} {
+		made.Token = ""
+		r.ok("POST", "/api/users/"+made.Key+"/token", `{"control":`+control+`}`, &made)
+		p, err := wire.ParsePartKey([]byte(made.Token + "\n"))
+		if err != nil || !p.Is(wire.RoleMount) || !p.Is(wire.RoleNFS) || p.Is(wire.RoleAdmin) != (control == "true") {
+			t.Fatalf("%v %v", p, err)
+		}
+		tokens[made.Token] = true
+		if ks := r.cluster.State.Keys(); len(ks.IDs) != 1 || ks.Get(p.ID) == nil {
+			t.Error("not the one key there is")
+		}
+	}
+	var l []user
+	r.ok("GET", "/api/users", "", &l)
+	if i := slices.IndexFunc(l, func(u user) bool { return u.Key == made.Key }); i < 0 || l[i].Token != meta.TokenControl || l[i].UI != "read" {
+		t.Errorf("%+v", l)
+	}
+	r.refused(404, "POST", "/api/users/nobody/token", `{"control":false}`)
+	r.ok("DELETE", "/api/users/"+made.Key+"/token", "", nil)
+	r.refused(404, "DELETE", "/api/users/"+made.Key+"/token", "")
+	for x := range tokens {
+		if strings.Contains(r.log.String(), x) {
+			t.Error("a token is in the log")
+		}
+	}
+	if strings.Contains(r.log.String(), password) {
+		t.Error("a password is in the log")
 	}
 }
 
@@ -209,7 +374,7 @@ var apiCalls = []struct{ method, target string }{
 	{"GET", "/api/overview"}, {"GET", "/api/history?last=1h"}, {"GET", "/api/buckets"}, {"POST", "/api/buckets"}, {"PATCH", "/api/buckets/abc"},
 	{"DELETE", "/api/buckets/abc"}, {"GET", "/api/buckets/abc/files"}, {"DELETE", "/api/buckets/abc/files?path=x"},
 	{"GET", "/api/buckets/abc/download?path=x"}, {"GET", "/api/users"}, {"POST", "/api/users"},
-	{"PATCH", "/api/users/K"}, {"DELETE", "/api/users/K"}, {"POST", "/api/servers/s1/drain"}, {"POST", "/api/servers/s1/tags"}, {"POST", "/api/balance"},
+	{"POST", "/api/users/K/token"}, {"DELETE", "/api/users/K/token"}, {"PATCH", "/api/users/K"}, {"DELETE", "/api/users/K"}, {"POST", "/api/servers/s1/drain"}, {"POST", "/api/servers/s1/tags"}, {"POST", "/api/balance"},
 }
 
 func TestAuth(t *testing.T) {
@@ -217,19 +382,19 @@ func TestAuth(t *testing.T) {
 	for _, c := range apiCalls {
 		r.refused(401, c.method, c.target, "")
 	}
-	var sess map[string]bool
+	var sess session
 	r.ok("GET", "/api/session", "", &sess)
-	if sess["authenticated"] {
+	if sess.Authenticated {
 		t.Error("authenticated without a cookie")
 	}
-	r.refused(401, "POST", "/api/login", `{"password":"wrong"}`)
+	r.refused(401, "POST", "/api/login", `{"name":"admin","password":"wrong"}`)
 
-	w := r.send("POST", "/api/login", `{"password":"`+password+`"}`)
+	w := r.send("POST", "/api/login", `{"name":"admin","password":"`+password+`"}`)
 	c := w.Result().Cookies()[0]
 	if w.Code != 200 || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Secure || c.MaxAge <= 0 {
 		t.Fatalf("cookie %+v", c)
 	}
-	tls := r.send("POST", "https://x/api/login", `{"password":"`+password+`"}`)
+	tls := r.send("POST", "https://x/api/login", `{"name":"admin","password":"`+password+`"}`)
 	if !tls.Result().Cookies()[0].Secure {
 		t.Error("cookie over TLS isn't Secure")
 	}
@@ -240,8 +405,8 @@ func TestAuth(t *testing.T) {
 	if flipped.Value == c.Value {
 		flipped.Value = "B" + c.Value[1:]
 	}
-	other := newAuth(password, []byte("another key"))
-	for _, bad := range []*http.Cookie{&flipped, {Name: cookie, Value: other.token(time.Now().Add(time.Hour))}, {Name: cookie, Value: "x"}} {
+	other := newAuth([]byte("another key"))
+	for _, bad := range []*http.Cookie{&flipped, {Name: cookie, Value: other.token(login{until: time.Now().Add(time.Hour)})}, {Name: cookie, Value: "x"}} {
 		r.cookie = bad
 		r.refused(401, "GET", "/api/buckets", "")
 	}
@@ -254,10 +419,10 @@ func TestAuth(t *testing.T) {
 }
 
 func TestLoginExpiresAndPasswordChange(t *testing.T) {
-	a := newAuth("p", []byte("k"))
+	a := newAuth([]byte("k"))
 	now := time.Now()
 	a.now = func() time.Time { return now }
-	tok := a.token(now.Add(loginLast))
+	tok := a.token(login{until: now.Add(loginLast)})
 	if _, ok := a.valid(tok); !ok {
 		t.Fatal("not valid")
 	}
@@ -270,12 +435,12 @@ func TestLoginExpiresAndPasswordChange(t *testing.T) {
 	key := []byte("key")
 	before := New(nil, Options{Password: "one", SessionKey: key})
 	after := New(nil, Options{Password: "two", SessionKey: key})
-	req := httptest.NewRequest("POST", "/api/login", strings.NewReader(`{"password":"one"}`))
+	req := httptest.NewRequest("POST", "/api/login", strings.NewReader(`{"name":"admin","password":"one"}`))
 	req.Header.Set(Header, "1")
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	before.ServeHTTP(w, req)
-	for want, h := range map[string]http.Handler{"true": before, "false": after} {
+	for want, h := range map[string]http.Handler{`"authenticated":true`: before, `"authenticated":false`: after} {
 		req := httptest.NewRequest("GET", "/api/session", nil)
 		req.AddCookie(w.Result().Cookies()[0])
 		got := httptest.NewRecorder()
@@ -287,37 +452,50 @@ func TestLoginExpiresAndPasswordChange(t *testing.T) {
 }
 
 func TestRateLimit(t *testing.T) {
-	a := newAuth("p", []byte("k"))
+	a := newAuth([]byte("k"))
+	try := func(from, password string) (bool, time.Duration) {
+		ok, retry, err := a.try(from, func() (bool, error) { return password == "p", nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok, retry
+	}
 	now := time.Now()
 	a.now = func() time.Time { return now }
+	// One that couldn't be checked isn't counted.
+	for range failsOne + 1 {
+		if _, retry, err := a.try("10.0.0.1", func() (bool, error) { return false, io.EOF }); retry != 0 || err != io.EOF {
+			t.Fatal(retry, err)
+		}
+	}
 	for range failsOne {
-		if ok, retry := a.try("10.0.0.1", "no"); ok || retry != 0 {
+		if ok, retry := try("10.0.0.1", "no"); ok || retry != 0 {
 			t.Fatal(ok, retry)
 		}
 	}
-	if ok, retry := a.try("10.0.0.1", "p"); ok || retry <= 0 {
+	if ok, retry := try("10.0.0.1", "p"); ok || retry <= 0 {
 		t.Error("the right password got through the limit", ok, retry)
 	}
-	if ok, _ := a.try("10.0.0.2", "p"); !ok {
+	if ok, _ := try("10.0.0.2", "p"); !ok {
 		t.Error("another address is held back")
 	}
 	now = now.Add(failWindow)
-	if ok, _ := a.try("10.0.0.1", "p"); !ok {
+	if ok, _ := try("10.0.0.1", "p"); !ok {
 		t.Error("still held back after the window")
 	}
 	// Many addresses together are limited too.
 	for n := range failsAll {
-		a.try("h"+strconv.Itoa(n), "no")
+		try("h"+strconv.Itoa(n), "no")
 	}
-	if ok, retry := a.try("new", "p"); ok || retry <= 0 {
+	if ok, retry := try("new", "p"); ok || retry <= 0 {
 		t.Error("no limit over all addresses")
 	}
 
 	r := newRig(t)
 	for range failsOne {
-		r.refused(401, "POST", "/api/login", `{"password":"no"}`)
+		r.refused(401, "POST", "/api/login", `{"name":"admin","password":"no"}`)
 	}
-	w := r.send("POST", "/api/login", `{"password":"`+password+`"}`)
+	w := r.send("POST", "/api/login", `{"name":"admin","password":"`+password+`"}`)
 	if w.Code != 429 || w.Header().Get("Retry-After") == "" || len(w.Result().Cookies()) != 0 {
 		t.Errorf("%d %v", w.Code, w.Header())
 	}

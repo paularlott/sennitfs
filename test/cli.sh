@@ -121,16 +121,27 @@ has "bucket delete" "" bucket delete one
 no "bucket delete, again" "." bucket delete one
 
 has "user create" "^secret key" user create anna --read two,demo --write "*" --uid 1000 --gid 1001
-has "  has its rights" "^anna .* 1000:1001 +two \(read\), demo \(read\), \* \(write\)" user list
+has "  has its rights" "^anna .* 1000:1001 +- +- +two \(read\), demo \(read\), \* \(write\)" user list
 head -c 30 /dev/urandom | base64 >"$tmp/secret"
 has "user create, own key and secret" "^access key +SENNITCLITEST" user create ben --admin --key SENNITCLITEST --secret-file "$tmp/secret"
 if echo "$out" | grep -q secret; then fail "  doesn't show the secret"; else ok "  doesn't show the secret"; fi
 has "  is an admin" "^ben +SENNITCLITEST .* admin" user list
 : >"$tmp/empty"
-no "user create, empty secret" "no secret in it" user create carl --secret-file "$tmp/empty"
+no "user create, empty secret" "has nothing in it" user create carl --secret-file "$tmp/empty"
 has "user access" "" user access SENNITCLITEST --read two
-has "  replaces all rights" "^ben +SENNITCLITEST +0:0 +two \(read\)$" user list
+has "  replaces all rights" "^ben +SENNITCLITEST +0:0 +- +- +two \(read\)$" user list
 no "user access, unknown" "no user has" user access NOBODY --admin
+echo "a password for this" >"$tmp/password"
+has "user access, by name and with the web UI" "" user access ben --read two --ui read --password-file "$tmp/password"
+no "  nothing but read and write" "it is read, write or none" user access ben --ui all
+no "user password, without web UI access" "no access to the web UI" user password anna
+has "user password, made up" "^web UI password +[a-z2-7]{20}" user password ben
+has "user token" "is in $tmp/ben.token" user token ben --out "$tmp/ben.token"
+has "  is listed" "^ben .* read +mount +two" user list
+no "  never over a file" "exists" user token ben --out "$tmp/ben.token"
+has "  shown" "^sennit-token-1\." user token ben --control --out -
+has "  revoked" "" user token ben --revoke
+has "  and gone" "^ben .* read +- +two" user list
 has "user delete" "" user delete SENNITCLITEST
 out=$("$s" user list); case $out in *SENNITCLITEST*) fail "  is gone" ;; *) ok "  is gone" ;; esac
 

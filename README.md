@@ -32,7 +32,7 @@ This starts 3 masters, 4 chunk servers with 2 disks each, 2 S3 servers and 2 NFS
 
 `bin/sennit dev --single` starts one process that does all of it once, with its data in `.dev-single`. That is a cluster too: see [One machine](#one-machine).
 
-**Web UI:** http://127.0.0.1:7780, password `sennit`. It shows the health of the cluster, throughput and requests over the last 15 minutes, hour or day, and what each server and disk does. Light, dark, or as the system is.
+**Web UI:** http://127.0.0.1:7780, user `admin`, password `sennit`. It shows the health of the cluster, throughput and requests over the last 15 minutes, hour or day, and what each server and disk does. Light, dark, or as the system is.
 
 **Command line:**
 
@@ -213,6 +213,7 @@ allow = ["10.0.0.0/24"]              # these are believed about who their users 
 
 [ui]
 listen = "10.0.0.1:8080"
+# user = "admin"                    # who signs in with this password, and may do everything
 password_file = "/etc/sennitfs/ui-password"
 ```
 
@@ -260,7 +261,7 @@ masters = ["node1=10.0.0.1:7700", "node2=10.0.0.2:7700", "node3=10.0.0.3:7700"]
 | --- | --- |
 | `chunks` | A chunk server |
 | `s3`, `nfs`, `mount` | Files. With `--bucket` only those buckets, and with `:ro` only for reading them |
-| `ui` | The web UI: files, buckets, S3 users, draining |
+| `ui` | The web UI: files, buckets, users and their tokens, draining |
 | `admin` | The command line: all that `ui` may do, and also keys, masters and copies of the metadata |
 
 - **`sennit key list`** shows the keys and their buckets, **`sennit key allow NAME --bucket ...`** changes the buckets at once, without a new file, and **`sennit key revoke NAME`** makes a key useless: at once with the masters, and within seconds with chunk servers. A chunk server that can't reach a master goes on with the last list it had.
@@ -268,6 +269,35 @@ masters = ["node1=10.0.0.1:7700", "node2=10.0.0.2:7700", "node3=10.0.0.3:7700"]
 - **For reading only** means no locks either, and no change of times.
 - **A process with a master** needs the cluster key alone, for all its roles.
 - **Moving a cluster that has the cluster key everywhere:** nothing has to be done at once, as that key goes on working for any part. Make a key for a part, change its configuration, restart it, delete the cluster key there, and go on with the next. A machine that had the cluster key could have kept it: only a new cluster has a new one.
+
+### Users
+
+A user is one person or program, with all that they may do in one place:
+
+```bash
+sennit user create anna --write photos --read music --uid 1000 --gid 1000 --ui read
+sennit user token anna                       # writes ACCESSKEY.token
+sennit user access anna --write photos       # from now on this and nothing else
+```
+
+| What | How it is set | What it does |
+| --- | --- | --- |
+| Buckets | `--read`, `--write`, `--admin` | Which ones the user can read, or read and write, over S3 and with the token. None unless given. `--admin` is all, and making and deleting them over S3 |
+| uid and gid | `--uid`, `--gid` | Own the files that the user makes over S3. A mount and NFS give each file the uid of who makes it on that machine |
+| Web UI | `--ui read` or `--ui write` | `read` sees the state of the cluster and all buckets, and opens files only in the user's own. It changes nothing. `write` may do everything there, also give rights. None unless given |
+| Token | `sennit user token` | A `key_file` for `sennit mount` and NFS servers, for the user's buckets |
+| Control | `--control` with `token` | The token may also look after the cluster on the command line. **That includes making users and keys, so in effect it is everything** |
+
+- **All of it is in the web UI too**, under Users.
+- **Rights change at once** for tokens, within 2 seconds in the web UI and within 30 over S3, without a new token or signing in again. Deleting a user ends the token as well.
+- **Secret key, made up password and token are shown once.** A user has one token: a new one ends the one before. For machines that should be shut out one by one, make a user for each, or [keys](#keys).
+- **The account in `[ui]`** is separate from these, and works also while no master is active. Leave out its password to have only users. There is no password unless one is set.
+
+```bash
+sennit mount --key-file anna.token --masters node1=10.0.0.1:7700 --masters node2=10.0.0.2:7700 --masters node3=10.0.0.3:7700 /mnt
+```
+
+NFS itself knows no tokens: the token says what the NFS server may do, and everybody the server lets in can do that.
 
 **A second network for copies** is optional. With this in `[chunks]`, chunk servers fetch chunks from each other over it, for the copies beyond the write copies and for repairs:
 

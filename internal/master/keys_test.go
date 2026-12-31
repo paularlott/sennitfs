@@ -331,6 +331,144 @@ func TestKeys(t *testing.T) {
 	l.wait("the chunk server to be out", func() bool { return up() == 1 })
 }
 
+// A user's token has the user's buckets, whatever they are at the time.
+func TestToken(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, 3, 0)
+	root := l.client("root")
+	ctx := t.Context()
+	for _, n := range []string{"c1", "c2"} {
+		l.chunk(n, l.newKey(n, wire.RoleChunks, false))
+	}
+	l.wait("the chunk servers", func() bool {
+		s, err := root.Status(ctx)
+		return err == nil && len(s.Servers) == 2 && s.Servers[0].Up && s.Servers[1].Up
+	})
+	for _, b := range []string{"mine", "readonly", "other"} {
+		if _, err := root.CreateBucket(ctx, &meta.CreateBucket{Name: b, Copies: 2}); err != nil {
+			t.Fatal(err)
+		}
+		if err := putIn(ctx, root, b, "file", "content of "+b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := root.PutAccount(ctx, meta.User{Name: "ann", UI: meta.UIRead, Grants: []meta.Grant{{Bucket: "mine", Write: true}, {Bucket: "readonly"}}}, "", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := n.User
+	token := func(control bool) *client.Client {
+		t.Helper()
+		// Made with the key of a web UI, and read back from the text.
+		ui := l.clientAs("ui", l.newKey("ui-"+map[bool]string{true: "c", false: "m"}[control], wire.RoleUI, false))
+		p, err := wire.NewToken(ctx, u.Key, control, ui.Do)
+		if err == nil {
+			p, err = wire.ParsePartKey([]byte(p.Token()))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l.clientAs("ann", p)
+	}
+	// can says what a client can do with a bucket: nothing, read, or write.
+	can := func(c *client.Client, bucket string) string {
+		t.Helper()
+		if s, err := getFrom(ctx, c, bucket, "file"); meta.CodeOf(err) == meta.NoBucket || meta.CodeOf(err) == meta.Denied {
+			return "nothing"
+		} else if err != nil || s != "content of "+bucket {
+			t.Fatalf("%s: %q %v", bucket, s, err)
+		}
+		if err := putIn(ctx, c, bucket, "new", "x"); meta.CodeOf(err) == meta.Denied {
+			return "read"
+		} else if err != nil {
+			t.Fatal(bucket, err)
+		}
+		return "write"
+	}
+	all := func(c *client.Client) string {
+		return can(c, "mine") + " " + can(c, "readonly") + " " + can(c, "other")
+	}
+	c := token(false)
+	if s := all(c); s != "write read nothing" {
+		t.Error(s)
+	}
+	refused := func(c *client.Client) {
+		t.Helper()
+		_, err1 := c.Users(ctx)
+		err2 := c.Do(ctx, "server-drain", &meta.DrainServer{ID: "c1", Drain: true}, nil)
+		_, err3 := wire.NewToken(ctx, u.Key, true, c.Do)
+		_, err4 := c.CreateBucket(ctx, &meta.CreateBucket{Name: "made", Copies: 1})
+		_, err5 := c.Login(ctx, "ann", n.Password)
+		for _, err := range []error{err1, err2, err3, err4, err5} {
+			if meta.CodeOf(err) != meta.Denied {
+				t.Error("a mount's token did it:", err)
+			}
+		}
+	}
+	refused(c)
+	change := func(admin bool, g ...meta.Grant) {
+		t.Helper()
+		u.Admin, u.Grants = admin, g
+		if _, err := root.PutUser(ctx, u, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for want, fn := range map[string]func(){
+		"nothing write read":      func() { change(false, meta.Grant{Bucket: "readonly", Write: true}, meta.Grant{Bucket: "other"}) },
+		"read write read":         func() { change(false, meta.Grant{Bucket: "readonly", Write: true}, meta.Grant{Bucket: "*"}) },
+		"write write write":       func() { change(false, meta.Grant{Bucket: "*", Write: true}) },
+		"nothing nothing nothing": func() { change(false) },
+	} {
+		if fn(); all(c) != want {
+			t.Errorf("%s, want %s", all(c), want)
+		}
+	}
+	change(true) // of S3, which isn't of the cluster
+	if s := all(c); s != "write write write" {
+		t.Error(s)
+	}
+	refused(c)
+	if got, err := root.Login(ctx, "ann", n.Password); err != nil || got.Key != u.Key || got.Secret != nil || got.Password != nil {
+		t.Errorf("a password that wasn't given again: %+v %v", got, err)
+	}
+	if _, err := root.Login(ctx, "ann", n.Password+"x"); meta.CodeOf(err) != meta.Denied {
+		t.Error(err)
+	}
+
+	// A token for control looks after the cluster, and is held to the buckets with
+	// files all the same. The one before is over.
+	change(false, meta.Grant{Bucket: "mine"})
+	x := token(true)
+	if s := all(x); s != "read nothing nothing" {
+		t.Error(s)
+	}
+	if s := all(c); s != "nothing nothing nothing" {
+		t.Error("the token before:", s)
+	}
+	if us, err := x.Users(ctx); err != nil || len(us) != 1 || us[0].Token != meta.TokenControl || us[0].Password != nil || us[0].Secret != nil {
+		t.Errorf("%+v %v", us, err)
+	}
+	if _, err := x.CreateBucket(ctx, &meta.CreateBucket{Name: "made", Copies: 1}); err != nil {
+		t.Error(err)
+	}
+	if s, err := x.Status(ctx); err != nil || len(s.Masters) != 3 {
+		t.Error("status:", s, err)
+	}
+	if err := root.Do(ctx, "key-allow", &meta.AllowKey{Name: meta.TokenName(u.Key)}, nil); meta.CodeOf(err) != meta.Invalid {
+		t.Error("its buckets are the user's:", err)
+	}
+	if err := root.DeleteUser(ctx, u.Key); err != nil {
+		t.Fatal(err)
+	}
+	if s := all(x); s != "nothing nothing nothing" {
+		t.Error("without the user:", s)
+	}
+	var ks []*meta.Key
+	if err := root.Query(ctx, "keys", &meta.QKeys{}, &ks); err != nil || slices.ContainsFunc(ks, func(k *meta.Key) bool { return k.User != "" }) {
+		t.Error("the key is left:", err)
+	}
+}
+
 // A chunk server that can't reach a master goes on with the keys it knew.
 func TestKeysWithoutMasters(t *testing.T) {
 	t.Parallel()

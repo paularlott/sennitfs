@@ -455,6 +455,10 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (rep *meta.Reply,
 		if c, err = m.newKey(c); err != nil {
 			return nil, err
 		}
+	case "token-new":
+		if c, err = m.newToken(c); err != nil {
+			return nil, err
+		}
 	case "key-put":
 		return nil, &meta.Error{Code: meta.Denied, Text: "use key-new"}
 	case "user-new":
@@ -544,17 +548,25 @@ func (m *Master) newUser(c *meta.Command) (*meta.Command, error) {
 	if err := meta.Decode(c.Body, &n); err != nil {
 		return nil, &meta.Error{Code: meta.Invalid, Text: err.Error()}
 	}
-	if n.Secret == "" {
-		if err := m.state.View(func(v *meta.View) error {
-			if u, ok := v.User(n.User.Key); ok {
-				n.User.Secret = u.Secret
-				return nil
-			}
+	// What isn't given stays as it is.
+	n.User.Secret, n.User.Password = nil, nil
+	if err := m.state.View(func(v *meta.View) error {
+		if u, ok := v.User(n.User.Key); ok {
+			n.User.Secret, n.User.Password = u.Secret, u.Password
+		} else if n.Secret == "" {
 			return &meta.Error{Code: meta.Invalid, Text: "a new user needs a secret"}
-		}); err != nil {
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if n.Password != "" {
+		var err error
+		if n.User.Password, err = meta.HashPassword(n.Password); err != nil {
 			return nil, err
 		}
-	} else {
+	}
+	if n.Secret != "" {
 		nonce := make([]byte, m.gcm.NonceSize())
 		rand.Read(nonce)
 		n.User.Secret = m.gcm.Seal(nonce, nonce, []byte(n.Secret), []byte(n.User.Key))
@@ -621,6 +633,16 @@ func (m *Master) query(ctx context.Context, q *meta.Query) (*meta.Answer, error)
 		}
 		b, err := m.signingKey(a, &k)
 		return &meta.Answer{Body: b}, err
+	case "login":
+		var l meta.QLogin
+		if err := meta.Decode(q.Body, &l); err != nil {
+			return nil, &meta.Error{Code: meta.Invalid, Text: err.Error()}
+		}
+		u, err := m.state.Login(ctx, &l)
+		if err != nil {
+			return nil, err
+		}
+		return &meta.Answer{Body: meta.Encode(u)}, nil
 	case "status":
 		s, err := t.status()
 		if err != nil {
@@ -683,6 +705,6 @@ func (m *Master) signingKey(a *meta.Asker, q *meta.QSigningKey) ([]byte, error) 
 		h.Write([]byte(s))
 		k = h.Sum(nil)
 	}
-	u.Secret = nil
+	u.Hide()
 	return meta.Encode(&meta.SigningKey{Key: k, User: *u}), nil
 }

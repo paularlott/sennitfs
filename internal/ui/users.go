@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/paularlott/sennit/internal/meta"
+	"github.com/paularlott/sennit/internal/wire"
 )
 
 // user is a user as the page sees one: without the secret, which the masters
@@ -18,6 +19,8 @@ type user struct {
 	UID    uint32       `json:"uid"`
 	GID    uint32       `json:"gid"`
 	Grants []meta.Grant `json:"grants"`
+	UI     string       `json:"ui"`    // "", read or write
+	Token  string       `json:"token"` // "", mount or control
 }
 
 type userInput struct {
@@ -26,16 +29,26 @@ type userInput struct {
 	UID    uint32       `json:"uid"`
 	GID    uint32       `json:"gid"`
 	Grants []meta.Grant `json:"grants"`
+	UI     string       `json:"ui"`
+	// Password is a new one for the web UI. With none the user keeps their own,
+	// or gets one that is made up.
+	Password string `json:"password"`
 }
 
 func toUser(u *meta.User) user {
-	return user{Name: u.Name, Key: u.Key, Admin: u.Admin, UID: u.UID, GID: u.GID, Grants: append([]meta.Grant{}, u.Grants...)}
+	return user{Name: u.Name, Key: u.Key, Admin: u.Admin, UID: u.UID, GID: u.GID, Grants: append([]meta.Grant{}, u.Grants...), UI: u.UI, Token: u.Token}
 }
 
 func (in *userInput) check() error {
 	in.Name = strings.TrimSpace(in.Name)
 	if in.Name == "" || len(in.Name) > 100 {
 		return bad("A user needs a name of at most 100 characters.")
+	}
+	if in.UI != "" && in.UI != meta.UIRead && in.UI != meta.UIWrite {
+		return bad("Web UI access is empty, read or write.")
+	}
+	if in.UI == "" {
+		in.Password = ""
 	}
 	if len(in.Grants) > 1000 {
 		return bad("Too many buckets.")
@@ -83,13 +96,22 @@ func (s *server) createUser(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
-	n, err := s.c.PutUser(ctx, meta.User{Name: in.Name, Admin: in.Admin, UID: in.UID, GID: in.GID, Grants: in.Grants}, "")
+	n, err := s.c.PutAccount(ctx, meta.User{Name: in.Name, Admin: in.Admin, UID: in.UID, GID: in.GID, Grants: in.Grants, UI: in.UI}, "", in.Password, true)
 	if err != nil {
 		return err
 	}
-	s.log.Info("ui: user created", "name", in.Name, "key", n.User.Key, "admin", in.Admin)
-	reply(w, http.StatusCreated, map[string]string{"key": n.User.Key, "secret": n.Secret})
+	s.known.forget()
+	s.log.Info("ui: user created", "name", in.Name, "key", n.User.Key, "admin", in.Admin, "ui", in.UI)
+	reply(w, http.StatusCreated, map[string]string{"key": n.User.Key, "secret": n.Secret, "password": madeUp(n, &in)})
 	return nil
+}
+
+// madeUp is the password that a user got here, "" if it was given or stays.
+func madeUp(n *meta.NewUser, in *userInput) string {
+	if in.Password != "" {
+		return ""
+	}
+	return n.Password
 }
 
 func (s *server) findUser(ctx context.Context, key string) (*meta.User, error) {
@@ -120,12 +142,19 @@ func (s *server) updateUser(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	u.Name, u.Admin, u.UID, u.GID, u.Grants, u.Secret = in.Name, in.Admin, in.UID, in.GID, in.Grants, nil
+	fresh := u.UI == ""
+	u.UI = in.UI
 	// With no secret given the user keeps the one it has.
-	if _, err := s.c.PutUser(ctx, *u, ""); err != nil {
+	n, err := s.c.PutAccount(ctx, *u, "", in.Password, fresh)
+	if err != nil {
 		return err
 	}
-	s.log.Info("ui: user changed", "name", u.Name, "key", u.Key, "admin", u.Admin)
-	reply(w, http.StatusOK, toUser(u))
+	s.known.forget()
+	s.log.Info("ui: user changed", "name", u.Name, "key", u.Key, "admin", u.Admin, "ui", u.UI)
+	reply(w, http.StatusOK, struct {
+		user
+		Password string `json:"password"`
+	}{toUser(u), madeUp(n, &in)})
 	return nil
 }
 
@@ -136,7 +165,39 @@ func (s *server) deleteUser(w http.ResponseWriter, r *http.Request) error {
 	if err := s.c.DeleteUser(ctx, key); err != nil {
 		return err
 	}
+	s.known.forget()
 	s.log.Info("ui: user deleted", "key", key)
+	reply(w, http.StatusOK, struct{}{})
+	return nil
+}
+
+// createToken makes a user's token and shows it, this once. One that the user had
+// stops working.
+func (s *server) createToken(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Control bool `json:"control"`
+	}
+	if err := input(r, &in); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
+	p, err := wire.NewToken(ctx, r.PathValue("key"), in.Control, s.c.Do)
+	if err != nil {
+		return err
+	}
+	s.log.Info("ui: token made", "key", r.PathValue("key"), "control", in.Control)
+	reply(w, http.StatusCreated, map[string]string{"token": p.Token()})
+	return nil
+}
+
+func (s *server) deleteToken(w http.ResponseWriter, r *http.Request) error {
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
+	if err := s.c.RevokeToken(ctx, r.PathValue("key")); err != nil {
+		return err
+	}
+	s.log.Info("ui: token revoked", "key", r.PathValue("key"))
 	reply(w, http.StatusOK, struct{}{})
 	return nil
 }

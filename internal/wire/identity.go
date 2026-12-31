@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -310,8 +311,29 @@ func (k *PartKey) File() ([]byte, error) {
 	return b, nil
 }
 
-// ParsePartKey reads a key file.
+// tokenStart is what a key in one line starts with.
+const tokenStart = "sennit-token-1."
+
+// Token is the same as File in one line, to be copied and pasted.
+func (k *PartKey) Token() string {
+	b := slices.Concat(k.priv.Seed(), k.authority, k.cert)
+	return tokenStart + base64.RawURLEncoding.EncodeToString(b)
+}
+
+func parseToken(s string) (*PartKey, error) {
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil || len(b) <= ed25519.SeedSize+ed25519.PublicKeySize {
+		return nil, errors.New("the token isn't whole")
+	}
+	authority := b[ed25519.SeedSize:][:ed25519.PublicKeySize]
+	return newPartKey(ed25519.NewKeyFromSeed(b[:ed25519.SeedSize]), b[ed25519.SeedSize+ed25519.PublicKeySize:], authority)
+}
+
+// ParsePartKey reads a key file, which has what File or Token gave.
 func ParsePartKey(b []byte) (*PartKey, error) {
+	if s, ok := strings.CutPrefix(strings.TrimSpace(string(b)), tokenStart); ok {
+		return parseToken(s)
+	}
 	if _, err := ParseClusterKey(string(b)); err == nil {
 		return nil, errors.New("this is a cluster key, not that of a part: it belongs in cluster_key_file")
 	}
@@ -360,14 +382,30 @@ func peerOf(cs *tls.ConnectionState) *Identity {
 
 // NewKey makes a key for a part. The private key is made here and goes nowhere: do
 // makes the command "key-new" of what the masters are to know.
-func NewKey(ctx context.Context, n *meta.NewKey, do func(ctx context.Context, op string, body, out any) error) (*PartKey, error) {
+func NewKey(ctx context.Context, n *meta.NewKey, do Doer) (*PartKey, error) {
+	return newKey(func(pub []byte, made *meta.KeyMade) error {
+		n.Public = pub
+		return do(ctx, "key-new", n, made)
+	})
+}
+
+// NewToken does so for the token of a user, and ends the one the user has.
+func NewToken(ctx context.Context, user string, control bool, do Doer) (*PartKey, error) {
+	return newKey(func(pub []byte, made *meta.KeyMade) error {
+		return do(ctx, "token-new", &meta.NewToken{User: user, Control: control, Public: pub}, made)
+	})
+}
+
+// Doer sends the masters a command.
+type Doer func(ctx context.Context, op string, body, out any) error
+
+func newKey(ask func(pub []byte, made *meta.KeyMade) error) (*PartKey, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, err
 	}
-	n.Public = pub
 	var made meta.KeyMade
-	if err := do(ctx, "key-new", n, &made); err != nil {
+	if err := ask(pub, &made); err != nil {
 		return nil, err
 	}
 	return NewPartKey(priv, made.Cert, made.Authority)

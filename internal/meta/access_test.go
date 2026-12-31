@@ -11,7 +11,7 @@ import (
 
 // Every operation and query has an entry that says who may ask for it.
 func TestAllHaveAccess(t *testing.T) {
-	made := []string{"user-new", "key-new", "journal-give-up"} // by the active master into others
+	made := []string{"user-new", "key-new", "token-new", "journal-give-up"} // by the active master into others
 	for name, o := range ops {
 		a, ok := commands[name]
 		if !ok {
@@ -26,7 +26,7 @@ func TestAllHaveAccess(t *testing.T) {
 			t.Errorf("the table has %q, which there isn't", name)
 		}
 	}
-	byMaster := []string{"allocate", "signing-key", "status", "balance"}
+	byMaster := []string{"allocate", "signing-key", "status", "balance", "login"}
 	for name := range queries {
 		if _, ok := asking[name]; !ok {
 			t.Errorf("query %q isn't in the table of who may ask", name)
@@ -38,14 +38,14 @@ func TestAllHaveAccess(t *testing.T) {
 		}
 	}
 	// What no gateway or mount may ever ask for, written out once more.
-	for _, name := range strings.Fields("bucket-update user-new user-put user-delete server-drain server-forget journal-give-up key-new key-put key-revoke key-allow") {
+	for _, name := range strings.Fields("bucket-update user-new user-put user-delete server-drain server-forget journal-give-up key-new key-put key-revoke key-allow token-new token-revoke") {
 		for _, r := range []string{"s3", "nfs", "mount", "chunks"} {
 			if slices.Contains(commands[name].may, r) {
 				t.Errorf("%s may ask for %s", r, name)
 			}
 		}
 	}
-	for _, name := range []string{"users", "keys", "balance"} {
+	for _, name := range []string{"users", "keys", "balance", "login"} {
 		if slices.Contains(asking[name].may, "s3") || slices.Contains(asking[name].may, "mount") || slices.Contains(asking[name].may, "nfs") {
 			t.Errorf("a gateway may ask for %s", name)
 		}
@@ -258,7 +258,7 @@ func TestLimitedKey(t *testing.T) {
 	try("make", &Make{Parent: mine.Root, Name: "n", Kind: File, Ino: o.Ino}, Stale)
 	try("make", &Make{Parent: mine.Root, Name: "n", Kind: File, Ino: given.First, Receipts: forged}, NeedChunks)
 	try("patch", &Patch{Ino: a.Ino, Receipts: resized}, NeedChunks)
-	for _, op := range strings.Fields("bucket-create bucket-delete bucket-update user-new user-put user-delete server-drain server-forget server-put key-new key-put key-revoke key-allow init timing condemn deleted purge nonsense") {
+	for _, op := range strings.Fields("bucket-create bucket-delete bucket-update user-new user-put user-delete server-drain server-forget server-put key-new key-put key-revoke key-allow token-new token-revoke init timing condemn deleted purge nonsense") {
 		try(op, struct{}{}, Denied)
 	}
 	try("inos", &Inos{Count: 1}, OK)

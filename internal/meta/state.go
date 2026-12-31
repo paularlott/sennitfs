@@ -367,7 +367,7 @@ func (s *State) work(entries []mlog.Entry) (_ *worked, err error) {
 				}
 			}
 			for _, k := range t.order {
-				w.newKeys = w.newKeys || k[0] == kKey
+				w.newKeys = w.newKeys || k[0] == kKey || k[0] == kUser // whom tokens follow
 				if watched(k) && !t.filling {
 					rep.Changes = append(rep.Changes, Change{[]byte(k), t.dirty[k]})
 					x.Keys = append(x.Keys, []byte(k))
@@ -376,7 +376,7 @@ func (s *State) work(entries []mlog.Entry) (_ *worked, err error) {
 			if len(x.Keys) > 0 {
 				w.touched = append(w.touched, x)
 			}
-			if rep.Err == nil && !t.again && (c.Op == "key-revoke" || c.Op == "key-allow") {
+			if rep.Err == nil && !t.again && t.rights {
 				// What gateways have in memory they may have no right to now.
 				w.touched = append(w.touched, Touched{Index: e.Index, All: true, Keyed: true})
 			}

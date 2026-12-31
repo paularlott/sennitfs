@@ -25,6 +25,7 @@ import (
 	"github.com/paularlott/sennit/internal/meta"
 	"github.com/paularlott/sennit/internal/mlog"
 	"github.com/paularlott/sennit/internal/watch"
+	"github.com/paularlott/sennit/internal/wire"
 )
 
 type Cluster struct {
@@ -38,6 +39,7 @@ type Cluster struct {
 	before  []byte                          // the last command
 	chunks  map[string]map[meta.Hash][]byte // by server
 	secrets map[string]string
+	key     wire.ClusterKey // signs tokens
 	// Fail, when set, is asked before each request ("command:patch",
 	// "query:pieces", "put:s1", "get:s1") and again after it ("after:command:patch"),
 	// when the request has been carried out but its answer can still be lost.
@@ -71,7 +73,7 @@ func New(dir string, servers int, chunkSize uint32) (*Cluster, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Cluster{State: s, chunks: map[string]map[meta.Hash][]byte{}, secrets: map[string]string{}, Now: time.Now,
+	c := &Cluster{State: s, chunks: map[string]map[meta.Hash][]byte{}, secrets: map[string]string{}, key: wire.NewClusterKey(), Now: time.Now,
 		dir: dir, journals: map[string]*journal.Store{}}
 	c.hub.Store(c.newHub())
 	ctx, cancel := context.WithCancel(context.Background())
@@ -212,9 +214,40 @@ func (c *Cluster) command(ctx context.Context, cmd *meta.Command) (*meta.Reply, 
 		}
 		c.secrets[n.User.Key] = n.Secret
 		c.mu.Unlock()
-		n.User.Secret = []byte("encrypted")
+		n.User.Secret, n.User.Password = []byte("encrypted"), nil
+		if err := c.State.View(func(v *meta.View) error {
+			if u, ok := v.User(n.User.Key); ok {
+				n.User.Password = u.Password
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		if n.Password != "" {
+			var err error
+			if n.User.Password, err = meta.HashPassword(n.Password); err != nil {
+				return nil, err
+			}
+		}
 		x := *cmd
 		x.Op, x.Body = "user-put", meta.Encode(&meta.PutUser{User: n.User})
+		cmd = &x
+	} else if cmd.Op == "token-new" {
+		var n meta.NewToken
+		if err := meta.Decode(cmd.Body, &n); err != nil {
+			return nil, err
+		}
+		p := &meta.PutKey{Key: meta.Key{Name: meta.TokenName(n.User), Roles: meta.TokenRoles(n.Control), User: n.User, ID: wire.KeyID(n.Public)}}
+		var roles []wire.Role
+		for _, r := range p.Key.Roles {
+			roles = append(roles, wire.Role(r))
+		}
+		var err error
+		if p.Made.Cert, p.Made.Authority, err = c.key.Sign(n.Public, p.Key.Name, roles); err != nil {
+			return nil, err
+		}
+		x := *cmd
+		x.Op, x.Body = "key-put", meta.Encode(p)
 		cmd = &x
 	} else if !meta.FromClients(cmd.Op) {
 		return nil, &meta.Error{Code: meta.Denied, Text: cmd.Op}
@@ -308,8 +341,18 @@ func (c *Cluster) query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 			io.WriteString(h, s)
 			k = h.Sum(nil)
 		}
-		u.Secret = nil
+		u.Hide()
 		return &meta.Answer{Body: meta.Encode(&meta.SigningKey{Key: k, User: *u})}, nil
+	case "login":
+		var q meta.QLogin
+		if err := meta.Decode(body, &q); err != nil {
+			return nil, err
+		}
+		u, err := c.State.Login(ctx, &q)
+		if err != nil {
+			return nil, err
+		}
+		return &meta.Answer{Body: meta.Encode(u)}, nil
 	case "status":
 		st := &meta.Status{Masters: []meta.MasterStatus{{ID: "m1", Mode: "active", Epoch: 1, Reachable: true}}}
 		err := c.State.View(func(v *meta.View) error {

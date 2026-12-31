@@ -25,15 +25,57 @@ type Key struct {
 	Limited bool    `msgpack:"l,omitempty"`
 	Grants  []Grant `msgpack:"g,omitempty"`
 	Created int64   `msgpack:"c"`
+	// User is the access key of the user whose token this is, "" for the key of a
+	// part. A token is for the user's buckets, whatever they are at the time, so
+	// its record has none.
+	User string `msgpack:"u,omitempty"`
 }
 
 // sees says whether it has any right to a bucket.
 func (k *Key) sees(bucket string) bool {
-	return !k.Limited || slices.ContainsFunc(k.Grants, func(g Grant) bool { return g.Bucket == bucket })
+	return !k.Limited || slices.ContainsFunc(k.Grants, func(g Grant) bool { return g.on(bucket) })
 }
 
 func (k *Key) writes(bucket string) bool {
-	return !k.Limited || slices.ContainsFunc(k.Grants, func(g Grant) bool { return g.Bucket == bucket && g.Write })
+	return !k.Limited || slices.ContainsFunc(k.Grants, func(g Grant) bool { return g.on(bucket) && g.Write })
+}
+
+func (g Grant) on(bucket string) bool { return g.Bucket == bucket || g.Bucket == "*" }
+
+// controls says whether it is a token that is held to some buckets with files,
+// but may look after the cluster.
+func (k *Key) controls() bool { return k.User != "" && slices.Contains(k.Roles, "admin") }
+
+// follow gives a token the rights of its user. It returns false if there is none.
+func (t *tx) follow(k *Key) bool {
+	if k.User == "" {
+		return true
+	}
+	u, ok := load[User](t, key(kUser, []byte(k.User)))
+	if !ok {
+		return false
+	}
+	k.Limited, k.Grants = !u.Admin && !slices.Contains(u.Grants, Grant{"*", true}), nil
+	if k.Limited {
+		k.Grants = u.Grants
+	}
+	return true
+}
+
+// TokenName is what the key is called that is a user's token.
+func TokenName(user string) string { return "user-" + user }
+
+// TokenRoles are those of a token.
+func TokenRoles(control bool) []string {
+	l := []string{"mount", "nfs"}
+	if control {
+		l = append(l, "admin")
+	}
+	return l
+}
+
+func (t *tx) tokenOf(user string) *Key {
+	return t.keyNamed(TokenName(user))
 }
 
 type (
@@ -53,6 +95,16 @@ type (
 	KeyMade struct {
 		Cert      []byte `msgpack:"c"`
 		Authority []byte `msgpack:"a"`
+	}
+	// NewToken is the command "token-new", which becomes "key-put" as well. The new
+	// one takes the place of one that the user has.
+	NewToken struct {
+		User    string // access key
+		Control bool   // it may look after the cluster too, on the command line
+		Public  []byte
+	} // KeyMade
+	RevokeToken struct { // command "token-revoke"
+		User string `msgpack:"u"`
 	}
 	RevokeKey struct {
 		Name string `msgpack:"n"`
@@ -119,7 +171,15 @@ func putKey(t *tx, r *PutKey) (any, *Error) {
 	if err := checkGrants(r.Key.Roles, r.Key.Limited, r.Key.Grants); err != nil {
 		return nil, err
 	}
-	if t.keyNamed(r.Key.Name) != nil {
+	if r.Key.User != "" {
+		if _, ok := t.get(key(kUser, []byte(r.Key.User))); !ok {
+			return nil, errf(NoEntry, "user %s", r.Key.User)
+		}
+	}
+	// A new token takes the place of the old. No other key does.
+	if old := t.keyNamed(r.Key.Name); old != nil && old.User != "" && old.User == r.Key.User {
+		t.dropKey(old)
+	} else if old != nil {
 		return nil, errf(Exists, "a key named %s", r.Key.Name)
 	}
 	k := key(kKey, []byte(r.Key.ID))
@@ -136,7 +196,21 @@ func revokeKey(t *tx, r *RevokeKey) (any, *Error) {
 	if k == nil {
 		return nil, errf(NoEntry, "no key is named %s", r.Name)
 	}
+	t.dropKey(k)
+	return nil, nil
+}
+
+func (t *tx) dropKey(k *Key) {
 	t.del(key(kKey, []byte(k.ID)))
+	t.rights = true
+}
+
+func revokeToken(t *tx, r *RevokeToken) (any, *Error) {
+	k := t.tokenOf(r.User)
+	if k == nil || k.User != r.User {
+		return nil, errf(NoEntry, "user %s has no token", r.User)
+	}
+	t.dropKey(k)
 	return nil, nil
 }
 
@@ -145,11 +219,15 @@ func allowKey(t *tx, r *AllowKey) (any, *Error) {
 	if k == nil {
 		return nil, errf(NoEntry, "no key is named %s", r.Name)
 	}
+	if k.User != "" {
+		return nil, errf(Invalid, "%s is a user's token, which is for the buckets of the user", r.Name)
+	}
 	if err := checkGrants(k.Roles, r.Limited, r.Grants); err != nil {
 		return nil, err
 	}
 	k.Limited, k.Grants = r.Limited, r.Grants
 	t.save(key(kKey, []byte(k.ID)), k)
+	t.rights = true
 	return nil, nil
 }
 
@@ -181,7 +259,7 @@ func (t *tx) numbered(ino uint64, id string) (ok bool) {
 
 // Keys returns the records of all, by name.
 func (v *View) Keys() []*Key {
-	l := all[Key](v, kKey)
+	l := slices.DeleteFunc(all[Key](v, kKey), func(k *Key) bool { return !v.t.follow(k) })
 	slices.SortFunc(l, func(a, b *Key) int { return cmp.Compare(a.Name, b.Name) })
 	return l
 }
@@ -220,7 +298,11 @@ func (s *State) readKeys(db pebble.Reader) (err error) {
 		}
 	}()
 	x := &Keys{byID: map[string]*Key{}}
-	for _, k := range all[Key](&View{&tx{b: db}}, kKey) { // in order of the ids
+	t := &tx{b: db}
+	for _, k := range all[Key](&View{t}, kKey) { // in order of the ids
+		if !t.follow(k) {
+			continue
+		}
 		x.byID[k.ID] = k
 		x.IDs = append(x.IDs, k.ID)
 	}

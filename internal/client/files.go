@@ -297,17 +297,37 @@ func (c *Client) Users(ctx context.Context) ([]*meta.User, error) {
 // made up here, which is returned: the masters keep it encrypted and never give
 // it out again.
 func (c *Client) PutUser(ctx context.Context, u meta.User, secret string) (*meta.NewUser, error) {
+	return c.PutAccount(ctx, u, secret, "", false)
+}
+
+// PutAccount is PutUser with a password for the web UI. With none given the user
+// keeps the one they have, or with fresh gets one that is made up.
+func (c *Client) PutAccount(ctx context.Context, u meta.User, secret, password string, fresh bool) (*meta.NewUser, error) {
+	if u.UI != "" && password == "" && fresh {
+		password = random(20)
+	}
 	if u.Key == "" {
 		u.Key = "SN" + strings.ToUpper(random(18))
 		if secret == "" {
 			secret = random(40)
 		}
 	}
-	r := &meta.NewUser{User: u, Secret: secret}
+	r := &meta.NewUser{User: u, Secret: secret, Password: password}
 	if err := c.Do(ctx, "user-new", r, nil); err != nil {
 		return nil, err
 	}
 	return r, nil
+}
+
+// Login returns the user of the web UI with this name and password. Any other gets
+// the error Denied.
+func (c *Client) Login(ctx context.Context, name, password string) (*meta.User, error) {
+	return ask[meta.User](c, ctx, "login", &meta.QLogin{Name: name, Password: password})
+}
+
+// RevokeToken ends the token that a user has. wire.NewToken makes one.
+func (c *Client) RevokeToken(ctx context.Context, user string) error {
+	return c.Do(ctx, "token-revoke", &meta.RevokeToken{User: user}, nil)
 }
 
 func random(n int) string {

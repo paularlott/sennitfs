@@ -210,8 +210,9 @@ type NFSConfig struct {
 
 type UIConfig struct {
 	Listen       string `toml:"listen" usage:"address for the web UI"`
+	User         string `toml:"user,omitempty" usage:"name of the account in this configuration, which may do everything in the web UI (default: admin)"`
 	Password     string `toml:"password,omitempty"`
-	PasswordFile string `toml:"password_file,omitempty" usage:"file with its password" path:"yes"`
+	PasswordFile string `toml:"password_file,omitempty" usage:"file with its password. Without one only users made with web UI access can sign in" path:"yes"`
 	TLSCert      string `toml:"tls_cert,omitempty" usage:"certificate file for the web UI" path:"yes"`
 	TLSKey       string `toml:"tls_key,omitempty" usage:"its key file" path:"yes"`
 }

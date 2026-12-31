@@ -463,11 +463,21 @@ Chunk servers also keep the highest epoch they have seen, and refuse orders from
 
 Times come from the active master and are kept in the log, where they only go forward. A clock that jumps ahead expires tickets along with everything else, so uploads are retried rather than lost.
 
-## S3 users: on the masters
+## Users: on the masters
 
 Users and which buckets they may read or write are in the same log. The other choices were each S3 server's configuration, which has to be kept the same by hand and can't be changed at once, or gossip's `kv`, where a removed user could come back by a merge. Here creating a user with access to a bucket is one change, and it survives failover.
 
 Secrets are stored encrypted (AES-256-GCM) with a key derived from the cluster key, so a copy of a master's disk doesn't reveal them, unless it has the cluster key too. S3 servers never get the secret: the master gives them the signing key for one user, one day and one region, which is all that checking a signature takes. They keep it for 30 seconds, so a removed user can go on for that long.
+
+**A user is one record for all ways in**: S3 keys, buckets, uid and gid, access to the web UI, and by the user's access key a token. So there is one place to look at and one to delete.
+
+**Passwords for the web UI** are hashed by the active master (PBKDF2 with SHA-256, 600,000 rounds, a salt each), and only the hash gets into the log. The master compares them too, two at a time, so no web UI server ever has a hash. Those limit the wrong ones: 5 a minute from one address, 50 from all.
+
+**A login is a signed cookie** with the user's access key and the time when the password was set. What the user may do is not in it: a web UI server asks the masters, and keeps the answer for 2 seconds. So less rights, a new password or a deleted user count at once for who is signed in already. While no master answers, those who are signed in can go on looking at what is known. The account in the configuration is checked by the web UI server alone, for just that time.
+
+**Read only is enforced on the web UI server**, for every request that isn't a `GET` and in one place, so a new page can't forget it. The page hides the buttons as well.
+
+**A token is a key** as in the next section, with the roles `mount` and `nfs`, and `admin` if it is for control. Its record names the user in place of buckets, and the masters read the user's when either changes. So nothing has to be kept the same by hand. For control it is held to the user's buckets with files all the same. That guards against mistakes, not against its holder, who could make a user with more.
 
 ## Between the parts
 
@@ -510,7 +520,7 @@ Who may ask what is in two tables, and what isn't in them is refused:
 
 **Revoking** deletes the record. The active master refuses the key from then on, also on open connections and for a request that waits. Chunk servers say hello every 2 seconds with a checksum of the ids they know, and get the new list if theirs is another. They keep it on disk, and go on with it when they can't reach a master. One that is shown a key it doesn't know asks at once, so new keys work immediately.
 
-**What a stolen key can do.** One for a mount: anything with the files in its buckets, and what is above. It can also fill the disks, as anybody who stores chunks can, and ask for copies to be checked. One for a chunk server: read any chunk whose hash it knows, which are those it has and is told to copy; say that it has lost copies or where it is; and pose as that server, but not as a master. Whom one talks to is only checked to be a chunk server, not which. So on a network where it can take another one's address it can stand in for that too, and say that it stored what it didn't. It can't list files or buckets. One for `admin`: everything, except to read S3 secrets or make itself a master.
+**What a stolen key can do.** One for a mount: anything with the files in its buckets, and what is above. It can also fill the disks, as anybody who stores chunks can, and ask for copies to be checked. One for a chunk server: read any chunk whose hash it knows, which are those it has and is told to copy; say that it has lost copies or where it is; and pose as that server, but not as a master. Whom one talks to is only checked to be a chunk server, not which. So on a network where it can take another one's address it can stand in for that too, and say that it stored what it didn't. It can't list files or buckets. One for `admin`: everything, except to read S3 secrets or make itself a master. One for `ui`: as good as that, as it can make a token for control.
 
 NFS clients aren't authenticated. NFS servers accept only listed addresses, loopback by default, and believe the uid a client gives.
 
@@ -568,10 +578,10 @@ Whether a disk honours a flush can't be checked. The SSDs meant for this have no
 
 ## Pebble and packs, and not Badger
 
-Paul left the choice between Badger and files to what is faster, simpler, scales to 100 million files and is easier to recover. Both of the first two were measured, and wrote about 35 bytes for each byte of a small file with flushing on, with one or two flushes for each file. So:
+The choice between Badger and files went to what is faster, simpler, scales to 100 million files and is easier to recover. Both of the first two were measured, and wrote about 35 bytes for each byte of a small file with flushing on, with one or two flushes for each file. So:
 
 - **Chunks are in packs**, which write 1.0 to 1.2 bytes for each.
-- **Metadata is in Pebble**, the storage engine of CockroachDB: changes collect in memory and are written in batches. It isn't all kept in memory with snapshots, as Paul also suggested, because 100 million files would take tens of gigabytes on each master, and a snapshot would write all of it each time. Pebble writes what changed.
+- **Metadata is in Pebble**, the storage engine of CockroachDB: changes collect in memory and are written in batches. It isn't all kept in memory with snapshots, which was considered, because 100 million files would take tens of gigabytes on each master, and a snapshot would write all of it each time. Pebble writes what changed.
 - **The log is SennitFS's own**, files that are only added to. The state can be behind it on disk: after a crash the log is applied again.
 
 ## Not in this proof of concept

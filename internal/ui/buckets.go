@@ -30,7 +30,10 @@ type bucket struct {
 	DirMode  string   `json:"dirMode"`
 	Created  int64    `json:"created"`   // Unix ms
 	Chunk    uint32   `json:"chunkSize"` // 0 for the cluster's
+	Open     bool     `json:"open"`      // whoever asks may see its files
 }
+
+var closed = &refusal{http.StatusForbidden, "Your account has no access to the files of this bucket."}
 
 type archive struct {
 	Rule  string `json:"rule"`
@@ -73,7 +76,9 @@ func (s *server) buckets(w http.ResponseWriter, r *http.Request) error {
 	}
 	out := []bucket{}
 	for _, b := range l {
-		out = append(out, toBucket(b))
+		x := toBucket(b)
+		x.Open = whoAsks(r).opens(b.Name)
+		out = append(out, x)
 	}
 	reply(w, http.StatusOK, out)
 	return nil
@@ -313,6 +318,9 @@ func (s *server) walk(ctx context.Context, name, path string) (b *meta.Bucket, p
 }
 
 func (s *server) files(w http.ResponseWriter, r *http.Request) error {
+	if !whoAsks(r).opens(r.PathValue("bucket")) {
+		return closed
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
 	q := r.URL.Query()
@@ -386,6 +394,9 @@ func (s *server) deleteFile(w http.ResponseWriter, r *http.Request) error {
 
 // download sends a file, always as something to save and never to show.
 func (s *server) download(w http.ResponseWriter, r *http.Request) error {
+	if !whoAsks(r).opens(r.PathValue("bucket")) {
+		return closed
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
 	_, parent, at, names, err := s.walk(ctx, r.PathValue("bucket"), r.URL.Query().Get("path"))

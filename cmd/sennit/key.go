@@ -149,9 +149,20 @@ func createKey(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwr
 	return nil
 }
 
-// writeKey makes a key in a new file. That is there first, so that no key is made
-// which can't be written.
-func writeKey(ctx context.Context, out string, n *meta.NewKey, c *client.Client) (err error) {
+// writeKey makes a key in a new file.
+func writeKey(ctx context.Context, out string, n *meta.NewKey, c *client.Client) error {
+	return writeNew(out, "sennit key revoke "+n.Name, func() ([]byte, error) {
+		p, err := wire.NewKey(ctx, n, c.Do)
+		if err != nil {
+			return nil, err
+		}
+		return p.File()
+	})
+}
+
+// writeNew writes what fn makes to a new file. That is there first, so that no key
+// is made which can't be written. undo is the command that takes the key back.
+func writeNew(out, undo string, fn func() ([]byte, error)) (err error) {
 	f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
@@ -162,19 +173,15 @@ func writeKey(ctx context.Context, out string, n *meta.NewKey, c *client.Client)
 		if err != nil {
 			os.Remove(out)
 			if made {
-				err = fmt.Errorf("%w. The key was made all the same: \"sennit key revoke %s\" takes it back", err, n.Name)
+				err = fmt.Errorf("%w. It was made all the same: \"%s\" takes it back", err, undo)
 			}
 		}
 	}()
-	p, err := wire.NewKey(ctx, n, c.Do)
+	b, err := fn()
 	if err != nil {
 		return err
 	}
 	made = true
-	b, err := p.File()
-	if err != nil {
-		return err
-	}
 	if _, err := f.Write(b); err != nil {
 		return err
 	}

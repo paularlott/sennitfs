@@ -181,7 +181,7 @@ func run(addr string, trouble bool) error {
 		<-ctx.Done()
 		srv.Close()
 	}()
-	log.Printf("http://%s  password: demo", addr)
+	log.Printf("http://%s  user: admin  password: demo", addr)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -239,10 +239,11 @@ func seed(ctx context.Context, cl *client.Client) error {
 	users := []meta.User{
 		{Name: "admin", Admin: true},
 		{Name: "backup job", UID: 1001, GID: 1001, Grants: []meta.Grant{{Bucket: "backups", Write: true}}},
+		{Name: "viewer", UI: meta.UIRead, UID: 1000, GID: 1000, Grants: []meta.Grant{{Bucket: "media"}}},
 		{Name: "media player", UID: 1000, GID: 1000, Grants: []meta.Grant{{Bucket: "media"}, {Bucket: "scratch", Write: true}}},
 	}
 	for _, u := range users {
-		if _, err := cl.PutUser(ctx, u, ""); err != nil {
+		if _, err := cl.PutAccount(ctx, u, "", map[string]string{"viewer": "only looking"}[u.Name], false); err != nil {
 			return err
 		}
 	}

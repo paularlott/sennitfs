@@ -99,6 +99,8 @@ Not tried: large clusters, how long a walk over 100 million chunks takes, and di
 - **`test/keys.sh`**: a whole cluster of processes in a container, with real mounts and S3 servers: see the head of the file.
 - **The failure test** runs with keys of their own for the chunk servers and one for the clients that is held to their bucket (`-keys=false` for the cluster key everywhere).
 
+- **Users and tokens**: `go test ./internal/master -run TestToken`, what a token can do while the user's rights change, over TLS; `go test ./internal/ui`, that who may only look is refused every request that changes something, and what a change does to who is signed in; `test/keys.sh` with a real mount, an NFS server and a web UI.
+
 Not tried: many keys (each chunk server gets the list of all ids whenever one changes), and moving a real cluster from the cluster key.
 
 ## sennit clone

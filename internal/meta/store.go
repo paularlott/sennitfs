@@ -78,6 +78,7 @@ type tx struct {
 	short   []Hash             // chunks used now that are to have more copies
 	where   uint32             // the bucket that all it changed is in
 	wide    bool               // it is more than one
+	rights  bool               // what a key may do has changed
 	filling bool               // what it makes was never seen by anybody
 	filled  map[uint64]bool    // folders, by this entry
 	recent  *recent            // of the state, nil to have all read from b

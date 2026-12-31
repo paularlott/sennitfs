@@ -219,7 +219,12 @@ type (
 	NewUser struct {
 		User   User
 		Secret string
+		// Password is for the web UI, and is kept as a hash. The same goes for none.
+		Password string
 	}
+	// QLogin is the query "login" -> *User, who has this name and password and may
+	// use the web UI. The active master answers it itself.
+	QLogin struct{ Name, Password string }
 )
 
 // Query is a read, answered by the active master.
@@ -359,7 +364,12 @@ var queries = map[string]func(v *View, body []byte) (any, error){
 	"users": query(func(v *View, q *QUsers) (any, error) {
 		l := v.Users()
 		for _, u := range l {
-			u.Secret = nil
+			u.Hide()
+			if k := v.t.tokenOf(u.Key); k != nil && k.User == u.Key {
+				if u.Token = TokenMount; k.controls() {
+					u.Token = TokenControl
+				}
+			}
 		}
 		return l, nil
 	}),

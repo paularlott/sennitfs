@@ -1,6 +1,7 @@
 package meta
 
 import (
+	"bytes"
 	"slices"
 )
 
@@ -232,7 +233,29 @@ func putUser(t *tx, r *PutUser) (any, *Error) {
 	if r.User.Key == "" || r.User.Name == "" || len(r.User.Secret) == 0 {
 		return nil, errf(Invalid, "user")
 	}
-	t.save(key(kUser, []byte(r.User.Key)), &r.User)
+	k, u := key(kUser, []byte(r.User.Key)), &r.User
+	old, had := load[User](t, k)
+	switch u.UI {
+	case "":
+		u.Password, u.Since = nil, 0
+	case UIRead, UIWrite:
+		if len(u.Password) == 0 {
+			return nil, errf(Invalid, "a user of the web UI needs a password")
+		}
+		for _, o := range all[User](&View{t}, kUser) {
+			if o.Key != u.Key && o.UI != "" && o.Name == u.Name {
+				return nil, errf(Exists, "another user of the web UI is named %s", u.Name)
+			}
+		}
+		if u.Since = t.now; had && old.UI != "" && bytes.Equal(old.Password, u.Password) {
+			u.Since = old.Since
+		}
+	default:
+		return nil, errf(Invalid, "web UI access %q", u.UI)
+	}
+	u.Token = ""
+	t.save(k, u)
+	t.rights = t.rights || t.tokenOf(u.Key) != nil
 	return nil, nil
 }
 
@@ -240,6 +263,9 @@ func deleteUser(t *tx, r *DeleteUser) (any, *Error) {
 	k := key(kUser, []byte(r.Key))
 	if _, ok := t.get(k); !ok {
 		return nil, errf(NoEntry, "user %s", r.Key)
+	}
+	if x := t.tokenOf(r.Key); x != nil && x.User == r.Key {
+		t.dropKey(x)
 	}
 	t.del(k)
 	return nil, nil

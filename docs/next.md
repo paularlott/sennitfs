@@ -34,16 +34,46 @@ Between data centres each change waits for a majority of masters. With masters i
 
 Chunks up to 64 KiB are uploaded without asking first where they are, to the servers that follow from their hash. After evening out, draining, or a server that was away, the copies may be on others. Writing the same content again then gives such a chunk one copy too many, which is removed later: in a test 1,463 of 3,000 files, written again through a new mount. Nothing is at risk, but it is traffic and wear for nothing, and it undoes part of the evening out. The master could answer a change with which of the new copies it doesn't need, and the least worn way is to ask first where many chunks of a folder turn out to be there.
 
-## 2. An identity provider, such as Quisora
+## 1c. Snapshots that go by themselves
 
-From Quisora's documentation, it has all that is needed: sign-in with OpenID Connect, sign-in on another device for command lines, and `authorization_details`, JSON that an administrator gives to a user or group and that arrives in the access token.
+Copies of a folder or bucket that nobody can change, and that are removed when they reach an age. Nothing of this is built.
 
-- **UI:** sign in through the provider. Its password goes, except one for emergencies.
-- **uid, gid and buckets:** `authorization_details` suits better than tags, as it has fields and is made for this: `{"type": "urn:sennit:access", "uid": 1001, "gid": 1001, "buckets": {"media": "write"}, "admin": false}`. It is in access tokens only, not in ID tokens. For other providers, a setting that says which claim holds what.
-- **S3 can't take a token as it is.** Its requests are signed with a secret both sides know. AWS's answer is `AssumeRoleWithWebIdentity`: the client hands in its token and gets keys that end after an hour. AWS's own tools do that by themselves. So S3 keys would be of two kinds: these, and fixed ones for programs that know nothing else, made in the UI by whoever signed in.
-- **So user management can shrink but not go.** Fixed keys have to be kept somewhere, and storage has to work when the provider doesn't, all the more if the provider keeps its data on it.
-- To decide: how soon somebody who is locked out at the provider loses access. Fixed keys would need a look at the provider now and then, by SCIM or by asking about the user.
-- NFS stays as it is: it takes the client machine's word for uid and gid. Only the numbers have to match.
+- **On `sennit clone` of a whole folder**, which is one log entry and shares all content. A snapshot would be such a copy in `.snapshots/TIME` of the same bucket, marked read-only for everybody, which the masters enforce, with the time when it goes. The active master makes and removes them by the rule of the bucket, such as every day, for 30 days.
+- **It should stay unfilled.** Today the active master writes a record for each file of a copy soon after it was made: with 400,000 files and 30 snapshots 12 million records. It needn't. What is changed in the source has its folder filled first anyway, so a snapshot that is left alone costs only the folders that changed since, and those that somebody looks into.
+- **To be solved for that**: a folder that didn't change for 30 snapshots is like the source in all 30, and the first change would fill it 30 times. Each snapshot has to be like the next one instead, and only the newest like the source.
+- **Another bucket** can't be done in one entry: each file is copied, though without content if the number of copies and the chunk size allow. So a snapshot belongs in the same bucket.
+- It takes room for whatever changed or was deleted, until it goes. It is no backup: it is lost with the cluster.
+- To decide: whether an admin may remove one before its time.
+
+## 1d. Sending to another cluster
+
+`rsync` between a mount of each cluster works today. It looks at every file on both sides each time, and reads and sends changed files as a whole or compares them block by block.
+
+A command of its own, `sennit send BUCKET/PATH --to CLUSTER`, could do much less, once there are snapshots:
+
+- **What changed** is known from two snapshots, without looking at the rest.
+- **Content**: chunks are named by their hash, so the other side says which it lacks. Only those are sent, compressed as they are stored. For that both buckets need the same chunk size.
+- **The other side** gets a snapshot that is there whole or not at all, can keep it for longer than the source does, and goes on where it was cut off. It is asked with a token of a user there, for one bucket.
+- It doesn't need to be always connected, and neither cluster depends on the other.
+
+## 2. An identity provider, such as Quisora or authentik
+
+It would work for signing in to the web UI, with OpenID Connect. Users and their tokens as they are now stay underneath: S3 signs with a secret that both sides know, and a mount has to work when the provider doesn't, all the more if the provider keeps its data on it.
+
+| | Quisora | authentik |
+| --- | --- | --- |
+| Web UI access | A role, group or tag | A group, or a claim of one's own |
+| Buckets, uid and gid | `authorization_details`: JSON for a user or group, in access tokens only. No field for uid and gid otherwise | A claim made by a "scope mapping" from attributes of the user |
+| Somebody is locked out | Tells the application (back-channel logout) | The same, as a preview |
+| Groups change | Seen at the next refresh, tokens last 10 minutes | Can also push users and groups (SCIM) |
+
+This is from their documentation and Quisora's code. Nothing was tried.
+
+- **The smallest useful step**: a button in the web UI that signs in with the provider, and a setting that says which group gets `read` and which `write`. A user is made at the first sign-in, and is known by the provider's `sub` from then on.
+- **Buckets, uid and gid from a claim** would be the next, with a setting for its name, as each provider has another.
+- **S3 keys and tokens** are then made in the web UI by whoever signed in. AWS's answer for S3, `AssumeRoleWithWebIdentity`, gives keys that end after an hour, and is more work.
+- **The catch**: a key or token doesn't end when somebody is locked out at the provider, unless SennitFS hears of it. Quisora doesn't push users, so its message at logout has to be believed, or the user be asked about now and then.
+- The account in `[ui]` stays for when the provider is away.
 
 ## 3. Disks for virtual machines
 

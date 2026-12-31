@@ -23,7 +23,7 @@ import (
 	"github.com/paularlott/sennit/internal/meta"
 )
 
-//go:embed assets/index.html assets/nopassword.html assets/app.js assets/theme.js assets/logo.svg assets/app.css assets/alpine.min.js
+//go:embed assets/index.html assets/app.js assets/theme.js assets/logo.svg assets/app.css assets/alpine.min.js
 var assets embed.FS
 
 // Options is how the UI is set up.
@@ -34,9 +34,10 @@ type Options struct {
 	// Every is how often one is taken (5s).
 	Every  time.Duration
 	Logger *slog.Logger
-	// Password is what is needed to get in. With none, only a page saying that
-	// one has to be set is served.
-	Password string
+	// Name and Password are of an account that may do everything, and works with
+	// nothing else set up. The name is "admin" unless given. With no password there
+	// is no such account, and only users that the masters know get in.
+	Name, Password string
 	// SessionKey signs the login cookies. With the same key and password on
 	// several servers, or after a restart, a login stays good. Random if empty.
 	SessionKey []byte
@@ -50,10 +51,13 @@ const (
 )
 
 type server struct {
-	c    *client.Client
-	log  *slog.Logger
-	auth *auth
-	past *history
+	c        *client.Client
+	log      *slog.Logger
+	auth     *auth
+	name     string    // of the account in the configuration
+	password *[32]byte // its hash, nil if there is none
+	known    known
+	past     *history
 }
 
 // csp allows only what this server itself sends: no inline script or style,
@@ -66,23 +70,22 @@ func New(c *client.Client, o Options) http.Handler {
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.DiscardHandler)
 	}
-	if o.Password == "" {
-		page := asset("assets/nopassword.html")
-		return secured(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			w.Write(page)
-		}))
+	if o.Name == "" {
+		o.Name = "admin"
 	}
 	key := o.SessionKey
 	if len(key) == 0 {
 		key = make([]byte, 32)
 		rand.Read(key)
 	}
-	// A changed password ends every login.
+	// A changed password in the configuration ends every login.
 	h := hmac.New(sha256.New, key)
 	io.WriteString(h, "sennit ui login\x00"+o.Password)
-	s := &server{c: c, log: o.Logger, auth: newAuth(o.Password, h.Sum(nil)), past: &history{}}
+	s := &server{c: c, log: o.Logger, auth: newAuth(h.Sum(nil)), name: o.Name, past: &history{}}
+	if o.Password != "" {
+		h := sha256.Sum256([]byte(o.Password))
+		s.password = &h
+	}
 	if o.Context != nil {
 		if o.Every <= 0 {
 			o.Every = 5 * time.Second
@@ -118,12 +121,22 @@ func (s *server) handler() http.Handler {
 
 	api := func(pattern string, fn func(http.ResponseWriter, *http.Request) error) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			if !s.auth.loggedIn(r) {
+			p, err := s.who(r)
+			switch {
+			case err != nil:
+			case p == nil:
 				reply(w, http.StatusUnauthorized, problem{"Sign in first."})
 				return
+			// Who may only look asks for nothing but to be shown something.
+			case !p.write && (r.Method != http.MethodGet || strings.HasPrefix(r.URL.Path, "/api/users")):
+				err = readOnly
+			default:
+				err = fn(w, r.WithContext(context.WithValue(r.Context(), personKey{}, p)))
 			}
-			if err := fn(w, r); err != nil {
+			if err != nil {
 				s.fail(w, r, err)
+			} else if r.Method != http.MethodGet {
+				s.log.Info("ui change", "by", p.name, "method", r.Method, "path", r.URL.Path)
 			}
 		})
 	}
@@ -140,6 +153,8 @@ func (s *server) handler() http.Handler {
 	api("POST /api/users", s.createUser)
 	api("PATCH /api/users/{key}", s.updateUser)
 	api("DELETE /api/users/{key}", s.deleteUser)
+	api("POST /api/users/{key}/token", s.createToken)
+	api("DELETE /api/users/{key}/token", s.deleteToken)
 	api("POST /api/servers/{id}/drain", s.drain)
 	api("POST /api/servers/{id}/tags", s.tag)
 	api("POST /api/balance", s.balance)
@@ -236,7 +251,10 @@ type refusal struct {
 
 func (e *refusal) Error() string { return e.text }
 
-func bad(text string) error      { return &refusal{http.StatusBadRequest, text} }
+func bad(text string) error { return &refusal{http.StatusBadRequest, text} }
+
+var readOnly = &refusal{http.StatusForbidden, "Your account may only look."}
+
 func notFound(text string) error { return &refusal{http.StatusNotFound, text} }
 
 // fail answers with what went wrong.
