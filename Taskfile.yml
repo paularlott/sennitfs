@@ -137,7 +137,7 @@ tasks:
       - |
         case "{{.BUILD_WITH}}" in
         docker | podman) {{.BUILD_WITH}} build --tag {{.IMAGE}}:{{.VERSION}} --tag {{.IMAGE}}:latest --build-arg VERSION={{.VERSION}} --build-arg DOCKER_HUB={{.HUB}} . ;;
-        apple) container build --tag {{.IMAGE}}:{{.VERSION}} --tag {{.IMAGE}}:latest --build-arg VERSION={{.VERSION}} --build-arg DOCKER_HUB={{.HUB}} . ;;
+        apple) container build --tag {{.IMAGE}}:{{.VERSION}} --build-arg VERSION={{.VERSION}} --build-arg DOCKER_HUB={{.HUB}} . && container image tag {{.IMAGE}}:{{.VERSION}} {{.IMAGE}}:latest ;;
         *) echo "none of docker, podman and container is here" >&2; exit 1 ;;
         esac
 
