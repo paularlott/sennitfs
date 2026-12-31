@@ -38,6 +38,16 @@ func (t *term) cramped() bool {
 	return false
 }
 
+// scanAfter is how long to wait after a round that took so long. With a full disk
+// it is less, as what isn't used any more is wanted sooner.
+func (t *term) scanAfter(took time.Duration) time.Duration {
+	every := t.m.cfg.Timing.ScanEvery
+	if t.cramped() {
+		every = min(every, max(time.Minute, 10*took))
+	}
+	return every
+}
+
 // scanning goes through all chunks: now and then, and at once when something
 // changed that matters to them.
 func (t *term) scanning() {
@@ -62,15 +72,13 @@ func (t *term) scanning() {
 			continue
 		}
 		last = sig
-		every := t.m.cfg.Timing.ScanEvery
-		if t.cramped() { // what isn't used any more is wanted sooner
-			every = min(every, max(time.Minute, 10*time.Since(begun)))
-		}
-		due := time.Now().Add(every)
-		for time.Now().Before(due) && t.signature() == last {
+		ended := time.Now()
+		took, asked := ended.Sub(begun), false
+		// Looked at each time, as a disk may fill up while this waits.
+		for !asked && time.Since(ended) < t.scanAfter(took) && t.signature() == last {
 			select {
 			case <-t.scan:
-				due = time.Now()
+				asked = true
 			case <-time.After(time.Second):
 			case <-t.ctx.Done():
 				return

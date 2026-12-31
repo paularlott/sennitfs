@@ -2,6 +2,7 @@ package master
 
 import (
 	"testing"
+	"time"
 
 	"github.com/paularlott/sennitfs/internal/meta"
 )
@@ -70,6 +71,10 @@ func TestSpace(t *testing.T) {
 		}
 		return x
 	}
+	r.term.m.cfg.Timing.ScanEvery = 10 * time.Minute
+	if d := r.term.scanAfter(time.Second); d != 10*time.Minute {
+		t.Fatal("looks through the chunks after", d, "with room")
+	}
 	if x := space(5); x.Full != "" || x.Waits != "" || len(x.Filling) > 0 {
 		t.Fatalf("%+v", x)
 	}
@@ -84,8 +89,10 @@ func TestSpace(t *testing.T) {
 	if x := space(0); x.Waits != "" {
 		t.Fatalf("nothing waits: %+v", x)
 	}
-	if !r.term.cramped() {
-		t.Fatal("looks through the chunks as if there was room")
+	for took, want := range map[time.Duration]time.Duration{time.Second: time.Minute, 20 * time.Second: 200 * time.Second, time.Hour: 10 * time.Minute} {
+		if d := r.term.scanAfter(took); d != want {
+			t.Fatal("after a round of", took, "the next one is after", d, "without room, not", want)
+		}
 	}
 }
 
