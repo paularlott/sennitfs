@@ -261,7 +261,7 @@
               <tr>
                 <td data-label="Name"><a class="strong any" x-show="b.open" :href="bucketLink('files', b.name)" x-text="b.name"></a><span class="strong any" x-show="!b.open" x-text="b.name"></span></td>
                 <td class="num" data-label="Items" x-text="number(b.items)"></td>
-                <td class="num" data-label="Size"><span><span x-text="bytes(b.bytes)"></span><template x-if="b.quota"><span class="dim line"><span x-text="'of ' + bytes(b.quota)"></span><progress class="meter" max="100" :value="quotaPercent(b)" :class="{ full: quotaPercent(b) > 90 }" :aria-label="'Quota of ' + b.name + ' in use'"></progress></span></template></span></td>
+                <td class="num" data-label="Size"><span><span x-text="bytes(b.bytes)"></span><template x-if="b.oldBytes"><span class="dim line" x-text="'+ ' + bytes(b.oldBytes) + ' old versions'"></span></template><template x-if="b.quota"><span class="dim line"><span x-text="'of ' + bytes(b.quota)"></span><progress class="meter" max="100" :value="quotaPercent(b)" :class="{ full: quotaPercent(b) > 90 }" :aria-label="'Quota of ' + b.name + ' in use'"></progress></span></template></span></td>
                 <td data-label="Copies"><span><span x-text="copiesText(b)"></span><br x-show="b.archive"><span class="dim" x-text="archiveText(b)"></span></span></td>
                 <td data-label="Snapshots"><span><template x-for="r in b.schedule.rules" :key="r.every"><span class="line" x-text="ruleText(r)"></span></template><span class="dim" x-show="!b.schedule.rules.length">Not scheduled</span></span></td>
                 <td class="actions">
@@ -399,13 +399,15 @@
       <p class="empty" x-show="!bucket && !error">Loading.</p>
       <template x-if="bucket">
         <section class="card">
-          <div class="head"><h2>Copies, archiving, quota and permissions</h2><button class="btn push" type="button" @click="editBucket(bucket)">Edit</button></div>
+          <div class="head"><h2>Copies, archiving, quota, permissions and versions</h2><button class="btn push" type="button" @click="editBucket(bucket)">Edit</button></div>
           <dl class="counts facts">
             <div><dt>Copies</dt><dd class="any" x-text="bucket.rule"></dd></div>
             <div><dt>A write waits for</dt><dd x-text="bucket.writeCopies === 1 ? '1 copy' : bucket.writeCopies + ' copies'"></dd></div>
             <div><dt>Archive</dt><dd class="any" x-text="archiveFact()"></dd></div>
             <div><dt>Quota</dt><dd x-text="quotaFact(bucket)"></dd></div>
             <div><dt>Permissions over S3</dt><dd x-text="bucket.posix ? 'POSIX: owner, group and mode' : 'Bucket: all files in it'"></dd></div>
+            <div><dt>Old versions</dt><dd class="any" x-text="versionsFact()"></dd></div>
+            <div><dt>Lock objects</dt><dd class="any" x-text="lockFact()"></dd></div>
           </dl>
         </section>
       </template>
@@ -421,9 +423,15 @@
           </dl>
         </section>
       </template>
+      <template x-if="bucket && bucket.oldVersions">
+        <section class="card pad row">
+          <div class="grow"><h2>Delete old versions</h2><p class="dim">All there are now. Files stay as they are, and so do versions that are locked. This can’t be undone.</p></div>
+          <button class="btn btn-danger" type="button" @click="askDeleteVersions">Delete old versions</button>
+        </section>
+      </template>
       <template x-if="bucket">
         <section class="card pad row">
-          <div class="grow"><h2>Delete this bucket</h2><p class="dim">Only when it has no files and no snapshots. This can’t be undone.</p></div>
+          <div class="grow"><h2>Delete this bucket</h2><p class="dim">Only when it has no files, no old versions and no snapshots. This can’t be undone.</p></div>
           <button class="btn btn-danger" type="button" @click="askDeleteBucket">Delete bucket</button>
         </section>
       </template>
@@ -500,7 +508,7 @@
         <input id="b-quota" type="number" min="0" step="any" placeholder="none" aria-describedby="b-quota-hint" x-model="bucketForm.quota">
         <select class="unit" aria-label="Unit of the quota" x-model="bucketForm.quotaUnit"><option value="1000000">MB</option><option value="1000000000">GB</option><option value="1000000000000">TB</option></select>
       </div>
-      <span class="hint" id="b-quota-hint">How large its files may get together. Each counts once, however many copies there are, and snapshots don’t count.</span>
+      <span class="hint" id="b-quota-hint">How large its files may get together. Each counts once, however many copies there are, old versions too, and snapshots don’t count.</span>
     </div>
     <label class="field">Permissions over S3 and here
       <select aria-describedby="b-posix-hint" x-model="bucketForm.permissions">
@@ -510,6 +518,28 @@
       <span class="hint" id="b-posix-hint">With POSIX, users need a user id to use the bucket. Mounts and NFS always go by owner and mode.</span>
     </label>
     <p class="note" role="status" x-text="permissionsNote()"></p>
+    <div class="grid2">
+      <label class="field">Old versions
+        <select aria-describedby="b-vers-hint" x-model="bucketForm.versioning">
+          <option value="off" :disabled="bucketForm.hadVersioning !== 'off'">Not kept</option>
+          <option value="on">Kept</option>
+          <option value="suspended" :disabled="bucketForm.hadVersioning === 'off' || bucketForm.lockMode !== 'off'">Not kept from now on</option>
+        </select>
+        <span class="hint" id="b-vers-hint">Of files that are replaced or deleted over S3 and here. What mounts and NFS change isn’t kept.</span>
+      </label>
+      <label class="field">Lock objects
+        <select aria-describedby="b-lock-hint" x-model="bucketForm.lockMode" @change="if (bucketForm.lockMode !== 'off') bucketForm.versioning = 'on'">
+          <option value="off" :disabled="bucketForm.hadLock !== 'off'">Never</option>
+          <option value="on">When an S3 client asks</option>
+          <option value="governance">All new ones, an admin can end it</option>
+          <option value="compliance">All new ones, nobody can end it</option>
+        </select>
+        <span class="hint" id="b-lock-hint">Nothing can change or delete a locked one. It needs old versions, and can’t be switched off again.</span>
+      </label>
+      <label class="field" x-show="locksAll()">Locked for (days)
+        <input type="number" min="1" max="36500" :required="locksAll()" x-model="bucketForm.lockDays">
+      </label>
+    </div>
     <p class="hint" x-show="bucketForm.was">Changing copies moves data.</p>
     <template x-if="!bucketForm.was">
       <div class="stack">

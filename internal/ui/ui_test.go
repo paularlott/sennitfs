@@ -661,6 +661,48 @@ func TestBuckets(t *testing.T) {
 	}
 }
 
+func TestVersionsAndLocks(t *testing.T) {
+	r := newRig(t).login()
+	var b bucket
+	r.refused(400, "POST", "/api/buckets", `{"name":"media","copies":2,"versioning":"suspended"}`)
+	r.refused(400, "POST", "/api/buckets", `{"name":"media","copies":2,"lock":{"mode":"compliance"}}`)
+	r.ok("POST", "/api/buckets", `{"name":"locks","copies":2,"lock":{"mode":"governance","days":30}}`, &b)
+	if b.Versioning != "on" || b.Lock == nil || b.Lock.Mode != "governance" || b.Lock.Days != 30 {
+		t.Errorf("%+v %+v", b, b.Lock)
+	}
+	r.refused(403, "PATCH", "/api/buckets/locks", `{"copies":2,"versioning":"suspended"}`)
+	r.ok("PATCH", "/api/buckets/locks", `{"copies":2,"lock":{}}`, &b)
+	if b.Lock == nil || b.Lock.Mode != "" {
+		t.Errorf("%+v", b.Lock)
+	}
+	r.ok("POST", "/api/buckets", `{"name":"media","copies":2}`, &b)
+	if b.Versioning != "off" || b.Lock != nil {
+		t.Errorf("%+v", b)
+	}
+	r.refused(400, "PATCH", "/api/buckets/media", `{"copies":2,"versioning":"suspended"}`)
+	r.refused(400, "PATCH", "/api/buckets/media", `{"copies":2,"lock":{}}`)
+	r.ok("PATCH", "/api/buckets/media", `{"copies":2,"versioning":"on"}`, &b)
+	if b.Versioning != "on" {
+		t.Errorf("%+v", b)
+	}
+	// What is replaced and deleted here is kept as well.
+	r.ok("PUT", "/api/buckets/media/files?name=a.txt", "hello", nil)
+	r.ok("PUT", "/api/buckets/media/files?name=a.txt&replace=1", "hello again", nil)
+	r.ok("DELETE", "/api/buckets/media/files?path=a.txt", "", nil)
+	var l []bucket
+	r.ok("GET", "/api/buckets", "", &l)
+	if b = l[1]; b.Items != 0 || b.Old != 3 || b.OldBytes != 16 {
+		t.Errorf("%+v", b)
+	}
+	r.refused(409, "DELETE", "/api/buckets/media", "")
+	var gone struct{ Deleted, Locked int }
+	r.ok("DELETE", "/api/buckets/media/versions", "", &gone)
+	if gone.Deleted != 3 || gone.Locked != 0 {
+		t.Errorf("%+v", gone)
+	}
+	r.ok("DELETE", "/api/buckets/media", "", nil)
+}
+
 func TestFilesAndHostileNames(t *testing.T) {
 	r := newRig(t).login()
 	r.ok("POST", "/api/buckets", `{"name":"media","copies":2}`, nil)

@@ -47,6 +47,7 @@ That is a whole cluster on this machine, with a web UI at http://127.0.0.1:7780 
 | [NFS](docs/nfs.md) | [Backup](docs/backup.md) | [What could be next](docs/next.md) |
 | [Users](docs/users.md) | [Tags and archiving](docs/tags-and-archiving.md) | |
 | [Snapshots](docs/snapshots.md) | [Web UI](docs/web-ui.md) | |
+| [Old versions and locked objects](docs/versions.md) | | |
 | [Copying within the storage](docs/clone.md) | [Command line](docs/cli.md) | |
 | [Sending to another cluster](docs/send.md) | | |
 | [Databases and virtual machines](docs/databases.md) | [In a container](docs/docker.md) | [Building and releasing](docs/releasing.md) |

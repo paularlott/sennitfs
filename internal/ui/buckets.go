@@ -34,6 +34,7 @@ type bucket struct {
 	Chunk    uint32   `json:"chunkSize"` // 0 for the cluster's
 	Open     bool     `json:"open"`      // whoever asks may see its files
 	Schedule schedule `json:"schedule"`  // of its snapshots
+	objects
 }
 
 // shut is for what an owner and mode keep from who asks.
@@ -70,7 +71,7 @@ func toBucket(b *meta.Bucket) bucket {
 		i = &archive{meta.ShowGroups(x.Groups), x.After / 1e9}
 	}
 	return bucket{Name: b.Name, Copies: b.Copies, Rule: b.Copying(), Archive: i, Writes: b.Writes(), Items: b.Files, Bytes: b.Bytes, Quota: b.Quota, Posix: b.Posix, UID: b.UID, GID: b.GID,
-		FileMode: fmt.Sprintf("%04o", b.FileMode), DirMode: fmt.Sprintf("%04o", b.DirMode), Created: b.Created / 1e6, Chunk: b.ChunkSize, Schedule: toSchedule(b)}
+		FileMode: fmt.Sprintf("%04o", b.FileMode), DirMode: fmt.Sprintf("%04o", b.DirMode), Created: b.Created / 1e6, Chunk: b.ChunkSize, Schedule: toSchedule(b), objects: toObjects(b)}
 }
 
 func (s *server) buckets(w http.ResponseWriter, r *http.Request) error {
@@ -126,6 +127,7 @@ func (s *server) createBucket(w http.ResponseWriter, r *http.Request) error {
 		Chunk    uint32   `json:"chunkSize"`
 		Quota    uint64   `json:"quota"`
 		Posix    bool     `json:"posix"`
+		askedObjects
 	}
 	if err := input(r, &in); err != nil {
 		return err
@@ -164,10 +166,21 @@ func (s *server) createBucket(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	set, err := in.askedObjects.read(in.Name)
+	if err != nil {
+		return err
+	}
+	if set.Versioning != nil && *set.Versioning != meta.Versioned {
+		return bad("A new bucket has no versions that could be suspended.")
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
 	b, err := s.c.CreateBucket(ctx, &meta.CreateBucket{Name: in.Name, Copies: n, Groups: groups, Archive: archiving, WriteCopies: in.Writes, UID: in.UID, GID: in.GID,
-		FileMode: fm, DirMode: dm, ChunkSize: in.Chunk, Quota: in.Quota, Posix: in.Posix})
+		FileMode: fm, DirMode: dm, ChunkSize: in.Chunk, Quota: in.Quota, Posix: in.Posix,
+		Versioned: set.Versioning != nil, Lock: set.Lock != nil})
+	if err == nil && set.Lock != nil && set.Lock.Mode != 0 {
+		b, err = s.c.SetObjects(ctx, &meta.SetObjects{Bucket: in.Name, Lock: set.Lock})
+	}
 	if err != nil {
 		return err
 	}
@@ -184,6 +197,7 @@ func (s *server) updateBucket(w http.ResponseWriter, r *http.Request) error {
 		Archive *archive `json:"archive"` // as it is if it isn't given
 		Quota   *uint64  `json:"quota"`   // so is this
 		Posix   *bool    `json:"posix"`   // and this
+		askedObjects
 	}
 	if err := input(r, &in); err != nil {
 		return err
@@ -202,8 +216,17 @@ func (s *server) updateBucket(w http.ResponseWriter, r *http.Request) error {
 	if err := copies(in.Copies, in.Writes); err != nil {
 		return err
 	}
+	set, err := in.askedObjects.read(r.PathValue("bucket"))
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
+	if set.Versioning != nil || set.Lock != nil { // first, as it may be refused
+		if _, err := s.c.SetObjects(ctx, set); err != nil {
+			return err
+		}
+	}
 	b, err := s.c.UpdateBucket(ctx, &meta.UpdateBucket{Name: r.PathValue("bucket"), Copies: in.Copies, Groups: groups, Archive: archiving, WriteCopies: in.Writes, Quota: in.Quota, Posix: in.Posix})
 	if err != nil {
 		return err
@@ -219,7 +242,7 @@ func (s *server) deleteBucket(w http.ResponseWriter, r *http.Request) error {
 	name := r.PathValue("bucket")
 	if err := s.c.DeleteBucket(ctx, name); err != nil {
 		if errors.Is(err, meta.Err(meta.NotEmpty)) {
-			return &refusal{http.StatusConflict, "Only an empty bucket can be deleted. Delete its files and snapshots first."}
+			return &refusal{http.StatusConflict, "Only an empty bucket can be deleted. Delete its files, old versions and snapshots first."}
 		}
 		return err
 	}
@@ -522,7 +545,7 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	req := &meta.PutObject{Bucket: b.Name, Parent: at.Ino, Path: name, Inherit: true, By: whoAsks(r).who()}
+	req := &meta.PutObject{Bucket: b.Name, Parent: at.Ino, Path: name, Inherit: true, Keep: true, By: whoAsks(r).who()}
 	switch old, err := s.c.Lookup(ctx, at.Ino, name); {
 	case errors.Is(err, meta.Err(meta.NoEntry)):
 	case err != nil:

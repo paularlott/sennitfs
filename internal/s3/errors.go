@@ -81,6 +81,8 @@ func mapError(err error) *s3Error {
 		return &s3Error{http.StatusBadRequest, "EntityTooLarge", me.Text}
 	case meta.Denied:
 		return &s3Error{http.StatusForbidden, "AccessDenied", "Access Denied: " + me.Text}
+	case meta.Retained:
+		return &s3Error{http.StatusForbidden, "AccessDenied", "Access Denied because object protected by object lock: " + me.Text}
 	case meta.ReadOnly:
 		return &s3Error{http.StatusForbidden, "AccessDenied", me.Text}
 	case meta.Unavailable, meta.NotActive, meta.NeedChunks, meta.NoSession, meta.Locked:
@@ -108,6 +110,7 @@ func (rq *request) errorXML(se *s3Error) *errorXML {
 
 // fail answers with an error, and logs what the client isn't told.
 func (rq *request) fail(err error) {
+	err = rq.aboutMarker(err)
 	se := mapError(err)
 	rq.logError(se, err)
 	switch {

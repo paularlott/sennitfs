@@ -131,6 +131,11 @@ func (rq *request) serve() (err error) {
 	if o == nil {
 		return notImplemented(rq.r.Method + " with these parameters")
 	}
+	for k, v := range rq.r.Header {
+		if l := strings.ToLower(k); v[0] != "" && !o.takes(l) {
+			return notImplemented(l + " in such a request")
+		}
+	}
 	for k := range rq.q {
 		if !authParams[strings.ToLower(k)] && k != "x-id" && !slices.Contains(o.params, k) {
 			// Not ignored: PUT with ?something must not replace the object.
@@ -156,17 +161,33 @@ func refused(name, value string) string {
 	if !ok || value == "" {
 		return ""
 	}
-	for _, p := range []string{"server-side-encryption", "copy-source-server-side-encryption", "tagging", "object-lock-",
+	for _, p := range []string{"server-side-encryption", "copy-source-server-side-encryption",
 		"website-redirect-location", "grant-", "write-offset-bytes", "expected-bucket-owner", "source-expected-bucket-owner",
 		"security-token", "rename-source", "if-match-"} {
-		if strings.HasPrefix(n, p) && n != "tagging-directive" {
+		if strings.HasPrefix(n, p) {
 			return name
 		}
 	}
-	if n == "acl" && value != "private" && value != "bucket-owner-full-control" || n == "bucket-object-lock-enabled" && !strings.EqualFold(value, "false") {
+	if n == "acl" && value != "private" && value != "bucket-owner-full-control" {
 		return name + ": " + value
 	}
 	return ""
+}
+
+// takes says whether an operation does what a header asks for, of those that only
+// some do. Passed over they would leave out what somebody relies on.
+func (o *operation) takes(name string) bool {
+	switch {
+	case name == "x-amz-tagging" || strings.HasPrefix(name, "x-amz-object-lock-"):
+		return o == opPut || o == opCopy || o == opStartUpload
+	case name == "x-amz-tagging-directive":
+		return o == opCopy
+	case name == "x-amz-bucket-object-lock-enabled":
+		return o == opCreateBucket
+	case name == "x-amz-bypass-governance-retention":
+		return o == opDelete || o == opDeleteObjects || o == opSetRetention
+	}
+	return true
 }
 
 type access int
@@ -186,20 +207,31 @@ type operation struct {
 }
 
 var (
-	opListBuckets  = &operation{(*request).listBuckets, anyone, nil}
-	opCreateBucket = &operation{(*request).createBucket, anyone, nil} // but see there
-	opDeleteBucket = &operation{(*request).deleteBucket, admin, nil}
-	opHeadBucket   = &operation{(*request).headBucket, read, nil}
-	opLocation     = &operation{(*request).location, read, []string{"location"}}
-	opVersioning   = &operation{(*request).versioning, read, []string{"versioning"}}
-	opList         = &operation{(*request).list, read, []string{"list-type", "prefix", "delimiter", "marker", "max-keys",
+	opListBuckets   = &operation{(*request).listBuckets, anyone, nil}
+	opCreateBucket  = &operation{(*request).createBucket, anyone, nil} // but see there
+	opDeleteBucket  = &operation{(*request).deleteBucket, admin, nil}
+	opHeadBucket    = &operation{(*request).headBucket, read, nil}
+	opLocation      = &operation{(*request).location, read, []string{"location"}}
+	opVersioning    = &operation{(*request).versioning, read, []string{"versioning"}}
+	opSetVersioning = &operation{(*request).setVersioning, admin, []string{"versioning"}}
+	opVersions      = &operation{(*request).listVersions, read, []string{"versions", "prefix", "delimiter", "key-marker", "version-id-marker", "max-keys", "encoding-type"}}
+	opBucketLock    = &operation{(*request).bucketLock, read, []string{"object-lock"}}
+	opSetBucketLock = &operation{(*request).setBucketLock, admin, []string{"object-lock"}}
+	opList          = &operation{(*request).list, read, []string{"list-type", "prefix", "delimiter", "marker", "max-keys",
 		"encoding-type", "continuation-token", "start-after", "fetch-owner"}}
 	opDeleteObjects = &operation{(*request).deleteObjects, write, []string{"delete"}}
 	opGet           = &operation{(*request).get, read, []string{"response-content-type", "response-content-disposition",
-		"response-cache-control", "response-content-encoding", "response-content-language", "response-expires"}}
+		"response-cache-control", "response-content-encoding", "response-content-language", "response-expires", "versionId"}}
 	opPut            = &operation{(*request).put, write, nil}
 	opCopy           = &operation{(*request).copy, write, nil}
-	opDelete         = &operation{(*request).delete, write, nil}
+	opDelete         = &operation{(*request).delete, write, []string{"versionId"}}
+	opTagging        = &operation{(*request).tagging, read, []string{"tagging", "versionId"}}
+	opSetTagging     = &operation{(*request).setTagging, write, []string{"tagging", "versionId"}}
+	opDeleteTagging  = &operation{(*request).deleteTagging, write, []string{"tagging", "versionId"}}
+	opRetention      = &operation{(*request).retention, read, []string{"retention", "versionId"}}
+	opSetRetention   = &operation{(*request).setRetention, write, []string{"retention", "versionId"}}
+	opLegalHold      = &operation{(*request).legalHold, read, []string{"legal-hold", "versionId"}}
+	opSetLegalHold   = &operation{(*request).setLegalHold, write, []string{"legal-hold", "versionId"}}
 	opListUploads    = &operation{(*request).listUploads, read, []string{"uploads", "prefix", "key-marker", "upload-id-marker", "max-uploads", "encoding-type"}}
 	opStartUpload    = &operation{(*request).startUpload, write, []string{"uploads"}}
 	opPutPart        = &operation{(*request).putPart, write, []string{"uploadId", "partNumber"}}
@@ -209,10 +241,30 @@ var (
 	opAbortUpload    = &operation{(*request).abortUpload, write, []string{"uploadId"}}
 )
 
+// about has what a parameter names of a bucket or an object: settings, tags and
+// the like.
+var about = []struct {
+	name   string
+	object bool
+	by     map[string]*operation
+}{
+	{"versioning", false, map[string]*operation{"GET": opVersioning, "PUT": opSetVersioning}},
+	{"versions", false, map[string]*operation{"GET": opVersions}},
+	{"object-lock", false, map[string]*operation{"GET": opBucketLock, "PUT": opSetBucketLock}},
+	{"tagging", true, map[string]*operation{"GET": opTagging, "PUT": opSetTagging, "DELETE": opDeleteTagging}},
+	{"retention", true, map[string]*operation{"GET": opRetention, "PUT": opSetRetention}},
+	{"legal-hold", true, map[string]*operation{"GET": opLegalHold, "PUT": opSetLegalHold}},
+}
+
 // route finds the operation, nil for one that isn't supported. Parameters it
 // doesn't look at are refused by the caller if the operation doesn't know them.
 func (rq *request) route() *operation {
 	method, copying := rq.r.Method, rq.r.Header.Get("X-Amz-Copy-Source") != ""
+	for _, x := range about {
+		if rq.bucket != "" && rq.q.Has(x.name) && x.object == (rq.object != "") {
+			return x.by[method] // nil for one that there isn't
+		}
+	}
 	switch {
 	case rq.bucket == "":
 		if method == http.MethodGet {
@@ -224,8 +276,6 @@ func (rq *request) route() *operation {
 			switch {
 			case rq.q.Has("location"):
 				return opLocation
-			case rq.q.Has("versioning"):
-				return opVersioning
 			case rq.q.Has("uploads"):
 				return opListUploads
 			}
@@ -294,6 +344,12 @@ func (rq *request) readXML(v any, withChecksums, optional bool) error {
 	return nil
 }
 
+// answered is what slow is to answer, with headers.
+type answered struct {
+	body    any
+	headers map[string]string
+}
+
 // slow answers with what fn returns. If that takes long, the answer is begun
 // and kept alive with spaces, as S3 does, or clients would give up and ask
 // again. An error then comes in an answer of status 200, which SDKs look for.
@@ -324,6 +380,14 @@ func (rq *request) slow(fn func() (any, error)) error {
 		defer func() { close(stop); <-stopped }()
 		return fn()
 	}()
+	if a, ok := v.(answered); ok {
+		for k, x := range a.headers { // once it is begun they can't be sent
+			if x != "" && !begun {
+				rq.w.Header().Set(k, x)
+			}
+		}
+		v = a.body
+	}
 	if !begun {
 		if err != nil {
 			return err
@@ -396,16 +460,6 @@ func (rq *request) location() error {
 	}{Xmlns: xmlns, Region: region})
 }
 
-func (rq *request) versioning() error {
-	if _, err := rq.s.c.Bucket(rq.ctx, rq.bucket); err != nil {
-		return err
-	}
-	return rq.xml(http.StatusOK, struct {
-		XMLName xml.Name `xml:"VersioningConfiguration"`
-		Xmlns   string   `xml:"xmlns,attr"`
-	}{Xmlns: xmlns})
-}
-
 func (rq *request) createBucket() error {
 	var in struct {
 		XMLName xml.Name `xml:"CreateBucketConfiguration"`
@@ -447,7 +501,14 @@ func (rq *request) createBucket() error {
 			return invalid("x-sennitfs-chunk-size must be a power of 2 from 4096 to 4194304")
 		}
 	}
-	_, err := rq.s.c.CreateBucket(rq.ctx, &meta.CreateBucket{Name: rq.bucket, Copies: copies, Groups: groups, WriteCopies: writes, ChunkSize: uint32(chunk)})
+	lock := false
+	switch v := rq.r.Header.Get("X-Amz-Bucket-Object-Lock-Enabled"); {
+	case strings.EqualFold(v, "true"):
+		lock = true
+	case v != "" && !strings.EqualFold(v, "false"):
+		return invalid("x-amz-bucket-object-lock-enabled must be true or false")
+	}
+	_, err := rq.s.c.CreateBucket(rq.ctx, &meta.CreateBucket{Name: rq.bucket, Copies: copies, Groups: groups, WriteCopies: writes, ChunkSize: uint32(chunk), Lock: lock})
 	switch meta.CodeOf(err) {
 	case meta.OK:
 	case meta.Exists:

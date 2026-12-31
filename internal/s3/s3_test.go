@@ -450,12 +450,11 @@ func TestBuckets(t *testing.T) {
 	a.fails(409, "BucketNotEmpty", "DELETE", "/bkt", nil, nil)
 	a.want(204, "DELETE", "/bkt/d/k", nil, nil)
 	// What isn't supported is refused and not taken for something else.
-	for _, x := range []string{"DELETE /bkt?lifecycle", "PUT /bkt?policy", "GET /bkt?acl", "GET /bkt?versions", "PUT /bkt/k?tagging", "PUT /bkt/k?acl", "DELETE /bkt/k?tagging",
-		"GET /bkt/k?versionId=3", "GET /bkt/k?attributes", "POST /bkt/k?restore", "POST /bkt/k", "PUT /bkt/k?append", "PATCH /bkt/k", "POST /", "GET /bkt?delimiter=x"} {
+	for _, x := range []string{"DELETE /bkt?lifecycle", "PUT /bkt?policy", "GET /bkt?acl", "POST /bkt?versions", "PUT /bkt/k?acl", "POST /bkt/k?tagging", "DELETE /bkt/k?retention", "PUT /bkt/k?versionId=null", "GET /bkt/k?attributes", "POST /bkt/k?restore", "POST /bkt/k", "PUT /bkt/k?append", "PATCH /bkt/k", "POST /", "GET /bkt?delimiter=x"} {
 		m, target, _ := strings.Cut(x, " ")
 		a.fails(501, "NotImplemented", m, target, nil, nil)
 	}
-	for _, h := range []string{"X-Amz-Server-Side-Encryption: AES256", "X-Amz-Tagging: a=b", "X-Amz-Acl: public-read", "If-None-Match: \"x\""} {
+	for _, h := range []string{"X-Amz-Server-Side-Encryption: AES256", "X-Amz-Acl: public-read", "If-None-Match: \"x\""} {
 		a.fails(501, "NotImplemented", "PUT", "/bkt/k", []string{h}, []byte("x"))
 	}
 	a.want(404, "HEAD", "/bkt/k", nil, nil)

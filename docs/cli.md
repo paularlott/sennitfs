@@ -13,7 +13,7 @@ sennit status
 | `sennit run` | Run the roles that the configuration has | [Configuration](configuration.md) |
 | `sennit mount` | Mount the storage, on Linux | [Mount](mount.md) |
 | `sennit status` | Is all well | |
-| `sennit bucket` `create`, `set`, `list`, `delete` | Buckets, their copies, archiving, quota and permissions | [Buckets](buckets.md) |
+| `sennit bucket` `create`, `set`, `list`, `delete`, `delete-versions` | Buckets, their copies, archiving, quota, permissions, versions and locks | [Buckets](buckets.md), [versions](versions.md) |
 | `sennit snapshot` `create`, `list`, `delete`, `schedule` | Keep what a bucket had | [Snapshots](snapshots.md) |
 | `sennit clone` | Copy a folder within the storage | [Copying](clone.md) |
 | `sennit send` | Keep a folder of another cluster the same | [Sending](send.md) |

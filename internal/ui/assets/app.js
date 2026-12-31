@@ -700,12 +700,12 @@ document.addEventListener('alpine:init', () => {
     newBucket() {
       this.error = this.notice = '';
       const machines = new Set(((this.status && this.status.servers) || []).map(s => s.machine)).size;
-      this.bucketForm = { was: '', name: '', rule: machines === 1 ? '1' : '2', writeCopies: 2, archiveRule: '', archiveDays: 7, quota: '', quotaUnit: '1000000000', permissions: 'bucket', chunkSize: '0', uid: 0, gid: 0, fileMode: '0644', dirMode: '0755' };
+      this.bucketForm = { was: '', name: '', rule: machines === 1 ? '1' : '2', writeCopies: 2, archiveRule: '', archiveDays: 7, quota: '', quotaUnit: '1000000000', permissions: 'bucket', chunkSize: '0', uid: 0, gid: 0, fileMode: '0644', dirMode: '0755', ...this.objectsOf(null) };
       this.openForm('bucket-dialog', 'b-name');
     },
 
     editBucket(b) {
-      this.bucketForm = { was: b.name, name: b.name, rule: b.rule, writeCopies: b.writeCopies, archiveRule: b.archive ? b.archive.rule : '', archiveDays: b.archive ? b.archive.after / 86400 : 7, permissions: b.posix ? 'posix' : 'bucket', had: b.posix ? 'posix' : 'bucket', ...this.inSize(b.quota) };
+      this.bucketForm = { was: b.name, name: b.name, rule: b.rule, writeCopies: b.writeCopies, archiveRule: b.archive ? b.archive.rule : '', archiveDays: b.archive ? b.archive.after / 86400 : 7, permissions: b.posix ? 'posix' : 'bucket', had: b.posix ? 'posix' : 'bucket', ...this.inSize(b.quota), ...this.objectsOf(b) };
       this.openForm('bucket-dialog', 'b-rule');
     },
 
@@ -715,7 +715,7 @@ document.addEventListener('alpine:init', () => {
 
     async saveBucket() {
       const f = this.bucketForm;
-      const body = { rule: f.rule, writeCopies: Math.min(f.writeCopies, this.total(f.rule)), archive: this.archiveOf(f), quota: Math.round((Number(f.quota) || 0) * f.quotaUnit), posix: f.permissions === 'posix' };
+      const body = { rule: f.rule, writeCopies: Math.min(f.writeCopies, this.total(f.rule)), archive: this.archiveOf(f), quota: Math.round((Number(f.quota) || 0) * f.quotaUnit), posix: f.permissions === 'posix', ...this.objectsAsked(f) };
       const ok = await this.submit(() => {
         if (f.was) return this.api('PATCH', 'api/buckets/' + encodeURIComponent(f.was), body);
         return this.api('POST', 'api/buckets', Object.assign(body, { name: f.name, chunkSize: Number(f.chunkSize), uid: Number(f.uid), gid: Number(f.gid), fileMode: f.fileMode, dirMode: f.dirMode }));
@@ -724,6 +724,45 @@ document.addEventListener('alpine:init', () => {
       this.notice = 'Bucket ' + f.name + (f.was ? ' saved.' : ' created.');
       if (this.tab === 'settings') this.loadSettings();
       else this.loadBuckets();
+    },
+
+    // ---- versions and locks
+
+    objectsOf(b) {
+      const versioning = b ? b.versioning : 'off';
+      const mode = b && b.lock ? b.lock.mode || 'on' : 'off';
+      const days = (b && b.lock && b.lock.days) || 30;
+      return { versioning, hadVersioning: versioning, lockMode: mode, hadLock: mode, lockDays: days, hadDays: days };
+    },
+
+    locksAll() {
+      return ['governance', 'compliance'].includes(this.bucketForm.lockMode);
+    },
+
+    // Only what was changed is asked for.
+    objectsAsked(f) {
+      const out = {};
+      if (f.versioning !== f.hadVersioning) out.versioning = f.versioning;
+      if (f.lockMode !== f.hadLock || (this.locksAll() && Number(f.lockDays) !== f.hadDays)) {
+        out.lock = this.locksAll() ? { mode: f.lockMode, days: Number(f.lockDays) } : { mode: '', days: 0 };
+      }
+      return out;
+    },
+
+    versionsFact() {
+      const b = this.bucket;
+      const kept = { off: 'not kept', on: 'kept', suspended: 'not kept any more' }[b.versioning];
+      return kept + (b.oldVersions ? ', ' + b.oldVersions.toLocaleString() + ' there (' + this.bytes(b.oldBytes) + ')' : '');
+    },
+
+    lockFact() {
+      const l = this.bucket.lock;
+      if (!l) return 'never';
+      return l.mode ? 'new ones for ' + l.days + (l.days === 1 ? ' day, ' : ' days, ') + l.mode + ' mode' : 'when an S3 client asks';
+    },
+
+    askDeleteVersions() {
+      this.open({ kind: 'versions', danger: true, title: 'Delete old versions of ' + this.bucketName + '?', text: 'What was replaced or deleted can’t be brought back then, but from a snapshot.', ok: 'Delete old versions' });
     },
 
     // A quota in the largest unit that keeps it short.
@@ -741,11 +780,11 @@ document.addEventListener('alpine:init', () => {
     },
 
     quotaPercent(b) {
-      return Math.min(100, Math.round(b.bytes / b.quota * 100));
+      return Math.min(100, Math.round((b.bytes + b.oldBytes) / b.quota * 100));
     },
 
     quotaFact(b) {
-      return b.quota ? this.bytes(b.bytes) + ' of ' + this.bytes(b.quota) : 'none';
+      return b.quota ? this.bytes(b.bytes + b.oldBytes) + ' of ' + this.bytes(b.quota) : 'none';
     },
 
     // How many copies a rule such as "2 dc=mel, 1 dc=syd" asks for.
@@ -1297,6 +1336,9 @@ document.addEventListener('alpine:init', () => {
           location.hash = '#/buckets';
           this.buckets = null;
           setTimeout(() => { this.notice = 'Bucket ' + target + ' deleted.'; }, 50);
+        } else if (kind === 'versions') {
+          const x = await this.api('DELETE', this.bucketURL('/versions'));
+          this.notice = x.deleted.toLocaleString() + ' old versions deleted' + (x.locked ? ', ' + x.locked.toLocaleString() + ' are locked and stay.' : '.');
         } else if (kind === 'file') {
           await this.api('DELETE', target);
           this.notice = 'Deleted.';
@@ -1311,6 +1353,7 @@ document.addEventListener('alpine:init', () => {
       if (kind === 'drain' || kind === 'balance' || kind === 'tags') this.poll();
       else if (kind === 'file' || kind === 'folder') this.loadFiles();
       else if (kind === 'snapshot' || kind === 'unsnapshot') this.loadSnapshots();
+      else if (kind === 'versions') this.loadSettings();
       else if (kind === 'user' || kind === 'token') this.loadUsers();
     },
 

@@ -146,6 +146,7 @@ func (s *server) handler() http.Handler {
 	api("POST /api/buckets", s.createBucket)
 	api("PATCH /api/buckets/{bucket}", s.updateBucket)
 	api("DELETE /api/buckets/{bucket}", s.deleteBucket)
+	api("DELETE /api/buckets/{bucket}/versions", s.deleteVersions)
 	api("GET /api/buckets/{bucket}/files", s.files)
 	api("DELETE /api/buckets/{bucket}/files", s.deleteFile)
 	api("GET /api/buckets/{bucket}/download", s.download)
@@ -290,7 +291,7 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 			status = http.StatusConflict
 		case meta.Invalid, meta.NotDir, meta.IsDir:
 			status = http.StatusBadRequest
-		case meta.Denied, meta.ReadOnly:
+		case meta.Denied, meta.ReadOnly, meta.Retained:
 			status = http.StatusForbidden
 		case meta.Quota:
 			status = http.StatusInsufficientStorage

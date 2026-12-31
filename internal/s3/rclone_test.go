@@ -133,6 +133,33 @@ func TestRclone(t *testing.T) {
 		}
 	}
 
+	// Old versions, as rclone sees them.
+	must(a, "mkdir", "t:versions")
+	if out := must(a, "backend", "versioning", "t:versions", "Enabled"); !strings.Contains(out, "Enabled") {
+		t.Errorf("versioning: %s", out)
+	}
+	for _, text := range []string{"first", "second", "third"} {
+		write("v", []byte(text), 0o644, time.Now())
+		must(a, "copyto", filepath.Join(src, "v"), "t:versions/d/v")
+	}
+	must(a, "deletefile", "t:versions/d/v")
+	if out := must(a, "lsf", "-R", "--files-only", "t:versions"); out != "" {
+		t.Errorf("listed although deleted: %q", out)
+	}
+	old := strings.Fields(must(a, "lsf", "-R", "--files-only", "--s3-versions", "t:versions"))
+	if len(old) != 3 {
+		t.Errorf("old versions: %q", old)
+	}
+	texts := map[string]bool{}
+	for _, v := range old {
+		texts[must(a, "cat", "--s3-versions", "t:versions/"+v)] = true
+	}
+	if len(texts) != 3 || !texts["first"] || !texts["second"] || !texts["third"] {
+		t.Errorf("their content: %v", texts)
+	}
+	must(a, "backend", "cleanup-hidden", "t:versions")
+	must(a, "rmdir", "t:versions")
+
 	must(w, "deletefile", "t:files/inparts")
 	must(w, "delete", "t:files/b")
 	must(w, "purge", "t:files/a")
