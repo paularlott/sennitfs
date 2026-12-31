@@ -415,6 +415,9 @@ type (
 
 	PutUser struct {
 		User User `msgpack:"u"`
+		// Was is set when a user changes their own password: the hash of the one
+		// before. Then only the password is changed, if it is still that one.
+		Was []byte `msgpack:"w,omitempty"`
 	}
 	DeleteUser struct {
 		Key string `msgpack:"k"`

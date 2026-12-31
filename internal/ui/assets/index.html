@@ -24,7 +24,7 @@
     <label class="field" for="password">Password
       <input id="password" type="password" autocomplete="current-password" required x-model="password">
     </label>
-    <p x-show="nobody">Nobody can sign in yet. Set a password in the [ui] section of this server’s configuration, or make a user with <span class="mono">sennit user create NAME --ui write</span>.</p>
+    <p x-show="nobody">Nobody can sign in yet. Make the first user with <span class="mono">sennit user create NAME --ui write</span>.</p>
     <p class="bad-text" role="alert" x-text="loginError"></p>
     <button class="btn btn-main wide" type="submit" :disabled="busy">Sign in</button>
   </form>
@@ -48,6 +48,7 @@
       <svg viewBox="0 0 24 24" aria-hidden="true" x-show="theme === 'dark'"><path d="M20 14.2A8.2 8.2 0 0 1 9.8 4 8.2 8.2 0 1 0 20 14.2z"/></svg>
       <svg viewBox="0 0 24 24" aria-hidden="true" x-show="theme === 'auto'"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M9 20h6M12 16.5V20"/></svg>
     </button>
+    <button class="btn btn-quiet" type="button" @click="newPassword">Password</button>
     <button class="btn btn-quiet" type="button" @click="logout" :title="'Signed in as ' + me.name">Sign out</button>
   </div>
 </header>
@@ -439,16 +440,15 @@
 
     <div class="card">
       <p class="empty" x-show="users === null">Loading.</p>
-      <p class="empty" x-show="users && !users.length">There are no users. Nobody can sign S3 requests until one is made.</p>
+      <p class="empty" x-show="users && !users.length">Nobody can sign S3 requests until a user is made here.</p>
       <template x-if="users && users.length">
-        <table class="tbl stacks">
-          <thead><tr><th scope="col">Name</th><th scope="col">Access key</th><th scope="col">User and group ids</th><th scope="col">Buckets</th><th scope="col">Web UI</th><th scope="col">Token</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+        <table class="tbl stacks people">
+          <thead><tr><th scope="col">Name</th><th scope="col">Access key</th><th scope="col">Buckets</th><th scope="col">Web UI</th><th scope="col">Token</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
           <tbody>
             <template x-for="u in users" :key="u.key">
               <tr>
-                <td data-label="Name"><span class="strong name" x-text="u.name"></span></td>
+                <td data-label="Name"><span class="strong name" x-text="u.name"></span><span class="hint nowrap" x-show="u.uid" x-text="idsText(u)"></span></td>
                 <td data-label="Access key" class="mono nowrap" x-text="u.key"></td>
-                <td data-label="User and group ids" class="mono" x-text="idsText(u)"></td>
                 <td data-label="Buckets" x-text="access(u)"></td>
                 <td data-label="Web UI" x-text="uiText(u)"></td>
                 <td data-label="Token" x-text="tokenText(u)"></td>
@@ -572,6 +572,7 @@
       </label>
     </div>
     <label class="row"><input type="checkbox" x-model="userForm.admin"> S3 admin: all buckets, and may make and delete them over S3</label>
+    <label class="row" x-show="userForm.key"><input type="checkbox" x-model="userForm.newSecret"> Make a new S3 secret key. The one before stops working</label>
     <div class="grid2">
       <label class="field">User id (uid)
         <input type="number" min="0" max="4294967294" step="1" placeholder="none" aria-describedby="u-ids" x-model="userForm.uid">
@@ -631,6 +632,30 @@
     <div class="row end foot">
       <button class="btn" type="button" @click="closeForm">Cancel</button>
       <button class="btn btn-main" type="submit" :disabled="busy">Save</button>
+    </div>
+  </form>
+  </template>
+</dialog>
+
+<dialog id="password-dialog" class="form" aria-labelledby="password-title" @close="formClosed">
+  <template x-if="passwordForm">
+  <form method="post" class="stack" @submit.prevent="savePassword">
+    <h2 id="password-title" class="any" x-text="'Password of ' + me.name"></h2>
+    <p class="note note-bad any" role="alert" x-text="formError"></p>
+    <input type="text" autocomplete="username" hidden readonly :value="me.name">
+    <label class="field">Password now
+      <input id="p-was" type="password" required maxlength="1000" autocomplete="current-password" x-model="passwordForm.was">
+    </label>
+    <label class="field">New password
+      <input type="password" required minlength="8" maxlength="1000" autocomplete="new-password" aria-describedby="p-hint" x-model="passwordForm.password">
+      <span class="hint" id="p-hint">At least 8 characters. Wherever else you are signed in, you have to sign in again.</span>
+    </label>
+    <label class="field">New password again
+      <input type="password" required maxlength="1000" autocomplete="new-password" x-model="passwordForm.again">
+    </label>
+    <div class="row end foot">
+      <button class="btn" type="button" @click="closeForm">Cancel</button>
+      <button class="btn btn-main" type="submit" :disabled="busy">Change</button>
     </div>
   </form>
   </template>

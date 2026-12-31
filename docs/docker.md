@@ -10,7 +10,7 @@ It is called `paularlott/sennitfs` with the version and `latest` as its tags. It
 
 ## A server
 
-Put `sennit.toml`, the cluster key and the password file of the web UI in `/etc/sennitfs`, as in [Getting started](getting-started.md#a-cluster-of-your-own), and make them readable for uid 7700:
+Put `sennit.toml` and the cluster key in `/etc/sennitfs`, as in [Getting started](getting-started.md#a-cluster-of-your-own), and make them readable for uid 7700:
 
 ```bash
 chown -R 7700:7700 /etc/sennitfs

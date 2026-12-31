@@ -1,6 +1,6 @@
 # Users
 
-A user is one person or program, with all that they may do in one place:
+A user is one person or program, with all that they may do in one place, and keys of their own for S3, mounts and NFS servers. The servers of the cluster have [other keys](keys.md).
 
 ```bash
 sennit user create anna --write photos --read music --ui read
@@ -19,7 +19,7 @@ sennit user access anna --write photos       # from now on this and nothing else
 - **Which files:** all in their buckets, unless the bucket has [POSIX permissions](buckets.md#permissions). Then owner, group and mode count too, and the user needs a uid.
 - **Rights change at once** for tokens, within 2 seconds in the web UI and within 30 over S3, without a new token or signing in again. Deleting a user ends the token as well.
 - **Secret key, made up password and token are shown once.** A user has one token: a new one ends the one before. For machines that should be shut out one by one, make a user for each, or [keys](keys.md).
-- **The account in `[ui]`** is separate from these, and works also while no master is active. Leave out its password to have only users. There is no password unless one is set.
+- **The first user** is made with `sennit user create admin --admin --ui write`, or by the [web UI](web-ui.md) with a password in its configuration. It is a user like any other.
 
 ## Uid and groups
 

@@ -34,11 +34,10 @@ type Options struct {
 	// Every is how often one is taken (5s).
 	Every  time.Duration
 	Logger *slog.Logger
-	// Name and Password are of an account that may do everything, and works with
-	// nothing else set up. The name is "admin" unless given. With no password there
-	// is no such account, and only users that the masters know get in.
+	// Name and Password are for the first user who may do everything: see first.
+	// The name is "admin" unless given. With no password none is made here.
 	Name, Password string
-	// SessionKey signs the login cookies. With the same key and password on
+	// SessionKey signs the login cookies. With the same key on
 	// several servers, or after a restart, a login stays good. Random if empty.
 	SessionKey []byte
 }
@@ -54,7 +53,7 @@ type server struct {
 	c        *client.Client
 	log      *slog.Logger
 	auth     *auth
-	name     string    // of the account in the configuration
+	name     string    // of the first user
 	password *[32]byte // its hash, nil if there is none
 	known    known
 	past     *history
@@ -78,9 +77,8 @@ func New(c *client.Client, o Options) http.Handler {
 		key = make([]byte, 32)
 		rand.Read(key)
 	}
-	// A changed password in the configuration ends every login.
 	h := hmac.New(sha256.New, key)
-	io.WriteString(h, "sennit ui login\x00"+o.Password)
+	io.WriteString(h, "sennit ui login")
 	s := &server{c: c, log: o.Logger, auth: newAuth(h.Sum(nil)), name: o.Name, past: &history{}}
 	if o.Password != "" {
 		h := sha256.Sum256([]byte(o.Password))
@@ -118,6 +116,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /api/session", s.getSession)
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.logout)
+	mux.HandleFunc("POST /api/password", s.changePassword)
 
 	api := func(pattern string, fn func(http.ResponseWriter, *http.Request) error) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {

@@ -30,8 +30,8 @@ allow = ["10.0.0.0/24"]              # these are believed about who their users 
 
 [ui]
 listen = "10.0.0.1:8080"
-# user = "admin"                    # who signs in with this password, and may do everything
-password_file = "/etc/sennitfs/ui-password"
+# user = "admin"                    # the first user, made when somebody signs in with this password
+# password_file = "/etc/sennitfs/ui-password"   # while nobody may do everything yet: see web-ui.md
 
 [alerts]                             # with a master, the same on all: tell people what is wrong
 email_to = ["ops@example.com"]       # and more, or a webhook: see monitoring.md

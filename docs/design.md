@@ -479,7 +479,7 @@ Secrets are stored encrypted (AES-256-GCM) with a key derived from the cluster k
 
 **Passwords for the web UI** are hashed by the active master (PBKDF2 with SHA-256, 600,000 rounds, a salt each), and only the hash gets into the log. The master compares them too, two at a time, so no web UI server ever has a hash. Those limit the wrong ones: 5 a minute from one address, 50 from all.
 
-**A login is a signed cookie** with the user's access key and the time when the password was set. What the user may do is not in it: a web UI server asks the masters, and keeps the answer for 2 seconds. So less rights, a new password or a deleted user count at once for who is signed in already. While no master answers, those who are signed in can go on looking at what is known. The account in the configuration is checked by the web UI server alone, for just that time.
+**A login is a signed cookie** with the user's access key and the time when the password was set. What the user may do is not in it: a web UI server asks the masters, and keeps the answer for 2 seconds. So less rights, a new password or a deleted user count at once for who is signed in already. While no master answers, those who are signed in can go on looking at what is known.
 
 **Read only is enforced on the web UI server**, for every request that isn't a `GET` and in one place, so a new page can't forget it. The page hides the buttons as well.
 

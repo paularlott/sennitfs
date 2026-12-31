@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"crypto/rand"
 	"net/http"
 	"slices"
 	"strings"
@@ -33,6 +34,8 @@ type userInput struct {
 	// Password is a new one for the web UI. With none the user keeps their own,
 	// or gets one that is made up.
 	Password string `json:"password"`
+	// NewSecret is whether an existing user gets another S3 secret key.
+	NewSecret bool `json:"newSecret"`
 }
 
 func toUser(u *meta.User) user {
@@ -127,6 +130,19 @@ func (s *server) findUser(ctx context.Context, key string) (*meta.User, error) {
 	return nil, notFound("There is no such user.")
 }
 
+// staysOne refuses a change after which nobody could do everything here any more.
+func (s *server) staysOne(ctx context.Context, key string) error {
+	l, err := s.c.Users(ctx)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(l, func(u *meta.User) bool { return u.Key == key && mayAll(u) }) &&
+		!slices.ContainsFunc(l, func(u *meta.User) bool { return u.Key != key && mayAll(u) }) {
+		return &refusal{http.StatusConflict, "This is the only user who may do everything here. Make another one first."}
+	}
+	return nil
+}
+
 func (s *server) updateUser(w http.ResponseWriter, r *http.Request) error {
 	var in userInput
 	if err := input(r, &in); err != nil {
@@ -144,8 +160,17 @@ func (s *server) updateUser(w http.ResponseWriter, r *http.Request) error {
 	u.Name, u.Admin, u.Grants, u.Secret, u.UID, u.GIDs = in.Name, in.Admin, in.Grants, nil, in.UID, in.GIDs
 	fresh := u.UI == ""
 	u.UI = in.UI
-	// With no secret given the user keeps the one it has.
-	n, err := s.c.PutAccount(ctx, *u, "", in.Password, fresh)
+	if !mayAll(u) {
+		if err := s.staysOne(ctx, u.Key); err != nil {
+			return err
+		}
+	}
+	// With none given the user keeps the one it has.
+	secret := ""
+	if in.NewSecret {
+		secret = (rand.Text() + rand.Text())[:40]
+	}
+	n, err := s.c.PutAccount(ctx, *u, secret, in.Password, fresh)
 	if err != nil {
 		return err
 	}
@@ -154,7 +179,8 @@ func (s *server) updateUser(w http.ResponseWriter, r *http.Request) error {
 	reply(w, http.StatusOK, struct {
 		user
 		Password string `json:"password"`
-	}{toUser(u), madeUp(n, &in)})
+		Secret   string `json:"secret"`
+	}{toUser(u), madeUp(n, &in), secret})
 	return nil
 }
 
@@ -162,6 +188,9 @@ func (s *server) deleteUser(w http.ResponseWriter, r *http.Request) error {
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
 	key := r.PathValue("key")
+	if err := s.staysOne(ctx, key); err != nil {
+		return err
+	}
 	if err := s.c.DeleteUser(ctx, key); err != nil {
 		return err
 	}

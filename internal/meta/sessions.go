@@ -230,6 +230,19 @@ func dropLocks(t *tx, r *DropLocks) (any, *Error) {
 }
 
 func putUser(t *tx, r *PutUser) (any, *Error) {
+	if len(r.Was) > 0 {
+		k := key(kUser, []byte(r.User.Key))
+		u, ok := load[User](t, k)
+		if !ok || u.UI == "" || !bytes.Equal(u.Password, r.Was) {
+			return nil, errf(Denied, "the password was changed meanwhile")
+		}
+		if len(r.User.Password) == 0 {
+			return nil, errf(Invalid, "a user of the web UI needs a password")
+		}
+		u.Password, u.Since = r.User.Password, t.now
+		t.save(k, u)
+		return nil, nil
+	}
 	if r.User.Key == "" || r.User.Name == "" || len(r.User.Secret) == 0 {
 		return nil, errf(Invalid, "user")
 	}

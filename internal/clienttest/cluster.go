@@ -203,7 +203,15 @@ func (c *Cluster) command(ctx context.Context, cmd *meta.Command) (*meta.Reply, 
 		x := *cmd // this one may be sent again
 		cmd = &x
 	}
-	if cmd.Op == "user-new" {
+	if n := new(meta.NewUser); cmd.Op == "user-new" && meta.Decode(cmd.Body, n) == nil && n.Was != "" {
+		p, err := c.State.NewPassword(ctx, n)
+		if err != nil {
+			return nil, err
+		}
+		x := *cmd
+		x.Op, x.Body = "user-put", meta.Encode(p)
+		cmd = &x
+	} else if cmd.Op == "user-new" {
 		var n meta.NewUser
 		if err := meta.Decode(cmd.Body, &n); err != nil {
 			return nil, err

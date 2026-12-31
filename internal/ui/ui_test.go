@@ -359,6 +359,106 @@ func TestPasswordsAndTokens(t *testing.T) {
 	}
 }
 
+// The first user comes from the configuration, and is a user like others then.
+func TestFirstUser(t *testing.T) {
+	r := newRig(t)
+	r.refused(401, "POST", "/api/login", `{"name":"admin","password":"another one"}`)
+	r.refused(401, "POST", "/api/login", `{"name":"paul","password":"`+password+`"}`)
+	users := func() (l []user) { r.ok("GET", "/api/users", "", &l); return l }
+	if r.login(); len(users()) != 1 {
+		t.Fatalf("%+v", users())
+	}
+	admin := users()[0]
+	if admin.Name != "admin" || admin.UI != meta.UIWrite || !admin.Admin {
+		t.Errorf("%+v", admin)
+	}
+	r.login() // makes no second one
+	const body = `{"name":"admin","ui":"%s","admin":true,"newSecret":%t}`
+	r.refused(409, "DELETE", "/api/users/"+admin.Key, "")
+	r.refused(409, "PATCH", "/api/users/"+admin.Key, fmt.Sprintf(body, "read", false))
+	var got struct{ Secret string }
+	if r.ok("PATCH", "/api/users/"+admin.Key, fmt.Sprintf(body, "write", true), &got); len(got.Secret) != 40 {
+		t.Errorf("new secret %q", got.Secret)
+	}
+	if r.ok("PATCH", "/api/users/"+admin.Key, fmt.Sprintf(body, "write", false), &got); got.Secret != "" {
+		t.Error("a new secret that nobody asked for")
+	}
+
+	// Somebody else takes over. The configuration doesn't bring it back.
+	r.user(meta.User{Name: "paul", UI: meta.UIWrite}, "PAUL")
+	r.as("paul")
+	r.ok("DELETE", "/api/users/"+admin.Key, "", nil)
+	r.refused(401, "POST", "/api/login", `{"name":"admin","password":"`+password+`"}`)
+	if l := users(); len(l) != 1 || l[0].Name != "paul" {
+		t.Errorf("%+v", l)
+	}
+
+	// Unless nobody is left, which only the command line can do.
+	if err := r.cl.DeleteUser(t.Context(), "PAUL"); err != nil {
+		t.Fatal(err)
+	}
+	r.cookie = nil
+	r.login()
+}
+
+func TestOwnPassword(t *testing.T) {
+	r := newRig(t).login()
+	admin := r.cookie
+	var made struct{ Key string }
+	r.ok("POST", "/api/users", `{"name":"ann","ui":"read","password":"the first one","grants":[{"bucket":"mine","write":true}]}`, &made)
+	signIn := func(password string) {
+		r.cookie = nil
+		w := r.send("POST", "/api/login", `{"name":"ann","password":"`+password+`"}`)
+		if w.Code != 200 {
+			t.Fatal(w.Code, w.Body)
+		}
+		r.cookie = w.Result().Cookies()[0]
+	}
+	signIn("the first one")
+	elsewhere := r.cookie
+	signIn("the first one")
+	r.refused(403, "POST", "/api/password", `{"was":"not it at all","password":"the second one"}`)
+	r.refused(403, "POST", "/api/password", `{"password":"the second one"}`)
+	r.refused(400, "POST", "/api/password", `{"was":"the first one","password":"short"}`)
+	w := r.send("POST", "/api/password", `{"was":"the first one","password":"the second one"}`)
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	r.cookie = w.Result().Cookies()[0]
+
+	// This login goes on, the others don't, and the rights are as they were.
+	r.ok("GET", "/api/overview", "", nil)
+	mine := r.cookie
+	r.cookie = elsewhere
+	r.refused(401, "GET", "/api/overview", "")
+	r.cookie = nil
+	r.refused(401, "POST", "/api/password", `{"was":"the second one","password":"the third one"}`)
+	r.refused(401, "POST", "/api/login", `{"name":"ann","password":"the first one"}`)
+	signIn("the second one")
+	r.cookie = admin
+	var l []user
+	r.ok("GET", "/api/users", "", &l)
+	if l = slices.DeleteFunc(l, func(u user) bool { return u.Key != made.Key }); len(l) != 1 || l[0].UI != "read" || len(l[0].Grants) != 1 {
+		t.Errorf("%+v", l)
+	}
+
+	// Nobody can try one after another.
+	r.cookie = mine
+	for n := 0; ; n++ {
+		w := r.send("POST", "/api/password", `{"was":"a guess","password":"the third one"}`)
+		if w.Code == 429 {
+			break
+		} else if w.Code != 403 || n > failsOne {
+			t.Fatal(n, w.Code, w.Body)
+		}
+	}
+	for _, x := range []string{"the first one", "the second one", "a guess"} {
+		if strings.Contains(r.log.String(), x) {
+			t.Error("a password is in the log")
+		}
+	}
+}
+
 func TestPageAndHeaders(t *testing.T) {
 	r := newRig(t)
 	for target, kind := range map[string]string{"/": "text/html", "/app.js": "text/javascript", "/app.css": "text/css", "/theme.js": "text/javascript", "/logo.svg": "image/svg+xml", "/alpine.min.js": "text/javascript"} {
@@ -455,7 +555,7 @@ func TestAuth(t *testing.T) {
 	r.refused(401, "GET", "/api/buckets", "")
 }
 
-func TestLoginExpiresAndPasswordChange(t *testing.T) {
+func TestLoginExpires(t *testing.T) {
 	a := newAuth([]byte("k"))
 	now := time.Now()
 	a.now = func() time.Time { return now }
@@ -466,25 +566,6 @@ func TestLoginExpiresAndPasswordChange(t *testing.T) {
 	now = now.Add(loginLast + time.Second)
 	if _, ok := a.valid(tok); ok {
 		t.Error("still valid after it ran out")
-	}
-
-	// The same SessionKey with another password doesn't accept old logins.
-	key := []byte("key")
-	before := New(nil, Options{Password: "one", SessionKey: key})
-	after := New(nil, Options{Password: "two", SessionKey: key})
-	req := httptest.NewRequest("POST", "/api/login", strings.NewReader(`{"name":"admin","password":"one"}`))
-	req.Header.Set(Header, "1")
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-	before.ServeHTTP(w, req)
-	for want, h := range map[string]http.Handler{`"authenticated":true`: before, `"authenticated":false`: after} {
-		req := httptest.NewRequest("GET", "/api/session", nil)
-		req.AddCookie(w.Result().Cookies()[0])
-		got := httptest.NewRecorder()
-		h.ServeHTTP(got, req)
-		if !strings.Contains(got.Body.String(), want) {
-			t.Errorf("session: %s, want %s", got.Body, want)
-		}
 	}
 }
 
@@ -829,6 +910,7 @@ func TestUsers(t *testing.T) {
 	}
 	var l []user
 	r.ok("GET", "/api/users", "", &l)
+	l = slices.DeleteFunc(l, func(u user) bool { return u.Name == "admin" })
 	if len(l) != 1 || l[0].Name != "bob" || len(l[0].Grants) != 1 || !l[0].Grants[0].Write {
 		t.Fatalf("%+v", l)
 	}
@@ -837,6 +919,7 @@ func TestUsers(t *testing.T) {
 		t.Fatal(w.Code, w.Body)
 	}
 	r.ok("GET", "/api/users", "", &l)
+	l = slices.DeleteFunc(l, func(u user) bool { return u.Name == "admin" })
 	if len(l) != 1 || l[0].Name != "rob" || !l[0].Admin || len(l[0].Grants) != 0 || l[0].Key != key {
 		t.Fatalf("%+v", l)
 	}
@@ -845,6 +928,7 @@ func TestUsers(t *testing.T) {
 	}
 	r.ok("DELETE", "/api/users/"+key, "", nil)
 	r.ok("GET", "/api/users", "", &l)
+	l = slices.DeleteFunc(l, func(u user) bool { return u.Name == "admin" })
 	if len(l) != 0 {
 		t.Error(l)
 	}

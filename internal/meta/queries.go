@@ -250,6 +250,9 @@ type (
 		Secret string
 		// Password is for the web UI, and is kept as a hash. The same goes for none.
 		Password string
+		// Was is the user's password until now. With it only Password counts, and
+		// of User the key: somebody changes their own.
+		Was string `msgpack:",omitempty"`
 	}
 	// QLogin is the query "login" -> *User, who has this name and password and may
 	// use the web UI. The active master answers it itself.

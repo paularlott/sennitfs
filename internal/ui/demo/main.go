@@ -3,7 +3,7 @@
 //	go run ./internal/ui/demo            all is well, but for one drained server
 //	go run ./internal/ui/demo -trouble   lost chunks, a server and a master down
 //
-// Sign in with the password "demo". Send it SIGUSR1 to make the cluster stop
+// Sign in with the password "demodemo". Send it SIGUSR1 to make the cluster stop
 // answering status requests, and again to have it answer.
 package main
 
@@ -184,12 +184,12 @@ func run(addr string, trouble bool) error {
 	}()
 
 	srv := &http.Server{Addr: addr, ReadHeaderTimeout: 5 * time.Second,
-		Handler: ui.New(cl, ui.Options{Context: ctx, Every: time.Second, Password: "demo", Logger: slog.Default()})}
+		Handler: ui.New(cl, ui.Options{Context: ctx, Every: time.Second, Password: "demodemo", Logger: slog.Default()})}
 	go func() {
 		<-ctx.Done()
 		srv.Close()
 	}()
-	log.Printf("http://%s  user: admin  password: demo", addr)
+	log.Printf("http://%s  user: admin  password: demodemo", addr)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

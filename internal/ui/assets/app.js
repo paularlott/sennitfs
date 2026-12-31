@@ -199,6 +199,7 @@ document.addEventListener('alpine:init', () => {
     userForm: null,
     secret: null,
     copied: '',
+    passwordForm: null,
     me: { name: '', write: false },
     loginName: '',
     nobody: false,
@@ -1101,11 +1102,25 @@ document.addEventListener('alpine:init', () => {
       const names = ['*'].concat((this.buckets || []).map(b => b.name));
       for (const n of has.keys()) if (!names.includes(n)) names.push(n);
       this.userForm = {
-        key: u ? u.key : '', was: u ? u.name : '', ui: u ? u.ui : '', had: u ? u.ui !== '' : false, password: '', name: u ? u.name : '', admin: u ? u.admin : false,
+        key: u ? u.key : '', was: u ? u.name : '', ui: u ? u.ui : '', had: u ? u.ui !== '' : false, password: '', newSecret: false, name: u ? u.name : '', admin: u ? u.admin : false,
         uid: u && u.uid ? String(u.uid) : '', gids: u ? u.gids.join(', ') : '',
         rows: names.map((n, i) => ({ bucket: n, id: 'grant-' + i, label: n === '*' ? 'All buckets' : n, access: has.get(n) || 'none' })),
       };
       this.openForm('user-dialog', 'u-name');
+    },
+
+    newPassword() {
+      this.passwordForm = { was: '', password: '', again: '' };
+      this.openForm('password-dialog', 'p-was');
+    },
+
+    async savePassword() {
+      const f = this.passwordForm;
+      const ok = await this.submit(async () => {
+        if (f.password !== f.again) throw new Error('The two new passwords differ.');
+        await this.api('POST', 'api/password', { was: f.was, password: f.password });
+      });
+      if (ok) this.notice = 'Password changed.';
     },
 
     newUser() {
@@ -1121,7 +1136,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     idsText(u) {
-      return u.uid ? u.uid + ':' + u.gids.join(',') : '–';
+      return 'uid ' + u.uid + ', gid ' + u.gids.join(', ');
     },
 
     uiText(u) {
@@ -1137,7 +1152,7 @@ document.addEventListener('alpine:init', () => {
       const uid = Number(f.uid) || 0;
       const gids = f.gids.split(/[\s,]+/).filter(Boolean).map(Number);
       const body = {
-        name: f.name, admin: f.admin, ui: f.ui, password: f.ui ? f.password : '', uid, gids: gids.length || !uid ? gids : [uid],
+        name: f.name, admin: f.admin, ui: f.ui, password: f.ui ? f.password : '', newSecret: f.newSecret, uid, gids: gids.length || !uid ? gids : [uid],
         grants: f.rows.filter(r => r.access !== 'none').map(r => ({ bucket: r.bucket, write: r.access === 'write' })),
       };
       let made = null;
@@ -1146,7 +1161,7 @@ document.addEventListener('alpine:init', () => {
       });
       if (!ok) return;
       if (!f.key) this.showSecret(Object.assign({ title: 'User created' }, made));
-      else if (made.password) this.showSecret({ title: 'New web UI password', password: made.password });
+      else if (made.password || made.secret) this.showSecret({ title: 'New for ' + f.name, key: made.secret ? f.key : '', secret: made.secret, password: made.password });
       if (f.key) this.notice = 'User saved. S3 servers apply it within 30 s.';
       this.loadUsers();
     },
@@ -1234,7 +1249,7 @@ document.addEventListener('alpine:init', () => {
 
     // Also when it was closed with Escape.
     formClosed() {
-      this.bucketForm = this.userForm = this.scheduleForm = null;
+      this.bucketForm = this.userForm = this.scheduleForm = this.passwordForm = null;
       this.formError = '';
     },
 

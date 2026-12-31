@@ -488,7 +488,7 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (rep *meta.Reply,
 	case "key-put":
 		return nil, &meta.Error{Code: meta.Denied, Text: "use key-new"}
 	case "user-new":
-		if c, err = m.newUser(c); err != nil {
+		if c, err = m.newUser(ctx, c); err != nil {
 			return nil, err
 		}
 	case "user-put":
@@ -569,10 +569,19 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (rep *meta.Reply,
 }
 
 // newUser encrypts the secret, so that neither the log nor the state has it.
-func (m *Master) newUser(c *meta.Command) (*meta.Command, error) {
+func (m *Master) newUser(ctx context.Context, c *meta.Command) (*meta.Command, error) {
 	var n meta.NewUser
 	if err := meta.Decode(c.Body, &n); err != nil {
 		return nil, &meta.Error{Code: meta.Invalid, Text: err.Error()}
+	}
+	if n.Was != "" {
+		p, err := m.state.NewPassword(ctx, &n)
+		if err != nil {
+			return nil, err
+		}
+		x := *c
+		x.Op, x.Body = "user-put", meta.Encode(p)
+		return &x, nil
 	}
 	// What isn't given stays as it is.
 	n.User.Secret, n.User.Password = nil, nil

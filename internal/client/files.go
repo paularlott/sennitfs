@@ -324,6 +324,12 @@ func (c *Client) PutAccount(ctx context.Context, u meta.User, secret, password s
 	return r, nil
 }
 
+// ChangePassword gives a user of the web UI a new password, if was is the one they
+// have. Otherwise the error is Denied. All else of the user stays as it is.
+func (c *Client) ChangePassword(ctx context.Context, key, was, password string) error {
+	return c.Do(ctx, "user-new", &meta.NewUser{User: meta.User{Key: key}, Was: was, Password: password}, nil)
+}
+
 // Login returns the user of the web UI with this name and password. Any other gets
 // the error Denied.
 func (c *Client) Login(ctx context.Context, name, password string) (*meta.User, error) {

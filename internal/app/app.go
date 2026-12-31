@@ -263,6 +263,9 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		if err != nil {
 			return err
 		}
+		if pw != "" && !meta.GoodPassword(pw) {
+			return errors.New("[ui]: the password has to have at least 8 characters")
+		}
 		// Those who are logged in stay so when it starts again, and with the cluster
 		// key at any other UI.
 		session := c.part.Derive("ui")

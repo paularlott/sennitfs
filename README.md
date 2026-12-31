@@ -32,7 +32,7 @@ go build -o bin/sennit ./cmd/sennit
 bin/sennit dev
 ```
 
-That is a whole cluster on this machine, with a web UI at http://127.0.0.1:7780 (user `admin`, password `sennit`).
+That is a whole cluster on this machine, with a web UI at http://127.0.0.1:7780 (user `admin`, password `sennitfs`).
 
 ## A server of your own
 

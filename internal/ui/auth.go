@@ -57,7 +57,7 @@ func (a *auth) sign(b []byte) []byte {
 // login is what a cookie says.
 type login struct {
 	until time.Time
-	key   string // the user's access key, "" for the account in the configuration
+	key   string // the user's access key
 	since int64  // when that user's password was set
 }
 
@@ -95,19 +95,16 @@ func (a *auth) valid(token string) (l login, ok bool) {
 type person struct {
 	name  string
 	write bool
-	user  *meta.User // nil for the account in the configuration
+	user  *meta.User
 }
 
 // opens says whether they may see what is in a bucket's files. Who may change
 // anything here could give themselves any right, so has all.
 func (p *person) opens(bucket string) bool { return p.write || p.user.May(bucket, false) }
 
-// who is whom files take them for, nil for the account in the configuration. Who
-// may only look isn't root to files, admin over S3 or not.
+// who is whom files take them for. Who may only look isn't root to files, admin
+// over S3 or not.
 func (p *person) who() *meta.Who {
-	if p.user == nil {
-		return nil
-	}
 	w := p.user.Who()
 	w.All = p.write
 	return w
@@ -124,9 +121,6 @@ func (s *server) who(r *http.Request) (*person, error) {
 		l, ok := s.auth.valid(c.Value)
 		if !ok {
 			continue
-		}
-		if l.key == "" {
-			return &person{name: s.name, write: true}, nil
 		}
 		// With the cluster not answering one can go on looking at what is known here.
 		us, err := s.known.get(r, s.c)
@@ -280,22 +274,45 @@ func (s *server) getSession(w http.ResponseWriter, r *http.Request) {
 // check returns the login for a name and password, nil if they are wrong.
 func (s *server) check(r *http.Request, name, password string) (*login, *person, error) {
 	until := s.auth.now().Add(loginLast)
-	given := sha256.Sum256([]byte(password))
-	// The account in the configuration works also when no master does.
-	if name == s.name && s.password != nil && subtle.ConstantTimeCompare(given[:], s.password[:]) == 1 {
-		return &login{until: until}, &person{name: name, write: true}, nil
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
 	u, err := s.c.Login(ctx, name, password)
 	if meta.CodeOf(err) == meta.Denied {
-		return nil, nil, nil
-	} else if err != nil {
+		var made bool
+		if made, err = s.first(ctx, name, password); err != nil || !made {
+			return nil, nil, err
+		}
+		u, err = s.c.Login(ctx, name, password)
+	}
+	if err != nil {
 		return nil, nil, err
 	}
 	s.known.forget()
 	return &login{until, u.Key, u.Since}, &person{u.Name, u.UI == meta.UIWrite, u}, nil
 }
+
+// first makes the first user who may do everything, with the name and password in
+// the configuration, once somebody signs in with them. From then on that is a user
+// like others, and the configuration counts for nothing, unless nobody is left who
+// may do everything.
+func (s *server) first(ctx context.Context, name, password string) (bool, error) {
+	given := sha256.Sum256([]byte(password))
+	if name != s.name || s.password == nil || subtle.ConstantTimeCompare(given[:], s.password[:]) != 1 {
+		return false, nil
+	}
+	l, err := s.c.Users(ctx)
+	if err != nil || slices.ContainsFunc(l, mayAll) {
+		return false, err
+	}
+	n, err := s.c.PutAccount(ctx, meta.User{Name: name, Admin: true, UI: meta.UIWrite}, "", password, false)
+	if err != nil {
+		return false, err
+	}
+	s.log.Info("ui: made the first user, as the configuration says", "name", name, "key", n.User.Key)
+	return true, nil
+}
+
+func mayAll(u *meta.User) bool { return u.UI == meta.UIWrite }
 
 func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	var in struct {
@@ -316,9 +333,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.fail(w, r, err)
 	case retry > 0:
-		secs := int(retry/time.Second) + 1
-		w.Header().Set("Retry-After", strconv.Itoa(secs))
-		reply(w, http.StatusTooManyRequests, problem{"Too many wrong passwords. Try again in " + strconv.Itoa(secs) + " s."})
+		s.tooMany(w, retry)
 	case !ok:
 		s.log.Warn("ui login failed", "from", r.RemoteAddr)
 		reply(w, http.StatusUnauthorized, problem{"Wrong user name or password."})
@@ -327,6 +342,70 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		s.log.Info("ui login", "user", p.name, "from", r.RemoteAddr)
 		reply(w, http.StatusOK, session{Authenticated: true, Name: p.name, Write: p.write})
 	}
+}
+
+// changePassword is for who is signed in, whatever else they may do. All their
+// other logins end.
+func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
+	p, err := s.who(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var in struct {
+		Was      string `json:"was"`
+		Password string `json:"password"`
+	}
+	switch {
+	case p == nil:
+		reply(w, http.StatusUnauthorized, problem{"Sign in first."})
+		return
+	default:
+		err = input(r, &in)
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
+	// Somebody at a screen left alone must not be able to try many.
+	ok, retry, err := s.auth.try(address(r), func() (bool, error) {
+		if in.Was == "" {
+			return false, nil
+		}
+		err := s.c.ChangePassword(ctx, p.user.Key, in.Was, in.Password)
+		if meta.CodeOf(err) == meta.Denied {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	var u *meta.User
+	switch {
+	case err != nil:
+	case retry > 0:
+		s.tooMany(w, retry)
+		return
+	case !ok:
+		s.log.Warn("ui: wrong password when changing it", "name", p.name, "from", r.RemoteAddr)
+		err = &refusal{http.StatusForbidden, "That isn't your password now."}
+	default:
+		s.known.forget()
+		s.log.Info("ui: password changed", "name", p.name, "from", r.RemoteAddr)
+		u, err = s.c.Login(ctx, p.name, in.Password)
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	setCookie(w, r, s.auth.token(login{s.auth.now().Add(loginLast), u.Key, u.Since}), int(loginLast/time.Second))
+	reply(w, http.StatusOK, struct{}{})
+}
+
+func (s *server) tooMany(w http.ResponseWriter, retry time.Duration) {
+	secs := strconv.Itoa(int(retry/time.Second) + 1)
+	w.Header().Set("Retry-After", secs)
+	reply(w, http.StatusTooManyRequests, problem{"Too many wrong passwords. Try again in " + secs + " s."})
 }
 
 func (s *server) logout(w http.ResponseWriter, r *http.Request) {

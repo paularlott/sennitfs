@@ -14,7 +14,7 @@ bin/sennit dev
 
 This starts 3 masters, 4 chunk servers with 2 disks each, 2 S3 servers and 2 NFS servers, all on this machine and only reachable from it. It prints their addresses. Ctrl-C stops them. The data stays in `.dev`; delete that folder to start afresh. `bin/sennit dev --single` starts one process that does all of it once, with its data in `.dev-single`.
 
-- **Web UI:** http://127.0.0.1:7780, user `admin`, password `sennit`.
+- **Web UI:** http://127.0.0.1:7780, user `admin`, password `sennitfs`.
 - **Command line:**
 
   ```bash
@@ -70,7 +70,6 @@ To see a failover, find the active master with `status`, pause its process with 
 
    [ui]
    listen = "10.0.0.1:8080"
-   password_file = "/etc/sennitfs/ui-password"
    ```
 
    With three machines each has the same, with its own `name` and addresses, a copy of the cluster key, and in `masters` all three: `["node1=10.0.0.1:7700", "node2=10.0.0.2:7700", "node3=10.0.0.3:7700"]`.
@@ -98,16 +97,22 @@ To see a failover, find the active master with `status`, pause its process with 
    WantedBy=multi-user.target
    ```
 
-4. **Look at it**, make a bucket and somebody who may use it:
+4. **Make yourself a user** who may do everything. This prints a password for the web UI and keys for S3, once:
 
    ```bash
    export SENNIT_CONFIG=/etc/sennitfs/sennit.toml
+   sennit user create admin --admin --ui write
+   ```
+
+5. **Look at it**, make a bucket and somebody who may use it:
+
+   ```bash
    sennit status
    sennit bucket create photos
    sennit user create anna --write photos
    ```
 
-   This prints the user's S3 keys, once. All of it can be done in the web UI too.
+   All of this can be done in the web UI too. **The cluster key stays with the servers.** People and programs have keys of their own: for S3 those that were printed, for a mount or an NFS server a [token](users.md) (`sennit user token anna`).
 
 **With one machine nothing is there twice**, and `sennit status` and the web UI say so: if its disks are lost, all is lost. New buckets get one copy while all chunk servers are on one machine, and two after that. Use an address that other machines can reach from the start. To grow, start more machines with chunk servers, then [more masters](masters.md), and raise the copies: `sennit bucket set photos --copies 2`. The missing ones are made at once.
 

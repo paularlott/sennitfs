@@ -84,7 +84,7 @@ func dev(ctx context.Context, cmd *cli.Command) error {
 			c.Master = &app.MasterConfig{}
 			c.Chunks = &app.ChunksConfig{Disks: []string{filepath.Join(root, "m1", "disk1")}}
 			c.S3, c.NFS = &app.S3Config{Listen: at(90)}, &app.NFSConfig{Listen: at(95)}
-			c.UI = &app.UIConfig{Listen: at(80), Password: "sennit"}
+			c.UI = &app.UIConfig{Listen: at(80), Password: "sennitfs"}
 		})
 		masters, chunks, s3, nfs = 0, 0, 0, 0
 	}
@@ -92,7 +92,7 @@ func dev(ctx context.Context, cmd *cli.Command) error {
 		add(fmt.Sprintf("m%d", i+1), func(c *app.Config) {
 			c.Master = &app.MasterConfig{DownWait: app.Duration(30 * time.Second)}
 			if i == 0 {
-				c.UI = &app.UIConfig{Listen: at(80), Password: "sennit"}
+				c.UI = &app.UIConfig{Listen: at(80), Password: "sennitfs"}
 			}
 		})
 	}
@@ -218,7 +218,7 @@ func dev(ctx context.Context, cmd *cli.Command) error {
 				continue
 			}
 			fmt.Printf("\nSennitFS is running. Ctrl-C stops it; the data stays in %s\n\n", root)
-			fmt.Printf("  UI      http://%s  user: admin  password: sennit\n", at(80))
+			fmt.Printf("  UI      http://%s  user: admin  password: sennitfs\n", at(80))
 			for i := range s3 {
 				fmt.Printf("  S3      http://%s\n", at(90+i))
 			}

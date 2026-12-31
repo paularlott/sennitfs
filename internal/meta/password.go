@@ -21,9 +21,14 @@ const (
 	maxPassword = 1000 // bytes
 )
 
+// GoodPassword says whether a password is long enough, and not too long.
+func GoodPassword(p string) bool {
+	return utf8.RuneCountInString(p) >= minPassword && len(p) <= maxPassword
+}
+
 // HashPassword returns what is kept of a password: rounds, salt and hash.
 func HashPassword(p string) ([]byte, error) {
-	if utf8.RuneCountInString(p) < minPassword || len(p) > maxPassword {
+	if !GoodPassword(p) {
 		return nil, errf(Invalid, "a password has at least %d characters, and at most %d bytes", minPassword, maxPassword)
 	}
 	b := make([]byte, 4+saltSize)
@@ -89,3 +94,26 @@ func (s *State) Login(ctx context.Context, q *QLogin) (*User, error) {
 
 // Hide takes out what no answer may have.
 func (u *User) Hide() { u.Secret, u.Password = nil, nil }
+
+// NewPassword checks the password that a user had, and returns the command that
+// gives them the new one and changes nothing else.
+func (s *State) NewPassword(ctx context.Context, n *NewUser) (*PutUser, error) {
+	var name string
+	var was []byte
+	if err := s.View(func(v *View) error {
+		if u, ok := v.User(n.User.Key); ok && u.UI != "" {
+			name, was = u.Name, u.Password
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if _, err := s.Login(ctx, &QLogin{Name: name, Password: n.Was}); err != nil {
+		return nil, err
+	}
+	h, err := HashPassword(n.Password)
+	if err != nil {
+		return nil, err
+	}
+	return &PutUser{User: User{Key: n.User.Key, Password: h}, Was: was}, nil
+}

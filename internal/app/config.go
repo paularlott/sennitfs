@@ -216,9 +216,9 @@ type NFSConfig struct {
 
 type UIConfig struct {
 	Listen       string   `toml:"listen" usage:"address for the web UI"`
-	User         string   `toml:"user,omitempty" usage:"name of the account in this configuration, which may do everything in the web UI (default: admin)"`
+	User         string   `toml:"user,omitempty" usage:"name of the first user, who may do everything (default: admin)"`
 	Password     string   `toml:"password,omitempty"`
-	PasswordFile string   `toml:"password_file,omitempty" usage:"file with its password. Without one only users made with web UI access can sign in" path:"yes"`
+	PasswordFile string   `toml:"password_file,omitempty" usage:"file with the password of the first user, of at least 8 characters. That user is made when somebody signs in with it while nobody may do everything yet. After that it can be removed" path:"yes"`
 	TLS          bool     `toml:"tls,omitempty" usage:"HTTPS with a certificate that is made here. Clients have to trust https-authority.pem of the data folder, which is the same on all machines with the cluster key"`
 	TLSNames     []string `toml:"tls_names,omitempty" usage:"more names and addresses that clients reach it by, for that certificate"`
 	TLSCert      string   `toml:"tls_cert,omitempty" usage:"certificate file for the web UI" path:"yes"`
