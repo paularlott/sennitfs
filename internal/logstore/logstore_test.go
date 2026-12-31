@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -182,7 +183,10 @@ func TestOfOldVersion(t *testing.T) {
 	b := append(put(s.begin('S'), 640), 0, 1)
 	b = put(b, 64, 5) // the base
 	b = encodeWitness(append(b, 2, 'm', '2'), mlog.Witness{Promised: 576, Last: mlog.Position{Epoch: 64, Index: 7}})
-	if _, err := s.write(b, true); err != nil {
+	s.mu.Lock()
+	_, err = s.write(b, true)
+	s.mu.Unlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -388,5 +392,77 @@ func TestRoom(t *testing.T) {
 		if err := r.Restore(0); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func some(first uint64, n int, epoch uint64) (l []mlog.Entry) {
+	for i := range uint64(n) {
+		l = append(l, mlog.Entry{Index: first + i, Epoch: epoch, Data: make([]byte, 100)})
+	}
+	return l
+}
+
+// A disk that hangs has nobody wait for long, and what was given up doesn't count.
+func TestStuck(t *testing.T) {
+	for _, every := range []time.Duration{0, 10 * time.Millisecond} {
+		dir := t.TempDir()
+		s, err := Open(dir, Options{Every: every, Slow: 50 * time.Millisecond, FileSize: 4096})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Append(some(1, 5, 1)); err != nil {
+			t.Fatal(err)
+		}
+		hang := make(chan struct{})
+		var hangs atomic.Bool
+		s.mu.Lock()
+		s.bad = func() error {
+			if hangs.Load() {
+				<-hang
+			}
+			return nil
+		}
+		s.mu.Unlock()
+		hangs.Store(true)
+		began := time.Now()
+		if err := s.Append(some(6, 3, 1)); !errors.Is(err, mlog.ErrStuck) {
+			t.Fatal(err)
+		}
+		if err := s.SaveHard(mlog.HardState{Promised: 9}); !errors.Is(err, mlog.ErrStuck) {
+			t.Fatal(err)
+		}
+		if l, _ := s.Read(1, 1<<20); len(l) != 5 || s.Last().Index != 5 {
+			t.Error("what was given up is there:", len(l), s.Last())
+		}
+		if d := time.Since(began); d > time.Second {
+			t.Error("it took", d)
+		}
+		hangs.Store(false)
+		close(hang)
+		for began := time.Now(); ; time.Sleep(time.Millisecond) {
+			if err := s.Append(some(6, 200, 2)); err == nil {
+				break
+			} else if !errors.Is(err, mlog.ErrStuck) || time.Since(began) > 5*time.Second {
+				t.Fatal(err)
+			}
+		}
+		s.flushing.Store(time.Now().Add(-time.Minute).UnixNano())
+		if err := s.Append(some(206, 1, 2)); !errors.Is(err, mlog.ErrStuck) {
+			t.Error("while a flush hangs:", err)
+		}
+		s.flushing.Store(0)
+		if err := s.Append(some(206, 1, 2)); err != nil { // in another file
+			t.Fatal(err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if s, err = Open(dir, Options{Every: every}); err != nil {
+			t.Fatal(err)
+		}
+		if e, _ := s.EpochAt(6); e != 2 || s.Last().Index != 206 {
+			t.Error("after opening it again:", e, s.Last())
+		}
+		s.Close()
 	}
 }

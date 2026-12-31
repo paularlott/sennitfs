@@ -97,6 +97,9 @@ type store struct {
 	reserved uint64        // its size
 	noRoom   time.Time     // when that compacting lacks room was last said
 
+	// writing and flushing are since when that goes on, Unix ns, 0 when it doesn't.
+	writing, flushing atomic.Int64
+
 	coming atomic.Int64 // bytes of chunks on their way to the writer
 
 	sums *sums // for reading parts of chunks
@@ -170,6 +173,9 @@ func (o *Options) sizes(dir string) error {
 	}
 	if o.MinFree == 0 {
 		o.MinFree = min(1<<30, max(total/50, min(256<<20, total/10)))
+	}
+	if o.Slow == 0 {
+		o.Slow = 10 * time.Second
 	}
 	if o.PackSize == 0 {
 		// To compact a pack takes room for nearly all of it, and that has to come
@@ -658,11 +664,16 @@ func (s *store) writer() {
 				break more
 			}
 		}
+		s.writing.Store(time.Now().UnixNano())
+		if s.o.write != nil {
+			s.o.write()
+		}
 		err := s.write(ops)
 		// Nothing can be deleted without writing that down.
 		if errors.Is(err, ErrFull) && !slices.ContainsFunc(ops, func(o *op) bool { return o.kind == opPut }) && s.reserve.Release() {
 			err = s.write(ops)
 		}
+		s.writing.Store(0)
 		for _, o := range ops {
 			if err != nil {
 				o.err = err
@@ -870,10 +881,18 @@ func (s *store) flusher() {
 		case <-s.quit:
 			return
 		}
-		if err := s.flushNow(); err != nil {
+		s.flushing.Store(time.Now().UnixNano())
+		err := s.flushNow()
+		s.flushing.Store(0)
+		if err != nil {
 			s.breaks(err)
 		}
 	}
+}
+
+func (s *store) Stuck() bool {
+	long := func(at int64) bool { return at != 0 && time.Since(time.Unix(0, at)) > s.o.Slow }
+	return long(s.writing.Load()) || long(s.flushing.Load())
 }
 
 func (s *store) Sync() error {
@@ -912,12 +931,26 @@ func (s *store) flushNow() error {
 	return nil
 }
 
-// do hands something to the writer and waits for it.
+// do hands something to the writer and waits for it, though not for a disk that
+// hangs. Then it may be done later.
 func (s *store) do(o *op) error {
 	o.done = make(chan struct{})
-	s.ops <- o
-	<-o.done
-	return o.err
+	t := time.NewTimer(s.o.Slow)
+	defer t.Stop()
+	ops := s.ops
+	for {
+		select {
+		case ops <- o:
+			ops = nil
+		case <-o.done:
+			return o.err
+		case <-t.C:
+			if s.Stuck() {
+				return ErrStuck
+			}
+			t.Reset(time.Second) // there is much to do
+		}
+	}
 }
 
 func (s *store) enter() error {

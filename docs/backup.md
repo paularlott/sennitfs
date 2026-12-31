@@ -11,7 +11,7 @@ sennit master backup /backup/sennit.copy --keep 7 --config /etc/sennitfs/node1.t
 sennit master backup --chunk-servers --config /etc/sennitfs/node1.toml     # or on up to 3 chunk servers' disks, the last 3 kept
 ```
 
-Both can be given at once. The file has names, owners, S3 users and where chunks are, and no content. It is there whole or not at all, and the exit code says if it failed. It isn't encrypted (S3 secrets are), so keep it where only root can read. The cluster key isn't in it, and without that key it can't be used: **keep a copy of the key elsewhere too**.
+Both can be given at once. The file has names, owners, S3 users and where chunks are, and no content. All that was synced before the command began is in it: the active master first takes in the [journals](journals.md) of files that are being changed, and the command warns if it can't. It is there whole or not at all, and the exit code says if it failed. It isn't encrypted (S3 secrets are), so keep it where only root can read. The cluster key isn't in it, and without that key it can't be used: **keep a copy of the key elsewhere too**.
 
 **Set `unused_time` in `[master]` to more than the time between copies**, such as `"26h"` for a daily one. Content that no file uses any more is deleted after `unused_time`, 10 minutes by default, and some 10 minutes more. With the default, files changed or deleted after the copy come back without their content. What it costs is disk space: all that is overwritten or deleted in 26 hours stays that long, with all its copies. The command warns when the copy before is older than `unused_time`.
 

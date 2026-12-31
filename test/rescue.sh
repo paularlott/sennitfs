@@ -59,12 +59,26 @@ buckets() { s bucket list | awk '{print $1, $2, $3, $4, $5}'; }; buckets >bucket
 
 # An old disk, from before all that follows.
 stop m3; cp -a dev/m3 old-m3; run m3; ready 4
+# A database that is written all the time: its last changes are in a journal, which
+# only the chunk servers have.
+cat >lite.py <<'P'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute("pragma journal_mode=wal"); c.execute("pragma synchronous=full"); c.execute("create table t(id integer primary key, v text)")
+n = 0
+while True:
+    n += 1; c.execute("insert into t values(?, ?)", (n, "x" * 200)); print(n, flush=True)
+P
+python3 lite.py /a/demo/since.db >lite.out 2>/dev/null & lite=$!
+sleep 3; is "the database has a journal" "$([ "$(find dev -path '*/journals/*' -name boot | wc -l)" -ge 1 ] && echo yes)" yes
 out=$(s master backup copy --chunk-servers 2>&1); echo "note $out"; has "a copy in a file and on three machines" "$out" "copy, c"
 is "nobody else can read it" "$(stat -c %a copy)" 600
 is "three have it" "$(ls dev/c?/disk1/masters/*.copy | wc -l)" 3
-for i in 1 2 3; do sleep 1.1; s master backup copy --keep 2 --chunk-servers >/dev/null 2>&1; done
+for i in 1 2 3; do sleep 1.1; synced=$(tail -1 lite.out); s master backup copy --keep 2 --chunk-servers >/dev/null 2>&1; done
 is "older ones are kept, as many as asked for" "$(ls copy* | tr '\n' ' ')$(ls dev/c?/disk1/masters/* | wc -l)" "copy copy.1 6"
 if s master rescue copy --yes >out 2>&1; then echo "FAIL rescue over a master's data"; fails=1; else has "a master with data isn't rescued" "$(cat out)" "there is data of a master"; fi
+
+sleep 1; kill -9 $lite; wait $lite 2>/dev/null || true
 
 # What happens after the copy. A chunk server is away from here on.
 stop c4
@@ -85,6 +99,7 @@ is "three masters again" "$(s master list | cut -d= -f1 | tr '\n' ' ')" "m1 m2 m
 
 mounted /b; sums /b >after
 if cmp before after; then echo "ok every file is as it was at the copy, by content, owner, mode and time"; else diff before after | head; fails=1; fi
+cp /b/demo/since.db* .; has "a database has all that was synced before the copy" "$(python3 -c "import sqlite3; c = sqlite3.connect('since.db'); print(c.execute('pragma integrity_check').fetchone()[0], c.execute('select count(*) >= $synced and count(*) = max(id), count(*), $synced from t').fetchone())" 2>&1)" "ok (1,"
 is "what was made since is gone" "$(ls -d /b/demo/since 2>&1 | grep -c "No such")" 1
 is "buckets" "$(buckets)" "$(cat buckets)"
 is "S3 users" "$(s user list)" "$(cat users)"

@@ -37,6 +37,7 @@ var (
 	ErrMismatch = errors.New("chunkstore: data doesn't match its hash")
 	ErrTooLarge = errors.New("chunkstore: chunk is too large")
 	ErrFull     = errors.New("chunkstore: disk is full")
+	ErrStuck    = errors.New("chunkstore: the disk doesn't answer")
 	ErrLocked   = errors.New("chunkstore: directory is in use by another process")
 	ErrClosed   = errors.New("chunkstore: store is closed")
 )
@@ -126,8 +127,11 @@ type Options struct {
 	// PackSize is about how large each pack gets: 512 MiB, or what there is always
 	// room for to compact one, on a small disk.
 	PackSize int64
+	// Slow is how long a write may take before the disk is Stuck (10 s).
+	Slow time.Duration
 
 	files vfs.FS // of the index, for tests
+	write func() // called before each write, for tests
 }
 
 // Store keeps chunks on one disk. All methods can be used concurrently.
@@ -160,6 +164,9 @@ type Store interface {
 	Usage() (Usage, error)
 	// Room returns ErrFull if there is none for another n bytes.
 	Room(n int) error
+	// Stuck says that the disk hasn't come to an end with a write for long. Put
+	// returns ErrStuck then, and the chunk may still get there.
+	Stuck() bool
 	// Sync returns once all that was stored before is on the disk.
 	Sync() error
 	// Reclaim compacts the packs it is worth it for. Other calls can go on

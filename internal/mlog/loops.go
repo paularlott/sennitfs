@@ -2,7 +2,6 @@ package mlog
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -145,7 +144,7 @@ func (n *Node) applySome() (more bool, err error) {
 			err = n.cfg.Storage.Compact(last - n.cfg.KeepEntries)
 			n.mu.Unlock()
 		}
-		if err != nil && !errors.Is(err, ErrNoRoom) { // the log only stays longer then
+		if err != nil && !passing(err) { // the log only stays longer then
 			return false, err
 		}
 	}
@@ -169,7 +168,7 @@ func (n *Node) pullSnapshotLocked(peer Member) {
 	n.spawn(func() {
 		if err := n.takeSnapshot(n.ctx, peer); err != nil {
 			n.log.Warn("copying the state failed", "from", peer.ID, "error", err)
-			if errors.Is(err, ErrNoRoom) {
+			if passing(err) {
 				n.sleep(10 * time.Second)
 			}
 		}
@@ -199,7 +198,7 @@ func (n *Node) takeSnapshot(ctx context.Context, peer Member) error {
 		n.mu.Lock()
 		err := n.fitLog(at)
 		n.mu.Unlock()
-		if !errors.Is(err, ErrNoRoom) {
+		if !passing(err) {
 			n.unfit = false
 			if err == nil {
 				n.log.Info("took a copy of the state", "from", peer.ID, "at", at)
@@ -402,7 +401,7 @@ func (n *Node) joinLoop() {
 		if err == nil && target != nil {
 			n.pull(answers, *target)
 		}
-		if errors.Is(err, ErrNoRoom) {
+		if passing(err) {
 			done = false // there may be some later
 		} else if err != nil {
 			n.log.Error("starting failed", "error", err)

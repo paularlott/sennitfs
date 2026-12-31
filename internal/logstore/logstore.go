@@ -73,7 +73,14 @@ type Store struct {
 	size    int64
 	minFree uint64
 
-	// Held by writers, and by whatever reads the fields below.
+	turn     chan struct{} // who writes has it: see limited
+	late     bool          // with turn: nobody waits for that any more. Under mu
+	stuck    atomic.Bool   // the same, and it still goes on
+	slow     time.Duration
+	flushing atomic.Int64 // since when flushLoop does, Unix ns, 0 when not
+
+	// Held by writers, though not while they wait for the disk, and by whatever
+	// reads the fields below. Only who has the turn changes them.
 	mu     sync.RWMutex
 	files  []*segment // the last one is written to
 	end    int64      // of what is in it
@@ -113,7 +120,10 @@ type Options struct {
 	Reserve *room.Reserve
 	// FileSize is about how large each file is (64 MiB).
 	FileSize int64
-	boot     string // of this machine, for tests
+	// Slow is how long a write may take (10 s). Then the one who waits for it gets
+	// mlog.ErrStuck.
+	Slow time.Duration
+	boot string // of this machine, for tests
 }
 
 // doubt is what may be wrong with a log, found when it is opened. It is saved in
@@ -140,6 +150,9 @@ func Open(dir string, o Options) (*Store, error) {
 	if o.FileSize == 0 {
 		o.FileSize = 64 << 20
 	}
+	if o.Slow == 0 {
+		o.Slow = 10 * time.Second
+	}
 	if o.boot == "" {
 		o.boot = bootID()
 	}
@@ -147,7 +160,7 @@ func Open(dir string, o Options) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{dir: dir, log: o.Logger, every: o.Every, size: o.FileSize, minFree: o.MinFree, reserve: o.Reserve, bad: func() error { return nil },
-		wit: map[string]mlog.Witness{}, stop: make(chan struct{})}
+		wit: map[string]mlog.Witness{}, stop: make(chan struct{}), turn: make(chan struct{}, 1), slow: o.Slow}
 	// While the log may hold what isn't flushed, a file says on which boot of
 	// the machine. A process that is killed loses nothing: the system has it.
 	mark := filepath.Join(dir, "unflushed")
@@ -181,7 +194,10 @@ func Open(dir string, o Options) (*Store, error) {
 		s.exists = true
 	}
 	if len(s.files) == 0 || s.doubt != none || s.end >= s.size {
-		if err := s.roll(); err != nil {
+		s.mu.Lock()
+		err := s.roll()
+		s.mu.Unlock()
+		if err != nil {
 			s.closeFiles()
 			return nil, err
 		}
@@ -276,7 +292,9 @@ func (s *Store) flushLoop() {
 		if !dirty {
 			continue
 		}
+		s.flushing.Store(time.Now().UnixNano())
 		err := flush(f.f)
+		s.flushing.Store(0)
 		s.mu.Lock()
 		if err == nil {
 			s.safe = last
@@ -285,6 +303,60 @@ func (s *Store) flushLoop() {
 		}
 		s.mu.Unlock()
 	}
+}
+
+// limited has fn write, with mu held, and waits for it only so long. A disk that
+// hangs would otherwise have the master wait with all it knows locked: it could
+// neither work nor make way for another. What fn wrote then doesn't count, even if
+// it gets to the disk later: the next frame goes over it, as after a crash. Until
+// fn is done nothing else is written.
+func (s *Store) limited(fn func() error) error {
+	if at := s.flushing.Load(); s.stuck.Load() || at != 0 && time.Since(time.Unix(0, at)) > s.slow {
+		return mlog.ErrStuck
+	}
+	t := time.NewTimer(s.slow)
+	defer t.Stop()
+	select {
+	case s.turn <- struct{}{}:
+	case <-t.C:
+		return mlog.ErrStuck
+	}
+	done := make(chan error, 1)
+	go func() {
+		s.mu.Lock()
+		err := fn()
+		if s.late {
+			s.log.Warn("the disk of the log answers again", "in", s.dir)
+		}
+		s.late = false
+		s.stuck.Store(false)
+		done <- err
+		s.mu.Unlock()
+		<-s.turn
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-t.C:
+	}
+	s.mu.Lock() // fn doesn't hold it while it waits for the disk
+	defer s.mu.Unlock()
+	select {
+	case err := <-done: // just now
+		return err
+	default:
+	}
+	s.late = true
+	s.stuck.Store(true)
+	s.log.Error("the disk of the log doesn't answer", "in", s.dir, "for", s.slow)
+	return mlog.ErrStuck
+}
+
+// disk does something that can take long, without mu.
+func (s *Store) disk(fn func() error) error {
+	s.mu.Unlock()
+	defer s.mu.Lock()
+	return fn()
 }
 
 // breaks ends all writing. After a flush failed, trying again may succeed
@@ -581,10 +653,13 @@ func (s *Store) write(b []byte, now bool) (at int64, err error) {
 		_, err := f.f.WriteAt(b, at)
 		return err
 	}
-	err = put()
-	if room.Lacks(err) && s.reserve.Release() {
-		err = put()
-	}
+	err = s.disk(func() error {
+		err := put()
+		if room.Lacks(err) && s.reserve.Release() {
+			err = put()
+		}
+		return err
+	})
 	if room.Lacks(err) {
 		// Some of it may be there, which doesn't count, as after a crash. The next
 		// frame has the same number and goes over it.
@@ -594,9 +669,14 @@ func (s *Store) write(b []byte, now bool) (at int64, err error) {
 		return 0, s.breaks(err)
 	}
 	if now || s.every == 0 {
-		if err := flush(f.f); err != nil {
+		if err := s.disk(func() error { return flush(f.f) }); err != nil {
 			return 0, s.breaks(err)
 		}
+	}
+	if s.late {
+		return 0, mlog.ErrStuck
+	}
+	if now || s.every == 0 {
 		s.dirty, s.safe = false, s.last
 	} else {
 		s.dirty = true
@@ -610,23 +690,26 @@ func (s *Store) write(b []byte, now bool) (at int64, err error) {
 // the last can lack anything.
 func (s *Store) roll() error {
 	if len(s.files) > 0 {
-		if err := flush(s.files[len(s.files)-1].f); err != nil {
+		f := s.files[len(s.files)-1].f
+		if err := s.disk(func() error { return flush(f) }); err != nil {
 			return s.breaks(err)
 		}
 	}
 	seg := &segment{path: s.name(s.next), first: s.next}
-	spare := filepath.Join(s.dir, "spare")
-	err := os.Rename(spare, seg.path)
-	if err == nil {
-		seg.f, err = os.OpenFile(seg.path, os.O_RDWR, 0)
-	} else if errors.Is(err, os.ErrNotExist) {
-		seg.f, err = os.OpenFile(seg.path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
-		if err == nil && s.every == 0 {
-			if err = fill(seg.f, s.size); room.Lacks(err) {
-				err = seg.f.Truncate(0) // it is only slower without
+	err := s.disk(func() (err error) {
+		err = os.Rename(filepath.Join(s.dir, "spare"), seg.path)
+		if err == nil {
+			seg.f, err = os.OpenFile(seg.path, os.O_RDWR, 0)
+		} else if errors.Is(err, os.ErrNotExist) {
+			seg.f, err = os.OpenFile(seg.path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+			if err == nil && s.every == 0 {
+				if err = fill(seg.f, s.size); room.Lacks(err) {
+					err = seg.f.Truncate(0) // it is only slower without
+				}
 			}
 		}
-	}
+		return err
+	})
 	if err != nil {
 		if seg.f != nil {
 			seg.f.Close()
@@ -652,7 +735,7 @@ func (s *Store) roll() error {
 		b = encodeWitness(b, s.wit[p])
 	}
 	if _, err := s.write(b, true); err != nil {
-		if errors.Is(err, mlog.ErrNoRoom) { // on in the file before, for now
+		if errors.Is(err, mlog.ErrNoRoom) || errors.Is(err, mlog.ErrStuck) { // on in the file before, for now
 			s.files, s.end = s.files[:len(s.files)-1], was
 			seg.f.Close()
 			if e := os.Remove(seg.path); e != nil {
@@ -661,7 +744,7 @@ func (s *Store) roll() error {
 		}
 		return err
 	}
-	if err := syncDir(s.dir); err != nil {
+	if err := s.disk(func() error { return syncDir(s.dir) }); err != nil {
 		return s.breaks(err)
 	}
 	s.tidy()
@@ -685,18 +768,18 @@ func fill(f *os.File, size int64) error {
 func (s *Store) tidy() {
 	for len(s.files) > 1 && s.files[0].last <= s.base.Index {
 		old := s.files[0]
-		old.f.Close()
-		spare := filepath.Join(s.dir, "spare")
-		_, err := os.Stat(spare)
-		if fi, e := os.Stat(old.path); s.every == 0 && errors.Is(err, os.ErrNotExist) && e == nil && fi.Size() >= s.size {
-			err = os.Rename(old.path, spare)
-		} else {
-			err = os.Remove(old.path)
-		}
-		if err != nil {
+		s.files = s.files[1:]
+		if err := s.disk(func() error {
+			old.f.Close()
+			spare := filepath.Join(s.dir, "spare")
+			_, err := os.Stat(spare)
+			if fi, e := os.Stat(old.path); s.every == 0 && errors.Is(err, os.ErrNotExist) && e == nil && fi.Size() >= s.size {
+				return os.Rename(old.path, spare)
+			}
+			return os.Remove(old.path)
+		}); err != nil {
 			s.log.Warn("removing an old part of the log", "file", old.path, "error", err)
 		}
-		s.files = s.files[1:]
 	}
 }
 
@@ -754,97 +837,97 @@ func (s *Store) Load() (hs mlog.HardState, exists bool, err error) {
 }
 
 func (s *Store) SaveHard(h mlog.HardState) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, err := s.write(encodeHard(s.begin('H'), h), true); err != nil {
-		return err
-	}
-	s.hard, s.exists = h, true
-	return nil
+	return s.limited(func() error {
+		if _, err := s.write(encodeHard(s.begin('H'), h), true); err != nil {
+			return err
+		}
+		s.hard, s.exists = h, true
+		return nil
+	})
 }
 
 func (s *Store) Append(entries []mlog.Entry) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	first := entries[0].Index
-	if first <= s.base.Index || first > s.last.Index+1 {
-		return fmt.Errorf("entry %d doesn't fit a log from %v to %v", first, s.base, s.last)
-	}
-	if s.end >= s.size {
-		if err := s.roll(); err != nil {
+	return s.limited(func() error {
+		first := entries[0].Index
+		if first <= s.base.Index || first > s.last.Index+1 {
+			return fmt.Errorf("entry %d doesn't fit a log from %v to %v", first, s.base, s.last)
+		}
+		if s.end >= s.size {
+			if err := s.roll(); err != nil {
+				return err
+			}
+		}
+		b := s.begin('E')
+		places, set := make([]place, len(entries)), false
+		for i, e := range entries {
+			if e.Index != first+uint64(i) {
+				return fmt.Errorf("entry %d is out of order", e.Index)
+			}
+			b = put(b, e.Index, e.Epoch)
+			sum := crc32.Checksum(e.Data, table)
+			size := uint32(len(e.Data))
+			if e.Set {
+				size, set = size|isSet, true
+			}
+			b = binary.BigEndian.AppendUint32(b, size)
+			b = binary.BigEndian.AppendUint32(b, sum)
+			places[i] = place{at: int64(len(b)) - headSize, size: uint32(len(e.Data)), sum: sum, set: e.Set}
+			b = append(b, e.Data...)
+		}
+		at, err := s.write(b, set)
+		if err != nil {
 			return err
 		}
-	}
-	b := s.begin('E')
-	places, set := make([]place, len(entries)), false
-	for i, e := range entries {
-		if e.Index != first+uint64(i) {
-			return fmt.Errorf("entry %d is out of order", e.Index)
+		s.cut(first)
+		for i, e := range entries {
+			places[i].file = s.files[len(s.files)-1]
+			places[i].at += at
+			s.extend(mlog.Position{Epoch: e.Epoch, Index: e.Index}, places[i])
 		}
-		b = put(b, e.Index, e.Epoch)
-		sum := crc32.Checksum(e.Data, table)
-		size := uint32(len(e.Data))
-		if e.Set {
-			size, set = size|isSet, true
-		}
-		b = binary.BigEndian.AppendUint32(b, size)
-		b = binary.BigEndian.AppendUint32(b, sum)
-		places[i] = place{at: int64(len(b)) - headSize, size: uint32(len(e.Data)), sum: sum, set: e.Set}
-		b = append(b, e.Data...)
-	}
-	at, err := s.write(b, set)
-	if err != nil {
-		return err
-	}
-	s.cut(first)
-	for i, e := range entries {
-		places[i].file = s.files[len(s.files)-1]
-		places[i].at += at
-		s.extend(mlog.Position{Epoch: e.Epoch, Index: e.Index}, places[i])
-	}
-	return nil
+		return nil
+	})
 }
 
 func (s *Store) Read(index uint64, maxBytes int) (out []mlog.Entry, err error) {
+	// Where they all are at one moment, and then they are read without mu.
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if index <= s.base.Index || index > s.last.Index {
-		return nil, nil
-	}
-	// Entries that follow each other in a file are read together.
-	for size := 0; index <= s.last.Index && (len(out) == 0 || size < maxBytes); {
+	var at []place
+	var epochs []uint64
+	first := index
+	for size := 0; index > s.base.Index && index <= s.last.Index && (len(at) == 0 || size < maxBytes); index++ {
 		p := s.places[index-s.base.Index-1]
-		n, end := 0, p.at
-		for i := index - s.base.Index - 1; i < uint64(len(s.places)); i++ {
-			q := s.places[i]
-			if q.file != p.file || q.at-end > 1024 || q.at < end || (n > 0 || len(out) > 0) && size+int(q.size)+16 > maxBytes {
-				break
-			}
-			n++
-			end = q.at + int64(q.size)
-			size += int(q.size) + 16
-		}
-		if n == 0 {
+		if size += int(p.size) + 16; len(at) > 0 && size > maxBytes {
 			break
 		}
-		b := make([]byte, end-p.at)
+		epoch, _ := s.epochAt(index)
+		at, epochs = append(at, p), append(epochs, epoch)
+	}
+	s.mu.RUnlock()
+	for len(out) < len(at) {
+		// Entries that follow each other in a file are read together.
+		l := at[len(out):]
+		n, end := 1, l[0].at+int64(l[0].size)
+		for n < len(l) && l[n].file == l[0].file && l[n].at >= end && l[n].at-end <= 1024 {
+			end = l[n].at + int64(l[n].size)
+			n++
+		}
+		b := make([]byte, end-l[0].at)
 		if len(b) > 0 {
-			if _, err := p.file.f.ReadAt(b, p.at); err != nil {
-				return nil, fmt.Errorf("entry %d: %w", index, err)
+			if _, err := l[0].file.f.ReadAt(b, l[0].at); errors.Is(err, os.ErrClosed) {
+				return nil, nil // compacted meanwhile
+			} else if err != nil {
+				return nil, fmt.Errorf("entry %d: %w", first+uint64(len(out)), err)
 			}
 		}
-		for range n {
-			q := s.places[index-s.base.Index-1]
-			epoch, _ := s.epochAt(index)
-			e := mlog.Entry{Index: index, Epoch: epoch, Set: q.set}
+		for _, q := range l[:n] {
+			e := mlog.Entry{Index: first + uint64(len(out)), Epoch: epochs[len(out)], Set: q.set}
 			if q.size > 0 {
-				e.Data = b[q.at-p.at:][:q.size:q.size]
+				e.Data = b[q.at-l[0].at:][:q.size:q.size]
 			}
 			if crc32.Checksum(e.Data, table) != q.sum {
-				return nil, fmt.Errorf("entry %d is damaged", index)
+				return nil, fmt.Errorf("entry %d is damaged", e.Index)
 			}
 			out = append(out, e)
-			index++
 		}
 	}
 	return out, nil
@@ -886,33 +969,33 @@ func (s *Store) Flushed() mlog.Position {
 func (s *Store) Base() mlog.Position { s.mu.RLock(); defer s.mu.RUnlock(); return s.base }
 
 func (s *Store) Compact(index uint64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if index <= s.base.Index {
+	return s.limited(func() error {
+		if index <= s.base.Index {
+			return nil
+		}
+		epoch, ok := s.epochAt(index)
+		if !ok {
+			return fmt.Errorf("compacting to %d, beyond %v", index, s.last)
+		}
+		base := mlog.Position{Epoch: epoch, Index: index}
+		if _, err := s.write(put(s.begin('C'), base.Epoch, base.Index), true); err != nil {
+			return err
+		}
+		s.compacted(base)
+		s.tidy()
 		return nil
-	}
-	epoch, ok := s.epochAt(index)
-	if !ok {
-		return fmt.Errorf("compacting to %d, beyond %v", index, s.last)
-	}
-	base := mlog.Position{Epoch: epoch, Index: index}
-	if _, err := s.write(put(s.begin('C'), base.Epoch, base.Index), true); err != nil {
-		return err
-	}
-	s.compacted(base)
-	s.tidy()
-	return nil
+	})
 }
 
 func (s *Store) Reset(base mlog.Position) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, err := s.write(put(s.begin('R'), base.Epoch, base.Index), true); err != nil {
-		return err
-	}
-	s.reset(base)
-	s.tidy()
-	return nil
+	return s.limited(func() error {
+		if _, err := s.write(put(s.begin('R'), base.Epoch, base.Index), true); err != nil {
+			return err
+		}
+		s.reset(base)
+		s.tidy()
+		return nil
+	})
 }
 
 func (s *Store) reset(base mlog.Position) {
@@ -923,13 +1006,13 @@ func (s *Store) reset(base mlog.Position) {
 }
 
 func (s *Store) SaveWitness(peer string, w mlog.Witness) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, err := s.write(append(encodeWitness(s.begin('W'), w), peer...), false); err != nil {
-		return err
-	}
-	s.wit[peer] = w
-	return nil
+	return s.limited(func() error {
+		if _, err := s.write(append(encodeWitness(s.begin('W'), w), peer...), false); err != nil {
+			return err
+		}
+		s.wit[peer] = w
+		return nil
+	})
 }
 
 func (s *Store) Witness(peer string) (mlog.Witness, bool) {

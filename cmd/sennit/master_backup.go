@@ -89,7 +89,20 @@ func backup(ctx context.Context, cmd *cli.Command) error {
 	}
 	defer os.Remove(tmp.Name()) // unless it was renamed
 	defer tmp.Close()
-	r, err := remote.Caller.Do(ctx, http.MethodGet, peers[at].Addr, "/master/copy", nil)
+	var settled wire.Settled
+	err = nil
+	for range len(peers) + 2 { // which one is active may not be known yet
+		var e *meta.Error
+		if err = remote.Ask(ctx, "/master/settle", struct{}{}, &settled); err == nil || errors.As(err, &e) && e.Code != meta.NotActive && e.Code != meta.Unavailable {
+			break
+		}
+	}
+	if err != nil { // no master is active, or it is of an older version
+		fmt.Fprintln(os.Stderr, "WARNING: the last synced changes of files that are being changed in small steps, such as databases, may be missing from the copy:", err)
+	} else if settled.Left > 0 {
+		fmt.Fprintf(os.Stderr, "WARNING: the copy lacks the last synced changes of %d files that are being changed: see the log of the active master\n", settled.Left)
+	}
+	r, err := remote.Caller.Do(ctx, http.MethodGet, peers[at].Addr, fmt.Sprintf("/master/copy?after=%d", settled.At), nil)
 	if err != nil {
 		return fmt.Errorf("master %s: %w", from, err)
 	}

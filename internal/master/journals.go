@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/paularlott/sennitfs/internal/client"
@@ -11,6 +13,31 @@ import (
 	"github.com/paularlott/sennitfs/internal/meta"
 	"github.com/paularlott/sennitfs/internal/wire"
 )
+
+// takeAll takes in all journals there are, for a copy of the state: they are on the
+// chunk servers, where they are deleted once they were taken in, and what is only
+// in them wouldn't be in the copy.
+func (t *term) takeAll(ctx context.Context) (*wire.Settled, error) {
+	var l []*meta.Journal
+	if err := t.view(func(v *meta.View) error { l = v.Journals(); return nil }); err != nil {
+		return nil, err
+	}
+	var left atomic.Int64
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 8)
+	for _, j := range l {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			if err := t.keeper.TakeIn(ctx, j.Ino); err != nil {
+				left.Add(1)
+				t.log.Warn("a copy of the metadata will lack a file's last changes", "file", j.Ino, "error", err)
+			}
+		})
+	}
+	wg.Wait()
+	return &wire.Settled{At: t.m.state.Applied().Index, Left: int(left.Load())}, ctx.Err()
+}
 
 // journals is this term's keeper of files' journals.
 func (t *term) newKeeper() *journal.Keeper {

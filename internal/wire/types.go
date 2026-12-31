@@ -53,6 +53,13 @@ type (
 		Problems []string
 	}
 
+	// Settled answers /master/settle: the active master has taken in the journals
+	// there were. What they had is in the log up to At.
+	Settled struct {
+		At   uint64
+		Left int // files whose journals couldn't be taken in
+	}
+
 	// QDamaged asks the active master which files can't be read now, as no chunk
 	// server that is up has some chunk of theirs. /master/damaged -> Damaged
 	QDamaged struct{ Max int }

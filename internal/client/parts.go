@@ -304,6 +304,9 @@ func fromAny[T any](ctx context.Context, c *Client, copies []meta.Copy, try func
 }
 
 func unreadable(h meta.Hash, copies int, err error) error {
+	if copies == 0 { // not one on a server that is down either, so waiting is in vain
+		return &meta.Error{Code: meta.Lost, Text: fmt.Sprintf("chunk %s is lost: there is no copy of it on any disk", h)}
+	}
 	return &meta.Error{Code: meta.Unavailable, Text: fmt.Sprintf("chunk %s can't be read from any of %d copies: %v", h, copies, err)}
 }
 

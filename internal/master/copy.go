@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -207,9 +208,16 @@ func restoreCopy(dir, id, addr string, f *os.File, info *CopyInfo, log *slog.Log
 	return at, hard, errors.Join(err, s.Close())
 }
 
-// serveCopy answers with a copy.
+// serveCopy answers with a copy, which has the log up to "after".
 func (m *Master) serveCopy(w http.ResponseWriter, r *http.Request) {
 	begun := time.Now()
+	after, _ := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64)
+	for m.state.Applied().Index < after {
+		if time.Since(begun) > 10*time.Second || !sleep(r.Context(), 10*time.Millisecond) {
+			wire.Fail(w, &meta.Error{Code: meta.Unavailable, Text: "this master is behind the active one"})
+			return
+		}
+	}
 	if err := WriteCopy(patient{w, http.NewResponseController(w)}, m.cfg.Keys, m.cfg.ID, m.state); err != nil {
 		m.log.Warn("sending a copy of the metadata", "error", err)
 		panic(http.ErrAbortHandler) // so that it doesn't look complete

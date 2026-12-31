@@ -108,6 +108,13 @@ type Storage interface {
 // isn't known what is on the disk.
 var ErrNoRoom = errors.New("no room on the master's disk")
 
+// ErrStuck is what Storage returns when the disk doesn't answer. What was to be
+// written doesn't count, but can be there after a restart.
+var ErrStuck = errors.New("the master's disk doesn't answer")
+
+// passing says that an error is no reason to end this master's part for good.
+func passing(err error) bool { return errors.Is(err, ErrNoRoom) || errors.Is(err, ErrStuck) }
+
 // Room is how much of it there is on a disk, or on enough of the masters' disks.
 type Room int
 

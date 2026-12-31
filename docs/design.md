@@ -632,11 +632,13 @@ Few writes and flushes are wanted, as consumer SSDs are slow at flushing (fsync)
 | A process is killed or crashes, anywhere | Nothing lost | Nothing lost |
 | **One machine** loses power, crashes or is destroyed | **Nothing lost** | Nothing lost |
 | One disk is lost | Nothing lost | Nothing lost |
-| **Most or all machines lose power at the same moment** | **Up to about the last second of changes can be gone.** Older files are untouched | Nothing lost, if the disks are honest about flushing |
+| **Most or all machines lose power at the same moment** | **Up to about the last second of changes can be gone.** A database written in it may be damaged, and a file made or replaced in it unreadable. Files that weren't changed are untouched | Nothing lost, if the disks are honest about flushing |
 | All masters are lost for good | All that was done since the last `sennit master backup`, or everything without one | The same |
 | As many machines as copies are lost for good at once. For what was just written: as write copies | Chunks that were only on those | The same |
 
-What is saved first doesn't matter for the last second: after such a cut the masters go back to the newest log any of them has. Chunks that this log refers to and that didn't reach a disk are found by the check after every start, and reported.
+What is saved first doesn't matter for the last second: after such a cut the masters go back to the newest log any of them has. Chunks that this log refers to and that didn't reach a disk are found by the check after every start, and reported. The log, the chunks and the journals each go back to when they were flushed last, which isn't the same moment. So what is left needn't be a state that a file ever had, as a database expects.
+
+**A disk that hangs** is worse than one that fails, as nothing says so. After 10 seconds without an answer a master with such a disk gives up being active, and a chunk server reports the disk as failed and takes nothing more on it. Until then writes wait. When the disk answers again it is used again. What a master was writing then doesn't count, and the next entry goes over it.
 
 **A UPS that shuts the machines down closes this gap**, as a proper stop flushes everything. The other way is `"0s"`. What it costs is in [benchmarks.md](benchmarks.md).
 

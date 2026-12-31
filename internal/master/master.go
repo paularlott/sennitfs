@@ -396,6 +396,13 @@ func (m *Master) Register(mux *http.ServeMux) {
 		return c, m.state.View(func(v *meta.View) error { c.Problems = v.Check(); return nil })
 	})
 	mux.HandleFunc("GET /master/copy", m.serveCopy)
+	wire.Handle(mux, "/master/settle", func(ctx context.Context, _ *struct{}) (any, error) {
+		t, err := m.willing(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return t.takeAll(ctx)
+	})
 	wire.Handle(mux, "/master/damaged", func(ctx context.Context, q *wire.QDamaged) (any, error) {
 		t, err := m.willing(ctx)
 		if err != nil {

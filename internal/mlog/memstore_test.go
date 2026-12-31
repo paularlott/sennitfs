@@ -23,6 +23,10 @@ type memStorage struct {
 	wit     map[string]Witness
 	dead    bool
 	full    bool // there is no room for anything
+	stuck   bool // it doesn't answer
+	// after is the disk as it is when a write that was given up got there all the
+	// same. The next write goes over it. Who opens the disk before that finds it.
+	after *memStorage
 
 	// What a power cut leaves for certain.
 	wasBase    Position
@@ -80,7 +84,10 @@ func newMemStorage() *memStorage { return &memStorage{wit: map[string]Witness{}}
 func (s *memStorage) copy() *memStorage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return &memStorage{full: s.full, exists: s.exists, hs: s.hs, base: s.base, entries: slices.Clone(s.entries), wit: maps.Clone(s.wit),
+	if s.after != nil {
+		s = s.after
+	}
+	return &memStorage{full: s.full, stuck: s.stuck, exists: s.exists, hs: s.hs, base: s.base, entries: slices.Clone(s.entries), wit: maps.Clone(s.wit),
 		wasBase: s.wasBase, wasEntries: s.wasEntries, wasWit: s.wasWit}
 }
 
@@ -94,7 +101,30 @@ func (s *memStorage) Room() Room {
 	return Little
 }
 func (s *memStorage) fill(full bool) { s.mu.Lock(); s.full = full; s.mu.Unlock() }
-func (s *memStorage) kill()          { s.mu.Lock(); s.dead = true; s.mu.Unlock() }
+func (s *memStorage) hang(is bool)   { s.mu.Lock(); s.stuck = is; s.mu.Unlock() }
+
+// can says why something can't be written. With a disk that hangs, it does what is
+// to be done to a copy of the disk.
+func (s *memStorage) can(do func(*memStorage) error) error {
+	switch {
+	case s.dead:
+		return errDead
+	case s.full:
+		return ErrNoRoom
+	case s.stuck && s.after == nil:
+		c := &memStorage{exists: s.exists, hs: s.hs, base: s.base, entries: slices.Clone(s.entries), wit: maps.Clone(s.wit),
+			wasBase: s.wasBase, wasEntries: s.wasEntries, wasWit: s.wasWit}
+		if err := do(c); err == nil {
+			c.stuck, s.after = true, c
+		}
+		return ErrStuck
+	case s.stuck:
+		return ErrStuck
+	}
+	s.after = nil
+	return nil
+}
+func (s *memStorage) kill() { s.mu.Lock(); s.dead = true; s.mu.Unlock() }
 func (s *memStorage) Load() (HardState, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -103,11 +133,8 @@ func (s *memStorage) Load() (HardState, bool, error) {
 func (s *memStorage) SaveHard(h HardState) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.dead {
-		return errDead
-	}
-	if s.full {
-		return ErrNoRoom
+	if err := s.can(func(c *memStorage) error { return c.SaveHard(h) }); err != nil {
+		return err
 	}
 	if h.Promised < s.hs.Promised {
 		panic("promise went down")
@@ -125,11 +152,8 @@ func (s *memStorage) lastL() Position {
 func (s *memStorage) Append(es []Entry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.dead {
-		return errDead
-	}
-	if s.full {
-		return ErrNoRoom
+	if err := s.can(func(c *memStorage) error { return c.Append(es) }); err != nil {
+		return err
 	}
 	if es[0].Index <= s.base.Index || es[0].Index > s.lastL().Index+1 {
 		panic(fmt.Sprintf("append at %d, log is %v..%v", es[0].Index, s.base, s.lastL()))
@@ -170,11 +194,8 @@ func (s *memStorage) Base() Position { s.mu.Lock(); defer s.mu.Unlock(); return 
 func (s *memStorage) Compact(i uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.dead {
-		return errDead
-	}
-	if s.full {
-		return ErrNoRoom
+	if err := s.can(func(c *memStorage) error { return c.Compact(i) }); err != nil {
+		return err
 	}
 	if i <= s.base.Index {
 		return nil
@@ -188,11 +209,8 @@ func (s *memStorage) Compact(i uint64) error {
 func (s *memStorage) Reset(b Position) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.dead {
-		return errDead
-	}
-	if s.full {
-		return ErrNoRoom
+	if err := s.can(func(c *memStorage) error { return c.Reset(b) }); err != nil {
+		return err
 	}
 	s.base, s.entries = b, nil
 	s.flushL()
@@ -201,11 +219,8 @@ func (s *memStorage) Reset(b Position) error {
 func (s *memStorage) SaveWitness(p string, w Witness) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.dead {
-		return errDead
-	}
-	if s.full {
-		return ErrNoRoom
+	if err := s.can(func(c *memStorage) error { return c.SaveWitness(p, w) }); err != nil {
+		return err
 	}
 	s.wit[p] = w
 	return nil

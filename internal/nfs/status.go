@@ -44,7 +44,7 @@ func status(err error, again bool) error {
 	if !errors.As(err, &e) {
 		return fail(gonfs.NFSStatusJukebox, err) // the network, or this server closing
 	}
-	s := gonfs.NFSStatusIO
+	s := gonfs.NFSStatusIO // for meta.Lost, too
 	switch e.Code {
 	case meta.NoEntry, meta.NoBucket:
 		s = gonfs.NFSStatusNoEnt

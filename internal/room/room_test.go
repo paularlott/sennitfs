@@ -19,6 +19,7 @@ import (
 type small struct {
 	vfs.FS
 	left atomic.Int64
+	dead atomic.Bool
 }
 
 type smallFile struct {
@@ -27,6 +28,9 @@ type smallFile struct {
 }
 
 func (s *small) Create(name string, c vfs.DiskWriteCategory) (vfs.File, error) {
+	if s.dead.Load() {
+		return nil, &os.PathError{Op: "create", Path: name, Err: syscall.EROFS}
+	}
 	if s.left.Load() <= 0 {
 		return nil, &os.PathError{Op: "create", Path: name, Err: syscall.ENOSPC}
 	}
@@ -142,5 +146,36 @@ func TestReserve(t *testing.T) {
 	})
 	if err != nil || n != 2 || time.Since(begun) > 100*time.Millisecond {
 		t.Fatal(err, n)
+	}
+}
+
+// A disk that died is tried again now and then, and nobody waits for it.
+func TestDeadDisk(t *testing.T) {
+	dir := t.TempDir()
+	disk := &small{FS: vfs.Default}
+	disk.left.Store(1 << 30)
+	f := NewFS(disk, dir, nil, slog.New(slog.DiscardHandler))
+	f.pause = 5 * time.Millisecond
+	db, err := pebble.Open(dir, &pebble.Options{DisableWAL: true, FormatMajorVersion: pebble.FormatNewest, FS: f, Logger: fatal{t}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Set([]byte("a"), []byte("b"), pebble.NoSync); err != nil {
+		t.Fatal(err)
+	}
+	disk.dead.Store(true)
+	if err := f.Do(db.Flush); !errors.Is(err, ErrFails) {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if n := f.failed.Load(); n < 2 || n > 10 {
+		t.Error("tried", n, "times")
+	}
+	disk.dead.Store(false) // it was only a loose cable
+	if err := db.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Do(db.Close); err != nil {
+		t.Fatal(err)
 	}
 }

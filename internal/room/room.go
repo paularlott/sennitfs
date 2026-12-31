@@ -133,11 +133,16 @@ type FS struct {
 	log     *slog.Logger
 	reserve *Reserve
 	waiting atomic.Int32
+	failed  atomic.Int32 // times in a row that the disk did
+	pause   time.Duration
 }
+
+// ErrFails says that a disk doesn't take what is to be written.
+var ErrFails = errors.New("the disk fails")
 
 // NewFS makes one for a folder. Reserve may be nil.
 func NewFS(inner vfs.FS, dir string, reserve *Reserve, log *slog.Logger) *FS {
-	return &FS{FS: inner, dir: dir, reserve: reserve, log: log}
+	return &FS{FS: inner, dir: dir, reserve: reserve, log: log, pause: time.Second}
 }
 
 func (f *FS) Unwrap() vfs.FS { return f.FS }
@@ -146,8 +151,18 @@ func (f *FS) Unwrap() vfs.FS { return f.FS }
 // come to wait as well.
 func (f *FS) Waiting() bool { return f.waiting.Load() > 0 }
 
+// rest waits after the disk failed, longer each time. Pebble tries again at once
+// and for ever, a thousand times a second, and logs each.
+func (f *FS) rest(err error) error {
+	if errors.Is(err, syscall.EIO) || errors.Is(err, syscall.EROFS) {
+		time.Sleep(f.pause << min(f.failed.Add(1)-1, 6))
+	}
+	return err
+}
+
 // Do calls fn, but doesn't wait for it any longer once that waits for room. Then
-// it returns ErrNone, and fn goes on by itself.
+// it returns ErrNone, and fn goes on by itself. With a disk that fails it is the
+// same, with ErrFails.
 func (f *FS) Do(fn func() error) error {
 	done := make(chan error, 1)
 	go func() { done <- fn() }()
@@ -158,12 +173,16 @@ func (f *FS) Do(fn func() error) error {
 		case err := <-done:
 			return err
 		case <-t.C:
-			if f.Waiting() {
+			why := ErrNone
+			if !f.Waiting() {
+				why = ErrFails
+			}
+			if f.Waiting() || f.failed.Load() > 0 {
 				select {
 				case err := <-done:
 					return err
 				default:
-					return ErrNone
+					return why
 				}
 			}
 		}
@@ -201,7 +220,7 @@ func (f *FS) opens(fn func() (vfs.File, error)) (vfs.File, error) {
 	var file vfs.File
 	err := f.again(func() (err error) { file, err = fn(); return err })
 	if err != nil {
-		return nil, err
+		return nil, f.rest(err)
 	}
 	return &patient{file, f}, nil
 }
@@ -245,7 +264,7 @@ func (p *patient) Write(b []byte) (done int, err error) {
 		done += n
 		return err
 	})
-	return done, err
+	return done, p.fs.rest(err)
 }
 
 func (p *patient) WriteAt(b []byte, at int64) (done int, err error) {
@@ -255,6 +274,17 @@ func (p *patient) WriteAt(b []byte, at int64) (done int, err error) {
 		return err
 	})
 	return done, err
+}
+
+func (p *patient) Sync() error { return p.synced(p.File.Sync()) }
+
+func (p *patient) SyncData() error { return p.synced(p.File.SyncData()) }
+
+func (p *patient) synced(err error) error {
+	if err == nil {
+		p.fs.failed.Store(0)
+	}
+	return p.fs.rest(err)
 }
 
 // Preallocate only makes later writes faster.

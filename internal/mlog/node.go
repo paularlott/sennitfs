@@ -91,7 +91,7 @@ type Node struct {
 	joining Set       // the first of the sets it goes by while its log has none
 	term    *term     // of the active master, or one taking over
 	failed  error
-	cramped time.Time // when Storage last had no room for something
+	cramped time.Time // when Storage last had no room for something, or didn't answer
 	pulling bool      // taking a snapshot
 	rejoin  chan struct{}
 	odd     Member // a master of another cluster that was warned of last
@@ -416,15 +416,18 @@ func (n *Node) save(hs HardState) error {
 }
 
 // failLocked ends this master's part after its storage failed. When only room was
-// lacking nothing is in doubt: it goes on, but not as the active one, as another
-// may have room. mu is held.
+// lacking, or the disk doesn't answer, nothing is in doubt: it goes on, but not as
+// the active one, as another may do better. mu is held.
 func (n *Node) failLocked(err error) error {
-	if n.failed == nil && errors.Is(err, ErrNoRoom) {
-		if time.Since(n.cramped) > time.Minute {
+	if n.failed == nil && passing(err) {
+		why := "no room on the disk"
+		if errors.Is(err, ErrStuck) {
+			why = "the disk doesn't answer"
+		} else if time.Since(n.cramped) > time.Minute {
 			n.log.Error("there is no room on this master's disk", "error", err)
 		}
 		n.cramped = time.Now()
-		n.stepDownLocked("no room on the disk")
+		n.stepDownLocked(why)
 		return err
 	}
 	if n.failed == nil {

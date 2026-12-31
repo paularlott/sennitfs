@@ -185,7 +185,7 @@ func (w *world) start(id string) {
 	node, err := New(Config{ID: id, Addr: sn.addr, Founders: sn.list, Storage: sn.disk, State: sn.state, KeepEntries: 15,
 		Transport: &simNet{w: w, self: id, n: sn, disk: sn.disk}, Logger: w.log.With("m", id),
 		RequestTimeout: time.Second})
-	if errors.Is(err, ErrNoRoom) {
+	if passing(err) {
 		return // another time
 	} else if err != nil {
 		w.fail("start %s: %v", id, err)
@@ -301,6 +301,7 @@ func (w *world) upNodes() (up []string) {
 func (w *world) sets(id string) Sets {
 	sn := w.nodes[id]
 	disk := sn.disk.copy()
+	disk.hang(false)
 	disk.fill(false) // only to look at it
 	n, err := New(Config{ID: id, Addr: sn.addr, Founders: sn.list, Storage: disk, State: sn.state.copy()})
 	if err != nil {
@@ -553,14 +554,17 @@ func (w *world) event(ctx context.Context) {
 	}
 	if w.fills && w.rnd(6) == 0 {
 		// One, or all at once, and then there is room again for all.
-		full, all := w.rnd(2) == 0, w.rnd(5) == 0
-		w.log.Info("EVENT room", "id", id, "full", full, "all", all)
+		bad, all, hangs := w.rnd(2) == 0, w.rnd(5) == 0, w.rnd(2) == 0
+		w.log.Info("EVENT room", "id", id, "bad", bad, "hangs", hangs, "all", all)
 		for _, m := range w.members {
-			if m == id || all || !full {
-				w.nodes[m].disk.fill(full)
+			if m == id || all || !bad {
+				w.nodes[m].disk.fill(bad && !hangs)
+				w.nodes[m].disk.hang(bad && hangs)
 			}
 		}
-		if full {
+		if bad && hangs {
+			w.count("hanging disks")
+		} else if bad {
 			w.count("full disks")
 		}
 	}
@@ -785,6 +789,7 @@ func simulate(t *testing.T, seed uint64, logs bool, total map[string]int) {
 		w.mu.Unlock()
 		for _, m := range w.members {
 			w.nodes[m].disk.fill(false)
+			w.nodes[m].disk.hang(false)
 			if !w.nodes[m].up {
 				w.start(m)
 			}

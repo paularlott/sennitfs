@@ -89,6 +89,8 @@ type Server struct {
 
 	meter meter
 
+	fencing sync.Mutex // who writes down a new epoch
+
 	mu    sync.Mutex
 	epoch uint64
 	// draining are the disks that the master says are to get nothing new.
@@ -265,13 +267,21 @@ func (s *Server) epochFile() string { return filepath.Join(s.cfg.State, "epoch")
 // fence refuses orders from a master older than one heard before, and remembers
 // a newer one on disk.
 func (s *Server) fence(epoch uint64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if epoch < s.epoch {
-		return &meta.Error{Code: meta.Denied, Text: fmt.Sprintf("epoch %d is over, this is %d", epoch, s.epoch)}
+	known := func() (bool, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if epoch < s.epoch {
+			return true, &meta.Error{Code: meta.Denied, Text: fmt.Sprintf("epoch %d is over, this is %d", epoch, s.epoch)}
+		}
+		return epoch == s.epoch, nil
 	}
-	if epoch == s.epoch {
-		return nil
+	if ok, err := known(); ok {
+		return err
+	}
+	s.fencing.Lock() // and not mu: if that disk hangs, chunks can be stored all the same
+	defer s.fencing.Unlock()
+	if ok, err := known(); ok { // somebody else did it
+		return err
 	}
 	tmp := s.epochFile() + ".new"
 	f, err := os.Create(tmp)
@@ -287,7 +297,9 @@ func (s *Server) fence(epoch uint64) error {
 	if err != nil {
 		return err
 	}
+	s.mu.Lock()
 	s.epoch = epoch
+	s.mu.Unlock()
 	return nil
 }
 
@@ -303,7 +315,8 @@ func (d *disk) use(fn func(chunkstore.Store) error) error {
 	case err == nil:
 		d.bad.Store(0)
 	case errors.Is(err, chunkstore.ErrNotFound), errors.Is(err, chunkstore.ErrCorrupt), errors.Is(err, chunkstore.ErrFull),
-		errors.Is(err, chunkstore.ErrMismatch), errors.Is(err, chunkstore.ErrTooLarge), errors.Is(err, chunkstore.ErrRange):
+		errors.Is(err, chunkstore.ErrMismatch), errors.Is(err, chunkstore.ErrTooLarge), errors.Is(err, chunkstore.ErrRange),
+		errors.Is(err, chunkstore.ErrStuck): // closing it would hang as well
 	default:
 		d.bad.Add(1)
 	}
@@ -369,6 +382,8 @@ func (s *Server) status() (list []meta.DiskStatus, disks []meta.Disk) {
 		st.ID = d.id
 		if d.st == nil {
 			st.Error = fmt.Sprint(d.err)
+		} else if d.st.Stuck() {
+			st.Error = "it doesn't answer"
 		} else if u, err := d.st.Usage(); err != nil {
 			st.Error = err.Error()
 		} else {
@@ -457,8 +472,13 @@ func (s *Server) put(h meta.Hash, data []byte, packed bool, to string) (cp meta.
 	draining := s.draining
 	s.mu.Unlock()
 	var l []choice
+	stuck := false
 	for _, d := range s.disks {
 		d.use(func(st chunkstore.Store) error {
+			if st.Stuck() {
+				stuck = true
+				return nil
+			}
 			u, err := st.Usage()
 			if err == nil && (to == "" || to == st.ID()) {
 				l = append(l, choice{d, score(h, st.ID(), u.Free), slices.Contains(draining, st.ID())})
@@ -475,7 +495,9 @@ func (s *Server) put(h meta.Hash, data []byte, packed bool, to string) (cp meta.
 		}
 		return cmp.Compare(b.score, a.score)
 	})
-	err = errNoDisk
+	if err = errNoDisk; stuck {
+		err = chunkstore.ErrStuck
+	}
 	defer func() {
 		if errors.Is(err, chunkstore.ErrFull) {
 			err = s.full()

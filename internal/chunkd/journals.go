@@ -115,6 +115,9 @@ func (s *Server) newJournal(id meta.JournalID) error {
 	most, full := 0.0, false
 	for _, d := range s.disks {
 		d.use(func(st chunkstore.Store) error {
+			if st.Stuck() {
+				return nil
+			}
 			u, err := st.Usage()
 			if err != nil || slices.Contains(draining, st.ID()) {
 				return err

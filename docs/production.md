@@ -15,12 +15,16 @@ The defaults suit a home or a small office: fast, kind to consumer SSDs, and saf
 
 ## When the power goes everywhere
 
-A write is answered when it is on several machines, and each flushes to its disk **once a second**. So losing one machine loses nothing. When **all or most lose power in the same moment**, up to about the last second of changes can be gone, also what a program had synced. Older files are untouched.
+A write is answered when it is on several machines, and each flushes to its disk **once a second**. So losing one machine loses nothing. When **all or most lose power in the same moment**, up to about the last second of changes can be gone, also what a program had synced:
+
+- **A database that was being written may be damaged**, not only a second older: its files don't all go back to the same moment. Have it checked, and keep dumps of it elsewhere.
+- **A file that was made or replaced in that second may be unreadable.** `sennit repair damaged` names them.
+- Files that weren't changed then are untouched.
 
 Either of these closes that gap:
 
 - **A UPS that shuts the machines down properly.** A normal stop flushes everything. This costs no speed.
-- **`flush_every = "0s"`**, in `[master]` and `[chunks]` on every machine: each write is on the disks before it is answered. That is much slower on consumer SSDs and wears them more ([figures](benchmarks.md)). It is meant for SSDs with power-loss protection, which flush quickly.
+- **`flush_every = "0s"`**, in `[master]` and `[chunks]` on every machine: each write is on the disks before it is answered. With it nothing synced was lost in [six cuts](testing.md#failures-on-real-servers) that took all machines at once. That is much slower on consumer SSDs and wears them more ([figures](benchmarks.md)). It is meant for SSDs with power-loss protection, which flush quickly.
 
 ```toml
 [master]
@@ -67,7 +71,7 @@ Set `unused_time` in `[master]` to more than the time between two copies, such a
 
 ## What hasn't been tried
 
-- Months of use, a real power cut, and disks of many terabytes.
+- Months of use, pulling the plug (power cuts were [simulated below the file system](testing.md#failures-on-real-servers)), and disks of many terabytes.
 - More than 10 million files. Everything is meant for 100 million, but on that scale one look through all chunks may take longer than the 10 minutes between two.
 - Masters and chunk servers on anything but Linux. The Mac is for clients.
 

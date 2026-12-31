@@ -37,6 +37,7 @@ const (
 	ReadOnly    Code = "read-only"    // a snapshot
 	NotActive   Code = "not-active"   // ask another master
 	Unavailable Code = "unavailable"  // not enough masters or chunk servers now
+	Lost        Code = "lost"         // content that has no copy on any disk. Clients find that, not masters
 	TooBig      Code = "too-big"      //
 	Quota       Code = "quota"        // the bucket may not get any larger
 	Full        Code = "full"         // no room on the disks: nothing was done, and asking again soon is in vain
