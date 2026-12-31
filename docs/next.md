@@ -46,6 +46,5 @@ Not built, unless it says so.
 - **Looking up once:** the master works each change out twice while another client holds a folder.
 - **Deleting many files over S3** is one change for each.
 - **The disk cache** leaves out what comes faster than it is written: a quarter of 2 GB read at 260 MB/s.
-- **Large files:** two saves of one file don't overlap yet, so the network is idle for a moment between them.
 - **100 million files:** comparing all chunks with the disks may take longer than the 10 minutes between two rounds. To be measured.
 - **The web UI** asks for its overview every 3 seconds. Events from the server would show changes at once.
