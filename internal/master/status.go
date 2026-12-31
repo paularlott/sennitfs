@@ -102,7 +102,9 @@ func (t *term) status() (*meta.Status, error) {
 	t.mu.Lock()
 	for i := range s.Servers {
 		if l := t.live[s.Servers[i].ID]; l != nil {
-			s.Servers[i].DiskStats, s.Servers[i].Second, s.Servers[i].Traffic = l.hello.Disks, l.hello.Second, l.hello.Traffic
+			// A copy of the disks, as others may be reading what was told before.
+			s.Servers[i].DiskStats, s.Servers[i].Second, s.Servers[i].Traffic = slices.Clone(l.hello.Disks), l.hello.Second, l.hello.Traffic
+			s.Servers[i].Version, s.Servers[i].ClockBy = l.hello.Version, l.ahead
 			if !s.Servers[i].Up {
 				for k := range s.Servers[i].DiskStats {
 					s.Servers[i].DiskStats[k].Up = false
@@ -117,5 +119,6 @@ func (t *term) status() (*meta.Status, error) {
 	t.jobsMu.Unlock()
 	t.balanced(s)
 	s.Stuck = t.keeper.Stuck()
+	t.told(s)
 	return s, nil
 }

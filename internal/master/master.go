@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/paularlott/sennitfs/internal/alert"
 	"github.com/paularlott/sennitfs/internal/client"
 	"github.com/paularlott/sennitfs/internal/logstore"
 	"github.com/paularlott/sennitfs/internal/meta"
@@ -50,6 +51,7 @@ type Config struct {
 
 	Init   meta.Init // for a new cluster. Its times are for any
 	Timing Timing
+	Alerts alert.Config
 }
 
 // Timing of what the active master does by itself.
@@ -131,6 +133,8 @@ type Master struct {
 	told  mlog.Stated          // the set that others were told of last
 	peers peers
 
+	alerts alerts
+
 	instance         string
 	started          time.Time
 	queries, changes atomic.Uint64
@@ -143,6 +147,7 @@ type Master struct {
 // others from when Register was.
 func New(cfg Config) (*Master, error) {
 	cfg.Timing.defaults()
+	cfg.Alerts.Fill()
 	if err := os.MkdirAll(cfg.Dir, 0700); err != nil {
 		return nil, err
 	}
@@ -194,6 +199,7 @@ func New(cfg Config) (*Master, error) {
 		return nil, err
 	}
 	m.ctx, m.cancel = context.WithCancel(context.Background())
+	m.readBook()
 	return m, nil
 }
 
@@ -357,6 +363,8 @@ func (m *Master) Register(mux *http.ServeMux) {
 	wire.Handle(mux, "/master/watch", func(ctx context.Context, w *meta.Watch) (any, error) { return m.watch(ctx, w) })
 	wire.Handle(mux, "/master/takeover", func(ctx context.Context, _ *struct{}) (any, error) { return nil, m.takeOver(ctx) })
 	wire.Handle(mux, "/master/ping", func(context.Context, *struct{}) (any, error) { return m.node.Status(), nil })
+	wire.Handle(mux, "/master/alerts", func(_ context.Context, q *wire.AlertBook) (any, error) { return m.takeBook(q) })
+	wire.Handle(mux, "/master/alert-test", func(ctx context.Context, _ *struct{}) (any, error) { return m.testAlerts(ctx), nil })
 	wire.Handle(mux, "/master/check", func(context.Context, *struct{}) (any, error) {
 		c := &wire.Checked{}
 		at, sum, err := m.state.Digest()

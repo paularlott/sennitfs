@@ -48,6 +48,7 @@ type term struct {
 	// toPlace are chunks with copies that belong elsewhere.
 	toPlace toPlace
 	hosts   map[uint64]string // by session, where it asks from
+	watched watched           // for alerts
 
 	statMu sync.Mutex
 	stat   meta.RepairStatus
@@ -61,7 +62,8 @@ type term struct {
 type live struct {
 	hello wire.Hello
 	seen  time.Time
-	keyed bool // it has a key of its own
+	ahead int64 // its clock of this one's, ns
+	keyed bool  // it has a key of its own
 	// checked is set once what this instance has was compared with the state.
 	// Until then the copies on it don't count: a machine that lost power may
 	// have lost some.
@@ -91,6 +93,7 @@ func (m *Master) startTerm(epoch uint64) {
 	t.wg.Go(t.recording)
 	t.wg.Go(t.balancing)
 	t.wg.Go(t.placing)
+	t.wg.Go(t.alerting)
 	t.wg.Go(func() { t.keeper.Run(t.ctx) })
 	t.wg.Go(func() { fill.Run(t.ctx, func(err error) { t.log.Warn("filling a cloned folder", "error", err) }) })
 }
@@ -176,6 +179,9 @@ func (t *term) hello(ctx context.Context, h *wire.Hello) (draining []string, err
 	}
 	who := wire.Who(ctx)
 	l.hello, l.seen, l.keyed = *h, time.Now(), who != nil && !who.Cluster
+	if h.Clock != 0 {
+		l.ahead = h.Clock - l.seen.UnixNano()
+	}
 	return rec.DrainDisks, nil
 }
 

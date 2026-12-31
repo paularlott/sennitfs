@@ -17,6 +17,9 @@ type (
 		Second  string
 		Traffic meta.Traffic
 		KeysSum []byte // of the keys it knows, see meta.Keys
+		// Version it runs, and the time by its clock, Unix ns.
+		Version string `msgpack:",omitempty"`
+		Clock   int64  `msgpack:",omitempty"`
 	}
 	Welcome struct {
 		Epoch uint64

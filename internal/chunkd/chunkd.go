@@ -26,6 +26,7 @@ import (
 	"github.com/paularlott/sennitfs/internal/chunkstore"
 	"github.com/paularlott/sennitfs/internal/journal"
 	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/version"
 	"github.com/paularlott/sennitfs/internal/wire"
 )
 
@@ -77,6 +78,8 @@ type Server struct {
 	wg       sync.WaitGroup
 
 	busy atomic.Int64 // requests from clients being served
+	// heard is when an active master answered last, Unix ns.
+	heard atomic.Int64
 
 	known *known // about keys
 
@@ -381,6 +384,7 @@ func (s *Server) hello() {
 	for {
 		h := &wire.Hello{Instance: s.instance, Server: meta.Server{ID: s.cfg.Name, Machine: s.cfg.Machine, Addr: s.cfg.Addr}, Second: s.cfg.Second, Traffic: s.traffic(), KeysSum: s.known.sum()}
 		h.Disks, h.Server.Disks = s.status()
+		h.Version, h.Clock = version.Version, time.Now().UnixNano()
 		ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
 		var w wire.Welcome
 		sent := time.Now()
@@ -395,6 +399,7 @@ func (s *Server) hello() {
 				s.log.Error("saving the epoch", "error", err)
 			}
 		} else {
+			s.heard.Store(sent.UnixNano())
 			s.mu.Lock()
 			s.draining = w.Draining
 			s.mu.Unlock()
