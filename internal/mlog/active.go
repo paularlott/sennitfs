@@ -169,7 +169,10 @@ func (n *Node) takeOver(ctx context.Context, t *term) error {
 		if none != nil {
 			break
 		}
-		r, err := n.cfg.Transport.Confirm(pctx, p.peer, &ConfirmReq{head.to(p.peer)})
+		// With all of the time a request has: the promise may have taken most of it.
+		cctx, cancel := context.WithTimeout(ctx, n.cfg.RequestTimeout)
+		r, err := n.cfg.Transport.Confirm(cctx, p.peer, &ConfirmReq{head.to(p.peer)})
+		cancel()
 		if err != nil {
 			return fmt.Errorf("confirming %s's promise: %w", p.peer.ID, err)
 		}
