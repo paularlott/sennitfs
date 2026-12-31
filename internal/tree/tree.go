@@ -226,7 +226,7 @@ func (k *copier) find(ctx context.Context, p string) (*meta.Inode, []string, err
 // within says whether i is a folder, or is in it.
 func (k *copier) within(ctx context.Context, i, folder *meta.Inode) (bool, error) {
 	for i.Ino != folder.Ino {
-		if i.Parent == 0 {
+		if i.Parent == 0 || i.Snap == meta.Snapshots {
 			return false, nil
 		}
 		var err error

@@ -225,6 +225,8 @@ func (s *store) write(ctx context.Context, r *gonfs.WriteRequest) (*meta.Inode, 
 			return nil, [8]byte{}, fail(gonfs.NFSStatusIsDir, nil)
 		case i.Kind != meta.File:
 			return nil, [8]byte{}, fail(gonfs.NFSStatusInval, nil)
+		case i.Snap != 0:
+			return nil, [8]byte{}, fail(gonfs.NFSStatusROFS, nil)
 		case !permsOf(i).MayIO(r.Cred, gonfs.MayWrite), s.c.ReadOnly(i.Bucket):
 			return nil, [8]byte{}, errAccess
 		}

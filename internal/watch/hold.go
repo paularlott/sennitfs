@@ -185,6 +185,12 @@ func (h *Hub) recall(ctx context.Context, dirs map[uint64]bool, who uint64) (had
 // by others of what it looks at, filling folders that are in the way and taking
 // in files' journals.
 func (h *Hub) Command(ctx context.Context, who uint64, c *meta.Command, s *meta.State, do func() (*meta.Reply, error)) (*meta.Reply, error) {
+	switch c.Op {
+	case "snapshot":
+		defer h.hush()()
+	case "journal-open":
+		h.hushed(ctx)
+	}
 	for tag := c.Hold; ; {
 		c.Hold = tag
 		r, err := h.command(ctx, who, c, s, do)
@@ -198,6 +204,46 @@ func (h *Hub) Command(ctx context.Context, who uint64, c *meta.Command, s *meta.
 		if err := h.clear(ctx, way); err != nil {
 			return nil, err
 		}
+	}
+}
+
+// hush has no journals opened until what it returns is called. A snapshot is of a
+// moment when there are none, and with some files changed all the time they would
+// be back before all were taken in.
+func (h *Hub) hush() (end func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	mine := make(chan struct{})
+	if h.quiet == nil {
+		h.quiet = mine
+	}
+	return func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.quiet == mine {
+			h.quiet = nil
+		}
+		close(mine)
+	}
+}
+
+// maxHush is how long opening a journal waits for a snapshot, in case that waits
+// for the same client in turn.
+const maxHush = 3 * time.Second
+
+func (h *Hub) hushed(ctx context.Context) {
+	h.mu.Lock()
+	c := h.quiet
+	h.mu.Unlock()
+	if c == nil {
+		return
+	}
+	t := time.NewTimer(maxHush)
+	defer t.Stop()
+	select {
+	case <-c:
+	case <-t.C:
+	case <-ctx.Done():
 	}
 }
 
@@ -258,7 +304,7 @@ func (h *Hub) command(ctx context.Context, who uint64, c *meta.Command, s *meta.
 	}
 	defer h.Enter(who)()
 	_, err := h.Free(ctx, who, func(saw func(uint64)) error {
-		if c.Op == "clone" { // what others made in there and have not told is to be copied as well
+		if c.Op == "clone" || c.Op == "snapshot" { // what others made in there and have not told is to be copied as well
 			if err := h.within(c, s, saw); err != nil {
 				return err
 			}
@@ -315,7 +361,23 @@ func (h *Hub) Query(ctx context.Context, who uint64, run func(saw func(dir uint6
 // within tells of the folders held in the one that is to be cloned.
 func (h *Hub) within(c *meta.Command, s *meta.State, saw func(uint64)) error {
 	var r meta.Clone
-	if err := meta.Decode(c.Body, &r); err != nil {
+	var n meta.TakeSnapshot
+	var err error
+	if c.Op == "clone" {
+		err = meta.Decode(c.Body, &r)
+	} else if err = meta.Decode(c.Body, &n); err == nil {
+		err = s.View(func(v *meta.View) error {
+			b, err := v.Bucket(n.Bucket)
+			if err == nil {
+				r.From = b.Root
+			}
+			return err
+		})
+		if meta.CodeOf(err) == meta.NoBucket {
+			return nil // which it is refused with
+		}
+	}
+	if err != nil {
 		return &meta.Error{Code: meta.Invalid, Text: err.Error()}
 	}
 	h.mu.Lock()

@@ -280,7 +280,7 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 			status = http.StatusConflict
 		case meta.Invalid, meta.NotDir, meta.IsDir:
 			status = http.StatusBadRequest
-		case meta.Denied:
+		case meta.Denied, meta.ReadOnly:
 			status = http.StatusForbidden
 		case meta.TooBig:
 			status = http.StatusRequestEntityTooLarge

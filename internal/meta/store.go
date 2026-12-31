@@ -57,6 +57,9 @@ const (
 	kLiked     = 'Y' // from8 ino8 -> nothing: the same by what they are like
 	kJournal   = 'j' // ino8 -> Journal
 	kHeld      = 'h' // ino8: never stored, only told to gateways
+	kSnapshot  = 'z' // bucket id8 name -> Snapshot
+	kSnapDir   = 'Z' // ino8 of a bucket's root -> ino8 name: the folder with its snapshots
+	kDrop      = 'D' // ino8 -> nothing: folders of deleted snapshots
 )
 
 // tx is one entry's changes. They are kept aside until it has succeeded, so an
@@ -80,6 +83,7 @@ type tx struct {
 	wide    bool               // it is more than one
 	rights  bool               // what a key may do has changed
 	filling bool               // what it makes was never seen by anybody
+	snaps   bool               // it may change snapshots
 	filled  map[uint64]bool    // folders, by this entry
 	recent  *recent            // of the state, nil to have all read from b
 	before  map[string][]byte  // with recent: what entries before this one in b changed
@@ -272,7 +276,10 @@ func (t *tx) inode(ino uint64) (*Inode, bool) {
 	}
 	return i, ok
 }
-func (t *tx) saveInode(i *Inode) { t.save(key(kInode, be8(i.Ino)), i) }
+func (t *tx) saveInode(i *Inode) {
+	t.guard(i)
+	t.save(key(kInode, be8(i.Ino)), i)
+}
 
 // changed notes that the inode is changed by this entry.
 func (t *tx) changed(i *Inode) {
@@ -336,7 +343,7 @@ func (t *tx) lookup(parent uint64, name string) (*Inode, bool) {
 			return i, true
 		}
 	}
-	return nil, false
+	return t.snapshots(parent, name)
 }
 
 func (t *tx) emptyDir(ino uint64) bool {

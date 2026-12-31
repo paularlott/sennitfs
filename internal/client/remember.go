@@ -348,6 +348,9 @@ func (m *memory) lookup(dir uint64, name string) (i *meta.Inode, gone bool) {
 		return nil, false
 	}
 	e, ok := f.names[name]
+	if !ok && d.i.Parent == 0 && strings.HasPrefix(name, ".") {
+		return nil, false // a bucket's snapshots aren't listed
+	}
 	if !ok || e.ino == 0 {
 		return nil, ok || f.whole
 	}

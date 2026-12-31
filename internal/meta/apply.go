@@ -54,6 +54,10 @@ var ops = map[string]struct {
 	"clone":             {op(clone), false},
 	"promote":           {op(promote), false},
 	"fill":              {op(fill), true},
+	"snapshot-rules":    {op(setSnapshots), false},
+	"snapshot":          {op(takeSnapshot), false},
+	"snapshot-delete":   {op(deleteSnapshot), false},
+	"snapshots-drop":    {op(dropSnapshots), true},
 	"upload-start":      {op(startUpload), false},
 	"upload-part":       {op(putPart), false},
 	"upload-end":        {op(endUpload), false},
@@ -172,7 +176,7 @@ func (t *tx) carryOut(run handler, body []byte) (v any, err *Error) {
 		}
 	}()
 	some := t.info.Unfilled > 0
-	if v, err = run(t, body); err == nil && some && !t.filling {
+	if v, err = run(t, body); err == nil && some && !t.filling && !t.snaps {
 		if dir := t.inTheWay(); dir != 0 {
 			return nil, unfilled{dir}.refusal()
 		}
@@ -301,6 +305,13 @@ func deleteBucket(t *tx, r *DeleteBucket) (any, *Error) {
 	if !t.emptyDir(b.Root) {
 		return nil, errf(NotEmpty, "bucket %s", r.Name)
 	}
+	if b.Snaps != nil {
+		if n := len((&View{t: t}).SnapshotsOf(b.ID)); n > 0 {
+			return nil, errf(NotEmpty, "bucket %s has %d snapshots", r.Name, n)
+		}
+		t.del(key(kSnapDir, be8(b.Root)))
+		t.del(key(kInode, be8(b.Snaps.Dir)))
+	}
 	// Its removed files are purged later. Their chunks still name the bucket,
 	// which then asks for no copies.
 	var uploads []string
@@ -385,6 +396,7 @@ func (t *tx) touch(dir *Inode) {
 // unlink takes an entry out of its folder. A file whose last one that was can be
 // used a while longer, by who has it open.
 func (t *tx) unlink(parent *Inode, name string, i *Inode) {
+	t.guard(i)
 	t.free(i.Ino)
 	t.del(entryKey(parent.Ino, name, i.Kind == Dir))
 	t.touch(parent)
@@ -494,6 +506,7 @@ func inos(t *tx, r *Inos) (any, *Error) {
 func hold(t *tx, r *Hold) (any, *Error) {
 	i, err := t.dir(r.Dir)
 	if err == nil {
+		t.guard(i)
 		t.in(i.Bucket)
 		t.held = append(t.held, key(kHeld, be8(i.Ino)))
 	}

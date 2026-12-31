@@ -782,6 +782,9 @@ func (m *Mount) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut)
 		if err != nil {
 			return err
 		}
+		if in.Flags&syscall.O_ACCMODE != syscall.O_RDONLY && i.Snap != 0 {
+			return fail(gonfs.NFSStatusROFS, nil)
+		}
 		if in.Flags&syscall.O_ACCMODE != syscall.O_RDONLY && m.c.ReadOnly(i.Bucket) {
 			return errAccess
 		}

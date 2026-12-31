@@ -390,3 +390,28 @@ func (c *Client) Uploads(ctx context.Context, bucket string) ([]*meta.Upload, er
 	}
 	return *l, nil
 }
+
+// ---- snapshots
+
+// Snapshots lists those of a bucket, the oldest first.
+func (c *Client) Snapshots(ctx context.Context, bucket string) ([]*meta.Snapshot, error) {
+	var l []*meta.Snapshot
+	_, _, err := c.query(ctx, "snapshots", &meta.QSnapshots{Bucket: bucket}, &l)
+	return l, err
+}
+
+func (c *Client) SetSnapshots(ctx context.Context, r *meta.SetSnapshots) (*meta.Bucket, error) {
+	return do[meta.Bucket](c, ctx, "snapshot-rules", r)
+}
+
+func (c *Client) TakeSnapshot(ctx context.Context, r *meta.TakeSnapshot) (*meta.Snapshot, error) {
+	return do[meta.Snapshot](c, ctx, "snapshot", r)
+}
+
+func (c *Client) DeleteSnapshot(ctx context.Context, bucket, name string) error {
+	return c.Do(ctx, "snapshot-delete", &meta.DeleteSnapshot{Bucket: bucket, Name: name}, nil)
+}
+
+func (c *Client) Differences(ctx context.Context, q *meta.QDifferences) (*meta.Differences, error) {
+	return ask[meta.Differences](c, ctx, "differences", q)
+}

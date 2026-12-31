@@ -79,6 +79,8 @@ func mapError(err error) *s3Error {
 		return &s3Error{http.StatusBadRequest, "EntityTooLarge", me.Text}
 	case meta.Denied:
 		return errAccessDenied
+	case meta.ReadOnly:
+		return &s3Error{http.StatusForbidden, "AccessDenied", me.Text}
 	case meta.Unavailable, meta.NotActive, meta.NeedChunks, meta.NoSession, meta.Locked:
 		return errUnavailable
 	}

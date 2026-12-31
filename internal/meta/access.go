@@ -76,9 +76,18 @@ func allowed(*scope, []byte) *Error { return nil }
 var commands = map[string]access{
 	// S3 makes and deletes buckets for its admins. A limited key doesn't: its
 	// buckets are for others to make.
-	"bucket-create": {[]string{"s3", "ui", "admin"}, nil},
-	"bucket-delete": {[]string{"s3", "ui", "admin"}, nil},
-	"bucket-update": {forPeople, nil},
+	"bucket-create":  {[]string{"s3", "ui", "admin"}, nil},
+	"bucket-delete":  {[]string{"s3", "ui", "admin"}, nil},
+	"bucket-update":  {forPeople, nil},
+	"snapshot-rules": {forPeople, nil},
+	"snapshot": {forPeople, in(func(s *scope, r *TakeSnapshot) *Error {
+		if r.Due {
+			return errf(Denied, "only the active master makes those that are due")
+		}
+		return nil
+	})},
+	"snapshot-delete": {forPeople, nil},
+	"snapshots-drop":  {forMaster, nil},
 
 	"make": {forFiles, in(func(s *scope, r *Make) *Error {
 		if err := s.file(r.Parent, true); err != nil {
@@ -243,16 +252,18 @@ var asking = map[string]access{
 	"readdir": {forFiles, in(func(s *scope, q *QReadDir) *Error { return s.file(q.Ino, false) })},
 	"list":    {forFiles, in(func(s *scope, q *QList) *Error { return s.bucket(q.Bucket, false) })},
 	// Also is answered only for files in the same folder.
-	"pieces":    {forFiles, in(func(s *scope, q *QPieces) *Error { return s.file(q.Ino, false) })},
-	"bucket":    {forFiles, in(func(s *scope, q *QBucket) *Error { return s.bucket(q.Name, false) })},
-	"buckets":   {forFiles, allowed}, // see Trim
-	"upload":    {forFiles, in(func(s *scope, q *QUpload) *Error { return s.upload(q.ID, false) })},
-	"uploads":   {forFiles, in(func(s *scope, q *QUploads) *Error { return s.bucket(q.Bucket, false) })},
-	"test-lock": {forFiles, in(func(s *scope, q *QTestLock) *Error { return s.file(q.Ino, false) })},
-	"info":      {forFiles, allowed},
-	"users":     {forPeople, nil},
-	"login":     {forPeople, nil},
-	"keys":      {forAdmin, nil},
+	"pieces":      {forFiles, in(func(s *scope, q *QPieces) *Error { return s.file(q.Ino, false) })},
+	"bucket":      {forFiles, in(func(s *scope, q *QBucket) *Error { return s.bucket(q.Name, false) })},
+	"buckets":     {forFiles, allowed}, // see Trim
+	"snapshots":   {forFiles, in(func(s *scope, q *QSnapshots) *Error { return s.bucket(q.Bucket, false) })},
+	"differences": {forFiles, in(func(s *scope, q *QDifferences) *Error { return s.bucket(q.Bucket, false) })},
+	"upload":      {forFiles, in(func(s *scope, q *QUpload) *Error { return s.upload(q.ID, false) })},
+	"uploads":     {forFiles, in(func(s *scope, q *QUploads) *Error { return s.bucket(q.Bucket, false) })},
+	"test-lock":   {forFiles, in(func(s *scope, q *QTestLock) *Error { return s.file(q.Ino, false) })},
+	"info":        {forFiles, allowed},
+	"users":       {forPeople, nil},
+	"login":       {forPeople, nil},
+	"keys":        {forAdmin, nil},
 
 	"allocate":    {forFiles, in(func(s *scope, q *QAllocate) *Error { return s.bucketID(q.Bucket, true, NoBucket) })},
 	"signing-key": {forS3, allowed},    // the master gives only those of users that can do no more than the key

@@ -83,6 +83,7 @@ func (m *Master) startTerm(epoch uint64) {
 	t.wg.Go(t.setup)
 	t.wg.Go(t.sessions)
 	t.wg.Go(t.purge)
+	t.wg.Go(func() { t.snapshots(fill) })
 	t.wg.Go(t.deleting)
 	t.wg.Go(t.scanning)
 	t.wg.Go(t.checkBad)

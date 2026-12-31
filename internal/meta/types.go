@@ -34,6 +34,7 @@ const (
 	Locked      Code = "locked"       // Error.Lock is in the way
 	NoBucket    Code = "no-bucket"    //
 	Denied      Code = "denied"       //
+	ReadOnly    Code = "read-only"    // a snapshot
 	NotActive   Code = "not-active"   // ask another master
 	Unavailable Code = "unavailable"  // not enough masters or chunk servers now
 	TooBig      Code = "too-big"      //
@@ -126,6 +127,8 @@ type Inode struct {
 	Links uint32 `msgpack:"ln,omitempty"`
 	Rdev  uint64 `msgpack:"rd,omitempty"` // of a device: its major number << 32 | the minor one
 	Atime int64  `msgpack:"at,omitempty"` // as somebody set it, 0: that of Mtime. Reading doesn't change it
+	// Snap marks what belongs to snapshots, which nobody can change.
+	Snap uint8 `msgpack:"sn,omitempty"`
 }
 
 const (
@@ -156,8 +159,9 @@ type Bucket struct {
 	GID         uint32 `msgpack:"g"`
 	ChunkSize   uint32 `msgpack:"cs,omitempty"` // 0 for the cluster's
 	// Groups say on which disks the copies belong; none for any.
-	Groups  []Group    `msgpack:"gs,omitempty"`
-	Archive *Archiving `msgpack:"id,omitempty"` // for chunks written long ago
+	Groups  []Group       `msgpack:"gs,omitempty"`
+	Archive *Archiving    `msgpack:"id,omitempty"` // for chunks written long ago
+	Snaps   *Snapshotting `msgpack:"sn,omitempty"`
 
 	// Filled when read.
 	Files int64 `msgpack:"f,omitempty"`
@@ -370,6 +374,8 @@ type Info struct {
 	CopyAt  int64 `msgpack:"ra,omitempty"`
 	// Unfilled is how many folders are still to get what they are like: like.go.
 	Unfilled uint64 `msgpack:"uf,omitempty"`
+	// Kept is how many of them are in snapshots, and are left like that.
+	Kept uint64 `msgpack:"uk,omitempty"`
 	// Carried is how much content of files the masters have: masters of before
 	// journals did for some seconds. It has to be 0 to go on from their state.
 	// To be removed after the next deployment, with all that uses it.

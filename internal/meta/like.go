@@ -29,6 +29,8 @@ type like struct {
 	After string `msgpack:"a,omitempty"`
 	Ino   uint64 `msgpack:"i,omitempty"`
 	Idx   uint64 `msgpack:"x,omitempty"`
+	// Keep is set in snapshots, which stay unfilled until something needs it.
+	Keep bool `msgpack:"k,omitempty"`
 }
 
 type (
@@ -91,7 +93,7 @@ func (t *tx) inTheWay() uint64 {
 				return dir
 			}
 			i, ok := was.inode(d)
-			if !ok {
+			if !ok || i.Snap == Snapshots {
 				break // it is made by this entry
 			}
 			d = i.Parent
@@ -147,7 +149,7 @@ func (v *View) Next(dir uint64) uint64 {
 			next = l
 		}
 		i, ok := v.t.inode(d)
-		if !ok {
+		if !ok || i.Snap == Snapshots {
 			break
 		}
 		d = i.Parent
@@ -162,10 +164,11 @@ func (v *View) first(ino uint64) uint64 {
 		if !ok {
 			return 0
 		}
-		if _, ok := v.t.like(l.From); !ok {
+		from := v.t.content(l.From)
+		if _, ok := v.t.like(from); !ok {
 			break
 		}
-		ino = l.From
+		ino = from
 	}
 	return ino
 }
@@ -177,12 +180,12 @@ func (v *View) Unfilled(ino, from uint64) (l []uint64) {
 	if ino != 0 {
 		l = append(l, ino)
 	}
-	if v.t.info.Unfilled == 0 {
+	if v.t.info.Unfilled == v.t.info.Kept {
 		return l
 	}
 	next := func(start []byte) {
-		v.t.scan(key(kLike), start, false, func(k, _ []byte) bool {
-			if x := be8u(k[1:]); x != ino {
+		v.t.scan(key(kLike), start, true, func(k, b []byte) bool {
+			if x := be8u(k[1:]); x != ino && !unpack[like](b).Keep {
 				l = append(l, x)
 			}
 			return len(l) < fillItems/2
@@ -208,7 +211,7 @@ func (v *View) Within(in uint64, dirs []uint64) (l []uint64) {
 				break
 			}
 			i, ok := v.t.inode(d)
-			if !ok {
+			if !ok || i.Snap == Snapshots {
 				break
 			}
 			d = i.Parent
@@ -219,6 +222,9 @@ func (v *View) Within(in uint64, dirs []uint64) (l []uint64) {
 
 func (t *tx) within(i *Inode, dir uint64) bool {
 	for i.Ino != dir {
+		if i.Snap == Snapshots {
+			return false
+		}
 		up, ok := t.inode(i.Parent)
 		if !ok {
 			return false
@@ -264,10 +270,39 @@ func (t *tx) beLike(ino uint64, l *like) bool {
 			return false
 		}
 	}
+	if l.Keep {
+		// Those of other snapshots that are the same as it are the same as this one.
+		t.scan(key(kLiked, be8(l.From)), nil, false, func(k, _ []byte) bool {
+			x := be8u(k[9:])
+			if o, ok := t.like(x); ok && o.Keep && o.From == l.From {
+				t.relike(x, o, ino)
+			}
+			return true
+		})
+		t.info.Kept++
+	}
 	t.save(likeKey(ino), l)
 	t.put(likedKey(l.From, ino), nil)
 	t.info.Unfilled++
 	return true
+}
+
+// relike has an unfilled folder be like another that has the same in it.
+func (t *tx) relike(ino uint64, l *like, from uint64) {
+	t.del(likedKey(l.From, ino))
+	l.From = from
+	t.save(likeKey(ino), l)
+	t.put(likedKey(from, ino), nil)
+}
+
+// unlike notes that a folder is unfilled no more.
+func (t *tx) unlike(ino uint64, l *like) {
+	t.del(likeKey(ino))
+	t.del(likedKey(l.From, ino))
+	t.info.Unfilled--
+	if l.Keep {
+		t.info.Kept--
+	}
 }
 
 func fill(t *tx, r *Fill) (any, *Error) {
@@ -285,7 +320,8 @@ func fill(t *tx, r *Fill) (any, *Error) {
 		if !ok {
 			continue
 		}
-		if _, ok := t.like(l.From); ok || t.filled[l.From] {
+		src := t.content(l.From)
+		if _, ok := t.like(src); ok || t.filled[src] {
 			continue // that one first, and what this entry puts there can't be read yet
 		}
 		to, ok := t.inode(ino)
@@ -315,17 +351,17 @@ func fill(t *tx, r *Fill) (any, *Error) {
 		}
 		all := true
 		if l.Ino != 0 {
-			from, ok := t.lookup(l.From, l.After)
+			from, ok := t.lookup(src, l.After)
 			if !ok {
 				return nil, errf(Internal, "%q is missing from folder %d, which %d is like", l.After, l.From, ino)
 			}
 			all = more(from)
 		}
 		if all {
-			prefix := key(kEntry, be8(l.From))
+			prefix := key(kEntry, be8(src))
 			start := prefix
 			if l.After != "" {
-				start = append(key(kEntry, be8(l.From), []byte(l.After)), 0)
+				start = append(key(kEntry, be8(src), []byte(l.After)), 0)
 			}
 			t.scan(prefix, start, true, func(k, v []byte) bool {
 				if items == 0 {
@@ -340,14 +376,16 @@ func fill(t *tx, r *Fill) (any, *Error) {
 				l.After = string(k[len(prefix):])
 				name := strings.TrimSuffix(l.After, "/")
 				i := &Inode{Ino: t.newIno(), Bucket: to.Bucket, Kind: from.Kind, Mode: from.Mode, UID: from.UID, GID: from.GID, Size: from.Size, Mtime: from.Mtime, Atime: from.Atime,
-					Data: t.index, Target: from.Target, Rdev: from.Rdev, ETag: from.ETag, Type: from.Type, Meta: from.Meta, ChunkSize: to.ChunkSize, Parent: ino, Name: name}
+					Data: t.index, Target: from.Target, Rdev: from.Rdev, ETag: from.ETag, Type: from.Type, Meta: from.Meta, ChunkSize: to.ChunkSize, Parent: ino, Name: name, Snap: to.Snap}
 				(&Attrs{UID: l.UID, GID: l.GID}).applyTo(i)
 				t.changed(i)
 				t.put(entryKey(ino, name, i.Kind == Dir), be8(i.Ino))
-				files, bytes = files+1, bytes+int64(i.Size)
+				if i.Snap == 0 {
+					files, bytes = files+1, bytes+int64(i.Size)
+				}
 				switch i.Kind {
 				case Dir:
-					if t.beLike(i.Ino, &like{From: from.Ino, UID: l.UID, GID: l.GID}) {
+					if t.beLike(i.Ino, &like{From: from.Ino, UID: l.UID, GID: l.GID, Keep: l.Keep}) && !l.Keep {
 						todo = append(todo, i.Ino)
 					}
 				case File:
@@ -361,9 +399,7 @@ func fill(t *tx, r *Fill) (any, *Error) {
 			t.save(likeKey(ino), l)
 			break
 		}
-		t.del(likeKey(ino))
-		t.del(likedKey(l.From, ino))
-		t.info.Unfilled--
+		t.unlike(ino, l)
 		t.filled[ino] = true
 	}
 	if u != nil {

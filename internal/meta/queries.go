@@ -49,12 +49,15 @@ type (
 		Inode  *Inode
 		Places []Place
 	}
-	QBucket     struct{ Name string }   // "bucket" -> Bucket
-	QBuckets    struct{}                // "buckets" -> []*Bucket
-	QUsers      struct{}                // "users" -> []*User, without secrets
-	QUpload     struct{ ID string }     // "upload" -> UploadReply
-	QUploads    struct{ Bucket string } // "uploads" -> []*Upload
-	UploadReply struct {
+	QBucket    struct{ Name string }   // "bucket" -> Bucket
+	QBuckets   struct{}                // "buckets" -> []*Bucket
+	QSnapshots struct{ Bucket string } // "snapshots" -> []*Snapshot
+	// QDifferences compares a folder in two snapshots: see Differences.
+	QDifferences struct{ Bucket, Old, New, Path, After string } // "differences"
+	QUsers       struct{}                                       // "users" -> []*User, without secrets
+	QUpload      struct{ ID string }                            // "upload" -> UploadReply
+	QUploads     struct{ Bucket string }                        // "uploads" -> []*Upload
+	UploadReply  struct {
 		Upload *Upload
 		Bucket string // its name
 		Parts  []Part
@@ -361,6 +364,14 @@ var queries = map[string]func(v *View, body []byte) (any, error){
 	}),
 	"bucket":  query(func(v *View, q *QBucket) (any, error) { return v.Bucket(q.Name) }),
 	"buckets": query(func(v *View, q *QBuckets) (any, error) { return v.Buckets(), nil }),
+	"snapshots": query(func(v *View, q *QSnapshots) (any, error) {
+		b, err := v.Bucket(q.Bucket)
+		if err != nil {
+			return nil, err
+		}
+		return v.SnapshotsOf(b.ID), nil
+	}),
+	"differences": query(func(v *View, q *QDifferences) (any, error) { return v.Differences(q) }),
 	"users": query(func(v *View, q *QUsers) (any, error) {
 		l := v.Users()
 		for _, u := range l {

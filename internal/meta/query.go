@@ -528,7 +528,7 @@ func (v *View) Check() (problems []string) {
 	names, links := map[uint64]int{}, map[uint64]uint32{} // of files with several
 	for _, i := range all[Inode](v, kInode) {
 		bucketOf[i.Ino], size[i.Ino], cut[i.Ino] = i.Bucket, i.Size, uint64(v.t.chunkSize(i))
-		if i.Unlinked == 0 && i.Parent != 0 {
+		if i.Unlinked == 0 && i.Parent != 0 && i.Snap != Snapshots {
 			if names[i.Ino] = int(i.Links) + 1; i.Kind == Dir && i.Links != 0 {
 				bad(errf(Internal, "folder %d has %d names", i.Ino, i.Links+1))
 			}
@@ -630,6 +630,7 @@ func (v *View) Check() (problems []string) {
 	if v.t.scan(key(kLike), nil, false, func([]byte, []byte) bool { n++; return true }); n != v.t.info.Unfilled {
 		bad(errf(Internal, "%d folders are to be filled, and %d are recorded", n, v.t.info.Unfilled))
 	}
+	v.checkSnapshots(bad)
 	n = 0
 	for _, j := range all[Journal](v, kJournal) {
 		n++

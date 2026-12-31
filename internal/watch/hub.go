@@ -53,6 +53,7 @@ type Hub struct {
 	TakeIn  func(ctx context.Context, ino uint64) error
 	tickets map[uint64]uint64 // changes being made: number, by whom
 	ticket  uint64
+	quiet   chan struct{} // while a snapshot is made: closed when that is done
 }
 
 type watcher struct {

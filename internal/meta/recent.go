@@ -33,7 +33,7 @@ var CheckRecent bool
 // are used again soon. Chunks are neither.
 func keeps(kind byte) bool {
 	switch kind {
-	case kInfo, kBucket, kBucketID, kInode, kPiece, kSession, kGateway, kCount:
+	case kInfo, kBucket, kBucketID, kInode, kPiece, kSession, kGateway, kCount, kLike, kSnapDir:
 		return true
 	}
 	return false
