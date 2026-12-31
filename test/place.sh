@@ -131,7 +131,6 @@ s server drain --yes c1 $(ssd c1)
 waits 60 "emptied to the others' ssd" "echo \$(chunks c1) \$(all)" "0 0 $((2*n)) 0"
 umount_; mount_
 is "all content is right at the end" "$(python3 work.py check "")" "$n 0"
-s master check >/dev/null 2>&1 && echo "ok the masters agree" || true
 grep -hE "level=ERROR|panic" dev/*.log | head -5
 [ $fails = 0 ] || for i in m1 m2 m3; do tail -n 5 dev/$i.log; done
 exit $fails
