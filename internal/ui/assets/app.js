@@ -634,7 +634,7 @@ document.addEventListener('alpine:init', () => {
 
     diskText(d) {
       if (!d.total) return 'size unknown';
-      return this.diskPercent(d) + '% full: ' + this.bytes(d.total - d.free) + ' used, ' + this.bytes(d.free) + ' free of ' + this.bytes(d.total);
+      return this.bytes(d.total - d.free) + ' used of ' + this.bytes(d.total);
     },
 
     // Nothing that is being drained offers to be drained again: not a server
@@ -1337,7 +1337,7 @@ document.addEventListener('alpine:init', () => {
       let i = 0;
       n = Number(n || 0);
       while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
-      return (i === 0 || n >= 100 ? Math.round(n) : n.toFixed(1)) + ' ' + units[i];
+      return (i === 0 || n >= 100 ? Math.round(n) : n.toFixed(1)) + '\u00a0' + units[i]; // never on two lines
     },
 
     size(e) {

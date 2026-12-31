@@ -186,7 +186,8 @@
                   <div class="disk">
                     <div class="row"><span class="mono any" x-text="d.path || d.id"></span><strong class="push" x-text="d.total ? diskPercent(d) + '%' : ''"></strong></div>
                     <progress class="meter" max="100" :value="diskPercent(d)" :class="{ full: diskPercent(d) > 90 }" :aria-label="'Used on ' + d.path"></progress>
-                    <span class="dim" x-text="diskText(d) + ' · ' + number(d.chunks) + ' chunks'"></span>
+                    <span class="dim" x-text="diskText(d)"></span>
+                    <span class="dim" x-text="number(d.chunks) + ' chunks'"></span>
                     <span class="dim" x-show="d.up" x-text="'IOPS: ' + times(d.reads, 'reads') + ', ' + times(d.writes, 'writes')"></span>
                     <strong class="bad-text" x-show="diskState(d)" x-text="diskState(d)"></strong>
                     <span class="dim any" x-show="d.tags.length" x-text="'Tags: ' + d.tags.join(', ')"></span>
