@@ -78,7 +78,7 @@ net use P: \\10.0.0.1\photos /user:anna
 There is no mount for macOS either. Use the same Samba share as for Windows, and in the Finder: Go > Connect to Server, `smb://10.0.0.1/photos`.
 
 - macOS keeps tags and other extras of its own in files next to the real ones, named `._name`, as the mount has no extended attributes.
-- **Not over NFS:** macOS itself crashed with it, see [NFS](nfs.md).
+- NFS works too, but has to be mounted the right way, see [NFS](nfs.md#mac).
 - For copying files only, any S3 program does, such as rclone or Cyberduck.
 
 **It wasn't tried with a real Mac yet**, only with Samba's own client.

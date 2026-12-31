@@ -189,7 +189,7 @@ On one Mac, with the cluster in memory unless it says otherwise.
 - **`test/s3.sh`** with rclone, passed: 150 MiB multipart upload, ranges, server-side copy, move, sync with deletions, all content compared through the other server.
 - **`internal/nfs/linuxtest/run.sh`**: 336 checks passed over NFSv3, NFSv4.0 and the mount, against the cluster in memory. Create, rename, partial writes, chown, chmod, locks between servers, `git`, `fio`, and what ordinary users may not do.
 
-Not tried: the mount on another kernel than OrbStack's, the AWS command line and SDKs, macOS and Windows as NFS clients, Kerberos.
+Not tried: the mount on another kernel than OrbStack's, the AWS command line and SDKs, Windows as an NFS client, Kerberos.
 
 ## Tags, idle data, disk cache and keys (0.3.0)
 
@@ -298,3 +298,24 @@ All but the first four need Docker. They use containers of their own and remove 
 - **`go test ./internal/master -run HandOver`**: the active master hands over 74 times in 12 s, while one client writes and two that keep things in memory read. In 314,000 reads none was older than what had been acknowledged, and the longest write took 61 ms. Being told something that doesn't fit the log makes the next one wait, as it should.
 
 **Not tested:** two versions that really differ, as there are none yet.
+
+## macOS as an NFS client
+
+On 31 December 2026, in a virtual machine with macOS 27.3.1. Three masters, three chunk servers and the NFS server ran in it as well, mounted from `127.0.0.1`. Four programs wrote 4,000 bytes at a time with `fsync`, two to new files and two to one kept open.
+
+A Mac with macOS 27.2.1 had crashed in such a test. The crash report shows that the driver used a write's buffer after giving it back. A virtual machine lacks the memory check that turned this into a crash, so the driver's own trace points were read instead. They show each time it does this.
+
+| Mount | What happened to the servers | Buffer used after it was given back | Longest wait | Synced data missing |
+| --- | --- | ---: | ---: | ---: |
+| `soft`, 4.0 | NFS server dead for 22 s | **181 times** | programs got errors | not checked |
+| `soft`, 4.0 | NFS server frozen for 25 s | 0 | programs got errors | not checked |
+| usual, 4.0 | active master killed | 0 | 4.2 s | 0 |
+| usual, 4.0 | NFS server dead for 22 s | 0 | 25.0 s | 0 |
+| usual, 4.0 | NFS server frozen for 25 s | 0 | 25.0 s | 0 |
+| usual, 3 | NFS server dead for 22 s | 0 | 25.0 s | 0 |
+| usual, 4.0 | dead, then `umount -f` | **2 times in each of 4 runs** | | |
+| usual, 4.0 | frozen, then `umount -f` | 0 | | |
+
+An active master restarted as planned held writes up for at most 0.1 s. That run was not traced.
+
+Locks between programs held over 4.0, and three programs writing to one SQLite database lost nothing. A program that opens a file twice gets the same `flock` twice: macOS doesn't tell the two apart over NFS.

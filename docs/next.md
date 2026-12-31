@@ -32,7 +32,7 @@ Not built, unless it says so.
 
 - **Two masters:** with one of them dead nothing can be written. Use one or three.
 - **Masters in two places:** each change waits for a majority, so the place with fewer stops when the link is down. That needs a third place, if only for one master.
-- **A Mac as an NFS client crashed.** macOS 27.2 went down as a whole, in Apple's NFS driver, in a test that wrote small files over 4.0 while a master was killed. Find out in a virtual machine what in our answers leads to it, never on somebody's own Mac.
+- **A Mac as an NFS client** was only tried in a virtual machine. A fault in macOS itself can crash the Mac with a `soft` mount or a forced unmount ([NFS](nfs.md#mac)). Real Macs in daily use come next.
 - **A mount killed by `kill -9`** in the very moment that it tells the kernel of a changed name could leave a program hanging. `umount -f` frees it. Only seen with a fault that is gone.
 - **The first change in a very large folder after a snapshot** waits until a record for each file is written.
 - **"At the wrong place" is out of date** right after a bucket's rule changes, until the next full check has ended. 0 can look like finished.
