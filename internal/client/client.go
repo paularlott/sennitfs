@@ -172,7 +172,7 @@ func New(cfg Config) *Client {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
 	c := &Client{cfg: cfg, log: cfg.Logger, cache: newChunkCache(cfg.CacheBytes), slots: make(chan struct{}, cfg.Uploads)}
-	c.upMem.left.Store(uploadBytes)
+	c.upMem.left.Store(UploadBytes)
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	go c.cache.tidy(c.ctx, cfg.RememberAge)
 	if cfg.DiskCache != "" {

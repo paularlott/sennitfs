@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"cmp"
+	"maps"
 	"runtime"
 	rt "runtime/metrics"
 	"slices"
@@ -60,5 +61,16 @@ func Process(w *Writer, roles []string) {
 	var u syscall.Rusage
 	if syscall.Getrusage(syscall.RUSAGE_SELF, &u) == nil {
 		w.One(w.Counter, "process_cpu_seconds_total", "Time of processors used.", float64(u.Utime.Nano()+u.Stime.Nano())/1e9)
+	}
+}
+
+// Uploads writes how much memory uploads hold that they share, by role.
+func Uploads(w *Writer, held map[string]int64) {
+	if len(held) == 0 {
+		return
+	}
+	w.Gauge("sennit_upload_memory_bytes", "Memory that uploads hold of the 128 MiB they share. When all is in use they go on in smaller steps.")
+	for _, kind := range slices.Sorted(maps.Keys(held)) {
+		w.Add(float64(held[kind]), "role", kind)
 	}
 }

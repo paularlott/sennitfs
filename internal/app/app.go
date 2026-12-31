@@ -246,6 +246,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		if c.OwnKey() {
 			go cl.Stay(ctx) // or the masters wouldn't know of one that isn't used
 		}
+		mon.client(kind, cl)
 		closers = append(closers, func() { cl.Close() })
 		return cl
 	}

@@ -41,6 +41,7 @@ Not built, unless it says so.
 - **The same small content written again**, after data was moved, gives a chunk one copy too many, which is removed later: 1,463 of 3,000 files in a test. Nothing is at risk. The master could say which copies it doesn't need.
 - **Checksums in the index:** the first 4 KB read of a chunk whose checksums aren't in memory reads all of it: after a restart, beyond `sums_mb`, and for chunks under 256 KB.
 - **Parts of one chunk** that several ask for at the same moment are got once for each. Whole chunks are got once.
+- **Which copy is read:** one on the same machine, and otherwise any at random. Servers that are slower but answer within 3 seconds are asked as often as others. Preferring those that answer sooner needs care, or all clients go to the same one.
 - **Compacting later:** starting at 8% and 4% free, not 20% and 10%, wrote 2.0 bytes for each byte stored, not 2.6, in a small trial. To be tried on a large disk that fills up.
 - **Looking up once:** the master works each change out twice while another client holds a folder.
 - **Deleting many files over S3** is one change for each.

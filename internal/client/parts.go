@@ -164,6 +164,9 @@ func (s *slow) note(id string) {
 // slow a moment ago last.
 func (c *Client) order(at []meta.Copy, servers map[string]string) []meta.Copy {
 	copies := slices.DeleteFunc(slices.Clone(at), func(cp meta.Copy) bool { return servers[cp.Server] == "" })
+	if len(copies) < 2 {
+		return copies
+	}
 	rand.Shuffle(len(copies), func(i, j int) { copies[i], copies[j] = copies[j], copies[i] })
 	rank := func(cp meta.Copy) int {
 		switch {
@@ -188,6 +191,18 @@ func fromCopy[T any](ctx context.Context, c *Client, h meta.Hash, at []meta.Copy
 		err error
 	}
 	copies := c.order(at, servers)
+	if len(copies) == 1 { // nobody else to ask, however long it takes
+		cp := copies[0]
+		got, err := get(ctx, meta.Address{ID: cp.Server, Addr: servers[cp.Server]})
+		if err == nil {
+			return got, nil
+		}
+		if ctx.Err() != nil {
+			return got, ctx.Err()
+		}
+		c.cfg.Cluster.ReportBad(h, cp)
+		return got, unreadable(h, len(at), fmt.Errorf("%s: %w", cp.Server, err))
+	}
 	all, cancel := context.WithCancel(ctx)
 	defer cancel()
 	answers := make(chan answer, len(copies))
@@ -238,7 +253,11 @@ func fromCopy[T any](ctx context.Context, c *Client, h meta.Hash, at []meta.Copy
 			return none, ctx.Err()
 		}
 	}
-	return none, &meta.Error{Code: meta.Unavailable, Text: fmt.Sprintf("chunk %s can't be read from any of %d copies: %v", h, len(at), errors.Join(errs...))}
+	return none, unreadable(h, len(at), errors.Join(errs...))
+}
+
+func unreadable(h meta.Hash, copies int, err error) error {
+	return &meta.Error{Code: meta.Unavailable, Text: fmt.Sprintf("chunk %s can't be read from any of %d copies: %v", h, copies, err)}
 }
 
 // here knows which addresses are this machine's.

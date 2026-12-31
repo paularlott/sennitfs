@@ -263,7 +263,7 @@ Mistakes in this would mix up versions silently, so it is tested against a model
 - **Nobody can hold it up.** A copy never waits for its output to be read. A user has at most two going on and eight open, all users together four, and root has four of its own. Paths longer than 4,096 bytes and, for users, folders of over a million files are refused. A copy ends when the program that asked does.
 - **Not looked at:** rules of SELinux or AppArmor about single files below the folder. POSIX ACLs don't exist here.
 
-Large files are built out of sight in batches and then given their name in one entry, so a half-written upload is never seen. A batch has up to 16 chunks. All uploads through one process share 128 MiB for what isn't stored yet, beside one chunk for each batch. With many at once the batches are smaller, and none waits for another.
+Large files are built out of sight in batches and then given their name in one entry, so a half-written upload is never seen. A batch has up to 16 chunks. All uploads through one process share 128 MiB for what isn't stored yet, beside a chunk or two for each upload. When that is used up, an upload sends one small batch at a time, and none waits for another.
 
 ### Locks across NFS servers
 

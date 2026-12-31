@@ -326,12 +326,12 @@ func (l *large) folded(ino uint64, f *foldedPiece) {
 // next. The head it returns has nothing in order then, or little. l.mu is held.
 func (l *large) follow(ino uint64, off, n int64, cs int) (h *head, few bool) {
 	h = l.file(ino).head(off, int64(largeShuffle*cs))
-	h.at = max(h.at, off+n)
+	h.at, h.from = max(h.at, off+n), min(h.from, off)
 	if h.inOrder < 0 { // it is somewhere else
 		h.inOrder = 0
 		return h, true
 	}
-	h.inOrder += n
+	h.inOrder = min(h.inOrder+n, h.at-h.from) // the same once more isn't more
 	// Reads anywhere in a file that isn't very large are all near some head. They
 	// aren't in order if most of what they went over wasn't read.
 	if h.at-h.from > 2*h.inOrder+int64(largeShuffle*cs) {

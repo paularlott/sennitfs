@@ -647,7 +647,7 @@ func (s *sender) patch(ctx context.Context, pieces []uint64, is *meta.Inode, cs 
 func (s *sender) replace(ctx context.Context, name string, is *meta.Inode, at uint64, i *meta.Inode) error {
 	r := s.src.Reader(ctx, is, 0, int64(is.Size))
 	defer r.Close()
-	b, err := s.dst.Build(ctx, s.to, r, false)
+	b, err := s.dst.Build(ctx, s.to, client.Sized(r, int64(is.Size)), false)
 	if err != nil {
 		return err
 	}

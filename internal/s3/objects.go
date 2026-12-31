@@ -337,7 +337,7 @@ func (rq *request) put() error {
 			return errPrecondition
 		}
 	}
-	built, err := rq.s.c.Build(rq.ctx, b, content, false)
+	built, err := rq.s.c.Build(rq.ctx, b, client.Sized(content, content.size), false)
 	if err != nil {
 		return err
 	}

@@ -65,3 +65,40 @@ func BenchmarkRange(b *testing.B) {
 		f.Close()
 	}
 }
+
+// BenchmarkReadChunk is a chunk that isn't in memory, with one copy and with two.
+func BenchmarkReadChunk(b *testing.B) {
+	for _, copies := range []int{1, 2} {
+		b.Run(fmt.Sprint("copies", copies), func(b *testing.B) {
+			c, err := New(b.TempDir(), 3, 4096)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer c.Close()
+			w := c.Client("w")
+			defer w.Close()
+			bk, err := w.CreateBucket(b.Context(), &meta.CreateBucket{Name: "demo", Copies: copies})
+			if err != nil {
+				b.Fatal(err)
+			}
+			const n = 4096
+			x, err := w.Build(b.Context(), bk, bytes.NewReader(random(n*4096)), false)
+			if err != nil {
+				b.Fatal(err)
+			}
+			i, err := w.Put(b.Context(), &meta.PutObject{Bucket: "demo", Path: "f"}, x)
+			if err != nil {
+				b.Fatal(err)
+			}
+			r := client.New(client.Config{Cluster: c, Gateway: "r", Kind: "test", CacheBytes: 1})
+			defer r.Close()
+			p := make([]byte, 4096)
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, _, err := r.ReadAt(b.Context(), i.Ino, p, rand.Int64N(n-1)*4096); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

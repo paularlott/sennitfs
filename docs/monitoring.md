@@ -189,6 +189,7 @@ Only the active master has these, so each is there once. After another takes ove
 | `sennit_chunks_bytes_total`, `sennit_chunks_operations_total` `{what}` | A chunk server |
 | `sennit_http_requests_total` `{server,method,code}`, `sennit_http_request_seconds` (a histogram), `sennit_http_requests_in_flight`, `sennit_http_received_bytes_total`, `sennit_http_sent_bytes_total` | S3 (`server="s3"`) and the web UI (`"ui"`) |
 | `sennit_operations_total`, `sennit_operation_seconds_total` `{op}` | What it asked of masters and chunk servers. Divided, how long one takes |
+| `sennit_upload_memory_bytes` `{role}` | Memory that uploads through S3 and the web UI hold of the 128 MiB they share. When all of it is in use, uploads go on in smaller steps |
 | `go_goroutines`, `go_memstats_*`, `go_gc_cycles_total`, `process_start_time_seconds`, `process_cpu_seconds_total` | |
 
 There are none for NFS requests by themselves, and none for mounts, which are processes of their own.

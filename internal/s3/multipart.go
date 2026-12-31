@@ -137,7 +137,7 @@ func (rq *request) putPart() error {
 	if err != nil {
 		return err
 	}
-	built, err := rq.s.c.Build(rq.ctx, b, content, true)
+	built, err := rq.s.c.Build(rq.ctx, b, client.Sized(content, content.size), true)
 	if err != nil {
 		return err
 	}
@@ -204,7 +204,7 @@ func (rq *request) copyPartOnce(b *meta.Bucket, src source) (*client.Built, erro
 		defer f.Close()
 		r = f
 	}
-	built, err := rq.s.c.Build(rq.ctx, b, r, true)
+	built, err := rq.s.c.Build(rq.ctx, b, client.Sized(r, length), true)
 	if err != nil {
 		return nil, err
 	}

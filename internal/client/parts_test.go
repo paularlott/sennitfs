@@ -111,4 +111,41 @@ func TestInOrder(t *testing.T) {
 	if few > 20 {
 		t.Errorf("%d reads in order would get only what they ask for", few)
 	}
+	// Backwards is in order too, and so are reads that overlap. The same place again
+	// and again isn't.
+	const k = 16 << 10
+	for name, x := range map[string]struct {
+		at    func(n int64) int64
+		whole bool
+	}{
+		"backwards":   {func(n int64) int64 { return size - (n+1)*k }, true},
+		"overlapping": {func(n int64) int64 { return n * k / 2 }, true},
+		"the same":    {func(n int64) int64 { return 5 * cs }, false},
+		"the start":   {func(n int64) int64 { return 0 }, false},
+		"two places":  {func(n int64) int64 { return 5*cs + n%2*3*k }, false},
+	} {
+		l, whole := newLarge(l.c), 0
+		for n := range int64(200) {
+			if !l.read(3, x.at(n), k, cs, r) {
+				whole++
+			}
+		}
+		if x.whole && whole < 150 || !x.whole && whole > 0 {
+			t.Errorf("%s: %d of 200 reads would get whole chunks", name, whole)
+		}
+	}
+}
+
+func TestSlowRecovers(t *testing.T) {
+	c := &Client{}
+	at := []meta.Copy{{Server: "a"}, {Server: "b"}}
+	servers := map[string]string{"a": "192.0.2.1:1", "b": "192.0.2.2:1"}
+	c.slow.note("a")
+	c.slow.m["a"] = time.Now().Add(-slowFor - time.Second)
+	for range 200 {
+		if c.order(at, servers)[0].Server == "a" {
+			return
+		}
+	}
+	t.Error("a server that was slow once is asked last for ever")
 }

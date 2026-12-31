@@ -38,6 +38,7 @@ type Cluster struct {
 	index   uint64
 	before  []byte                          // the last command
 	chunks  map[string]map[meta.Hash][]byte // by server
+	sums    map[meta.Hash]*chunkstore.Part  // all of a chunk, for the checksums of its blocks
 	secrets map[string]string
 	key     wire.ClusterKey // signs tokens
 	// Fail, when set, is asked before each request ("command:patch",
@@ -76,7 +77,7 @@ func New(dir string, servers int, chunkSize uint32) (*Cluster, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Cluster{State: s, chunks: map[string]map[meta.Hash][]byte{}, secrets: map[string]string{}, key: wire.NewClusterKey(), Now: time.Now,
+	c := &Cluster{State: s, chunks: map[string]map[meta.Hash][]byte{}, sums: map[meta.Hash]*chunkstore.Part{}, secrets: map[string]string{}, key: wire.NewClusterKey(), Now: time.Now,
 		dir: dir, journals: map[string]*journal.Store{}}
 	c.hub.Store(c.newHub())
 	ctx, cancel := context.WithCancel(context.Background())
@@ -556,10 +557,17 @@ func (c *Cluster) GetPart(ctx context.Context, from meta.Address, h meta.Hash, o
 		return nil, chunkstore.ErrNotFound
 	}
 	c.Parts++
-	p := chunkstore.PartOf(h, slices.Clone(b), off, n)
-	if p == nil {
+	first, end := chunkstore.Blocks(off, n, len(b))
+	if first >= end {
 		return nil, chunkstore.ErrRange
 	}
+	all := c.sums[h] // as a chunk server has them in memory
+	if all == nil {
+		all = chunkstore.PartOf(h, b, 0, len(b))
+		c.sums[h] = all
+	}
+	const bs = chunkstore.BlockSize
+	p := &chunkstore.Part{Off: first, Size: len(b), Data: slices.Clone(b[first:end]), Sums: slices.Clone(all.Sums[first/bs : (end+bs-1)/bs])}
 	if c.Spoil != nil {
 		c.Spoil(from.ID, p)
 	}

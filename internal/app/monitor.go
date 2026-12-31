@@ -16,6 +16,7 @@ import (
 
 	"github.com/paularlott/sennitfs/internal/alert"
 	"github.com/paularlott/sennitfs/internal/chunkd"
+	"github.com/paularlott/sennitfs/internal/client"
 	"github.com/paularlott/sennitfs/internal/master"
 	"github.com/paularlott/sennitfs/internal/meta"
 	"github.com/paularlott/sennitfs/internal/metrics"
@@ -187,6 +188,7 @@ type monitor struct {
 	master   *master.Master
 	chunks   *chunkd.Server
 	gateways *reach
+	clients  map[string]*client.Client // by kind
 	servers  []*metrics.HTTP
 }
 
@@ -251,7 +253,7 @@ func (m *monitor) running(roles []string, ms *master.Master, cs *chunkd.Server, 
 func (m *monitor) stopping() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.roles, m.master, m.chunks, m.gateways = nil, nil, nil, nil
+	m.roles, m.master, m.chunks, m.gateways, m.clients = nil, nil, nil, nil, nil
 }
 
 const stopped = "master: it no longer takes part. The log says why"
@@ -299,6 +301,16 @@ func (m *monitor) unready(ctx context.Context) (l []string) {
 	return l
 }
 
+// client is for the client that a role works with.
+func (m *monitor) client(kind string, c *client.Client) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.clients == nil {
+		m.clients = map[string]*client.Client{}
+	}
+	m.clients[kind] = c
+}
+
 // metrics is called with nothing held, and keeps the roles from being stopped
 // meanwhile.
 func (m *monitor) metrics() []byte {
@@ -307,6 +319,11 @@ func (m *monitor) metrics() []byte {
 	defer m.mu.Unlock()
 	metrics.Process(w, m.roles)
 	metrics.Servers(w, m.servers)
+	held := map[string]int64{}
+	for kind, c := range m.clients {
+		held[kind] = client.UploadBytes - c.UploadRoom()
+	}
+	metrics.Uploads(w, held)
 	if m.chunks != nil {
 		metrics.Traffic(w, m.chunks.Counts())
 	}

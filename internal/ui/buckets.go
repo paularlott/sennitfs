@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/paularlott/sennitfs/internal/client"
 	"github.com/paularlott/sennitfs/internal/meta"
 )
 
@@ -555,7 +556,7 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) error {
 	default:
 		req.Replace = old.Ino
 	}
-	x, err := s.c.Build(ctx, b, r.Body, false)
+	x, err := s.c.Build(ctx, b, client.Sized(r.Body, r.ContentLength), false)
 	if err != nil {
 		return err
 	}

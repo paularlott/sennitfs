@@ -264,14 +264,14 @@ func (c *Client) ReadAt(ctx context.Context, ino uint64, p []byte, off int64) (i
 	// The master says of so many pieces at most where they are, and what it leaves
 	// out would look like holes.
 	if int64(len(p)) <= int64(meta.MaxPieces)*int64(cs)-off%int64(cs) {
-		return c.readAt(ctx, ino, p, off)
+		return c.readAt(ctx, ino, cs, p, off)
 	}
 	for try := 0; ; try++ {
 		var was *meta.Inode
 		for n := 0; ; {
 			at := off + int64(n)
 			most := int64(meta.MaxPieces)*int64(cs) - at%int64(cs)
-			m, i, err := c.readAt(ctx, ino, p[n:min(int64(len(p)), int64(n)+most)], at)
+			m, i, err := c.readAt(ctx, ino, cs, p[n:min(int64(len(p)), int64(n)+most)], at)
 			if err != nil && err != io.EOF {
 				return 0, i, err
 			}
@@ -290,11 +290,7 @@ func (c *Client) ReadAt(ctx context.Context, ino uint64, p []byte, off int64) (i
 }
 
 // readAt is for what is in meta.MaxPieces chunks.
-func (c *Client) readAt(ctx context.Context, ino uint64, p []byte, off int64) (int, *meta.Inode, error) {
-	cs, err := c.cut(ctx, ino)
-	if err != nil {
-		return 0, nil, err
-	}
+func (c *Client) readAt(ctx context.Context, ino uint64, cs int, p []byte, off int64) (int, *meta.Inode, error) {
 	if off == 0 {
 		c.ahead.reading(ino)
 	}
@@ -1198,8 +1194,8 @@ const batch = 16
 // each time, as long as it may be a small one.
 const firstRead = 4 << 10
 
-// uploadBytes is the memory that all uploads share, beside one chunk each.
-const uploadBytes = 128 << 20
+// UploadBytes is the memory that all uploads share. Beside it each has a chunk or two.
+const UploadBytes = 128 << 20
 
 // budget is memory that several share.
 type budget struct{ left atomic.Int64 }
@@ -1214,6 +1210,26 @@ func (r *budget) take(n int64) bool {
 
 func (r *budget) give(n int64) { r.left.Add(n) }
 
+type sized struct {
+	io.Reader
+	n int64
+}
+
+// Sized tells Build how much there most likely is to read, so that it takes no
+// more memory than that needs. If n is negative or wrong nothing else is.
+func Sized(r io.Reader, n int64) io.Reader { return sized{r, n} }
+
+// expected is how much there is to read, or less than 0.
+func expected(r io.Reader) int64 {
+	switch r := r.(type) {
+	case sized:
+		return r.n
+	case interface{ Len() int }: // bytes.Reader and the like
+		return int64(r.Len())
+	}
+	return -1
+}
+
 // Build stores all of r for a bucket. A small file is only held until it is
 // named, unless asFile asks for one being built all the same. Use Discard for
 // one that isn't wanted after all.
@@ -1225,9 +1241,20 @@ func (c *Client) Build(ctx context.Context, b *meta.Bucket, r io.Reader, asFile 
 	out := &Built{bucket: b.ID}
 	sum := md5.New()
 	var idx uint64
-	// Each batch can have one chunk, and more while all uploads together don't take
-	// too much memory. So with many at once each goes on in smaller steps, and none
-	// has to wait for another.
+	size := expected(r)
+	var probe [512]byte           // to see whether there is more, before memory is taken for it
+	sem := make(chan struct{}, 2) // batches on their way
+	arrived := func() {           // waits for all of those
+		for range cap(sem) {
+			sem <- struct{}{}
+		}
+		for range cap(sem) {
+			<-sem
+		}
+	}
+	// Each batch has more than a chunk only while all uploads together don't take
+	// too much memory. When they do, an upload has one batch at a time. So with many
+	// at once each goes on in smaller steps, and none has to wait for another.
 	next := func() (blocks []block, end bool, held int64, err error) {
 		defer func() {
 			if err != nil {
@@ -1236,29 +1263,46 @@ func (c *Client) Build(ctx context.Context, b *meta.Bucket, r io.Reader, asFile 
 			}
 		}()
 		for len(blocks) < batch {
-			if len(blocks) > 0 {
-				if !c.upMem.take(int64(cs)) {
+			ok := false
+			if idx > 0 { // the first isn't counted, as most files are small
+				ok = c.upMem.take(int64(cs))
+				if !ok && len(blocks) > 0 {
 					return blocks, false, held, nil
 				}
-				held += int64(cs)
+				if !ok {
+					arrived()
+					ok = c.upMem.take(int64(cs))
+				}
+				if ok {
+					held += int64(cs)
+				}
 			}
-			size := cs
-			if idx == 0 {
-				size = min(cs, firstRead) // most files are small
+			var data []byte
+			if left := size - out.Size; left > 0 {
+				data = make([]byte, min(int64(cs), left))
+			} else if idx == 0 {
+				data = make([]byte, min(cs, firstRead))
 			}
-			data := make([]byte, size)
 			// Not io.ReadFull, whose error for a short last piece looks like
 			// that of a body that was cut off.
 			n, err := 0, error(nil)
 			for n < cs && err == nil {
-				if n == len(data) {
-					more := make([]byte, min(cs, 4*n))
-					copy(more, data)
-					data = more
-				}
 				var m int
-				m, err = r.Read(data[n:])
-				n += m
+				if n < len(data) {
+					m, err = r.Read(data[n:])
+					n += m
+					continue
+				}
+				if m, err = r.Read(probe[:min(len(probe), cs-n)]); m > 0 {
+					most := cs
+					if idx == 0 {
+						most = min(cs, max(4*n, firstRead))
+					}
+					more := make([]byte, max(most, n+m))
+					copy(more, data)
+					copy(more[n:], probe[:m])
+					data, n = more, n+m
+				}
 			}
 			if n > 0 {
 				data = data[:n]
@@ -1266,6 +1310,9 @@ func (c *Client) Build(ctx context.Context, b *meta.Bucket, r io.Reader, asFile 
 				blocks = append(blocks, block{idx, chunkstore.Sum(data), data})
 				idx++
 				out.Size += int64(n)
+			} else if ok { // it was for nothing, and there may be no block to go with it
+				c.upMem.give(int64(cs))
+				held -= int64(cs)
 			}
 			if err == io.EOF {
 				return blocks, true, held, nil
@@ -1307,7 +1354,7 @@ func (c *Client) Build(ctx context.Context, b *meta.Bucket, r io.Reader, asFile 
 	// Two batches are on their way while a third is read.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	sem, errs := make(chan struct{}, 2), make(chan error, 1)
+	errs := make(chan error, 1)
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
@@ -1316,8 +1363,8 @@ func (c *Client) Build(ctx context.Context, b *meta.Bucket, r io.Reader, asFile 
 			wg.Add(1)
 			go func(blocks []block, held int64) {
 				defer wg.Done()
-				defer c.upMem.give(held)
 				defer func() { <-sem }()
+				defer c.upMem.give(held)
 				err := c.commit(ctx, b.ID, blocks, func(s *stored) error {
 					p := &meta.Patch{Ino: out.Ino, Receipts: s.receipts, Ticket: s.ticket}
 					for _, b := range blocks {
@@ -1417,7 +1464,11 @@ func (c *Client) Join(ctx context.Context, b *meta.Bucket, inos []uint64) (*Buil
 		defer r.Close()
 		rs = append(rs, r)
 	}
-	return c.Build(ctx, b, io.MultiReader(rs...), true)
+	size := int64(0)
+	for _, i := range files {
+		size += int64(i.Size)
+	}
+	return c.Build(ctx, b, Sized(io.MultiReader(rs...), size), true)
 }
 
 func (c *Client) share(ctx context.Context, b *meta.Bucket, files []*meta.Inode, cs uint64) (*Built, error) {
