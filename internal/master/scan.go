@@ -486,7 +486,9 @@ func (t *term) mend(h meta.Hash, made func()) {
 
 // judge decides what a chunk in use needs: need copies, of which atOnce were to
 // be there when it was written. extra are copies of it that no
-// record has.
+// record has. Copies on a server that was restarted count although it isn't
+// checked yet: the round has just compared this one, and all else would copy
+// everything there is on it whenever one restarts.
 func (t *term) judge(p *place, c *meta.Chunk, need, atOnce int, extra map[meta.Stamp]found, st *tally) {
 	healthy, waiting := map[string]bool{}, map[string]bool{}
 	var good []meta.Copy

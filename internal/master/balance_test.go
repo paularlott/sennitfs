@@ -23,7 +23,7 @@ import (
 // rig is an active master's term with the real state, without a log, and chunk
 // servers that only keep which copies they have.
 type rig struct {
-	t      *testing.T
+	t      testing.TB
 	state  *meta.State
 	index  uint64
 	term   *term
@@ -53,7 +53,7 @@ const (
 
 // newRig has servers, each on its own machine and with as many disks of one size
 // as given, and a bucket with copies.
-func newRig(t *testing.T, copies int, disks ...int) *rig {
+func newRig(t testing.TB, copies int, disks ...int) *rig {
 	r := &rig{t: t, stored: map[diskKey]map[meta.Stamp]meta.Hash{}, synced: map[meta.Stamp]bool{}}
 	var err error
 	if r.state, err = meta.Open(t.TempDir(), 0, nil); err != nil {

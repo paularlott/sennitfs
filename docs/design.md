@@ -430,6 +430,7 @@ On a chunk server the disk follows from the chunk's hash, with a chance in propo
 The active master goes through all chunks steadily, and at once through those affected when a server or disk goes.
 
 - **Too few copies:** a server or disk missing for less than the wait (5 minutes by default) is left alone, as most come back. Then another machine is told to fetch a copy from one that has it, checks its hash, and the new copy is recorded.
+- **A server that was restarted** counts as having its copies. Each round compares the records with what the disks list before it decides anything, so what is missing is made again, and nothing else is copied. Only writes don't rely on its copies until all of them were compared.
 - **Too many:** when a server returns after repair, or a target is lowered. The copies to be kept are **read and checked first**. Then the surplus one is condemned.
 - **Damaged:** every read is checked by the reader, a whole chunk against its name and a part against its checksums. A damaged copy is reported, checked, replaced from a good one, and only then removed. If it is the last copy it is kept and reported.
 
