@@ -420,6 +420,10 @@ document.addEventListener('alpine:init', () => {
       return this.status.alerts.length ? 'warn' : 'good';
     },
 
+    lasting(a) {
+      return 'For ' + this.seconds((this.now - a.since) / 1000) + '.';
+    },
+
     signClass() {
       return 'sign-' + this.level();
     },

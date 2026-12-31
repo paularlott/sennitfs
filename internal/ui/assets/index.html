@@ -74,7 +74,7 @@
             <p class="dim" x-text="summary()"></p>
             <ul class="alerts" x-show="status.alerts.length">
               <template x-for="(a, n) in status.alerts" :key="n">
-                <li><span class="pill" :class="a.level === 'bad' ? 'pill-bad' : 'pill-warn'" x-text="a.level === 'bad' ? 'Problem' : 'Warning'"></span><span x-text="a.text"></span></li>
+                <li><span class="pill" :class="a.level === 'bad' ? 'pill-bad' : 'pill-warn'" x-text="a.level === 'bad' ? 'Problem' : 'Warning'"></span><span><span x-text="a.text"></span> <span class="dim nowrap" x-show="a.since" x-text="lasting(a)"></span></span></li>
               </template>
             </ul>
             <template x-for="t in status.single" :key="t">

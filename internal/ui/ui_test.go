@@ -918,6 +918,40 @@ func TestSummarise(t *testing.T) {
 	}
 }
 
+// What the active master keeps track of has a time, and is said once.
+func TestSummariseAlerts(t *testing.T) {
+	const since = int64(1_800_000_000) * 1e9
+	of := func(key, level string, change func(*meta.Alert)) meta.Alert {
+		kind, _, _ := strings.Cut(key, "/")
+		a := meta.Alert{Key: key, Kind: kind, Level: level, Text: "Told: " + key, Since: since, Raised: since}
+		if change != nil {
+			change(&a)
+		}
+		return a
+	}
+	o := summarise(&meta.Status{
+		Masters: []meta.MasterStatus{{ID: "m1", Mode: "active", Reachable: true}},
+		Servers: []meta.ServerStatus{{Server: meta.Server{ID: "s1"}}, {Server: meta.Server{ID: "s2"}, Up: true, DiskStats: []meta.DiskStatus{{Path: "/c", Up: true, Total: 100, Free: 1}}}},
+		Alerts: []meta.Alert{
+			of("server/s1", "bad", nil),
+			of("server/s2", "bad", nil), // it is back already
+			of("diskfull/s2 /c", "bad", nil),
+			of("quota/a", "warn", nil),
+			of("quota/b", "warn", func(a *meta.Alert) { a.Raised = 0 }),
+			of("snapshot/c", "warn", func(a *meta.Alert) { a.Ending = true }),
+			of("stuck/", "bad", nil),
+		}})
+	want := []alert{
+		{"bad", "Chunk server s1 is down.", since / 1e6},
+		{"bad", "Disk /c on s2 is over 90% full.", since / 1e6},
+		{"bad", "Told: stuck/", since / 1e6},
+		{"warn", "Told: quota/a", since / 1e6},
+	}
+	if !slices.Equal(o.Alerts, want) {
+		t.Errorf("%+v\nnot\n%+v", o.Alerts, want)
+	}
+}
+
 func TestClusterNotAnswering(t *testing.T) {
 	r := newRig(t).login()
 	r.ok("POST", "/api/buckets", `{"name":"media","copies":1}`, nil)
