@@ -46,7 +46,7 @@ A cluster with three masters gets a new version while it is used, one machine af
 1. Put the new `sennit` on one machine and restart it there. `systemctl restart` or any `SIGTERM` will do: if the active master is there, another takes over first, in well under a second.
 2. Wait until `sennit status` shows its master and chunk server up again, and no chunks with too few copies.
 3. Go on with the next one. At the end the line `UPGRADE TO ... not complete` is gone.
-4. Then the mounts, whenever it suits: `status` names those with another version. A mount has to be unmounted for it.
+4. Then the mounts, whenever it suits: `status` names those with another version, and what was just updated for up to a minute more. A mount has to be unmounted for it.
 
 - **Neighbours work together:** 0.6 with 0.7, but not with 0.8. So don't leave out a version, and update the mounts before the next one.
 - **There is no way back** once a machine has started the new one, as the older can't read what that stored. Make a [backup](backup.md) first.

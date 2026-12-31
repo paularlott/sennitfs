@@ -5,7 +5,7 @@ Not built, unless it says so.
 ## Before a beta
 
 1. **Time under real use.** It has run on real machines for days, not months. A few weeks as the storage of something with a backup elsewhere tells more than another test.
-2. **Upgrading real machines while they are in use.** From 0.6 to 0.7 it works in a container ([testing](testing.md#a-new-version-one-machine-at-a-time)).
+2. **Changing the cluster key on real machines.** It works in a container ([testing](testing.md#keys)).
 3. **A full cluster on real machines.** With small disks in a container it says so at once, loses nothing, and goes on after deleting ([testing](testing.md#full-disks)). Large disks that were in use for months may still be different.
 4. **Losing a disk, a server and power on real machines**, not only in containers: pull the plug on one and on all, and compare all content after.
 5. **A failed disk replaced**, step by step in the docs, by somebody who hasn't built this.

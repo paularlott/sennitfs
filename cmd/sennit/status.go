@@ -57,7 +57,7 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 		}
 	}
 	if len(s.Guests) > 0 {
-		fmt.Fprintln(w, "OTHER VERSION, to be updated before the next one: "+strings.Join(s.Guests, ", "))
+		fmt.Fprintln(w, "OTHER VERSION, seen in the last minute, to be updated before the next one: "+strings.Join(s.Guests, ", "))
 	}
 	for _, a := range s.Alerts {
 		if a.Raised == 0 || a.Kind == alert.Full && s.Space.Full != "" { // said below

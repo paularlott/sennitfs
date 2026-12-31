@@ -321,6 +321,7 @@ All but the first four need Docker. They use containers of their own and remove 
 - **From 0.5 to 0.6, with everything stopped in between**, as those two don't work together: 1,200 files of up to 60 KB, a 60 MB file with small changes in it, a hard link and a symbolic link had the same content, owners, modes and times. 0.5 then refused to start on the data of 0.6.
 
 - **From 0.6.0 to 0.7.0**, the first two versions that work together and really differ (0.7 has new entries in the log): `test/upgrade.sh` with the 0.6.0 binary. Nothing failed, all of 1,405 files, 4,003 changed places and 3,391 database rows were right afterwards, and the longest that anything waited was 0.56 s. The mount stayed on 0.6 and went on. 0.6 then refused to start on the data of 0.7.
+- **The same on three real servers**, one after another, while a mount of 0.6 wrote with syncs, read back and compared old files: 30,605 rounds, none failed or different, the longest 0.17 s.
 
 ## macOS as an NFS client
 
