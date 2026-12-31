@@ -787,7 +787,8 @@ func (c *Client) commit(ctx context.Context, bucket uint32, blocks []block, chan
 	}
 }
 
-// Span is data for one place in a file.
+// Span is data for one place in a file. It must not be changed any more, even
+// after the write is over: it may be kept as a chunk.
 type Span struct {
 	Off  int64
 	Data []byte
@@ -990,18 +991,21 @@ func (c *Client) writePieces(ctx context.Context, now *meta.Inode, cs int, idxs 
 			for _, s := range spans[idx] {
 				end = max(end, s.Off+int64(len(s.Data)))
 			}
-			data := make([]byte, end)
-			if ok && !covers(spans[idx], int64(old.Piece.End())) {
-				if err := c.part(ctx, old, servers, data, 0); err != nil {
-					if remembered {
-						err = errRemembered
+			data := uncopied(spans[idx], end)
+			if data == nil {
+				data = make([]byte, end)
+				if ok && !covers(spans[idx], int64(old.Piece.End())) {
+					if err := c.part(ctx, old, servers, data, 0); err != nil {
+						if remembered {
+							err = errRemembered
+						}
+						errs <- err
+						return
 					}
-					errs <- err
-					return
 				}
-			}
-			for _, s := range spans[idx] {
-				copy(data[s.Off:], s.Data)
+				for _, s := range spans[idx] {
+					copy(data[s.Off:], s.Data)
+				}
 			}
 			blocks[n] = block{idx, chunkstore.Sum(data), data}
 			swaps[n] = meta.Swap{Idx: idx, Old: old.Piece.ID(), New: blocks[n].hash, Size: uint32(len(data))}
@@ -1116,6 +1120,16 @@ func (ch *change) on(r *meta.PiecesReply) *meta.PiecesReply {
 
 // errRemembered means that a copy wasn't where it was remembered to be.
 var errRemembered = errors.New("a chunk isn't where it was")
+
+// uncopied returns the one span that is all of a piece of size bytes, which then needs
+// no copy, or nil. A small part of a large buffer is copied all the same, as the
+// caches would keep all of that.
+func uncopied(spans []Span, size int64) []byte {
+	if len(spans) != 1 || spans[0].Off != 0 || int64(len(spans[0].Data)) != size || int64(cap(spans[0].Data)) > 2*size {
+		return nil
+	}
+	return spans[0].Data
+}
 
 // covers says whether spans leave nothing of the first size bytes.
 func covers(spans []Span, size int64) bool {

@@ -330,3 +330,50 @@ func TestUploadsShareMemory(t *testing.T) {
 type broken struct{}
 
 func (broken) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+// What is written as whole chunks isn't copied, and the rest still has all that
+// was in the file.
+func TestWriteOfWholeChunks(t *testing.T) {
+	const cs = 64 << 10
+	c, err := New(t.TempDir(), 3, cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	w := c.Client("writer")
+	defer w.Close()
+	b, err := w.CreateBucket(t.Context(), &meta.CreateBucket{Name: "demo", Copies: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := random(5*cs + 100)
+	ino := put(t, w, b, "f", model).Ino
+	write := func(name string, spans ...client.Span) {
+		t.Helper()
+		for _, s := range spans {
+			end := int(s.Off) + len(s.Data)
+			model = append(model, make([]byte, max(end-len(model), 0))...)
+			copy(model[s.Off:], s.Data)
+		}
+		if _, err := w.WriteAt(t.Context(), ino, spans, 1); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		r := c.Client("reader")
+		defer r.Close()
+		for who, cl := range map[string]*client.Client{"writer": w, "another": r} {
+			p := make([]byte, len(model)+10)
+			n, _, err := cl.ReadAt(t.Context(), ino, p, 0)
+			if err != nil && err != io.EOF || !bytes.Equal(p[:n], model) {
+				t.Errorf("%s, read by the %s: %d of %d bytes, %v", name, who, n, len(model), err)
+			}
+		}
+	}
+	write("a whole chunk", client.Span{Off: cs, Data: random(cs)})
+	write("several in one", client.Span{Off: 2 * cs, Data: random(3 * cs)})
+	write("two for the same", client.Span{Off: cs, Data: random(cs)}, client.Span{Off: cs, Data: random(cs)})
+	write("a whole one and a part of it", client.Span{Off: cs, Data: random(cs)}, client.Span{Off: cs + 5, Data: random(30_000)})
+	write("the beginning only", client.Span{Off: 0, Data: random(cs - 1)})
+	write("the last, longer", client.Span{Off: 5 * cs, Data: random(20_000)})
+	write("the last, not all", client.Span{Off: 5 * cs, Data: random(15_000)})
+	write("after a gap", client.Span{Off: 9 * cs, Data: random(cs)})
+}
