@@ -25,11 +25,11 @@ import (
 // Version is raised in its second number, or the first, when anything changes in
 // what is stored or in what the parts say to each other, and else in the third.
 // It is a variable for test/upgrade.sh, which builds a next one.
-var Version = "0.5.0"
+var Version = "0.6.0"
 
-// first is the oldest second number that works with others: until 0.4 all had to
-// be the same.
-const first = 5
+// first is the oldest second number that works with others: those before don't
+// work with this one.
+const first = 6
 
 func parse(v string) (n [3]int, ok bool) {
 	l := strings.Split(v, ".")

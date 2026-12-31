@@ -26,16 +26,58 @@ For NFSv3 use `vers=3,nolock,proto=tcp,mountproto=tcp,port=2049,mountport=2049`.
 
 ## Mac
 
-macOS has a fault in its own NFS driver that can crash the whole Mac: when sending a write fails, the driver goes on using memory it has already given back. Any NFS server can meet it. How the share is mounted decides whether it can happen:
+**Best is an NFS server on the Mac itself**, which only the Mac uses. It finds the masters and chunk servers by itself, so when one of them restarts, programs on the Mac wait a moment and go on.
 
-```bash
-sudo mount_nfs -o vers=4.0,tcp,port=2049 10.0.0.1:/photos ~/photos
-```
+1. **Make a bucket whose files are yours, and a key for the Mac.** Do this on a machine with the cluster key. `id -u` and `id -g` on the Mac say your numbers, usually 501 and 20:
 
-- **Never mount with `soft`.** The Mac then gives up on a server that is slow or away, which is what leads to the fault.
-- **Don't use `umount -f` while the server is away.** Bring the server back first, then unmount as usual.
-- **With a mount as above** programs wait while masters, chunk servers or the NFS server restart, and then go on.
+   ```bash
+   sennit bucket create photos --uid 501 --gid 20
+   sennit key create mac --role nfs --bucket photos      # writes mac.key
+   ```
 
-The NFS server can also run on the Mac itself, mounted from `127.0.0.1`. The Mac then talks only to that, and it finds the masters and chunk servers. It doesn't hide everything: while no master is active, programs wait for what must be saved or read. Locks are lost when the NFS server on the Mac restarts.
+2. **On the Mac**, put `sennit` and `mac.key` in a folder, and next to them `mac.toml`:
 
-**This was tried in a virtual machine only**, with macOS 27.3.1 ([what was tried](testing.md#macos-as-an-nfs-client)). A Mac can also use [Samba](mount.md#mac).
+   ```toml
+   name = "mac"
+   key_file = "/Users/anna/sennitfs/mac.key"
+   masters = ["node1=10.0.0.1:7700", "node2=10.0.0.2:7700", "node3=10.0.0.3:7700"]
+   data = "/Users/anna/sennitfs/data"
+   listen = "127.0.0.1:7700"
+
+   [nfs]
+   listen = "127.0.0.1:2049"
+   ```
+
+3. **Start it**, and leave it running:
+
+   ```bash
+   sennit run --config ~/sennitfs/mac.toml
+   ```
+
+4. **Mount it:**
+
+   ```bash
+   mkdir -p ~/photos
+   sudo mount_nfs -o vers=4.0,tcp,port=2049 127.0.0.1:/photos ~/photos
+   ```
+
+5. **Unmount it before you stop the server:**
+
+   ```bash
+   sudo umount ~/photos
+   ```
+
+To use an NFS server on another machine, do only the mounting, with its address in place of `127.0.0.1`. Its `allow` has to name the Mac.
+
+**Two things can crash the whole Mac**, because of a fault in macOS' own NFS driver. That can happen with any NFS server:
+
+- **Mounting with `soft`.** Leave it out. The Mac then waits for a server that is away, where with `soft` it gives up.
+- **`umount -f` while the server is away.** Start the server again first, then unmount as in step 5.
+
+Good to know:
+
+- **While no master is active** programs wait for what has to be saved or read. In the test that was about 4 s after a master was killed, and up to 0.1 s when one was restarted as planned.
+- **Locks are lost** when the NFS server restarts, so close databases before.
+- **This was tried in a virtual machine only**, with macOS 27.3.1 ([what was tried](testing.md#macos-as-an-nfs-client)). Not tried: the Finder, sleep, and changing networks.
+
+[Samba](mount.md#mac) needs nothing installed on the Mac.

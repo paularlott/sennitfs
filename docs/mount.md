@@ -1,6 +1,6 @@
 # Mount
 
-The mount itself is for Linux. [Windows](#windows) and [Macs](#mac) get the same files through Samba on a Linux machine.
+The mount itself is for Linux. [Windows](#windows) gets the same files through Samba on a Linux machine, and [Macs](#mac) through that or NFS.
 
 ## Linux
 
@@ -75,10 +75,9 @@ net use P: \\10.0.0.1\photos /user:anna
 
 ## Mac
 
-There is no mount for macOS either. Use the same Samba share as for Windows, and in the Finder: Go > Connect to Server, `smb://10.0.0.1/photos`.
+The mount itself doesn't run on macOS. There are two other ways:
 
-- macOS keeps tags and other extras of its own in files next to the real ones, named `._name`, as the mount has no extended attributes.
-- NFS works too, but has to be mounted the right way, see [NFS](nfs.md#mac).
-- For copying files only, any S3 program does, such as rclone or Cyberduck.
+- **[NFS](nfs.md#mac)**, with a small server on the Mac. It goes on when masters and chunk servers restart.
+- **Samba**, with nothing to install on the Mac. Use the same share as for Windows, and in the Finder: Go > Connect to Server, `smb://10.0.0.1/photos`. macOS keeps tags and other extras of its own in files next to the real ones, named `._name`, as the mount has no extended attributes. **It wasn't tried with a real Mac yet**, only with Samba's own client.
 
-**It wasn't tried with a real Mac yet**, only with Samba's own client.
+For copying files only, any S3 program does, such as rclone or Cyberduck.
