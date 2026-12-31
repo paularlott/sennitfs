@@ -246,6 +246,7 @@ func (w *world) blackout() {
 	w.mu.Unlock()
 	live := w.live()
 	for _, m := range w.members {
+		w.nodes[m].copies = nil // they may have what is gone from all the masters
 		if _, ok := live.find(m); !ok {
 			continue
 		}
@@ -333,6 +334,15 @@ func (w *world) live() Sets {
 }
 
 func (w *world) exists(id string) bool { _, ok, _ := w.nodes[id].disk.Load(); return ok }
+
+func (w *world) allLost() (l []string) {
+	for _, m := range w.members {
+		if w.isLost(m) {
+			l = append(l, m)
+		}
+	}
+	return l
+}
 
 func (w *world) isLost(id string) bool {
 	sn := w.nodes[id]
@@ -465,6 +475,13 @@ func (w *world) found() bool {
 			if w.nodes[m.ID].addr != m.Addr {
 				return false
 			}
+			// One that is behind may only know where another was. If it moves too,
+			// it takes a third to bring them together, and that may lose its disk.
+			for _, y := range w.sets(m.ID) {
+				if slices.ContainsFunc(y.Set.Members, func(o Member) bool { return w.nodes[o.ID].addr != o.Addr }) {
+					return false
+				}
+			}
 		}
 	}
 	return true
@@ -504,7 +521,13 @@ func (w *world) change(ctx context.Context) {
 		}
 		w.intents[id] = in && had.Addr == addr
 		w.mu.Unlock()
-		defer func() { w.mu.Lock(); delete(w.intents, id); w.mu.Unlock() }()
+		w.log.Info("EVENT change", "id", id, "by", m, "remove", in && had.Addr == addr)
+		defer func() {
+			w.mu.Lock()
+			delete(w.intents, id)
+			w.mu.Unlock()
+			w.log.Info("EVENT change over", "id", id)
+		}()
 		switch {
 		case in && had.Addr != addr:
 			if _, err := n.AddMaster(c, id, addr); err == nil {
@@ -635,10 +658,10 @@ func (w *world) event(ctx context.Context) {
 			w.start(id)
 		}
 	default: // comes back with an old disk or an empty one
-		w.log.Info("EVENT lose disk", "id", id)
 		if !w.mayLose(id) {
 			return // more lost disks at once than is promised
 		}
+		w.log.Info("EVENT lose disk", "id", id, "live", w.live(), "lost", w.allLost(), "nothing_more", w.nodes[id].lost)
 		w.crash(id)
 		if w.rnd(2) == 0 || len(sn.copies) == 0 {
 			w.count("wiped")

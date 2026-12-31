@@ -220,6 +220,8 @@ type FetchReq struct {
 	Prev Position
 	// Recovering is set by one that only wants what it lacks, and holds no epoch.
 	Recovering bool
+	// Best is how far that one needs the log, as this master said it has it.
+	Best Position
 }
 
 type FetchResp struct {

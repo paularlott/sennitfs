@@ -291,6 +291,9 @@ func (n *Node) HandleFetch(r *FetchReq) (*FetchResp, error) {
 		return &FetchResp{Promised: n.promised.Load()}, nil
 	}
 	s := n.cfg.Storage
+	if s.Last().Less(r.Best) { // its disk was replaced since: what it has may never have been committed
+		return nil, fmt.Errorf("master %s no longer has the log up to %v", n.cfg.ID, r.Best)
+	}
 	resp := &FetchResp{Promised: r.Epoch}
 	if r.Prev.Index < s.Base().Index {
 		resp.NeedSnapshot = true

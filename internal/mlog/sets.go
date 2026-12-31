@@ -136,6 +136,14 @@ func relevant(upTo uint64, all ...Sets) (out Sets) {
 	return out
 }
 
+// replacedIn says whether a log that ends at last, with these sets, shows that x
+// can't be committed. It has an entry of a later epoch at that index or after it,
+// so up to there it is as the active master of that epoch had it, and that one had
+// all that was committed. If x isn't in it, nor a set after it, x wasn't.
+func (x Stated) replacedIn(last Position, sets Sets) bool {
+	return len(sets) > 0 && last.Epoch > x.At.Epoch && last.Index >= x.At.Index && sets[len(sets)-1].At.Less(x.At)
+}
+
 // find returns the member with a name in the newest of the sets that has one.
 func (s Sets) find(id string) (m Member, ok bool) {
 	for _, x := range slices.Backward(s) {

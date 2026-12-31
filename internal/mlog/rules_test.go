@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -850,12 +851,41 @@ func TestAbandonedSet(t *testing.T) {
 		t.Errorf("only %v count", s)
 	}
 
+	// A log with a later epoch at its place shows it too, if whoever knew the end
+	// of what was committed lost its disk.
+	for _, c := range []struct {
+		last Position
+		sets Sets
+		is   bool
+	}{
+		{Position{2 * e1, 240}, Sets{certain}, true},
+		{Position{2 * e1, 239}, Sets{certain}, false}, // not that far
+		{Position{e1, 300}, Sets{certain}, false},     // can't be, but shows nothing
+		{Position{2 * e1, 300}, Sets{certain, a}, false},
+		{Position{2 * e1, 300}, Sets{b}, false}, // it may be the one before that
+		{Position{2 * e1, 300}, nil, false},
+	} {
+		if a.replacedIn(c.last, c.sets) != c.is {
+			t.Errorf("replaced in a log up to %v with %v: %v", c.last, c.sets, !c.is)
+		}
+	}
+	five := testNode(t, "m2", newMemStorage(), "m1", "m2", "m3", "m4", "m5")
+	was := Stated{Position{e1, 1}, with(five.founding, "c")}
+	less := Stated{Position{2 * e1, 64}, was.Set}
+	less.Set.Members = append(slices.Clone(was.Set.Members[:3]), was.Set.Members[4])
+	five.sets = Sets{was}
+	if s := five.learnFrom([]answer{said("m4", AskResp{Commit: 63, Sets: Sets{was, less}, Self: Witness{Last: less.At}}),
+		said("m5", AskResp{Commit: 55, Sets: Sets{was}, Self: Witness{Last: Position{4 * e1, 70}}})}); len(s) != 1 || s[0].At != was.At {
+		t.Errorf("a removal that was undone counts: %v", s)
+	}
+
 	d := newMemStorage()
 	hs := HardState{Number: 4, Numbered: true, Promised: 2 * e1, Disk: 1}
 	if err := d.SaveHard(hs); err != nil {
 		t.Fatal(err)
 	}
 	n := testNode(t, "m3", d, "m1", "m2", "m4")
+	n.sets = Sets{certain} // it had caught up
 	at := Witness{Promised: 2 * e1, Last: b.At}
 	say := func(id string, num uint32, r AskResp) answer {
 		r.Self, r.Numbered, r.Number, r.Commit = at, true, num, 236
@@ -952,6 +982,46 @@ func TestOfferedBeforeItsDiskWasRestored(t *testing.T) {
 	n = testNode(t, "m4", old, "m1", "m2", "m3")
 	if _, err := n.HandleAppend(offer); err == nil || n.hs.Numbered || !n.hs.Recovering {
 		t.Fatalf("%v, %+v", err, n.hs)
+	}
+}
+
+// A master that recovers copies the log of the one that said it has the newest.
+// If that one got an old disk back since, it gives nothing: its log may end with
+// what was replaced everywhere else.
+func TestNoOldLogForOneThatRecovers(t *testing.T) {
+	d := newMemStorage()
+	d.Append([]Entry{{Index: 1, Epoch: e1}, {Index: 2, Epoch: e1}})
+	n := testNode(t, "m1", d, "m1", "m2")
+	inCluster(t, n, e1)
+	h := headFrom(n, 1, 0, 1)
+	for best, ok := range map[Position]bool{{e1, 2}: true, {e1, 3}: false, {2 * e1, 2}: false} {
+		r, err := n.HandleFetch(&FetchReq{Head: h, Recovering: true, Best: best})
+		if (err == nil) != ok || ok && len(r.Entries) != 2 {
+			t.Errorf("asked for the log up to %v: %+v, %v", best, r, err)
+		}
+	}
+}
+
+// Nor does it take part with a copy from after it was offered its number and
+// before it got anything. It doesn't know the cluster then, so the others may not
+// tell it that they remember more of it.
+func TestCopyFromBeforeItGotAnything(t *testing.T) {
+	n := testNode(t, "m4", newMemStorage(), "m4", "m5")
+	if err := n.learn(&AppendReq{Head: Head{From: Member{0, "m1", "m1"}, To: 3, Cluster: "c", Epoch: e1}, Learner: n.life}); err != nil || n.hs.Number != 3 {
+		t.Fatal(err)
+	}
+	set := Sets{{Position{e1, 9}, with(Found(masters("m1", "m2", "m3")), "c", "m4")}}
+	say := func(num uint32) answer {
+		return said(fmt.Sprintf("m%d", num+1), AskResp{Numbered: true, Number: num, Ready: true, Sets: set, Self: Witness{Promised: e1, Last: Position{e1, 20}}})
+	}
+	if n.joinLocked([]answer{say(0), say(1)}); n.votes() || !n.hs.Recovering {
+		t.Fatalf("takes part with nothing: %v, %+v", n.mode, n.hs)
+	}
+	for range 2 {
+		n.joinLocked([]answer{say(0), say(1), say(2)})
+	}
+	if n.target == nil || *n.target != (Position{e1, 20}) {
+		t.Fatal("doesn't recover:", n.target)
 	}
 }
 

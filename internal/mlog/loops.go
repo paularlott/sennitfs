@@ -369,6 +369,12 @@ func (n *Node) learnFrom(answers []answer) Sets {
 		}
 	}
 	sets := relevant(upTo, all...)
+	if len(sets) == 2 { // who knew that the second was undone may have lost its disk
+		x := sets[1]
+		if x.replacedIn(n.cfg.Storage.Last(), all[0]) || slices.ContainsFunc(answers, func(a answer) bool { return x.replacedIn(a.Self.Last, a.Sets) }) {
+			sets = sets[:1]
+		}
+	}
 	if len(sets) == 0 && n.founding.Members != nil {
 		// Only when nobody knows better: a master that lost its disk just after the
 		// cluster began may have come back with another list.
@@ -525,6 +531,17 @@ func (n *Node) joinLocked(answers []answer) (done bool, err error) {
 	if n.cfg.TrustData && listened {
 		n.log.Warn("taking part with data that may be incomplete, as told to", "at", last)
 		return true, n.join(hs, sets)
+	}
+	if n.mode == modeStarting && len(n.known()) == 0 && sets[0].At != (Position{}) {
+		// Nobody is added before it has caught up, so this one had more. It
+		// doesn't even know which cluster it is in, and then the others may not
+		// say what they remember of it.
+		n.log.Warn("this master's data is older than what it had before: it has nothing, and is one of the cluster's")
+		hs.Recovering, hs.Tail = true, false
+		if err := n.save(hs); err != nil {
+			return true, err
+		}
+		n.mode = modeRecovering
 	}
 	if n.mode == modeStarting {
 		counted := map[uint32]bool{me.Number: true}

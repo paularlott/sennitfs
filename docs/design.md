@@ -137,7 +137,7 @@ A majority only means something while it is clear of whom. So the set of masters
 |---|---|
 | Witnesses | Are kept by number. A master that starts goes by all sets that count, and needs majorities of each |
 | All other masters have to answer a recovering one | All others in the newest set that *any* of them knows to be committed, and in each later one that may have been. Whoever asked this master to acknowledge something was active, and so in one of these |
-| Sets that were undone | Each says how far it knows the log to be committed. A set before that which isn't the committed one was undone, and is left out |
+| Sets that were undone | Each says how far it knows the log to be committed. A set before that which isn't the committed one was undone, and is left out. So is one in whose place, or after it, a log has entries of a later epoch without having the set: who was active then had all that was committed |
 | Fewer than a majority may have forgotten | In each of those sets |
 | Power cuts | Sets are flushed, so an acknowledged change isn't lost with the last second. What was known to be committed is noted as well: the masters before may be gone |
 | `--trust-master-data` | Takes the newest set this master has. It doesn't make a new majority: with two of three gone for good that master still can't be active. Make a copy of its metadata and use `sennit master rescue` |

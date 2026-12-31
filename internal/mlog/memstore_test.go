@@ -39,8 +39,11 @@ type memStorage struct {
 func (s *memStorage) flush() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.dead {
+	if !s.dead && !s.stuck {
 		s.flushL()
+		if s.after != nil {
+			s.after.flushL()
+		}
 	}
 }
 func (s *memStorage) flushL() {

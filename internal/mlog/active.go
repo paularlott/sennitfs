@@ -304,6 +304,9 @@ func (n *Node) copyLog(ctx context.Context, t *term, peer Member, best Position)
 		rctx, cancel := context.WithTimeout(ctx, n.cfg.RequestTimeout)
 		q := *req // one that was given up may still be read
 		q.Prev = prev
+		if t == nil {
+			q.Best = best
+		}
 		r, err := n.cfg.Transport.Fetch(rctx, peer, &q)
 		cancel()
 		if err != nil {
