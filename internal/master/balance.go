@@ -606,7 +606,7 @@ func (t *term) copyFor(m *move) {
 	}
 	r := p.pull(t.epoch, m.h, from, to)
 	r.Disk = m.to.disk
-	if err = t.call(to.Addr, "/chunks/pull", time.Minute, r, &m.cp); err == nil {
+	if m.cp, err = t.pull(to, r, time.Minute); err == nil {
 		m.ok = true
 		return
 	}

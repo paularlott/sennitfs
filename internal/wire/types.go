@@ -96,14 +96,17 @@ type (
 		// Sync first makes all that is stored on the disks of these durable. The
 		// answer has Synced if that was done.
 		Sync bool
+		// Prove asks for a receipt for each that is good.
+		Prove bool
 	}
 	Item struct {
 		Hash meta.Hash
 		Copy meta.Copy
 	}
 	Verified struct {
-		States []CopyState
-		Synced bool
+		States   []CopyState
+		Synced   bool
+		Receipts []meta.Receipt
 	}
 
 	// DeleteChunks deletes condemned copies. /chunks/delete -> Verified, with
@@ -112,7 +115,7 @@ type (
 		Epoch uint64
 		Items []Item
 	}
-	// Pull has a chunk server fetch a chunk from another. /chunks/pull -> meta.Copy
+	// Pull has a chunk server fetch a chunk from another. /chunks/pull -> meta.Receipt
 	Pull struct {
 		Epoch uint64
 		Hash  meta.Hash

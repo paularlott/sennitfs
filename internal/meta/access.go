@@ -20,8 +20,8 @@ type Asker struct {
 	Cluster bool
 	Key     *Key // else
 
-	// Proved checks a receipt of a limited key: that the chunk server it names
-	// gave it, and not so long ago that the copy may be gone by now.
+	// Proved checks a receipt: that the chunk server it names gave it, and not so
+	// long ago that the copy may be gone by now.
 	Proved func(*Receipt) bool
 }
 
@@ -340,13 +340,21 @@ func (s *scope) number(ino uint64) *Error {
 	return nil
 }
 
+// storing are the commands that come with receipts, all of them as "r".
+var storing = map[string]bool{"make": true, "patch": true, "truncate": true, "fold": true, "put-object": true}
+
+// stored is as much of those as it takes to look at the receipts.
+type stored struct {
+	Receipts []Receipt `msgpack:"r"`
+}
+
 // receipts have to be genuine. A made up one would take the place of the record
 // of a real copy, which would then be deleted, also for other buckets that have
 // the same content.
-func (s *scope) receipts(l []Receipt) *Error {
+func (a *Asker) receipts(l []Receipt) *Error {
 	var bad []Hash
 	for i := range l {
-		if (s.Proved == nil || !s.Proved(&l[i])) && !slices.Contains(bad, l[i].Hash) {
+		if (a.Proved == nil || !a.Proved(&l[i])) && !slices.Contains(bad, l[i].Hash) {
 			bad = append(bad, l[i].Hash)
 		}
 	}
@@ -401,7 +409,16 @@ func (s *State) MayCommand(a *Asker, c *Command, owner Owners) error {
 		}
 		ids = append(ids, r.ID)
 	}
-	if !a.Key.Limited && !slices.ContainsFunc(ids, func(id uint64) bool {
+	// A limited key's are looked at with all the rest.
+	var made *Error
+	if !a.Key.Limited && storing[c.Op] {
+		var r stored
+		if err := msgpack.Unmarshal(c.Body, &r); err != nil {
+			return errf(Invalid, "request: %v", err)
+		}
+		made = a.receipts(r.Receipts)
+	}
+	if !a.Key.Limited && made == nil && !slices.ContainsFunc(ids, func(id uint64) bool {
 		if id == 0 {
 			return false
 		}
@@ -430,10 +447,14 @@ func (s *State) MayCommand(a *Asker, c *Command, owner Owners) error {
 				sess = x
 			}
 		}
-		if !a.Key.Limited || x.limited == nil {
+		if !a.Key.Limited && made == nil || x.limited == nil {
 			return nil
 		}
 		if c.Session == 0 {
+			if made != nil {
+				no = made
+				return nil
+			}
 			if c.Op != "session-open" && c.Op != "session-renew" && c.Op != "session-end" {
 				no = errf(Denied, "the key %s needs a session", a.Key.Name)
 			}
@@ -444,6 +465,10 @@ func (s *State) MayCommand(a *Asker, c *Command, owner Owners) error {
 		}
 		// Asked before, it is only answered again. What it was about may be gone.
 		if _, ok := v.t.get(key(kAnswer, be8(c.Session), be8(c.Seq))); ok {
+			return nil
+		}
+		if made != nil {
+			no = made
 			return nil
 		}
 		no = x.limited(&scope{a, v, sess}, c.Body)

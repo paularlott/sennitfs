@@ -63,8 +63,8 @@ type Receipt struct {
 	Copy Copy `msgpack:"c"`
 	// Size is that of the chunk, and At when it was stored, by the log's time as
 	// far as the chunk server knows it. Proof is made from all of this with a key
-	// that only the masters and that chunk server have. It is asked for only of
-	// those who are held to some buckets: anybody else could do worse.
+	// that only the masters and that chunk server have. Whoever has the cluster key
+	// needs none, as it could make them itself.
 	Size  uint32 `msgpack:"s,omitempty"`
 	At    int64  `msgpack:"a,omitempty"`
 	Proof []byte `msgpack:"p,omitempty"`

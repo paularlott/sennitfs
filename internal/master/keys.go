@@ -43,12 +43,52 @@ func (m *Master) Admit(who *wire.Identity) error {
 // record of that stays for at least DeleteWait. So of a younger receipt it is
 // certain that a copy which is gone would be found out. An eighth is for clocks.
 func (m *Master) proved(r *meta.Receipt) bool {
-	if !r.Proved(m.cfg.Key.Derive(meta.ReceiptPurpose(r.Copy.Server))) {
+	if !r.Proved(m.receiptKey(r.Copy.Server)) {
 		return false
 	}
 	now, wait := time.Now().UnixNano(), int64(m.cfg.Timing.DeleteWait)
 	age := now - r.At
 	return age < wait-wait/8 && age > -wait/8
+}
+
+// receiptKey is a chunk server's key for its receipts. Making it takes longer
+// than all else about a receipt, so it is kept.
+func (m *Master) receiptKey(server string) []byte {
+	m.receiptMu.RLock()
+	k := m.receiptKeys[server]
+	m.receiptMu.RUnlock()
+	if k != nil {
+		return k
+	}
+	k = m.cfg.Key.Derive(meta.ReceiptPurpose(server))
+	m.receiptMu.Lock()
+	defer m.receiptMu.Unlock()
+	if m.receiptKeys == nil || len(m.receiptKeys) >= 1000 { // a made up receipt can name any
+		m.receiptKeys = map[string][]byte{}
+	}
+	m.receiptKeys[server] = k
+	return k
+}
+
+// receiptOf checks what a chunk server answered about a copy: that it is from that
+// server, and not from another part that has its address.
+func (m *Master) receiptOf(r *meta.Receipt, server string, h meta.Hash) error {
+	if r.Hash != h || r.Copy.Server != server || !r.Proved(m.receiptKey(server)) {
+		return errors.New("the answer isn't a receipt of chunk server " + server)
+	}
+	return nil
+}
+
+// pull has a chunk server fetch a chunk, and returns the copy that it made.
+func (t *term) pull(s *server, r *wire.Pull, limit time.Duration) (cp meta.Copy, err error) {
+	var rc meta.Receipt
+	if err = t.call(s.Addr, "/chunks/pull", limit, r, &rc); err == nil {
+		err = t.m.receiptOf(&rc, s.ID, r.Hash)
+	}
+	if err != nil {
+		return meta.Copy{}, err
+	}
+	return rc.Copy, nil
 }
 
 // newKey signs a part's certificate. Only the public key was sent.

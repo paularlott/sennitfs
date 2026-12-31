@@ -675,6 +675,15 @@ func (s *Server) Register(mux *http.ServeMux) {
 			})
 		}
 		wg.Wait()
+		if r.Prove {
+			v.Receipts = make([]meta.Receipt, len(r.Items))
+			for n, i := range r.Items {
+				if v.States[n] == wire.Good {
+					v.Receipts[n] = meta.Receipt{Hash: i.Hash, Copy: i.Copy}
+					s.known.prove(&v.Receipts[n])
+				}
+			}
+		}
 		return v, nil
 	})
 	wire.Handle(mux, "/chunks/delete", func(_ context.Context, r *wire.DeleteChunks) (any, error) {
@@ -738,7 +747,9 @@ func (s *Server) Register(mux *http.ServeMux) {
 			}
 			s.copied.Add(uint64(len(b)))
 			s.copiesHad.Add(1)
-			return &cp, nil
+			rc := &meta.Receipt{Hash: r.Hash, Copy: cp}
+			s.known.prove(rc)
+			return rc, nil
 		}
 		return nil, fmt.Errorf("fetching %s: %w", r.Hash, err)
 	})

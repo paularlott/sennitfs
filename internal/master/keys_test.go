@@ -195,29 +195,35 @@ func TestKeys(t *testing.T) {
 		rand.Read(r.Copy.Stamp[:])
 		return r
 	}
-	patch := &meta.Patch{Ino: mine.Ino, Ticket: time.Now().UnixNano(), Receipts: []meta.Receipt{fake("c1"), fake("c2")},
-		Swaps: []meta.Swap{{Idx: 5, New: h, Size: uint32(len(shared))}}, GrowTo: 6 << 20}
-	if err := c.Do(ctx, "patch", patch, nil); meta.CodeOf(err) != meta.NeedChunks {
-		t.Error("with made up receipts:", err)
+	// Also for a key that is for all buckets.
+	everywhere := l.newKey("everywhere", wire.RoleNFS, false)
+	for n, key := range []*wire.PartKey{laptop, everywhere} {
+		c, before := l.clientAs(fmt.Sprint("patching", n), key), at()
+		patch := &meta.Patch{Ino: mine.Ino, Ticket: time.Now().UnixNano(), Receipts: []meta.Receipt{fake("c1"), fake("c2")},
+			Swaps: []meta.Swap{{Idx: uint64(5 + n), New: h, Size: uint32(len(shared))}}, GrowTo: uint64(6+n) << 20}
+		if err := c.Do(ctx, "patch", patch, nil); meta.CodeOf(err) != meta.NeedChunks {
+			t.Error("with made up receipts:", err)
+		}
+		if now := at(); !slices.Equal(now, before) {
+			t.Errorf("the copies of another bucket's chunk were %v and are %v", before, now)
+		}
+		// A real one counts, but not when it says something else.
+		real, err := l.remoteAs(key).PutChunk(ctx, meta.Address{ID: "c1", Addr: addrs["c1"]}, h, []byte(shared), nil)
+		if err != nil || len(real.Proof) == 0 {
+			t.Fatalf("%+v, %v", real, err)
+		}
+		patch.Receipts = []meta.Receipt{real}
+		patch.Receipts[0].Copy.Server = "c2"
+		if err := c.Do(ctx, "patch", patch, nil); meta.CodeOf(err) != meta.NeedChunks {
+			t.Error("with a receipt for another server:", err)
+		}
+		patch.Receipts[0].Copy.Server = "c1"
+		if err := c.Do(ctx, "patch", patch, nil); err != nil {
+			t.Error("with a real receipt:", err)
+		}
 	}
-	if now := at(); !slices.Equal(now, before) {
-		t.Errorf("the copies of another bucket's chunk were %v and are %v", before, now)
-	}
-	// A real one counts, but not when it says something else.
+
 	remote := l.remoteAs(laptop)
-	real, err := remote.PutChunk(ctx, meta.Address{ID: "c1", Addr: addrs["c1"]}, h, []byte(shared), nil)
-	if err != nil || len(real.Proof) == 0 {
-		t.Fatalf("%+v, %v", real, err)
-	}
-	patch.Receipts = []meta.Receipt{real}
-	patch.Receipts[0].Copy.Server = "c2"
-	if err := c.Do(ctx, "patch", patch, nil); meta.CodeOf(err) != meta.NeedChunks {
-		t.Error("with a receipt for another server:", err)
-	}
-	patch.Receipts[0].Copy.Server = "c1"
-	if err := c.Do(ctx, "patch", patch, nil); err != nil {
-		t.Error("with a real receipt:", err)
-	}
 
 	// A watcher is told nothing of other buckets, and can't be another.
 	watch := func(call *wire.Caller, w *meta.Watch) (*meta.Watched, error) {

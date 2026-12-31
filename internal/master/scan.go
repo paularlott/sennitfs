@@ -635,7 +635,10 @@ func (t *term) adopt(p *place, h meta.Hash, l []meta.Copy) bool {
 // verify has a chunk server read a copy.
 func (t *term) verify(s *server, h meta.Hash, c meta.Copy) wire.CopyState {
 	var v wire.Verified
-	if err := t.call(s.Addr, "/chunks/verify", 30*time.Second, &wire.Verify{Items: []wire.Item{{Hash: h, Copy: c}}}, &v); err != nil || len(v.States) != 1 {
+	if err := t.call(s.Addr, "/chunks/verify", 30*time.Second, &wire.Verify{Items: []wire.Item{{Hash: h, Copy: c}}, Prove: true}, &v); err != nil || len(v.States) != 1 {
+		return wire.Unsure
+	}
+	if v.States[0] == wire.Good && (len(v.Receipts) != 1 || v.Receipts[0].Copy != c || t.m.receiptOf(&v.Receipts[0], s.ID, h) != nil) {
 		return wire.Unsure
 	}
 	return v.States[0]
@@ -657,10 +660,10 @@ func (t *term) repair(h meta.Hash) {
 		if !t.pace.take(t.ctx, int(c.Size)) {
 			return
 		}
-		var cp meta.Copy
 		r := p.pull(t.epoch, h, from, s)
 		r.Disk = d.disk
-		if err := t.call(s.Addr, "/chunks/pull", time.Minute, r, &cp); err != nil {
+		cp, err := t.pull(s, r, time.Minute)
+		if err != nil {
 			t.log.Warn("making a copy", "chunk", h, "to", s.ID, "error", err)
 			if meta.CodeOf(err) == meta.Full {
 				return // the next round finds another place, or room there

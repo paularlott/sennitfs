@@ -1,7 +1,6 @@
 package meta
 
 import (
-	"bytes"
 	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -328,17 +327,13 @@ func (s *State) readKeys(db pebble.Reader) (err error) {
 func ReceiptPurpose(server string) string { return "receipts of " + server }
 
 func (r *Receipt) mac(key []byte) []byte {
-	var b bytes.Buffer
-	b.Write(r.Hash[:])
-	b.Write(r.Copy.Stamp[:])
+	b := append(append(make([]byte, 0, 256), r.Hash[:]...), r.Copy.Stamp[:]...)
 	for _, s := range []string{r.Copy.Server, r.Copy.Disk} {
-		binary.Write(&b, binary.BigEndian, uint32(len(s)))
-		b.WriteString(s)
+		b = append(binary.BigEndian.AppendUint32(b, uint32(len(s))), s...)
 	}
-	binary.Write(&b, binary.BigEndian, r.Size)
-	binary.Write(&b, binary.BigEndian, r.At)
+	b = binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint32(b, r.Size), uint64(r.At))
 	h := hmac.New(sha256.New, key)
-	h.Write(b.Bytes())
+	h.Write(b)
 	return h.Sum(nil)[:16]
 }
 
