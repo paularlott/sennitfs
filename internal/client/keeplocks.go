@@ -389,6 +389,10 @@ func (m *memory) idleLocks() {
 	}
 }
 
+// fullAgain is after what time locks are given back that couldn't be, as there was
+// no room to save what was written under them.
+const fullAgain = time.Second
+
 // giveLocks tells the masters which locks of a file are given out here, and
 // keeps them no longer. Whoever wants one here waits, and then asks the masters.
 // What was written under a lock is saved first, before anybody else can have it.
@@ -417,12 +421,25 @@ func (m *memory) giveLocks(ino, session uint64) {
 		}
 		return false
 	}
-	if try(func() error {
+	full := false
+	ready := try(func() error {
 		if b := m.c.cfg.BeforeGive; b != nil {
-			return b(ctx, ino)
+			err := b(ctx, ino)
+			if full = meta.CodeOf(err) == meta.Full; !full {
+				return err
+			}
 		}
 		return nil
-	}) {
+	})
+	if full {
+		// That can take long, and those who use the file here needn't wait for it.
+		m.mu.Lock()
+		f.done()
+		m.mu.Unlock()
+		time.AfterFunc(fullAgain, func() { m.giveLocks(ino, session) })
+		return
+	}
+	if ready {
 		m.mu.Lock()
 		locks := slices.Clone(f.locks)
 		m.mu.Unlock()

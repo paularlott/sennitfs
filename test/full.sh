@@ -6,6 +6,8 @@
 # has to be there, nothing may hang, and deleting has to give room back.
 #   test/full.sh [SENNIT]    another Linux binary, to compare
 # PARTS="chunks one other small masters db cache" runs only some of it.
+# PARTS=times takes one and a half hours: how long deleting takes to give room
+# back with the times that are set by default.
 set -eu
 if [ "${1:-}" != inside ]; then
 	cd "$(dirname "$0")/.."
@@ -16,7 +18,7 @@ if [ "${1:-}" != inside ]; then
 		CGO_ENABLED=0 GOOS=linux GOARCH=$(docker version -f '{{.Server.Arch}}') go build -trimpath -o "$tmp/sennit" ./cmd/sennit
 	fi
 	cp test/full.sh "$tmp/"; chmod 755 "$tmp" "$tmp/sennit"
-	timeout 2400 docker run --rm --privileged --memory 8g --cpus 6 --name $name -e PARTS -v "$tmp:/t:ro" -v /data alpine:latest sh /t/full.sh inside
+	timeout 9000 docker run --rm --privileged --memory 8g --cpus 6 --name $name -e PARTS -v "$tmp:/t:ro" -v /data alpine:latest sh /t/full.sh inside
 	exit
 fi
 
@@ -71,12 +73,14 @@ master() { # NAME PORT
 	listen = "127.0.0.1:$2"
 	[master]
 	down_wait = "10s"
-	scan_every = "5s"
-	delete_wait = "${WAIT:-8s}"
-	unused_time = "${WAIT:-8s}"
-	removed_time = "${WAIT:-8s}"
 	balance_mbps = 200
 	repair_mbps = 200
+	T
+	[ -n "${TIMES:-}" ] || cat >>n/$1.toml <<-T
+	scan_every = "5s"
+	delete_wait = "8s"
+	unused_time = "8s"
+	removed_time = "8s"
 	T
 }
 chunks() { # NAME PORT
@@ -353,6 +357,19 @@ if part cache "a mount's disk cache on a full disk"; then
 	eat c9 0; is "and with not a byte left" "$(python3 w.py check /a 2>/dev/null)" "0 bad"
 	r=$(python3 w.py fill /a/bkt/g big 20000000 5 60); has "writing too" "$r" "none *"
 	unmounted a; mounted a --disk-cache /d/c9/cache=1GB; is "a mount starts with it" "$(python3 w.py check /a 2>/dev/null)" "0 bad"
+	echo "note took $(($(date +%s) - t1)) s"
+fi
+if [ "${PARTS:-}" = times ]; then
+	TIMES=default; part times "how long it takes with the times set by default"
+	cluster 1200 1200 1200
+	python3 w.py one /a/bkt/changed 300000000 60 >/dev/null
+	r=$(python3 w.py fill /a/bkt/f big 20000000 1000 90); echo "note $r"; has "it is full" "$r" "ENOSPC *"
+	python3 w.py one /a/bkt/changed 1000 60 >/dev/null
+	until_ok 3600 "a file of 300 MB emptied, and writing works again" writes /a/bkt/again 20000000
+	r=$(python3 w.py fill /a/bkt/g big 20000000 1000 90); echo "note $r"
+	delete $(ls -d /a/bkt/f/big* | head -20)
+	until_ok 7200 "20 files deleted, and writing works again" writes /a/bkt/again2 20000000
+	checked "all is right"
 	echo "note took $(($(date +%s) - t1)) s"
 fi
 [ $fails = 0 ] && echo PASSED
