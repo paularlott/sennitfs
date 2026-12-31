@@ -246,3 +246,15 @@ In one container on the Mac, 3 chunk servers of which one is new, `balance_mbps 
 | 1 MB, 1,200 files | 188 and 190 MB/s | 95 and 286 MB/s |
 
 The time has up to 3 s in it until a round begins, and with 95 MB/s it took two rounds. On the three servers, with a flush for each, a balancing took 16 minutes at some 21 MB/s, at times 5 MB/s.
+
+On the three servers since then, with 163,100 chunks in 2 copies, some 10 GiB on each disk, one run each:
+
+| | Chunks | Took | A second |
+| --- | --- | --- | --- |
+| Draining a server: copying to the others | 162,827 | up to 202 s | 800 or more, some 50 MB/s |
+| Then taking its own copies off the list | 162,827 | some 285 s | some 600 |
+| Evening out, asked for right after it came back | 163,100 | up to 402 s | 400 or more |
+
+No chunk had too few copies at any time, a site served by these machines answered within 0.08 s throughout, and all files were the same afterwards.
+
+**Evening out wrote next to nothing here**, so its speed says nothing about disks. A copy taken off the list stays on its disk for 10 more minutes (`delete_wait`). The server came back within that time, so its disk still had the chunks: they were sent and compared, but only a short note was written for each. That is also why `sennit status` showed that disk with all its chunks a minute after the start, and the disk they went off with all of its until after the end.
