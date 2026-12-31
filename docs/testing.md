@@ -313,7 +313,9 @@ All but the first four need Docker. They use containers of their own and remove 
 - **`test/upgrade.sh`** passed, on a Linux server in one container. Three machines, each with a master and a chunk server, went from 0.5 to a build that calls itself 0.6 and is otherwise the same, while programs wrote and read through a mount: synced files, changes of 4 KB, random reads and an SQLite database. Nothing failed and all was there afterwards. The longest that anything waited was 0.3 to 0.5 s in four runs. Before the active master handed over it was 2.3 s.
 - **`go test ./internal/master -run HandOver`**: the active master hands over 74 times in 12 s, while one client writes and two that keep things in memory read. In 314,000 reads none was older than what had been acknowledged, and the longest write took 61 ms. Being told something that doesn't fit the log makes the next one wait, as it should.
 
-**Not tested:** two versions that really differ, as there are none yet.
+- **From 0.5 to 0.6, with everything stopped in between**, as those two don't work together: 1,200 files of up to 60 KB, a 60 MB file with small changes in it, a hard link and a symbolic link had the same content, owners, modes and times. 0.5 then refused to start on the data of 0.6.
+
+**Not tested:** two versions that really differ and work together, as there are none yet.
 
 ## macOS as an NFS client
 

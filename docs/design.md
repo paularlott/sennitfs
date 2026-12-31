@@ -11,7 +11,7 @@ This is a proof of concept. What was checked, and how, is in [testing.md](testin
 3. **An old active master can't change anything.** Not because its lease ended or its clock says so, but because a majority has promised, on disk, to refuse it.
 4. **When it can't keep those promises it stops accepting writes** rather than accept ones it may lose.
 
-What can still be lost is listed under [What can be lost](#what-can-be-lost).
+What can still be lost is in the table under [Writing to disk](#writing-to-disk).
 
 ## The parts
 
