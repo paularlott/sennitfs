@@ -11,6 +11,10 @@ import (
 func TestLockedByAnyWay(t *testing.T) {
 	for _, l := range []ObjectLock{{Retention: Retention{Compliance, int64(24 * time.Hour)}}, {Retention: Retention{Governance, int64(24 * time.Hour)}}, {Hold: true}} {
 		x := newVersState(t, 1, true)
+		if l.Mode != 0 {
+			l.Until += x.now()
+		}
+		start := x.ahead
 		var ses Session
 		x.must("session-open", &OpenSession{Gateway: "g", Kind: "mount"}, &ses)
 		x.must("make", &Make{Parent: x.b.Root, Name: "free", Kind: File, Mode: 0644}, nil)
@@ -79,9 +83,9 @@ func TestLockedByAnyWay(t *testing.T) {
 		way()
 		x.inSession(ses.ID, Retained, "journal-open", &OpenJournal{Ino: i.Ino, ID: JournalID{1}, Servers: []string{"s1"}})
 		// A clock that goes back or stands still changes nothing: the log's doesn't.
-		x.ahead = -time.Hour
+		x.ahead = start - time.Hour
 		way()
-		x.ahead = 0
+		x.ahead = start
 
 		// As an older version neither is anything possible.
 		x.put("d/k", &PutObject{})
@@ -96,7 +100,7 @@ func TestLockedByAnyWay(t *testing.T) {
 			try(Stale, op, body)
 		}
 		// When its time is over, or the hold, it goes.
-		x.ahead = 48 * time.Hour
+		x.ahead = start + 48*time.Hour
 		if no := false; l.Hold {
 			x.must("mark-object", &MarkObject{Bucket: "demo", Path: "d/k", Version: i.VersionID(), Hold: &no}, nil)
 			x.must("mark-object", &MarkObject{Bucket: "demo", Path: "up/d/k", Hold: &no}, nil)

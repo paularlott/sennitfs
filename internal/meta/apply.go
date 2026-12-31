@@ -52,6 +52,7 @@ var ops = map[string]struct {
 	"versions-drop":     {op(dropVersions), false},
 	"bucket-objects":    {op(setObjects), false},
 	"bucket-lifecycle":  {op(setLifecycle), false},
+	"bucket-policy":     {op(setPolicy), false},
 	"rename":            {op(rename), false},
 	"copy-pieces":       {op(copyPieces), false},
 	"copy":              {op(copyItems), false},
@@ -361,6 +362,7 @@ func deleteBucket(t *tx, r *DeleteBucket) (any, *Error) {
 	t.del(key(kBucketID, be8(uint64(b.ID))))
 	t.del(key(kCount, be8(uint64(b.ID))))
 	t.del(lifeKey(b.ID))
+	t.del(policyKey(b.ID))
 	t.del(key(kInode, be8(b.Root)))
 	return nil, nil
 }

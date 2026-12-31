@@ -12,6 +12,7 @@ type objects struct {
 	Lock       *lock  `json:"lock"`       // null if objects can't be locked
 	Old        int64  `json:"oldVersions"`
 	OldBytes   int64  `json:"oldBytes"`
+	Policy     bool   `json:"policy"` // it has an S3 bucket policy
 }
 
 // lock is the rule for new objects, with no mode for none.
@@ -23,7 +24,7 @@ type lock struct {
 var lockModes = map[string]uint8{"": 0, "governance": meta.Governance, "compliance": meta.Compliance}
 
 func toObjects(b *meta.Bucket) objects {
-	o := objects{Versioning: meta.ShowVersioning(b.Versioning), Old: b.OldVersions, OldBytes: b.OldBytes}
+	o := objects{Versioning: meta.ShowVersioning(b.Versioning), Old: b.OldVersions, OldBytes: b.OldBytes, Policy: b.Policy}
 	if b.Lock != nil {
 		o.Lock = &lock{Days: b.Lock.Days + b.Lock.Years*365}
 		for name, m := range lockModes {

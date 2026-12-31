@@ -406,6 +406,12 @@ func (rq *request) remove(key, version, tag string, bypass bool) (*meta.Gone, er
 }
 
 func (rq *request) deleteObjects() error {
+	// Each object is asked about. Whom nothing could let in isn't read any further.
+	if p, err := rq.s.policy(rq.ctx, rq.bucket); err != nil {
+		return err
+	} else if p == nil && !rq.user.May(rq.bucket, true) {
+		return errAccessDenied
+	}
 	var in struct {
 		XMLName xml.Name `xml:"Delete"`
 		Quiet   bool
@@ -440,6 +446,12 @@ func (rq *request) deleteObjects() error {
 					return
 				}
 				tag, err := oneTag(o.ETag)
+				if err == nil {
+					err = rq.may(write, ofVersion("DeleteObject", o.VersionId), rq.bucket, o.Key)
+				}
+				if err == nil && bypass {
+					err = rq.may(admin, "BypassGovernanceRetention", rq.bucket, o.Key)
+				}
 				if err == nil {
 					gone[n], err = rq.remove(o.Key, o.VersionId, tag, bypass)
 				}
@@ -501,10 +513,7 @@ func (rq *request) source() (s source, err error) {
 	if s.bucket == "" || s.key == "" {
 		return s, invalid("x-amz-copy-source must name the source bucket and key")
 	}
-	if !rq.user.May(s.bucket, false) {
-		return s, errAccessDenied
-	}
-	return s, nil
+	return s, rq.may(read, ofVersion("GetObject", s.version), s.bucket, s.key)
 }
 
 // find looks the source up and checks the conditions on it.
@@ -512,6 +521,9 @@ func (rq *request) find(s source) (*meta.Inode, error) {
 	i, err := rq.lookup(s.bucket, s.key, s.version, meta.MayRead)
 	if _, ok := err.(*markerError); ok {
 		return nil, &s3Error{http.StatusBadRequest, "InvalidRequest", "The source of a copy request may not specifically refer to a delete marker by version id"}
+	}
+	if err != nil && rq.hides(s.bucket, err) {
+		return nil, errAccessDenied
 	}
 	if meta.CodeOf(err) == meta.NoEntry {
 		return nil, errNoSuchKey // of the source, whatever is said about a marker
@@ -622,7 +634,13 @@ func (rq *request) copyOnce(b *meta.Bucket, src source, attrs *meta.Attrs, repla
 	if itself && (p.IfAbsent || p.IfMatch != "" && p.IfMatch != si.Tag()) {
 		return nil, nil, errPrecondition
 	}
-	if !replaceTags {
+	if !replaceTags && len(si.Tags) > 0 {
+		if err := rq.may(read, ofVersion("GetObjectTagging", src.version), src.bucket, src.key); err != nil {
+			return nil, nil, err
+		}
+		if err := rq.may(write, "PutObjectTagging", rq.bucket, rq.object); err != nil {
+			return nil, nil, err
+		}
 		p.Tags = si.Tags
 	}
 	if attrs != nil {

@@ -687,6 +687,7 @@ func (v *View) Check() (problems []string) {
 	v.checkSnapshots(bad)
 	v.checkVersions(bad)
 	v.checkLifecycle(bad)
+	v.checkPolicies(bad)
 	n = 0
 	for _, j := range all[Journal](v, kJournal) {
 		n++

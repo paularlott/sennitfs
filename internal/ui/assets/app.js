@@ -741,6 +741,11 @@ document.addEventListener('alpine:init', () => {
       return ['governance', 'compliance'].includes(this.bucketForm.lockMode);
     },
 
+    // What can be locked has versions.
+    lockChanged() {
+      if (this.bucketForm.lockMode !== 'off') this.bucketForm.versioning = 'on';
+    },
+
     // Only what was changed is asked for.
     objectsAsked(f) {
       const out = {};
@@ -1324,6 +1329,7 @@ document.addEventListener('alpine:init', () => {
 
     // Also when it was closed with Escape.
     formClosed() {
+      if (document.querySelector('dialog.form[open]')) return; // told late, and another one is open by now
       this.bucketForm = this.userForm = this.scheduleForm = this.lifeForm = null;
       this.formError = '';
     },

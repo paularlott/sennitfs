@@ -21,6 +21,8 @@ type s3Error struct {
 func (e *s3Error) Error() string { return e.Code + ": " + e.Message }
 
 var (
+	errNoACL         = &s3Error{http.StatusBadRequest, "AccessControlListNotSupported", "The bucket does not allow ACLs: use the rights of users, or a bucket policy"}
+	errNoPolicy      = &s3Error{http.StatusNotFound, "NoSuchBucketPolicy", "The bucket policy does not exist"}
 	errAccessDenied  = &s3Error{http.StatusForbidden, "AccessDenied", "Access Denied"}
 	errSignature     = &s3Error{http.StatusForbidden, "SignatureDoesNotMatch", "The request signature we calculated does not match the signature you provided"}
 	errNoSuchBucket  = &s3Error{http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist"}

@@ -485,6 +485,8 @@ Secrets are stored encrypted (AES-256-GCM) with a key derived from the cluster k
 
 **A user is one record for all ways in**: S3 keys, buckets, access to the web UI, and by the user's access key a token. So there is one place to look at and one to delete.
 
+**A bucket's policy is kept by the masters as text, and S3 servers go by it**, asking for it again after 5 seconds. The masters can't: they see an S3 server's requests, and not the address or the header that a condition is about. So it guards against S3 clients, and an S3 server itself could pass it over, as it could the rights of users. What nobody may pass over, the locks, is in the masters. A policy that a server doesn't understand, because a newer one took it, lets nobody in. The masters don't check the text either, or a new version that knows more would make their states differ.
+
 **Passwords for the web UI** are hashed by the active master (PBKDF2 with SHA-256, 600,000 rounds, a salt each), and only the hash gets into the log. The master compares them too, two at a time, so no web UI server ever has a hash. Those limit the wrong ones: 5 a minute from one address, 50 from all.
 
 **A login is a signed cookie** with the user's access key and the time when the password was set. What the user may do is not in it: a web UI server asks the masters, and keeps the answer for 2 seconds. So less rights, a new password or a deleted user count at once for who is signed in already. While no master answers, those who are signed in can go on looking at what is known. The account in the configuration is checked by the web UI server alone, for just that time.
@@ -600,7 +602,7 @@ The choice between Badger and files went to what is faster, simpler, scales to 1
 
 ## Not in this proof of concept
 
-- S3 ACLs and policies beyond read or write for each bucket.
+- S3 ACLs, and policies beyond [what is written](policies.md).
 - NFS with Kerberos. A client's word is taken for who its users are.
 - NFS locks being reclaimed after a server restarts. They are lost, and the client is told.
 - Extended attributes and POSIX ACLs. Zones: it is for one LAN.

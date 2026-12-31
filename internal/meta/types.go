@@ -183,6 +183,7 @@ type Bucket struct {
 	Versioning uint8     `msgpack:"vs,omitempty"`
 	Lock       *LockRule `msgpack:"ol,omitempty"` // set if objects can be locked, which nobody can undo
 	LifeRules  int       `msgpack:"lr,omitempty"` // how many there are: see lifecycle.go
+	Policy     bool      `msgpack:"po,omitempty"` // it has one: see bucketpolicy.go
 
 	// Filled when read.
 	Files int64 `msgpack:"f,omitempty"`

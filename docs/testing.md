@@ -148,6 +148,16 @@ With hard links, special files and what was put right since:
 
 **`chmod/00.t` fails now and then on the mount** (seen once, checks 88 and 92). A file or folder made in memory shows the client's time as its change time (ctime), and gets the master's when it is saved, about 11 ms later. The test sees it when a second ends in between. It isn't in the list, as it mostly passes.
 
+## Versions, locks, lifecycle rules, tags and policies
+
+On one Mac, with the cluster in memory unless it says otherwise.
+
+- **A random model** (`TestVersionsModel` and others in `internal/meta`): puts, deletes, uploads, tags, locks, snapshots, clones, renames and writes as a mount makes them, days that pass, and rules, against a simple model in Go. After each step what S3 lists, what a mount sees, the sizes, and how often each chunk is used must be equal.
+- **Three real masters** (`TestLifecycle` in `internal/master`): rules are carried out while the active master is stopped, a clone is being filled, a mount holds the folder, and after a rescue.
+- **Over HTTP with AWS's signature** (`internal/s3`): every operation, what is refused, versions read while they are replaced, requests repeated after a lost answer, and policies with users, admins, and without a key. rclone's versions, `backend versioning` and `cleanup-hidden` as well.
+- **Fuzzing**, a minute each: the XML of all settings (1.45 million inputs) and policies. Patterns with `*` and `?` for 20 seconds against Go's regular expressions. Nothing was found.
+- **Not tested:** the AWS command line and SDKs, Terraform, years that really pass, a bucket with millions of old versions, and the test with real failures (`test/fault/run.sh`) since these were built.
+
 ## S3 and NFS
 
 - **`test/nfs.sh`**, NFSv3 and v4.0, passed. A whole cluster, both NFS servers mounted by Linux: files written over one protocol read over the other, uid, gid and mode kept, renames, a few bytes changed inside a file. Then writing through both servers while the active master is paused for 15 s and a chunk server for 10 s: no write failed, and all of them were right through the other server and over S3.

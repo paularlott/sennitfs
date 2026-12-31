@@ -408,6 +408,7 @@
             <div><dt>Permissions over S3</dt><dd x-text="bucket.posix ? 'POSIX: owner, group and mode' : 'Bucket: all files in it'"></dd></div>
             <div><dt>Old versions</dt><dd class="any" x-text="versionsFact()"></dd></div>
             <div><dt>Lock objects</dt><dd class="any" x-text="lockFact()"></dd></div>
+            <div x-show="bucket.policy"><dt>S3 bucket policy</dt><dd>set: also says who may use it</dd></div>
           </dl>
         </section>
       </template>
@@ -537,7 +538,7 @@
         <span class="hint" id="b-vers-hint">Of files that are replaced or deleted over S3 and here. What mounts and NFS change isn’t kept.</span>
       </label>
       <label class="field">Lock objects
-        <select aria-describedby="b-lock-hint" x-model="bucketForm.lockMode" @change="if (bucketForm.lockMode !== 'off') bucketForm.versioning = 'on'">
+        <select aria-describedby="b-lock-hint" x-model="bucketForm.lockMode" @change="lockChanged">
           <option value="off" :disabled="bucketForm.hadLock !== 'off'">Never</option>
           <option value="on">When an S3 client asks</option>
           <option value="governance">All new ones, an admin can end it</option>

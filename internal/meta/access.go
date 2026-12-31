@@ -81,6 +81,7 @@ var commands = map[string]access{
 	"bucket-update":    {forPeople, nil},
 	"bucket-objects":   {[]string{"s3", "ui", "admin"}, nil}, // which S3 changes for its admins too
 	"bucket-lifecycle": {[]string{"s3", "ui", "admin"}, nil},
+	"bucket-policy":    {[]string{"s3", "ui", "admin"}, nil},
 	"snapshot-rules":   {forPeople, nil},
 	"snapshot": {forPeople, in(func(s *scope, r *TakeSnapshot) *Error {
 		if r.Due {
@@ -264,6 +265,7 @@ var asking = map[string]access{
 	"bucket":      {forFiles, in(func(s *scope, q *QBucket) *Error { return s.bucket(q.Name, false) })},
 	"buckets":     {forFiles, allowed}, // see Trim
 	"lifecycle":   {forFiles, in(func(s *scope, q *QLifecycle) *Error { return s.bucket(q.Bucket, false) })},
+	"policy":      {forFiles, in(func(s *scope, q *QPolicy) *Error { return s.bucket(q.Bucket, false) })}, // S3 servers with keys for some buckets too
 	"snapshots":   {forFiles, in(func(s *scope, q *QSnapshots) *Error { return s.bucket(q.Bucket, false) })},
 	"differences": {forFiles, in(func(s *scope, q *QDifferences) *Error { return s.bucket(q.Bucket, false) })},
 	"upload":      {forFiles, in(func(s *scope, q *QUpload) *Error { return s.upload(q.ID, false) })},

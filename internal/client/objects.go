@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/policy"
 )
 
 // RemoveVersion is RemoveObject for one version, or with none named for a bucket
@@ -60,4 +61,21 @@ func (c *Client) Lifecycle(ctx context.Context, bucket string) (*meta.Lifecycle,
 // SetLifecycle replaces them all.
 func (c *Client) SetLifecycle(ctx context.Context, bucket string, rules []meta.LifeRule) (*meta.Bucket, error) {
 	return do[meta.Bucket](c, ctx, "bucket-lifecycle", &meta.SetLifecycle{Bucket: bucket, Rules: rules})
+}
+
+// Policy returns who else may use a bucket over S3, without a text if there is
+// no policy.
+func (c *Client) Policy(ctx context.Context, bucket string) (*meta.Policy, error) {
+	return ask[meta.Policy](c, ctx, "policy", &meta.QPolicy{Bucket: bucket})
+}
+
+// SetPolicy replaces it, or with "" takes it away. One that S3 servers wouldn't
+// understand is refused.
+func (c *Client) SetPolicy(ctx context.Context, bucket, text string) (*meta.Bucket, error) {
+	if text != "" {
+		if _, err := policy.Parse([]byte(text), bucket); err != nil {
+			return nil, &meta.Error{Code: meta.Invalid, Text: "the policy can't be used: " + err.Error()}
+		}
+	}
+	return do[meta.Bucket](c, ctx, "bucket-policy", &meta.SetPolicy{Bucket: bucket, Text: text})
 }

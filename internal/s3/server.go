@@ -37,18 +37,19 @@ type Options struct {
 }
 
 type server struct {
-	c    *client.Client
-	o    Options
-	log  *slog.Logger
-	keys keyCache
-	now  func() time.Time
-	tick time.Duration // see slow
+	c        *client.Client
+	o        Options
+	log      *slog.Logger
+	keys     keyCache
+	policies policyCache
+	now      func() time.Time
+	tick     time.Duration // see slow
 }
 
 // New returns the S3 server. It has to be given requests as they came, at "/":
 // an http.ServeMux in between would redirect keys with "//" in them.
 func New(c *client.Client, o Options) http.Handler {
-	s := &server{c: c, o: o, log: o.Logger, keys: keyCache{m: map[keyID]*keyEntry{}}, now: time.Now, tick: 10 * time.Second}
+	s := &server{c: c, o: o, log: o.Logger, keys: keyCache{m: map[keyID]*keyEntry{}}, policies: policyCache{m: map[string]*policyEntry{}}, now: time.Now, tick: 10 * time.Second}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
 	}
@@ -108,7 +109,9 @@ func (rq *request) serve() (err error) {
 	if err != nil {
 		return err
 	}
-	rq.sig, rq.key, rq.user = sig, k.key, &k.user
+	if rq.sig, rq.user = sig, new(meta.User); k != nil {
+		rq.key, rq.user = k.key, &k.user
+	}
 	if sig.Presigned {
 		// SDKs put headers in the query of a presigned URL. All of it is signed.
 		h := rq.r.Header.Clone()
@@ -122,8 +125,12 @@ func (rq *request) serve() (err error) {
 		rq.r.Header = h
 	}
 	for k := range rq.r.Header {
-		if what := refused(strings.ToLower(k), rq.r.Header.Get(k)); what != "" {
+		l, v := strings.ToLower(k), rq.r.Header.Get(k)
+		if what := refused(l, v); what != "" {
 			return notImplemented(what)
+		}
+		if asksACL(l, v) {
+			return errNoACL
 		}
 	}
 	rq.bucket, rq.object, _ = strings.Cut(strings.TrimPrefix(rq.r.URL.Path, "/"), "/")
@@ -142,13 +149,10 @@ func (rq *request) serve() (err error) {
 			return notImplemented("parameter " + k)
 		}
 	}
-	switch {
-	case o.access == admin && !rq.user.Admin,
-		o.access == read && !rq.user.May(rq.bucket, false),
-		o.access == write && !rq.user.May(rq.bucket, true):
-		return errAccessDenied
+	if err := rq.permit(o); err != nil {
+		return err
 	}
-	return o.run(rq)
+	return rq.hide(o, o.run(rq))
 }
 
 var authParams = map[string]bool{"x-amz-algorithm": true, "x-amz-credential": true, "x-amz-date": true, "x-amz-expires": true,
@@ -162,14 +166,11 @@ func refused(name, value string) string {
 		return ""
 	}
 	for _, p := range []string{"server-side-encryption", "copy-source-server-side-encryption",
-		"website-redirect-location", "grant-", "write-offset-bytes", "expected-bucket-owner", "source-expected-bucket-owner",
+		"website-redirect-location", "write-offset-bytes", "expected-bucket-owner", "source-expected-bucket-owner",
 		"security-token", "rename-source", "if-match-"} {
 		if strings.HasPrefix(n, p) {
 			return name
 		}
-	}
-	if n == "acl" && value != "private" && value != "bucket-owner-full-control" {
-		return name + ": " + value
 	}
 	return ""
 }
@@ -193,55 +194,64 @@ func (o *operation) takes(name string) bool {
 type access int
 
 const (
-	anyone access = iota // with a valid signature
+	anyone access = iota // with a valid signature, or as the operation has it
 	read
 	write
 	admin
 )
 
-// operation is one of S3's, with the query parameters it knows.
+// operation is one of S3's, with the query parameters it knows, and its name in a
+// policy.
 type operation struct {
 	run    func(*request) error
 	access access
 	params []string
+	action string
 }
 
 var (
-	opListBuckets     = &operation{(*request).listBuckets, anyone, nil}
-	opCreateBucket    = &operation{(*request).createBucket, anyone, nil} // but see there
-	opDeleteBucket    = &operation{(*request).deleteBucket, admin, nil}
-	opHeadBucket      = &operation{(*request).headBucket, read, nil}
-	opLocation        = &operation{(*request).location, read, []string{"location"}}
-	opVersioning      = &operation{(*request).versioning, read, []string{"versioning"}}
-	opSetVersioning   = &operation{(*request).setVersioning, admin, []string{"versioning"}}
-	opVersions        = &operation{(*request).listVersions, read, []string{"versions", "prefix", "delimiter", "key-marker", "version-id-marker", "max-keys", "encoding-type"}}
-	opLifecycle       = &operation{(*request).lifecycle, read, []string{"lifecycle"}}
-	opSetLifecycle    = &operation{(*request).setLifecycle, admin, []string{"lifecycle"}}
-	opDeleteLifecycle = &operation{(*request).deleteLifecycle, admin, []string{"lifecycle"}}
-	opBucketLock      = &operation{(*request).bucketLock, read, []string{"object-lock"}}
-	opSetBucketLock   = &operation{(*request).setBucketLock, admin, []string{"object-lock"}}
+	opListBuckets     = &operation{(*request).listBuckets, anyone, nil, ""}
+	opCreateBucket    = &operation{(*request).createBucket, anyone, nil, ""} // but see there
+	opDeleteBucket    = &operation{(*request).deleteBucket, admin, nil, "DeleteBucket"}
+	opHeadBucket      = &operation{(*request).headBucket, read, nil, "ListBucket"}
+	opLocation        = &operation{(*request).location, read, []string{"location"}, "GetBucketLocation"}
+	opVersioning      = &operation{(*request).versioning, read, []string{"versioning"}, "GetBucketVersioning"}
+	opSetVersioning   = &operation{(*request).setVersioning, admin, []string{"versioning"}, "PutBucketVersioning"}
+	opVersions        = &operation{(*request).listVersions, read, []string{"versions", "prefix", "delimiter", "key-marker", "version-id-marker", "max-keys", "encoding-type"}, "ListBucketVersions"}
+	opLifecycle       = &operation{(*request).lifecycle, read, []string{"lifecycle"}, "GetLifecycleConfiguration"}
+	opSetLifecycle    = &operation{(*request).setLifecycle, admin, []string{"lifecycle"}, "PutLifecycleConfiguration"}
+	opDeleteLifecycle = &operation{(*request).deleteLifecycle, admin, []string{"lifecycle"}, "PutLifecycleConfiguration"}
+	opBucketLock      = &operation{(*request).bucketLock, read, []string{"object-lock"}, "GetBucketObjectLockConfiguration"}
+	opPolicy          = &operation{(*request).policy, admin, []string{"policy"}, "GetBucketPolicy"}
+	opSetPolicy       = &operation{(*request).setPolicy, admin, []string{"policy"}, "PutBucketPolicy"}
+	opDeletePolicy    = &operation{(*request).deletePolicy, admin, []string{"policy"}, "DeleteBucketPolicy"}
+	opBucketACL       = &operation{(*request).bucketACL, read, []string{"acl"}, "GetBucketAcl"}
+	opSetBucketACL    = &operation{noACL, admin, []string{"acl"}, "PutBucketAcl"}
+	opObjectACL       = &operation{(*request).objectACL, read, []string{"acl", "versionId"}, "GetObjectAcl"}
+	opSetObjectACL    = &operation{noACL, write, []string{"acl", "versionId"}, "PutObjectAcl"}
+	opSetBucketLock   = &operation{(*request).setBucketLock, admin, []string{"object-lock"}, "PutBucketObjectLockConfiguration"}
 	opList            = &operation{(*request).list, read, []string{"list-type", "prefix", "delimiter", "marker", "max-keys",
-		"encoding-type", "continuation-token", "start-after", "fetch-owner"}}
-	opDeleteObjects = &operation{(*request).deleteObjects, write, []string{"delete"}}
+		"encoding-type", "continuation-token", "start-after", "fetch-owner"}, "ListBucket"}
+	opDeleteObjects = &operation{(*request).deleteObjects, anyone, []string{"delete"}, ""}
 	opGet           = &operation{(*request).get, read, []string{"response-content-type", "response-content-disposition",
-		"response-cache-control", "response-content-encoding", "response-content-language", "response-expires", "versionId"}}
-	opPut            = &operation{(*request).put, write, nil}
-	opCopy           = &operation{(*request).copy, write, nil}
-	opDelete         = &operation{(*request).delete, write, []string{"versionId"}}
-	opTagging        = &operation{(*request).tagging, read, []string{"tagging", "versionId"}}
-	opSetTagging     = &operation{(*request).setTagging, write, []string{"tagging", "versionId"}}
-	opDeleteTagging  = &operation{(*request).deleteTagging, write, []string{"tagging", "versionId"}}
-	opRetention      = &operation{(*request).retention, read, []string{"retention", "versionId"}}
-	opSetRetention   = &operation{(*request).setRetention, write, []string{"retention", "versionId"}}
-	opLegalHold      = &operation{(*request).legalHold, read, []string{"legal-hold", "versionId"}}
-	opSetLegalHold   = &operation{(*request).setLegalHold, write, []string{"legal-hold", "versionId"}}
-	opListUploads    = &operation{(*request).listUploads, read, []string{"uploads", "prefix", "key-marker", "upload-id-marker", "max-uploads", "encoding-type"}}
-	opStartUpload    = &operation{(*request).startUpload, write, []string{"uploads"}}
-	opPutPart        = &operation{(*request).putPart, write, []string{"uploadId", "partNumber"}}
-	opCopyPart       = &operation{(*request).copyPart, write, []string{"uploadId", "partNumber"}}
-	opListParts      = &operation{(*request).listParts, read, []string{"uploadId", "max-parts", "part-number-marker"}}
-	opCompleteUpload = &operation{(*request).completeUpload, write, []string{"uploadId"}}
-	opAbortUpload    = &operation{(*request).abortUpload, write, []string{"uploadId"}}
+		"response-cache-control", "response-content-encoding", "response-content-language", "response-expires", "versionId"}, "GetObject"}
+	opPut            = &operation{(*request).put, write, nil, "PutObject"}
+	opCopy           = &operation{(*request).copy, write, nil, "PutObject"}
+	opDelete         = &operation{(*request).delete, write, []string{"versionId"}, "DeleteObject"}
+	opTagging        = &operation{(*request).tagging, read, []string{"tagging", "versionId"}, "GetObjectTagging"}
+	opSetTagging     = &operation{(*request).setTagging, write, []string{"tagging", "versionId"}, "PutObjectTagging"}
+	opDeleteTagging  = &operation{(*request).deleteTagging, write, []string{"tagging", "versionId"}, "DeleteObjectTagging"}
+	opRetention      = &operation{(*request).retention, read, []string{"retention", "versionId"}, "GetObjectRetention"}
+	opSetRetention   = &operation{(*request).setRetention, write, []string{"retention", "versionId"}, "PutObjectRetention"}
+	opLegalHold      = &operation{(*request).legalHold, read, []string{"legal-hold", "versionId"}, "GetObjectLegalHold"}
+	opSetLegalHold   = &operation{(*request).setLegalHold, write, []string{"legal-hold", "versionId"}, "PutObjectLegalHold"}
+	opListUploads    = &operation{(*request).listUploads, read, []string{"uploads", "prefix", "key-marker", "upload-id-marker", "max-uploads", "encoding-type"}, "ListBucketMultipartUploads"}
+	opStartUpload    = &operation{(*request).startUpload, write, []string{"uploads"}, "PutObject"}
+	opPutPart        = &operation{(*request).putPart, write, []string{"uploadId", "partNumber"}, "PutObject"}
+	opCopyPart       = &operation{(*request).copyPart, write, []string{"uploadId", "partNumber"}, "PutObject"}
+	opListParts      = &operation{(*request).listParts, read, []string{"uploadId", "max-parts", "part-number-marker"}, "ListMultipartUploadParts"}
+	opCompleteUpload = &operation{(*request).completeUpload, write, []string{"uploadId"}, "PutObject"}
+	opAbortUpload    = &operation{(*request).abortUpload, write, []string{"uploadId"}, "AbortMultipartUpload"}
 )
 
 // about has what a parameter names of a bucket or an object: settings, tags and
@@ -251,6 +261,9 @@ var about = []struct {
 	object bool
 	by     map[string]*operation
 }{
+	{"policy", false, map[string]*operation{"GET": opPolicy, "PUT": opSetPolicy, "DELETE": opDeletePolicy}},
+	{"acl", false, map[string]*operation{"GET": opBucketACL, "PUT": opSetBucketACL}},
+	{"acl", true, map[string]*operation{"GET": opObjectACL, "PUT": opSetObjectACL}},
 	{"versioning", false, map[string]*operation{"GET": opVersioning, "PUT": opSetVersioning}},
 	{"versions", false, map[string]*operation{"GET": opVersions}},
 	{"lifecycle", false, map[string]*operation{"GET": opLifecycle, "PUT": opSetLifecycle, "DELETE": opDeleteLifecycle}},
@@ -418,9 +431,17 @@ type owner struct {
 	DisplayName string
 }
 
-func (rq *request) owner() *owner { return &owner{rq.user.Name, rq.user.Name} }
+func (rq *request) owner() *owner {
+	if rq.user.Key == "" {
+		return &owner{"anonymous", "anonymous"}
+	}
+	return &owner{rq.user.Name, rq.user.Name}
+}
 
 func (rq *request) listBuckets() error {
+	if rq.user.Key == "" {
+		return errAccessDenied
+	}
 	l, err := rq.s.c.Buckets(rq.ctx)
 	if err != nil {
 		return err

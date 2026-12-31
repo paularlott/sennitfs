@@ -361,6 +361,7 @@ var queries = map[string]func(v *View, body []byte) (any, error){
 	"list": query(func(v *View, q *QList) (any, error) {
 		return v.list(q.Bucket, q.Prefix, q.Delimiter, q.After, min(q.Max, 1000), q.By)
 	}),
+	"policy":    query(func(v *View, q *QPolicy) (any, error) { return v.Policy(q.Bucket) }),
 	"lifecycle": query(func(v *View, q *QLifecycle) (any, error) { return v.Lifecycle(q.Bucket) }),
 	"version":   query(func(v *View, q *QVersion) (any, error) { return v.Version(q) }),
 	"versions": query(func(v *View, q *QVersions) (any, error) {
