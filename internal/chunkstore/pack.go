@@ -28,7 +28,7 @@ func Pack(data []byte) []byte {
 	}
 	buf := packBufs.Get().(*[]byte)
 	defer packBufs.Put(buf)
-	if n := s2.MaxEncodedLen(len(data)); cap(*buf) < n {
+	if n := packedMost(len(data)); cap(*buf) < n {
 		*buf = make([]byte, n)
 	}
 	b := packSegments((*buf)[:cap(*buf)], data)
@@ -38,11 +38,18 @@ func Pack(data []byte) []byte {
 	return bytes.Clone(b)
 }
 
+// packedMost is how long what packSegments makes of n bytes can get. Each segment
+// that can't be compressed takes a few bytes more, not only all of them together.
+func packedMost(n int) int {
+	return binary.MaxVarintLen64 + (n+segment-1)/segment*s2.MaxEncodedLen(segment)
+}
+
+// packSegments uses out if there is enough room in it.
 func packSegments(out, data []byte) []byte {
 	b := binary.AppendUvarint(out[:0], uint64(len(data)))
 	for ; len(data) > 0; data = data[min(segment, len(data)):] {
-		s := s2.Encode(out[len(b):cap(out)], data[:min(segment, len(data))])
-		_, n := binary.Uvarint(s) // its own length isn't wanted
+		s := s2.Encode(b[len(b):cap(b)], data[:min(segment, len(data))]) // b, as it can be elsewhere than out by now
+		_, n := binary.Uvarint(s)                                        // its own length isn't wanted
 		b = append(b, s[n:]...)
 	}
 	return b
