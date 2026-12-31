@@ -885,7 +885,11 @@ func (m *Mount) Write(cancel <-chan struct{}, in *fuse.WriteIn, data []byte) (ui
 				return fail(gonfs.NFSStatusIO, nil)
 			}
 		}
-		_, _, err := m.b.Write(m.ctx, r)
+		ctx := m.ctx
+		if in.WriteFlags&fuse.WRITE_CACHE != 0 {
+			ctx = context.WithValue(ctx, mappedKey{}, true)
+		}
+		_, _, err := m.b.Write(ctx, r)
 		return err
 	})
 	if st != fuse.OK {
@@ -921,7 +925,8 @@ func (m *Mount) Flush(cancel <-chan struct{}, in *fuse.FlushIn) fuse.Status {
 	m.data.lock()
 	// A draft is saved soon, unless some of it is being saved already: the rest
 	// would come after it is one.
-	todo := h.f.dirty() && (!h.f.draft || len(h.f.busy) > 0) || h.f.lost
+	// With little room that may not work, and this is the last time to say so.
+	todo := h.f.dirty() && (!h.f.draft || len(h.f.busy) > 0 || m.data.c.Tight()) || h.f.lost
 	has := h.f.jn.j != nil
 	m.data.mu.Unlock()
 	st := fuse.OK

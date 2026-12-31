@@ -222,7 +222,8 @@ func (s *store) safe(ino uint64) error {
 // while it waits.
 func (s *store) openJournal(ctx context.Context, f *file) bool {
 	now := time.Now()
-	if !f.dirty() || f.bytes+f.saveN > journalStep || f.draft {
+	// What is in a journal needs room once more when it goes into the file.
+	if !f.dirty() || f.bytes+f.saveN > journalStep || f.draft || s.c.Tight() {
 		return false
 	}
 	if now.Sub(f.jn.first) > journalSpan {

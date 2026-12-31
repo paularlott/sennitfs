@@ -52,6 +52,9 @@ type Cluster struct {
 	Spoil func(from string, p *chunkstore.Part)
 	// Lost, when set, says which chunk servers aren't waited for any more.
 	Lost func(server string) bool
+	// Room, when set, says whether there soon may be no room for chunks, and an
+	// error when there is none.
+	Room func() (tight bool, err error)
 	Log  *slog.Logger
 
 	dir      string
@@ -427,6 +430,12 @@ func (c *Cluster) NewMaster() {
 
 func (c *Cluster) allocate(q *meta.QAllocate) ([]byte, error) {
 	a := &meta.Allocation{Ticket: c.Now().UnixNano()}
+	if c.Room != nil {
+		var err error
+		if a.Tight, err = c.Room(); err != nil && len(q.Chunks) > 0 {
+			return nil, err
+		}
+	}
 	err := c.State.View(func(v *meta.View) error {
 		b, ok := v.BucketByID(q.Bucket)
 		if !ok {

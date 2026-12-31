@@ -82,6 +82,9 @@ type (
 	QAllocate struct {
 		Bucket uint32
 		Chunks []Want
+		// Reserve may use the last of the room, which is kept for taking journals
+		// into their files.
+		Reserve bool
 	}
 	Want struct {
 		Hash Hash
@@ -103,6 +106,9 @@ type (
 		// Demand is set if copies belong on certain disks, or share machines.
 		// Then Servers has each of them once for each disk.
 		Demand *Demand
+		// Tight says that there soon may be no room any more. Then clients ask before
+		// they take data that they can't be rid of.
+		Tight bool
 	}
 	Taker struct {
 		Address
@@ -137,6 +143,14 @@ type (
 		Locked  int // files with locks, counted up to MaxLocked
 		Balance BalanceStatus
 		Stuck   []Stuck
+		Space   Space
+	}
+	// Space is what is wrong as disks are full, in words. Each is empty when
+	// nothing is.
+	Space struct {
+		Full    string   // why nothing can be written
+		Waits   string   // why copies can't be made or moved
+		Filling []string // disks that are full or soon will be
 	}
 	// BalanceStatus is about chunks moving between disks.
 	BalanceStatus struct {
@@ -184,6 +198,7 @@ type (
 		Applied          uint64
 		Reachable        bool
 		SecondsSinceSeen float64
+		Disk             int // how much room it has: 0 for enough, 1 for little, 2 for none
 	}
 	ServerStatus struct {
 		Server

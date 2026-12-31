@@ -1364,3 +1364,24 @@ func TestOwners(t *testing.T) {
 		t.Errorf("free sees %s", l)
 	}
 }
+
+// Without room a program is told so by a code of its own, and nothing is left
+// half done.
+func TestFull(t *testing.T) {
+	g, a := setup(t)
+	a.want(200, "PUT", "/bkt/a", nil, []byte("before"))
+	g.cluster.Room = func() (bool, error) { return true, &meta.Error{Code: meta.Full} }
+	g.fail(func(what string) error {
+		if strings.HasPrefix(what, "put:") {
+			return &meta.Error{Code: meta.Full}
+		}
+		return nil
+	})
+	a.fails(507, "InsufficientStorage", "PUT", "/bkt/a", nil, random(5000))
+	a.fails(507, "InsufficientStorage", "PUT", "/bkt/b", nil, random(5000))
+	a.fails(404, "NoSuchKey", "GET", "/bkt/b", nil, nil)
+	if b := a.want(200, "GET", "/bkt/a", nil, nil); string(b.body) != "before" {
+		t.Errorf("%q", b.body)
+	}
+	a.want(204, "DELETE", "/bkt/a", nil, nil)
+}

@@ -190,14 +190,17 @@ func (s *store) open() (err error) {
 	if s.id, err = diskID(s.dir); err != nil {
 		return err
 	}
+	var start *room.Reserve
 	if n := min(s.o.MinFree/8, 16<<20); n >= 1<<20 && s.o.MinFree < 1<<40 {
-		s.reserve, s.reserved = room.NewReserve(s.dir, int64(n)), n
+		s.reserve, s.reserved = room.NewReserve(s.dir, "reserve", int64(n)), n
+		// Also when that was used up what is here has to be readable after a start.
+		start = room.NewReserve(s.dir, "reserve-start", 2*openNeeds)
 	}
 	s.files = room.NewFS(cmp.Or(s.o.files, vfs.Default), s.dir, s.reserve, s.log)
 	// The index can't be opened without writing a little.
 	if free, err := room.Free(s.dir); err != nil {
 		return err
-	} else if free < openNeeds && !s.reserve.Release() {
+	} else if free < openNeeds && !start.Release() && !s.reserve.Release() {
 		return fmt.Errorf("%w: %s has %d KiB left, and opening it takes a little more", ErrFull, s.dir, free>>10)
 	}
 	if err := os.MkdirAll(filepath.Join(s.dir, packsName), 0o700); err != nil {
@@ -239,6 +242,9 @@ func (s *store) open() (err error) {
 		if s.db, err = openIndex(index, cmp.Or(s.o.CacheBytes, indexCache), s.files, s.log); err != nil {
 			return err
 		}
+	}
+	if err := start.Refill(); err != nil && !room.Lacks(err) {
+		return err
 	}
 	if anew && len(s.packs) > 0 {
 		s.log.Warn("reading every pack to make the index", "disk", s.dir, "packs", len(s.packs))

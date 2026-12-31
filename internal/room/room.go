@@ -46,8 +46,9 @@ type Reserve struct {
 	there bool
 }
 
-func NewReserve(dir string, size int64) *Reserve {
-	r := &Reserve{path: filepath.Join(dir, "reserve"), size: size}
+// NewReserve finds or will make the file of that name.
+func NewReserve(dir, name string, size int64) *Reserve {
+	r := &Reserve{path: filepath.Join(dir, name), size: size}
 	os.Remove(r.path + ".new")
 	fi, err := os.Stat(r.path)
 	r.there = err == nil && fi.Size() > 0
@@ -80,13 +81,24 @@ func (r *Reserve) Release() bool {
 
 // Restore makes it again if there is so much besides.
 func (r *Reserve) Restore(besides uint64) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.there {
+	if r == nil || r.There() {
 		return nil
 	}
 	if free, err := Free(filepath.Dir(r.path)); err != nil || free < besides+uint64(r.size) {
 		return err
+	}
+	return r.Refill()
+}
+
+// Refill makes it again, of whatever is left if that is less than it should be.
+func (r *Reserve) Refill() error {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.there {
+		return nil
 	}
 	tmp := r.path + ".new"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
@@ -98,6 +110,9 @@ func (r *Reserve) Restore(besides uint64) error {
 	rand.Read(b)
 	for at := int64(0); at < r.size && err == nil; at += int64(len(b)) {
 		_, err = f.Write(b[:min(int64(len(b)), r.size-at)])
+	}
+	if fi, e := f.Stat(); Lacks(err) && e == nil && fi.Size() > 0 {
+		err = nil
 	}
 	if err = errors.Join(err, f.Close()); err == nil {
 		err = os.Rename(tmp, r.path)

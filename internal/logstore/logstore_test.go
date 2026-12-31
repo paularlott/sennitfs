@@ -359,7 +359,7 @@ func TestRoom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := room.NewReserve(dir, 1<<20)
+	r := room.NewReserve(dir, "reserve", 1<<20)
 	for _, x := range []struct {
 		least uint64
 		want  mlog.Room

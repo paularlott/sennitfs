@@ -184,6 +184,12 @@ func (s *store) wake() {
 	}
 }
 
+// mappedKey is in the context of a write that the kernel makes for memory a file
+// is mapped to. No program can be told that it was refused, and the kernel would
+// forget the data: a database that has its index there would read old parts of it.
+// So it is taken, and saved when there is room.
+type mappedKey struct{}
+
 var errAgain = errors.New("data was dropped before it was saved")
 
 // write takes data in. The inode returned is nil when the file wasn't looked at.
@@ -234,6 +240,14 @@ func (s *store) write(ctx context.Context, r *gonfs.WriteRequest) (*meta.Inode, 
 	if err := s.quotas.room(ctx, s, f, cmp.Or(i, known), r.Off+uint64(n)); err != nil && n > 0 {
 		return nil, [8]byte{}, status(err, true)
 	}
+	mapped := ctx.Value(mappedKey{}) != nil
+	if b := cmp.Or(i, known); n > 0 && b != nil && !mapped {
+		// A program that is told that something is written can't be told later that
+		// there was no room for it.
+		if err := s.c.Room(ctx, b.Bucket); err != nil {
+			return nil, [8]byte{}, status(err, true)
+		}
+	}
 	var timeout <-chan time.Time
 	for {
 		s.lock()
@@ -241,7 +255,7 @@ func (s *store) write(ctx context.Context, r *gonfs.WriteRequest) (*meta.Inode, 
 			s.mu.Unlock()
 			return nil, [8]byte{}, fail(gonfs.NFSStatusJukebox, errAgain)
 		}
-		if n == 0 || s.total == 0 || s.total+n <= s.max {
+		if n == 0 || s.total == 0 || s.total+n <= s.max || mapped && s.c.Tight() {
 			break
 		}
 		room := s.room
@@ -405,6 +419,10 @@ func (s *store) saveHeld(f *file) error {
 	} else {
 		i, err = s.c.WriteAttrs(ctx, f.ino, spans, mtime.UnixNano(), attrs)
 	}
+	var empty *meta.Inode
+	if draft && meta.CodeOf(err) == meta.Full && len(spans) > 0 {
+		empty, _ = s.c.EmptyDraft(ctx, f.ino, mtime.UnixNano(), attrs) // the content stays here
+	}
 	if err == nil && before != nil {
 		s.saved(before, i)
 	}
@@ -423,6 +441,9 @@ func (s *store) saveHeld(f *file) error {
 		f.attrs = over(f.savingAttrs, f.attrs)
 	}
 	f.savingAttrs = nil
+	if empty != nil {
+		f.saw(empty)
+	}
 	if draft && !s.c.IsDraft(f.ino) {
 		f.draft = false
 		s.drafts--
@@ -708,7 +729,7 @@ func (s *store) run(ctx context.Context) {
 		now := time.Now()
 		s.lock()
 		for ino, f := range s.files {
-			if f.jn.j != nil && !f.dirty() && now.Sub(f.jn.step) > journalIdle {
+			if f.jn.j != nil && !f.dirty() && (now.Sub(f.jn.step) > journalIdle || s.c.Tight()) {
 				f.endJournal()
 			}
 			if !f.waiting() && !f.jn.over {
@@ -871,7 +892,11 @@ func (s *store) saveDraft(ctx context.Context, ino uint64) error {
 		select {
 		case f.busy <- struct{}{}:
 			defer func() { <-f.busy }()
-			return s.saveHeld(f)
+			err := s.saveHeld(f)
+			if err != nil && !s.c.IsDraft(ino) {
+				return nil // it is a file now, whose content waits for room
+			}
+			return err
 		case <-t.C:
 		case <-ctx.Done():
 			return fail(gonfs.NFSStatusJukebox, ctx.Err())
@@ -971,7 +996,8 @@ func (s *store) removeDraft(ctx context.Context, ino uint64) bool {
 
 // renameDraft renames one, if nothing else is to be done for that.
 func (s *store) renameDraft(ctx context.Context, ino, dir uint64, name string) bool {
-	if !s.c.IsDraft(ino) {
+	// With little room it is saved first, so that a file it replaces isn't lost.
+	if !s.c.IsDraft(ino) || s.c.Tight() {
 		return false
 	}
 	f := s.use(ino)

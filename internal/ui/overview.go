@@ -173,6 +173,16 @@ func summarise(st *meta.Status) *overview {
 		say(&bads, "No master is active.")
 	}
 
+	if st.Space.Full != "" {
+		say(&bads, "Nothing more can be written: %s.", st.Space.Full)
+	}
+	if st.Space.Waits != "" {
+		say(&bads, "Copies can't be made or moved: %s.", st.Space.Waits)
+	}
+	for _, x := range st.Space.Filling {
+		say(&warns, "Nearly full: %s.", x)
+	}
+
 	for _, v := range st.Servers {
 		c := chunkServer{ID: v.ID, Machine: v.Machine, Addr: v.Addr, Up: v.Up, DownFor: v.DownFor, Draining: v.Draining, Disks: []disk{}, Tags: append([]string{}, v.Tags...)}
 		if !v.Up {

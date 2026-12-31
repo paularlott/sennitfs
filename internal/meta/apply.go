@@ -87,6 +87,19 @@ var ops = map[string]struct {
 	"purge":             {op(purge), true},
 }
 
+// growing are the operations that take room on the masters' disks for good, or
+// lead to it. What is left goes on when they are nearly full: removing,
+// sessions, locks, and what the masters do by themselves, as without that there
+// would never be room again.
+var growing = map[string]bool{
+	"bucket-create": true, "make": true, "link": true, "journal-open": true, "patch": true, "fold": true,
+	"build": true, "put-object": true, "copy-pieces": true, "copy": true, "clone": true, "promote": true, "snapshot": true,
+	"upload-start": true, "upload-part": true, "user-put": true,
+}
+
+// Grows says whether an operation can be left while the masters lack room.
+func Grows(name string) bool { return growing[name] }
+
 // FromClients says whether an S3, NFS or UI server may ask for an operation.
 func FromClients(name string) bool {
 	o, ok := ops[name]

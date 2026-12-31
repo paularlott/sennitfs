@@ -107,7 +107,7 @@ func TestPebbleWaits(t *testing.T) {
 
 func TestReserve(t *testing.T) {
 	dir := t.TempDir()
-	r := NewReserve(dir, 3<<20)
+	r := NewReserve(dir, "reserve", 3<<20)
 	if r.Release() {
 		t.Fatal("there is none yet")
 	}
@@ -123,7 +123,7 @@ func TestReserve(t *testing.T) {
 	if fi, err := os.Stat(filepath.Join(dir, "reserve")); err != nil || fi.Size() != 3<<20 {
 		t.Fatal(fi, err)
 	}
-	r = NewReserve(dir, 3<<20)
+	r = NewReserve(dir, "reserve", 3<<20)
 	if !r.Release() || r.Release() {
 		t.Fatal("released once")
 	}
