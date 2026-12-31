@@ -57,7 +57,9 @@ sennit alert test --all    # each master does: can all of them reach the mail se
 | `copies` | Chunks have too few copies | 30 min. | bad |
 | `damaged` | Damaged copies were found, for a day. Bad if there is no good one | at once | warn or bad |
 | `stuck` | Files can't be used until a chunk server is back | 5 min. | bad |
+| `full` | Something can't be written, as [too few servers have room](servers-and-disks.md#when-it-is-full) or the masters' disks are full | 2 min. | bad |
 | `diskfull` | A disk is 90% full. Bad from 97% | 10 min. | warn or bad |
+| `masterfull` | A master's disk has less than 512 MiB left. Bad below 256 MiB | 10 min. | warn or bad |
 | `space` | All disks together are 85% full. Bad from 95% | 10 min. | warn or bad |
 | `quota` | A bucket has 90% of its quota. Bad when it has all | 10 min. | warn or bad |
 | `snapshot` | A scheduled snapshot isn't made | 15 min. | warn |

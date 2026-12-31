@@ -18,6 +18,8 @@ import (
 	"github.com/paularlott/sennitfs/internal/master"
 	"github.com/paularlott/sennitfs/internal/members"
 	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/room"
 	"github.com/paularlott/sennitfs/internal/ui"
 	"github.com/paularlott/sennitfs/internal/version"
 	"github.com/paularlott/sennitfs/internal/wire"
@@ -126,7 +128,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		if err != nil {
 			return err
 		}
-		ms, err = master.New(master.Config{Alerts: alerts, ID: c.Name, Addr: addr, Masters: peers, Directory: dir, Dir: filepath.Join(c.Data, "master"),
+		mcfg := master.Config{Alerts: alerts, ID: c.Name, Addr: addr, Masters: peers, Directory: dir, Dir: filepath.Join(c.Data, "master"),
 			FlushEvery: flushEvery(mc.FlushEvery), Cache: int64(mc.CacheMB) << 20, Key: *c.key, Caller: caller, Logger: log, Recover: f.RecoverMaster, TrustData: f.TrustData,
 			Init: meta.Init{ChunkSize: uint32(or(mc.ChunkSize, 1<<20)), Timing: meta.Timing{
 				Ticket: int64(or(mc.TicketTime, Duration(time.Hour))), Unused: int64(or(mc.UnusedTime, Duration(10*time.Minute))),
@@ -135,7 +137,23 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 			Timing: master.Timing{DownWait: time.Duration(mc.DownWait), DeleteWait: time.Duration(mc.DeleteWait),
 				LeftoverWait: time.Duration(mc.LeftoverWait), ScanEvery: time.Duration(mc.ScanEvery), RescueWait: time.Duration(mc.RescueWait),
 				RepairRate: int64(mc.RepairMBps) * 1e6, Repairs: mc.Repairs, LateCopies: mc.LateCopies,
-				NoBalance: mc.NoBalance, BalancePercent: mc.BalancePercent, BalanceRate: int64(mc.BalanceMBps) * 1e6}})
+				NoBalance: mc.NoBalance, BalancePercent: mc.BalancePercent, BalanceRate: int64(mc.BalanceMBps) * 1e6}}
+		for said := false; ; said = true {
+			// Ending would only have it started again and again, until whatever does
+			// that gives up.
+			ms, err = master.New(mcfg)
+			if !errors.Is(err, mlog.ErrNoRoom) && !room.Lacks(err) {
+				break
+			}
+			if !said {
+				log.Error("the master can't start before there is room on its disk", "in", c.Data, "error", err)
+			}
+			select {
+			case <-time.After(2 * time.Second):
+			case <-ctx.Done():
+				return nil
+			}
+		}
 		if err != nil {
 			return fmt.Errorf("master: %w", err)
 		}

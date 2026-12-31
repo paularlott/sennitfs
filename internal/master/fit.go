@@ -86,7 +86,7 @@ func (s *server) spot(disk string) meta.Spot {
 func (p *place) disksFor() (l []meta.Taker) {
 	for _, s := range p.servers {
 		for id, d := range s.disks {
-			if s.mayTake(id) && d.Free >= margin {
+			if s.mayTake(id) && d.Free >= p.least {
 				l = append(l, meta.Taker{Address: meta.Address{ID: s.ID, Addr: s.Addr, Disk: id}, Machine: s.Machine, Free: d.Free, Tags: s.TagsOf(id)})
 			}
 		}

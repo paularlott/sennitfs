@@ -38,11 +38,11 @@ func (t *Times) defaults() {
 
 func (t *Times) of(kind string) time.Duration {
 	switch kind {
-	case Master, Server, Disk:
+	case Master, Server, Disk, Full:
 		return t.Down
 	case Copies, Sending:
 		return t.Copies
-	case DiskFull, Space, Quota:
+	case DiskFull, MasterFull, Space, Quota:
 		return t.Full
 	case Snapshot:
 		return t.Late

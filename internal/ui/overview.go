@@ -135,7 +135,7 @@ func plural(n uint64, one, many string) string {
 
 // seenHere are the kinds of alerts that are seen here at once, so that one that is
 // gone from the status is over, although the active master looked before.
-var seenHere = []string{alerts.Master, alerts.Server, alerts.Disk, alerts.Copies, alerts.Lost}
+var seenHere = []string{alerts.Master, alerts.Server, alerts.Disk, alerts.Copies, alerts.Lost, alerts.Full}
 
 // summarise makes of the status what the page shows, with what is wrong first.
 func summarise(st *meta.Status) *overview {
@@ -194,6 +194,16 @@ func summarise(st *meta.Status) *overview {
 	}
 	if active == 0 {
 		say(&bads, "", "No master is active.")
+	}
+
+	if st.Space.Full != "" {
+		say(&bads, alerts.Full+"/", "Nothing more can be written: %s.", st.Space.Full)
+	}
+	if st.Space.Waits != "" {
+		say(&bads, "", "Copies can't be made or moved: %s.", st.Space.Waits)
+	}
+	for _, x := range st.Space.Filling {
+		say(&warns, "", "Nearly full: %s.", x)
 	}
 
 	for _, v := range st.Servers {

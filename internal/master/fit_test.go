@@ -334,8 +334,8 @@ func (r *rig) allot() []meta.Hash {
 	}
 	a, err := r.term.allocate(&meta.QAllocate{Bucket: r.bucket.ID, Chunks: []meta.Want{{Hash: h, Size: piece}}})
 	if err != nil {
-		if meta.CodeOf(err) == meta.Unavailable {
-			return nil // too many disks are being emptied
+		if c := meta.CodeOf(err); c == meta.Unavailable || c == meta.Full {
+			return nil // too many disks are being emptied, and the others may be full
 		}
 		r.t.Fatal(err)
 	}

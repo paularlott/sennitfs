@@ -61,11 +61,24 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 		}
 		fmt.Fprintf(w, "%s since %s: %s\n", word, time.Unix(0, a.Since).Format("2006-01-02 15:04"), a.Text)
 	}
+	if s.Space.Full != "" {
+		fmt.Fprintln(w, "FULL, nothing more can be written: "+s.Space.Full)
+	}
+	if s.Space.Waits != "" {
+		fmt.Fprintln(w, "NO ROOM for copies that have to be made or moved: "+s.Space.Waits)
+	}
+	for _, l := range s.Space.Filling {
+		fmt.Fprintln(w, "NEARLY FULL: "+l)
+	}
 	fmt.Fprintln(w, "MASTER\tADDRESS\tSTATE\tEPOCH\tLAST ENTRY\tAPPLIED")
 	for _, m := range s.Masters {
 		mode := m.Mode
 		if !m.Reachable {
 			mode = fmt.Sprintf("NOT ANSWERING for %.0fs", m.SecondsSinceSeen)
+		} else if m.Disk > 1 {
+			mode += ", DISK FULL"
+		} else if m.Disk > 0 {
+			mode += ", disk nearly full"
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\t%d\n", m.ID, m.Addr, mode, m.Epoch, m.LastIndex, m.Applied)
 	}
@@ -122,6 +135,8 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 			state = fmt.Sprintf("%d chunks left", d.Left)
 			if d.Copied {
 				state += ", all copied elsewhere, being deleted here"
+			} else if s.Space.Waits != "" {
+				state += ", but there is no room for them elsewhere. It goes on once there is"
 			}
 		}
 		fmt.Fprintf(w, "draining %s\t%s\n", what, state)

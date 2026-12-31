@@ -102,15 +102,20 @@ func (s *Server) newJournal(id meta.JournalID) error {
 	draining := s.draining
 	s.mu.Unlock()
 	var best *disk
-	most := 0.0
+	most, full := 0.0, false
 	for _, d := range s.disks {
 		d.use(func(st chunkstore.Store) error {
 			u, err := st.Usage()
 			if x := score(chunkstore.Sum(id[:]), st.ID(), u.Free); err == nil && x > most && !slices.Contains(draining, st.ID()) {
 				best, most = d, x
+			} else if err == nil && errors.Is(st.Room(chunkstore.MaxSize), chunkstore.ErrFull) {
+				full = true
 			}
 			return err
 		})
+	}
+	if best == nil && full {
+		return s.full()
 	}
 	if best == nil {
 		return errNoDisk

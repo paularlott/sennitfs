@@ -22,6 +22,32 @@ func (t *term) scanSoon() {
 	}
 }
 
+// cramped says whether a disk is full or may soon be.
+func (t *term) cramped() bool {
+	p, err := t.places()
+	if err != nil {
+		return false
+	}
+	for _, s := range p.servers {
+		for _, d := range s.disks {
+			if s.where == up && low(d.Free, d.Total) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// scanAfter is how long to wait after a round that took so long. With a full disk
+// it is less, as what isn't used any more is wanted sooner.
+func (t *term) scanAfter(took time.Duration) time.Duration {
+	every := t.m.cfg.Timing.ScanEvery
+	if t.cramped() {
+		every = min(every, max(time.Minute, 10*took))
+	}
+	return every
+}
+
 // scanning goes through all chunks: now and then, and at once when something
 // changed that matters to them.
 func (t *term) scanning() {
@@ -37,7 +63,7 @@ func (t *term) scanning() {
 	}
 	last := ""
 	for {
-		sig := t.signature()
+		sig, begun := t.signature(), time.Now()
 		if err := t.round(); err != nil {
 			t.log.Warn("looking through the chunks", "error", err)
 			if !sleep(t.ctx, time.Second) {
@@ -46,11 +72,13 @@ func (t *term) scanning() {
 			continue
 		}
 		last = sig
-		due := time.Now().Add(t.m.cfg.Timing.ScanEvery)
-		for time.Now().Before(due) && t.signature() == last {
+		ended := time.Now()
+		took, asked := ended.Sub(begun), false
+		// Looked at each time, as a disk may fill up while this waits.
+		for !asked && time.Since(ended) < t.scanAfter(took) && t.signature() == last {
 			select {
 			case <-t.scan:
-				due = time.Now()
+				asked = true
 			case <-time.After(time.Second):
 			case <-t.ctx.Done():
 				return
@@ -634,6 +662,9 @@ func (t *term) repair(h meta.Hash) {
 		r.Disk = d.disk
 		if err := t.call(s.Addr, "/chunks/pull", time.Minute, r, &cp); err != nil {
 			t.log.Warn("making a copy", "chunk", h, "to", s.ID, "error", err)
+			if meta.CodeOf(err) == meta.Full {
+				return // the next round finds another place, or room there
+			}
 			for _, x := range c.Copies {
 				t.reportBad(&wire.Bad{Hash: h, Copy: x}) // perhaps it is the source
 			}

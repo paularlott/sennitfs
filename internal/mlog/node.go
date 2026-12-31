@@ -91,7 +91,8 @@ type Node struct {
 	joining Set       // the first of the sets it goes by while its log has none
 	term    *term     // of the active master, or one taking over
 	failed  error
-	pulling bool // taking a snapshot
+	cramped time.Time // when Storage last had no room for something
+	pulling bool      // taking a snapshot
 	rejoin  chan struct{}
 	odd     Member // a master of another cluster that was warned of last
 
@@ -99,6 +100,7 @@ type Node struct {
 	applied  atomic.Uint64
 	applyCh  chan struct{}
 	aheadCh  chan struct{} // there are new entries to work on ahead
+	unfit    bool          // the log doesn't go with the state yet, so nothing is applied; with applyMu
 	ahead    uint64        // the last one that was, with applyMu
 	noAhead  int           // this many times not, as it was for nothing
 	waitMu   sync.Mutex
@@ -126,6 +128,7 @@ type peer struct {
 	match uint64 // what it acknowledged, as one that counts
 	has   uint64 // what it has, whether it counts or not
 	heard time.Time
+	room  Room // on its disk, as it last said
 	kick  chan struct{}
 	// Of one that is to be added: its Disk, and when that was last asked for.
 	learner uint64
@@ -282,6 +285,7 @@ type Status struct {
 	Base     Position
 	Commit   uint64
 	Applied  uint64
+	Room     Room              `json:",omitempty"` // on its own disk
 	Match    map[string]uint64 `json:",omitempty"`
 	Version  string            // of SennitFS, if whoever passes this on says it
 }
@@ -290,7 +294,7 @@ func (n *Node) Status() Status {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	s := Status{ID: n.cfg.ID, Mode: n.mode.String(), Leader: n.leader.ID, Promised: n.promised.Load(),
-		Last: n.cfg.Storage.Last(), Base: n.cfg.Storage.Base(), Commit: n.commit, Applied: n.applied.Load()}
+		Last: n.cfg.Storage.Last(), Base: n.cfg.Storage.Base(), Commit: n.commit, Applied: n.applied.Load(), Room: n.ownRoom()}
 	if n.failed != nil {
 		s.Mode = "stopped: " + n.failed.Error()
 	}
@@ -410,13 +414,60 @@ func (n *Node) save(hs HardState) error {
 	return nil
 }
 
+// failLocked ends this master's part after its storage failed. When only room was
+// lacking nothing is in doubt: it goes on, but not as the active one, as another
+// may have room. mu is held.
 func (n *Node) failLocked(err error) error {
+	if n.failed == nil && errors.Is(err, ErrNoRoom) {
+		if time.Since(n.cramped) > time.Minute {
+			n.log.Error("there is no room on this master's disk", "error", err)
+		}
+		n.cramped = time.Now()
+		n.stepDownLocked("no room on the disk")
+		return err
+	}
 	if n.failed == nil {
 		n.failed = fmt.Errorf("master stopped taking part: %w", err)
 		n.log.Error("storage failed, this master no longer takes part", "error", err)
 		n.stepDownLocked("storage failed")
 	}
 	return n.failed
+}
+
+func (n *Node) ownRoom() Room {
+	if s, ok := n.cfg.Storage.(KnowsRoom); ok {
+		return s.Room()
+	}
+	return Enough
+}
+
+// Room is how much room there is on the disks of a majority, as far as the
+// active master knows, and else on this one's. What needs room for good has to be
+// refused by it before it is proposed: a change that fits only on some of the
+// disks would wait for ever.
+func (n *Node) Room() Room {
+	own := n.ownRoom()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.term == nil {
+		return own
+	}
+	quorum := func(most Room) bool {
+		return n.known().quorum(func(num uint32) bool {
+			if num == n.hs.Number {
+				return own <= most
+			}
+			p := n.term.peers[num]
+			return p != nil && p.room <= most && time.Since(p.heard) < 2*n.cfg.RequestTimeout
+		})
+	}
+	switch {
+	case quorum(Enough), !quorum(None): // that too few answer is another matter
+		return Enough
+	case quorum(Little):
+		return Little
+	}
+	return None
 }
 
 // Failed returns why this master stopped taking part, if it did.

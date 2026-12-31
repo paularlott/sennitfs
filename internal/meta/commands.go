@@ -17,8 +17,11 @@ type Command struct {
 	// Hold asks to hold the folder that this makes, or that "hold" names, and
 	// is the number by which the watcher knows it: see package watch. Not in
 	// the log.
-	Hold uint64             `msgpack:"h,omitempty"`
-	Body msgpack.RawMessage `msgpack:"b"`
+	Hold uint64 `msgpack:"h,omitempty"`
+	// Again says that it may have been made before, and only the answer be missing.
+	// Then it isn't refused for lack of room. Not in the log.
+	Again bool               `msgpack:"g,omitempty"`
+	Body  msgpack.RawMessage `msgpack:"b"`
 	// Carry is only in logs of before journals: see Info.Carried.
 	Carry msgpack.RawMessage `msgpack:"a,omitempty"`
 }

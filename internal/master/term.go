@@ -11,6 +11,7 @@ import (
 
 	"github.com/paularlott/sennitfs/internal/journal"
 	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/mlog"
 	"github.com/paularlott/sennitfs/internal/watch"
 	"github.com/paularlott/sennitfs/internal/wire"
 )
@@ -201,6 +202,7 @@ const (
 // place is a snapshot of all chunk servers.
 type place struct {
 	servers map[string]*server
+	least   uint64 // a disk with less free is given nothing
 }
 
 type server struct {
@@ -212,11 +214,12 @@ type server struct {
 	disks    map[string]meta.DiskStatus // that work
 	unnamed  bool                       // a disk is broken and can't say which it is
 	free     uint64
+	total    uint64 // of the disk with that
 	second   string // see wire.Hello
 }
 
 func (t *term) places() (*place, error) {
-	p := &place{servers: map[string]*server{}}
+	p := &place{servers: map[string]*server{}, least: margin}
 	var list []*meta.Server
 	if err := t.view(func(v *meta.View) error { list = v.Servers(); return nil }); err != nil {
 		return nil, err
@@ -232,7 +235,9 @@ func (t *term) places() (*place, error) {
 				if d.Up {
 					x.disks[d.ID] = d
 					if !slices.Contains(x.DrainDisks, d.ID) {
-						x.free = max(x.free, d.Free)
+						if d.Free >= x.free {
+							x.free, x.total = d.Free, d.Total
+						}
 					}
 				} else if d.ID == "" {
 					x.unnamed = true
@@ -270,7 +275,7 @@ func (p *place) of(c meta.Copy) (where, *server) {
 func (p *place) takers() (l []meta.Taker) {
 	for _, s := range p.servers {
 		// free is that of the disks that may be given chunks.
-		if s.where == up && !s.Draining && s.free >= margin {
+		if s.where == up && !s.Draining && s.free >= p.least {
 			l = append(l, meta.Taker{Address: meta.Address{ID: s.ID, Addr: s.Addr}, Machine: s.Machine, Free: s.free})
 		}
 	}
@@ -344,12 +349,49 @@ func (t *term) allocate(q *meta.QAllocate) (*meta.Allocation, error) {
 	if len(q.Chunks) > 4*meta.MaxPieces {
 		return nil, &meta.Error{Code: meta.TooBig, Text: "chunks in one request"}
 	}
+	masters := t.m.room()
+	if len(q.Chunks) > 0 && !q.Reserve && masters == mlog.None {
+		return nil, noRoom()
+	}
 	p, err := t.places()
 	if err != nil {
 		return nil, err
 	}
+	if q.Reserve {
+		p.least = 1
+	}
+	a, err := t.allocateOn(p, q)
+	if meta.CodeOf(err) == meta.Unavailable {
+		// Waiting helps when servers are away, and not when they are full.
+		p.least = 0
+		if _, e := t.allocateOn(p, q); e == nil {
+			return nil, &meta.Error{Code: meta.Full, Text: "too few chunk servers have room"}
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	a.Tight = masters != mlog.Enough || p.roomy() < a.Copies
+	return a, nil
+}
+
+// low says whether so little is free of a disk that it may soon be full.
+func low(free, total uint64) bool { return free < max(margin, min(1<<30, total/10)) }
+
+// roomy is how many machines have a disk that won't be full soon.
+func (p *place) roomy() int {
+	l := map[string]bool{}
+	for _, s := range p.servers {
+		if s.where == up && !s.Draining && !low(s.free, s.total) {
+			l[s.Machine] = true
+		}
+	}
+	return len(l)
+}
+
+func (t *term) allocateOn(p *place, q *meta.QAllocate) (*meta.Allocation, error) {
 	a := &meta.Allocation{Ticket: time.Now().UnixNano(), Servers: p.takers()}
-	err = t.view(func(v *meta.View) error {
+	err := t.view(func(v *meta.View) error {
 		a.Ticket = max(a.Ticket, v.Info().Now)
 		b, ok := v.BucketByID(q.Bucket)
 		if !ok {

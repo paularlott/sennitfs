@@ -64,7 +64,8 @@ type disk struct {
 	journals *journal.Store
 	id       string
 	err      error
-	bad      atomic.Int32 // failures in a row
+	bad      atomic.Int32  // failures in a row
+	kick     chan struct{} // asks for space to be given back now
 	meter    meter
 }
 
@@ -131,7 +132,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	var wg sync.WaitGroup
 	for n, p := range cfg.Disks {
-		d := &disk{path: p}
+		d := &disk{path: p, kick: make(chan struct{}, 1)}
 		if n < len(cfg.Limits) {
 			d.limit = cfg.Limits[n]
 		}
@@ -307,6 +308,17 @@ func (d *disk) use(fn func(chunkstore.Store) error) error {
 	return err
 }
 
+// soon has the space of deleted chunks given back now, and not within a minute.
+func (d *disk) soon() {
+	select {
+	case d.kick <- struct{}{}:
+	default:
+	}
+}
+
+// low is the free space below which that is done after deleting.
+const low = 256 << 20
+
 var errNoDisk = errors.New("the disk can't be used")
 
 // watch stops using a disk that keeps failing, and tries it again later.
@@ -359,6 +371,12 @@ func (s *Server) status() (list []meta.DiskStatus, disks []meta.Disk) {
 			st.Error = err.Error()
 		} else {
 			st.Total, st.Free, st.Used, st.Chunks, st.Up = u.Total, u.Free, u.Used, uint64(u.Chunks), true
+			if errors.Is(d.st.Room(chunkstore.MaxSize), chunkstore.ErrFull) {
+				// What only compacting would give back is of no use before that is
+				// done, and the master has to know that chunks are refused.
+				st.Free = 0
+				d.soon()
+			}
 			r := d.meter.add(time.Now(), u.Reads, u.Writes+d.journals.Writes())
 			st.Reads, st.Writes = r[0], r[1]
 		}
@@ -420,6 +438,10 @@ func (s *Server) hello() {
 	}
 }
 
+func (s *Server) full() error {
+	return &meta.Error{Code: meta.Full, Text: "the disks of chunk server " + s.cfg.Name + " are full"}
+}
+
 // put stores a chunk on the disk named, or else on one of the disks. Which one follows from the chunk's
 // hash, so storing it again finds the same disk, with a chance in proportion to
 // the space left on each. One being drained is used only if no other can be.
@@ -452,6 +474,11 @@ func (s *Server) put(h meta.Hash, data []byte, packed bool, to string) (cp meta.
 		return cmp.Compare(b.score, a.score)
 	})
 	err = errNoDisk
+	defer func() {
+		if errors.Is(err, chunkstore.ErrFull) {
+			err = s.full()
+		}
+	}()
 	for _, c := range l {
 		if err = c.d.use(func(st chunkstore.Store) error {
 			put := st.Put
@@ -466,6 +493,9 @@ func (s *Server) put(h meta.Hash, data []byte, packed bool, to string) (cp meta.
 		}
 		if errors.Is(err, chunkstore.ErrMismatch) {
 			break
+		}
+		if errors.Is(err, chunkstore.ErrFull) {
+			c.d.soon()
 		}
 	}
 	return meta.Copy{}, err
@@ -672,6 +702,14 @@ func (s *Server) Register(mux *http.ServeMux) {
 			})
 		}
 		wg.Wait()
+		for _, d := range s.disks {
+			d.use(func(st chunkstore.Store) error {
+				if st.Room(low) != nil {
+					d.soon()
+				}
+				return nil
+			})
+		}
 		return v, nil
 	})
 	wire.Handle(mux, "/chunks/pull", func(ctx context.Context, r *wire.Pull) (any, error) {
@@ -865,7 +903,19 @@ func (s *Server) scrub(d *disk) {
 
 // reclaim gives the space of deleted chunks back, now and then.
 func (s *Server) reclaim(d *disk) {
-	for s.sleep(time.Minute) {
+	for {
+		t := time.NewTimer(time.Minute)
+		select {
+		case <-t.C:
+		case <-d.kick:
+			// More is deleted right after, most likely.
+			if !s.sleep(time.Second) {
+				return
+			}
+		case <-s.ctx.Done():
+			return
+		}
+		t.Stop()
 		s.yield()
 		if err := d.use(func(st chunkstore.Store) error { return st.Reclaim(s.ctx) }); err != nil && s.ctx.Err() == nil {
 			s.log.Warn("reclaiming space", "disk", d.path, "error", err)

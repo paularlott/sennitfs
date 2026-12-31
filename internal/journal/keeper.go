@@ -91,6 +91,9 @@ func (k *Keeper) Prepare(ctx context.Context, c *meta.Command) (_ *meta.Command,
 	})
 	if err != nil {
 		go drop()
+		if meta.CodeOf(err) == meta.Full {
+			return nil, nil, err
+		}
 		return nil, nil, &meta.Error{Code: meta.Unavailable, Text: "making a journal: " + err.Error()}
 	}
 	x := *c

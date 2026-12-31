@@ -387,7 +387,7 @@ func (m *memory) settleDrafts(ctx context.Context, dir uint64) error {
 // file is to be made the usual way.
 func (c *Client) Draft(r *meta.Make) *meta.Inode {
 	m := c.mem
-	if m.noDrafts() || !meta.ValidName(r.Name) {
+	if m.noDrafts() || !meta.ValidName(r.Name) || c.Tight() { // it might not be possible to save it
 		return nil
 	}
 	m.mu.Lock()
@@ -558,6 +558,19 @@ type extra struct {
 	sess uint64     // the session it was made in
 	// done is called when it is made, before memory knows of it.
 	done func()
+}
+
+// EmptyDraft makes a draft a file in the cluster without content, when there is no
+// room for that. Then its folder can be listed, here and elsewhere. One that is
+// to replace another file stays a draft, as that would be lost.
+func (c *Client) EmptyDraft(ctx context.Context, ino uint64, mtime int64, attrs *meta.Attrs) (*meta.Inode, error) {
+	c.mem.mu.Lock()
+	old := c.mem.holds.replaces[ino]
+	c.mem.mu.Unlock()
+	if old != 0 {
+		return nil, meta.Err(meta.Full)
+	}
+	return c.SaveDraft(ctx, ino, nil, mtime, attrs)
 }
 
 // SaveDraft makes a draft a file in the cluster, with this content and these

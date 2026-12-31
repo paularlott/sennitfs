@@ -26,6 +26,7 @@ import (
 	"github.com/paularlott/sennitfs/internal/logstore"
 	"github.com/paularlott/sennitfs/internal/meta"
 	"github.com/paularlott/sennitfs/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/room"
 	"github.com/paularlott/sennitfs/internal/version"
 	"github.com/paularlott/sennitfs/internal/wire"
 )
@@ -147,6 +148,10 @@ type Master struct {
 	own1     *client.Client // see client
 }
 
+// reserved is for going on, with all but what can be left, when something else
+// has filled the disk. Elections and deleting take little.
+const reserved = 32 << 20
+
 // New opens the data. The master takes part once Start is called, and answers
 // others from when Register was.
 func New(cfg Config) (*Master, error) {
@@ -167,7 +172,11 @@ func New(cfg Config) (*Master, error) {
 	if m.gcm, err = cipher.NewGCM(block); err != nil {
 		return nil, err
 	}
-	if m.store, err = logstore.Open(filepath.Join(cfg.Dir, "log"), logstore.Options{Every: cfg.FlushEvery, Logger: m.log}); err != nil {
+	reserve, start := room.NewReserve(cfg.Dir, "reserve", reserved), room.NewReserve(cfg.Dir, "reserve-start", 4<<20)
+	if free, err := room.Free(cfg.Dir); err == nil && free < 1<<20 && !start.Release() {
+		reserve.Release()
+	}
+	if m.store, err = logstore.Open(filepath.Join(cfg.Dir, "log"), logstore.Options{Every: cfg.FlushEvery, Logger: m.log, Reserve: reserve}); err != nil {
 		return nil, fmt.Errorf("opening the log: %w", err)
 	}
 	if cfg.Recover {
@@ -181,7 +190,7 @@ func New(cfg Config) (*Master, error) {
 			return nil, err
 		}
 	}
-	if m.state, err = meta.Open(filepath.Join(cfg.Dir, "state"), cfg.Cache, m.log); err != nil {
+	if m.state, err = meta.OpenWith(filepath.Join(cfg.Dir, "state"), cfg.Cache, reserve, m.log); err != nil {
 		m.store.Close()
 		return nil, fmt.Errorf("opening the state: %w", err)
 	}
@@ -201,6 +210,9 @@ func New(cfg Config) (*Master, error) {
 		m.state.Close()
 		m.store.Close()
 		return nil, err
+	}
+	if err := start.Refill(); err != nil && !room.Lacks(err) {
+		m.log.Warn("making the reserve for starting", "error", err)
 	}
 	m.ctx, m.cancel = context.WithCancel(context.Background())
 	m.readBook()
@@ -325,7 +337,7 @@ func (m *Master) notActive() error {
 // fails turns the log's errors into ones for clients. Only NotActive says that
 // nothing was done.
 func (m *Master) fails(err error) error {
-	if errors.Is(err, mlog.ErrNotActive) {
+	if errors.Is(err, mlog.ErrNotActive) || errors.Is(err, mlog.ErrNoRoom) {
 		return m.notActive()
 	}
 	return &meta.Error{Code: meta.Unavailable, Text: err.Error()}
@@ -446,6 +458,23 @@ func (m *Master) willing(ctx context.Context) (*term, error) {
 	return t, nil
 }
 
+// noRoom refuses what can be left while the disks of the masters are nearly full.
+// Then there is enough for all that has to go on: deleting first of all.
+func noRoom() error {
+	return &meta.Error{Code: meta.Full, Text: "the disks of the masters are full"}
+}
+
+// forJournals says whether a session is one of a master. They take journals into
+// their files, without which those can't be read.
+func (m *Master) forJournals(session uint64) (yes bool) {
+	m.state.View(func(v *meta.View) error {
+		s, ok := v.Session(session)
+		yes = ok && s.Kind == "master"
+		return nil
+	})
+	return yes
+}
+
 func (m *Master) command(ctx context.Context, c *meta.Command) (rep *meta.Reply, _ error) {
 	if err := m.gate.enter(ctx); err != nil {
 		return nil, err
@@ -467,6 +496,10 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (rep *meta.Reply,
 	if err := m.state.MayCommand(a, c, &t.owners); err != nil {
 		return nil, err
 	}
+	if meta.Grows(c.Op) && !c.Again && m.room() == mlog.None && !m.forJournals(c.Session) {
+		return nil, noRoom()
+	}
+	c.Again = false
 	m.changes.Add(1)
 	may := *c // as it was asked for
 	switch c.Op {

@@ -131,7 +131,7 @@ type ChunksConfig struct {
 	ReplicationAdvertise string `toml:"replication_advertise,omitempty" usage:"address they use for that, when it is another" default:"that of --chunks-replication-listen"`
 	// FlushEvery is as for masters.
 	FlushEvery *Duration `toml:"flush_every,omitempty" usage:"how often chunks are flushed to the disks, 0s for before each answer" default:"1s"`
-	MinFreeMB  int       `toml:"min_free_mb,omitempty" usage:"MB to leave free on each disk" default:"2% of it, at most 1024"`
+	MinFreeMB  int       `toml:"min_free_mb,omitempty" usage:"MB to leave free on each disk" default:"2% of it, from 256 to 1024, but at most a tenth of a small disk"`
 	CacheMB    int       `toml:"cache_mb,omitempty" usage:"MB of memory for each disk to keep what is read of the list of chunks in" default:"128"`
 	SumsMB     int       `toml:"sums_mb,omitempty" usage:"MB of memory for each disk to keep checksums of parts of chunks in, 1 for about 800 MB that are read here and there" default:"64"`
 	ScrubMBps  int       `toml:"scrub_mbps,omitempty" usage:"megabytes a second to check chunks with, -1 for none" default:"20"`

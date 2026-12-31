@@ -110,6 +110,7 @@ type Client struct {
 	sess    *session
 	opening chan struct{}
 	info    *meta.Info
+	room    roomSeen
 	advice  map[uint32]*advice  // by bucket
 	cuts    map[uint64]uint32   // chunk sizes by file, for those not remembered
 	parts   map[meta.Hash]uint8 // how many were read, for the disk cache
@@ -263,12 +264,17 @@ func (c *Client) command(ctx context.Context, cmd *meta.Command, out any) (t tok
 			return t, r, nil
 		}
 		if !again(err) {
+			if meta.CodeOf(err) == meta.Full {
+				c.mu.Lock()
+				c.room = roomSeen{at: time.Now(), full: err, tight: time.Now()}
+				c.mu.Unlock()
+			}
 			return t, nil, err
 		}
 		if code := meta.CodeOf(err); code != meta.NotActive {
 			maybe = true
 			// Done or not, it isn't to be refused for this now.
-			cmd.Rely = nil
+			cmd.Rely, cmd.Again = nil, true
 		}
 		c.cfg.Cluster.Elsewhere()
 		if wait(ctx, try) != nil {

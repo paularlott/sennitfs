@@ -2,6 +2,7 @@ package mlog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -48,6 +49,9 @@ func (n *Node) workAhead() error {
 	}
 	n.applyMu.Lock()
 	defer n.applyMu.Unlock()
+	if n.unfit {
+		return nil
+	}
 	from := n.applied.Load() + 1
 	n.mu.Lock()
 	active, commit, last := n.mode == modeActive, n.commit, n.cfg.Storage.Last().Index
@@ -74,6 +78,9 @@ func (n *Node) workAhead() error {
 func (n *Node) applySome() (more bool, err error) {
 	n.applyMu.Lock()
 	defer n.applyMu.Unlock()
+	if n.unfit {
+		return false, nil
+	}
 	from := n.applied.Load() + 1
 	n.mu.Lock()
 	commit := n.commit
@@ -132,13 +139,13 @@ func (n *Node) applySome() (more bool, err error) {
 	base := n.cfg.Storage.Base()
 	n.mu.Unlock()
 	if last > base.Index+2*n.cfg.KeepEntries {
-		if err := n.cfg.State.Sync(); err != nil {
-			return false, err
+		err := n.cfg.State.Sync()
+		if err == nil {
+			n.mu.Lock()
+			err = n.cfg.Storage.Compact(last - n.cfg.KeepEntries)
+			n.mu.Unlock()
 		}
-		n.mu.Lock()
-		err := n.cfg.Storage.Compact(last - n.cfg.KeepEntries)
-		n.mu.Unlock()
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrNoRoom) { // the log only stays longer then
 			return false, err
 		}
 	}
@@ -162,6 +169,9 @@ func (n *Node) pullSnapshotLocked(peer Member) {
 	n.spawn(func() {
 		if err := n.takeSnapshot(n.ctx, peer); err != nil {
 			n.log.Warn("copying the state failed", "from", peer.ID, "error", err)
+			if errors.Is(err, ErrNoRoom) {
+				n.sleep(10 * time.Second)
+			}
 		}
 		n.mu.Lock()
 		n.pulling = false
@@ -183,9 +193,32 @@ func (n *Node) takeSnapshot(ctx context.Context, peer Member) error {
 	if err := n.cfg.State.Restore(r); err != nil {
 		return err
 	}
-	at := n.cfg.State.Applied()
-	n.mu.Lock()
-	defer n.mu.Unlock()
+	n.unfit = true
+	for {
+		at := n.cfg.State.Applied() // another copy may have come while this waited
+		n.mu.Lock()
+		err := n.fitLog(at)
+		n.mu.Unlock()
+		if !errors.Is(err, ErrNoRoom) {
+			n.unfit = false
+			if err == nil {
+				n.log.Info("took a copy of the state", "from", peer.ID, "at", at)
+			}
+			return err
+		}
+		// The state is that of the copy already, so there is no way back.
+		n.applyMu.Unlock()
+		ok := n.sleep(time.Second)
+		n.applyMu.Lock()
+		if !ok {
+			return ErrStopped
+		}
+	}
+}
+
+// fitLog has the log go on from the state, which was replaced by one that ends
+// at a position. mu and applyMu are held.
+func (n *Node) fitLog(at Position) error {
 	if n.failed != nil {
 		return n.failed
 	}
@@ -207,7 +240,6 @@ func (n *Node) takeSnapshot(ctx context.Context, peer Member) error {
 	}
 	n.commitLocked(at.Index)
 	n.settle()
-	n.log.Info("took a copy of the state", "from", peer.ID, "at", at)
 	return nil
 }
 
@@ -370,7 +402,9 @@ func (n *Node) joinLoop() {
 		if err == nil && target != nil {
 			n.pull(answers, *target)
 		}
-		if err != nil {
+		if errors.Is(err, ErrNoRoom) {
+			done = false // there may be some later
+		} else if err != nil {
 			n.log.Error("starting failed", "error", err)
 			return
 		}
@@ -605,8 +639,10 @@ func (n *Node) joinLocked(answers []answer) (done bool, err error) {
 		if hs.Tail && !last.Less(target) {
 			return true, n.join(hs, sets) // nobody has anything newer
 		}
+		was := n.sets
 		n.begin(&hs, sets)
 		if err := n.save(hs); err != nil {
+			n.sets = was
 			return true, err
 		}
 		n.target = &target
@@ -628,8 +664,10 @@ func (n *Node) begin(hs *HardState, sets Sets) {
 // join begins taking part. mu is held.
 func (n *Node) join(hs HardState, sets Sets) error {
 	hs.Recovering, hs.Tail = false, false
+	was := n.sets
 	n.begin(&hs, sets)
 	if err := n.save(hs); err != nil {
+		n.sets = was
 		return err
 	}
 	n.mode, n.target = modeFollowing, nil

@@ -103,6 +103,23 @@ type Storage interface {
 	Witness(peer string) (Witness, bool)
 }
 
+// ErrNoRoom is what Storage returns when there is no room to write something.
+// Nothing changed, and the same can be asked for again. After any other error it
+// isn't known what is on the disk.
+var ErrNoRoom = errors.New("no room on the master's disk")
+
+// Room is how much of it there is on a disk, or on enough of the masters' disks.
+type Room int
+
+const (
+	Enough Room = iota
+	Little
+	None // for anything that can be left: the rest goes on as long as it can
+)
+
+// KnowsRoom is a Storage that says how much there is.
+type KnowsRoom interface{ Room() Room }
+
 // StateMachine is what the entries change. Apply and Restore are never called
 // concurrently with each other.
 type StateMachine interface {
@@ -117,7 +134,8 @@ type StateMachine interface {
 	Snapshot(w io.Writer) error
 	// Restore replaces the state with a copy, as one step.
 	Restore(r io.Reader) error
-	// Sync makes everything applied durable, before entries are compacted.
+	// Sync makes everything applied durable, before entries are compacted. It
+	// returns ErrNoRoom when that can't be now.
 	Sync() error
 }
 
@@ -184,6 +202,9 @@ type AppendResp struct {
 	Hint uint64
 	// Votes is false for a master that doesn't count towards a majority.
 	Votes bool
+	// Room is how much there is on its disk. With NoRoom these entries didn't fit.
+	Room   Room
+	NoRoom bool
 }
 
 // FetchReq asks for the entries after Prev.

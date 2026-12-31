@@ -437,6 +437,16 @@ func (n *Node) replicate(t *term, peer *peer) {
 		if r.Votes || !r.OK {
 			peer.heard = time.Now()
 		}
+		if r.OK || r.NoRoom {
+			peer.room = r.Room
+		}
+		if r.NoRoom {
+			n.mu.Unlock()
+			if !n.sleepTerm(t, n.cfg.Heartbeat) {
+				return
+			}
+			continue
+		}
 		more := false
 		switch {
 		case r.OK:
@@ -577,6 +587,15 @@ func (n *Node) propose(t *term) {
 		}
 		n.waitMu.Unlock()
 		if err := n.cfg.Storage.Append(entries); err != nil {
+			if errors.Is(err, ErrNoRoom) { // surely not done, so another master may be asked
+				n.waitMu.Lock()
+				for i, w := range batch {
+					delete(n.waiters, entries[i].Index)
+					w.err = ErrNotActive
+					close(w.done)
+				}
+				n.waitMu.Unlock()
+			}
 			n.failLocked(err)
 			n.mu.Unlock()
 			return

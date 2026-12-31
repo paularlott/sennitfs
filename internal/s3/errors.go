@@ -79,6 +79,8 @@ func mapError(err error) *s3Error {
 		return &s3Error{http.StatusBadRequest, "InvalidArgument", me.Text}
 	case meta.Quota:
 		return &s3Error{http.StatusForbidden, "QuotaExceeded", "There is no room for it: " + me.Text}
+	case meta.Full:
+		return &s3Error{http.StatusInsufficientStorage, "InsufficientStorage", "There is no room left in the cluster: " + me.Text}
 	case meta.TooBig:
 		return &s3Error{http.StatusBadRequest, "EntityTooLarge", me.Text}
 	case meta.Denied:

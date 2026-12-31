@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net"
 	"slices"
+	"time"
 )
 
 // Member is one of the masters.
@@ -268,12 +269,12 @@ func (n *Node) settle() {
 	if at > n.commit || at <= n.hs.Settled {
 		return
 	}
-	n.sets = n.sets[len(n.sets)-1:]
 	hs := n.hs
 	hs.Settled = at
 	if n.save(hs) != nil {
-		return
+		return // both sets go on to count
 	}
+	n.sets = n.sets[len(n.sets)-1:]
 	if !n.in(n.sets[0].Set) && n.hs.Numbered && n.mode != modeOutside {
 		n.leave()
 	}
@@ -337,6 +338,9 @@ func (s Sets) hosts() (least int) {
 	return least
 }
 
+// crampedFor is how long a master whose disk had no room doesn't try to lead.
+const crampedFor = 5 * time.Second
+
 // canLead says why this master can't become active, nil if it can. One that is
 // just being added can't until that is certain: somebody who lost his memory
 // wouldn't know to ask it.
@@ -352,6 +356,9 @@ func (n *Node) canLead() error {
 	}
 	if len(k) == 0 {
 		return errors.New("it isn't known here who the masters are")
+	}
+	if time.Since(n.cramped) < crampedFor {
+		return ErrNoRoom
 	}
 	return nil
 }

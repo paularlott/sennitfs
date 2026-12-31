@@ -71,6 +71,7 @@ func (t *term) status() (*meta.Status, error) {
 		if ok {
 			since := time.Since(seen.at)
 			x.Mode, x.Epoch, x.LastIndex, x.Applied = seen.st.Mode, seen.st.Promised, seen.st.Last.Index, seen.st.Applied
+			x.Disk = int(seen.st.Room)
 			x.Reachable, x.SecondsSinceSeen = since < 5*time.Second, since.Seconds()
 		} else {
 			x.Mode, x.SecondsSinceSeen = "not heard from", time.Since(t.begun).Seconds()
@@ -120,6 +121,9 @@ func (t *term) status() (*meta.Status, error) {
 	t.jobsMu.Unlock()
 	t.balanced(s)
 	s.Stuck = t.keeper.Stuck()
+	if s.Space, err = t.space(p, s); err != nil {
+		return nil, err
+	}
 	s.Level, s.Behind, s.Guests = version.Level(), t.behind(), t.m.guests.list()
 	t.told(s)
 	return s, nil

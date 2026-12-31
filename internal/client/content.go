@@ -5,6 +5,7 @@ import (
 	"container/list"
 	"context"
 	"crypto/md5"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -506,18 +507,71 @@ func (c *Client) advised(bucket uint32) *meta.Allocation {
 
 func (c *Client) allocate(ctx context.Context, q *meta.QAllocate) (*meta.Allocation, error) {
 	asked := time.Now()
+	q.Reserve = c.cfg.Kind == "master"
 	a, err := ask[meta.Allocation](c, ctx, "allocate", q)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err != nil {
+		if meta.CodeOf(err) == meta.Full {
+			c.room = roomSeen{at: asked, tight: asked, full: err}
+		}
 		delete(c.advice, q.Bucket)
 		return nil, err
+	}
+	if len(q.Chunks) > 0 || a.Tight {
+		c.room.at, c.room.full = asked, nil
+	}
+	if a.Tight {
+		c.room.tight = asked
 	}
 	if c.advice == nil {
 		c.advice = map[uint32]*advice{}
 	}
 	c.advice[q.Bucket] = &advice{Allocation: a, at: asked}
 	return a, nil
+}
+
+const (
+	// fullFor is how long chunk servers that say they are full are asked again. The
+	// master hears of it from them within seconds, and then chooses others.
+	fullFor   = 5 * time.Second
+	roomFresh = 500 * time.Millisecond
+	tightFor  = 30 * time.Second
+)
+
+// roomSeen is what is known of the room there is.
+type roomSeen struct {
+	at    time.Time // when that was asked
+	full  error     // nil if there was some
+	tight time.Time // when there was little or none last
+}
+
+// Tight says whether there was little or no room a moment ago.
+func (c *Client) Tight() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Since(c.room.tight) < tightFor
+}
+
+// Room is to be asked before data is taken that can't be given back. It returns
+// meta.Full when there is no room for more in a bucket. While there is plenty it
+// asks nobody.
+func (c *Client) Room(ctx context.Context, bucket uint32) error {
+	if !c.Tight() {
+		return nil
+	}
+	c.mu.Lock()
+	r := c.room
+	c.mu.Unlock()
+	if time.Since(r.at) < roomFresh {
+		return r.full
+	}
+	var h meta.Hash
+	rand.Read(h[:])
+	if _, err := c.allocate(ctx, &meta.QAllocate{Bucket: bucket, Chunks: []meta.Want{{Hash: h, Size: 1}}}); meta.CodeOf(err) == meta.Full {
+		return err
+	}
+	return nil // whatever else is wrong is found out when it is saved
 }
 
 // unadvised forgets advice that turned out bad.
@@ -584,6 +638,7 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 		}
 	}
 	var mu sync.Mutex
+	var since time.Time // chunk servers say they are full, which the master may not know yet
 	for try := 0; len(jobs) > 0; try++ {
 		var a *meta.Allocation
 		if quick && try == 0 {
@@ -624,6 +679,7 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 		}
 		var wg sync.WaitGroup
 		failed := map[*job]bool{}
+		var full error
 		for n, j := range jobs {
 			for _, to := range c.ways(a.Items[n].Servers, len(j.data), try) {
 				select {
@@ -659,6 +715,9 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 					if len(l) < len(to) { // those after it weren't come to
 						c.log.Warn("storing a chunk failed", "server", to[len(l)].ID, "error", err)
 						failed[j] = true
+						if meta.CodeOf(err) == meta.Full {
+							full = err
+						}
 						j.want.Avoid = append(j.want.Avoid, to[len(l)].ID)
 					}
 				}()
@@ -668,12 +727,22 @@ func (c *Client) store(ctx context.Context, bucket uint32, blocks []block, force
 		jobs = slices.DeleteFunc(jobs, func(j *job) bool { return !failed[j] })
 		if len(jobs) > 0 {
 			c.unadvised(bucket)
+			if full == nil {
+				since = time.Time{}
+			} else if since.IsZero() {
+				since = time.Now()
+			} else if time.Since(since) > fullFor {
+				return nil, full
+			}
 			if try > 3 { // a server that failed may be back
 				for _, j := range jobs {
 					j.want.Avoid = nil
 				}
 			}
 			if err := wait(ctx, try); err != nil {
+				if full != nil {
+					return nil, full
+				}
 				return nil, &meta.Error{Code: meta.Unavailable, Text: "chunks couldn't be stored on enough servers"}
 			}
 		}

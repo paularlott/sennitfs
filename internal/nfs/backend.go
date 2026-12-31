@@ -10,6 +10,7 @@ import (
 	"hash/fnv"
 	"io"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -648,6 +649,7 @@ func (b *backend) buckets(ctx context.Context, after uint64, most int) (list []g
 type space struct {
 	at          time.Time
 	total, free uint64
+	machines    map[string]uint64 // what is free on each
 	buckets     map[uint32]*meta.Bucket
 }
 
@@ -666,7 +668,7 @@ func (b *backend) FSStat(ctx context.Context, ino uint64) (*gonfs.FSStat, error)
 		}
 		if k := s.buckets[i.Bucket]; k != nil {
 			n := uint64(max(k.Copies, 1))
-			total, free = total/n, free/n
+			total, free = total/n, fits(s.machines, n)
 			if k.Quota > 0 && k.Quota < total {
 				total, free = k.Quota, min(free, uint64(max(int64(k.Quota)-k.Bytes-k.OldBytes, 0)))
 			}
@@ -675,6 +677,27 @@ func (b *backend) FSStat(ctx context.Context, ino uint64) (*gonfs.FSStat, error)
 	const files = 1 << 40 // there is no limit
 	return &gonfs.FSStat{TotalSize: total, FreeSize: free, AvailableSize: free,
 		TotalFiles: files, FreeFiles: files, AvailableFiles: files}, nil
+}
+
+// fits is how much there is room for in n copies, each on a machine of its own.
+// A large disk beside small ones can't be used up then.
+func fits(machines map[string]uint64, n uint64) uint64 {
+	l := slices.Sorted(maps.Values(machines))
+	n = min(n, uint64(len(l)))
+	if n == 0 {
+		return 0
+	}
+	sum := uint64(0)
+	for _, x := range l {
+		sum += x
+	}
+	// A machine with more than its share has one of the copies of everything, and
+	// the others have to do for the rest.
+	for ; n > 1 && l[len(l)-1] > sum/n; n-- {
+		sum -= l[len(l)-1]
+		l = l[:len(l)-1]
+	}
+	return sum / n
 }
 
 func (b *backend) spaceNow(ctx context.Context) (*space, error) {
@@ -691,12 +714,15 @@ func (b *backend) spaceNow(ctx context.Context) (*space, error) {
 	if err != nil {
 		return nil, status(err, true)
 	}
-	s := &space{at: time.Now(), buckets: map[uint32]*meta.Bucket{}}
+	s := &space{at: time.Now(), buckets: map[uint32]*meta.Bucket{}, machines: map[string]uint64{}}
 	for _, v := range st.Servers {
 		for _, d := range v.DiskStats {
 			if v.Up && d.Up {
 				s.total += d.Total
 				s.free += d.Free
+				if !v.Draining && !slices.Contains(v.DrainDisks, d.ID) {
+					s.machines[v.Machine] += d.Free
+				}
 			}
 		}
 	}

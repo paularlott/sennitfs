@@ -20,10 +20,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
+	"sync/atomic"
 	"time"
 
 	"github.com/paularlott/sennitfs/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/room"
 )
 
 // A frame is a header and then its body, whose first byte is its kind:
@@ -90,8 +91,9 @@ type Store struct {
 	dirty  bool
 	buf    []byte
 
-	checked time.Time // when free space was last looked at
-	full    error
+	reserve *room.Reserve // nil for none
+	space   atomic.Int64  // mlog.Room, looked at every now and then
+	bad     func() error  // for tests: what writing fails with
 
 	doubt  doubt
 	stop   chan struct{}
@@ -103,8 +105,12 @@ type Options struct {
 	// returns. The hard state is always flushed at once.
 	Every  time.Duration
 	Logger *slog.Logger
-	// MinFree is the space below which writing is refused (256 MiB).
+	// MinFree is the space below which there is None, and with less than twice that
+	// there is Little (256 MiB). It is for the active master to refuse what can be
+	// left. What gets here is written as long as that works.
 	MinFree uint64
+	// Reserve is let go of when there is no room at all.
+	Reserve *room.Reserve
 	// FileSize is about how large each file is (64 MiB).
 	FileSize int64
 	boot     string // of this machine, for tests
@@ -140,7 +146,7 @@ func Open(dir string, o Options) (*Store, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir, log: o.Logger, every: o.Every, size: o.FileSize, minFree: o.MinFree,
+	s := &Store{dir: dir, log: o.Logger, every: o.Every, size: o.FileSize, minFree: o.MinFree, reserve: o.Reserve, bad: func() error { return nil },
 		wit: map[string]mlog.Witness{}, stop: make(chan struct{})}
 	// While the log may hold what isn't flushed, a file says on which boot of
 	// the machine. A process that is killed loses nothing: the system has it.
@@ -193,6 +199,8 @@ func Open(dir string, o Options) (*Store, error) {
 		s.closeFiles()
 		return nil, err
 	}
+	s.look()
+	s.closed.Go(s.looking)
 	if s.every > 0 {
 		s.closed.Go(s.flushLoop)
 	}
@@ -566,7 +574,23 @@ func (s *Store) write(b []byte, now bool) (at int64, err error) {
 		s.buf = nil
 	}
 	f, at := s.files[len(s.files)-1], s.end
-	if _, err := f.f.WriteAt(b, at); err != nil {
+	put := func() error {
+		if err := s.bad(); err != nil {
+			return err
+		}
+		_, err := f.f.WriteAt(b, at)
+		return err
+	}
+	err = put()
+	if room.Lacks(err) && s.reserve.Release() {
+		err = put()
+	}
+	if room.Lacks(err) {
+		// Some of it may be there, which doesn't count, as after a crash. The next
+		// frame has the same number and goes over it.
+		s.space.Store(int64(mlog.None))
+		return 0, fmt.Errorf("%w: %w", mlog.ErrNoRoom, err)
+	} else if err != nil {
 		return 0, s.breaks(err)
 	}
 	if now || s.every == 0 {
@@ -598,7 +622,9 @@ func (s *Store) roll() error {
 	} else if errors.Is(err, os.ErrNotExist) {
 		seg.f, err = os.OpenFile(seg.path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 		if err == nil && s.every == 0 {
-			err = fill(seg.f, s.size)
+			if err = fill(seg.f, s.size); room.Lacks(err) {
+				err = seg.f.Truncate(0) // it is only slower without
+			}
 		}
 	}
 	if err != nil {
@@ -606,8 +632,12 @@ func (s *Store) roll() error {
 			seg.f.Close()
 			os.Remove(seg.path)
 		}
+		if room.Lacks(err) {
+			return fmt.Errorf("%w: %w", mlog.ErrNoRoom, err)
+		}
 		return s.breaks(err)
 	}
+	was := s.end
 	s.files = append(s.files, seg)
 	s.end = 0
 	hard := encodeHard(nil, s.hard)
@@ -622,6 +652,13 @@ func (s *Store) roll() error {
 		b = encodeWitness(b, s.wit[p])
 	}
 	if _, err := s.write(b, true); err != nil {
+		if errors.Is(err, mlog.ErrNoRoom) { // on in the file before, for now
+			s.files, s.end = s.files[:len(s.files)-1], was
+			seg.f.Close()
+			if e := os.Remove(seg.path); e != nil {
+				return s.breaks(errors.Join(err, e))
+			}
+		}
 		return err
 	}
 	if err := syncDir(s.dir); err != nil {
@@ -663,17 +700,51 @@ func (s *Store) tidy() {
 	}
 }
 
-// room refuses writing on a disk that is nearly full. mu is held.
-func (s *Store) room() error {
-	if time.Since(s.checked) > 2*time.Second {
-		s.checked = time.Now()
-		var st syscall.Statfs_t
-		s.full = nil
-		if err := syscall.Statfs(s.dir, &st); err == nil && uint64(st.Bavail)*uint64(st.Bsize) < s.minFree {
-			s.full = fmt.Errorf("less than %d MiB free in %s", s.minFree>>20, s.dir)
+// Room is how much there is on the disk: see mlog.KnowsRoom.
+func (s *Store) Room() mlog.Room { return mlog.Room(s.space.Load()) }
+
+// look sees how much room there is, and says so when that changes.
+func (s *Store) look() {
+	free, err := room.Free(s.dir)
+	if err != nil {
+		return
+	}
+	now := mlog.Enough
+	switch {
+	case free < s.minFree:
+		now = mlog.None
+	case free < 2*s.minFree:
+		now = mlog.Little
+	}
+	was := mlog.Room(s.space.Swap(int64(now)))
+	mib := free >> 20
+	switch {
+	case now == was:
+	case now == mlog.None:
+		s.log.Error("a master's disk is nearly full: when that is so on most of them nothing can be written to the cluster any more", "in", s.dir, "free_mib", mib, "needs_mib", s.minFree>>20)
+	case now == mlog.Little && was == mlog.Enough:
+		s.log.Warn("a master's disk is filling up", "in", s.dir, "free_mib", mib, "needs_mib", s.minFree>>20)
+	case now < was:
+		s.log.Info("there is room on the master's disk again", "in", s.dir, "free_mib", mib)
+	}
+	if s.reserve != nil {
+		if err := s.reserve.Restore(s.minFree); err != nil {
+			s.log.Warn("making the reserve again", "error", err)
 		}
 	}
-	return s.full
+}
+
+func (s *Store) looking() {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+			s.look()
+		case <-s.stop:
+			return
+		}
+	}
 }
 
 func (s *Store) Load() (hs mlog.HardState, exists bool, err error) {
@@ -695,9 +766,6 @@ func (s *Store) SaveHard(h mlog.HardState) error {
 func (s *Store) Append(entries []mlog.Entry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.room(); err != nil {
-		return err
-	}
 	first := entries[0].Index
 	if first <= s.base.Index || first > s.last.Index+1 {
 		return fmt.Errorf("entry %d doesn't fit a log from %v to %v", first, s.base, s.last)

@@ -21,20 +21,22 @@ import (
 
 // The kinds there are.
 const (
-	Master   = "master"   // one is down
-	Server   = "server"   // a chunk server is down
-	Disk     = "disk"     // broken or missing, on a server that is up
-	Copies   = "copies"   // chunks with too few
-	Lost     = "lost"     // chunks with none
-	Damaged  = "damaged"  // copies that turned out to be damaged
-	DiskFull = "diskfull" // or nearly
-	Space    = "space"    // the same for all disks together
-	Quota    = "quota"    // a bucket near its quota
-	Snapshot = "snapshot" // a scheduled one that isn't made
-	Stuck    = "stuck"    // files that can't be used until a server is back
-	Clock    = "clock"    // one that differs
-	Version  = "version"  // the same
-	Sending  = "sending"  // these messages can't be sent
+	Master     = "master"     // one is down
+	Server     = "server"     // a chunk server is down
+	Disk       = "disk"       // broken or missing, on a server that is up
+	Copies     = "copies"     // chunks with too few
+	Lost       = "lost"       // chunks with none
+	Damaged    = "damaged"    // copies that turned out to be damaged
+	Full       = "full"       // so full that something can't be written
+	DiskFull   = "diskfull"   // or nearly
+	MasterFull = "masterfull" // the disk of one, or nearly
+	Space      = "space"      // the same for all disks together
+	Quota      = "quota"      // a bucket near its quota
+	Snapshot   = "snapshot"   // a scheduled one that isn't made
+	Stuck      = "stuck"      // files that can't be used until a server is back
+	Clock      = "clock"      // one that differs
+	Version    = "version"    // the same
+	Sending    = "sending"    // these messages can't be sent
 )
 
 // Limits are what is still well.
@@ -90,6 +92,9 @@ const most = 50
 func Check(st *meta.Status, buckets []*meta.Bucket, lim Limits, now int64, zone int) *Look {
 	lim.defaults()
 	l := &Look{}
+	if st.Space.Full != "" {
+		l.add(Full, "", meta.AlertBad, "Nothing more can be written: %s.", st.Space.Full)
+	}
 	versions := map[string]bool{}
 	clock := func(what string, by int64) {
 		if d := time.Duration(by).Abs(); d > lim.ClockBy {
@@ -104,13 +109,19 @@ func Check(st *meta.Status, buckets []*meta.Bucket, lim Limits, now int64, zone 
 		switch {
 		case !m.Reachable:
 			l.add(Master, m.ID, meta.AlertBad, "Master %s can't be reached.", m.ID)
-			l.Unknown = append(l.Unknown, meta.Named(Clock, "master "+m.ID))
+			l.Unknown = append(l.Unknown, meta.Named(Clock, "master "+m.ID), meta.Named(MasterFull, m.ID))
 			continue
 		case strings.HasPrefix(m.Mode, "stopped"):
 			l.add(Master, m.ID, meta.AlertBad, "Master %s no longer takes part: %s.", m.ID, strings.TrimPrefix(m.Mode, "stopped: "))
 		}
 		if m.Version != "" {
 			versions[m.Version] = true
+		}
+		switch {
+		case m.Disk > 1:
+			l.add(MasterFull, m.ID, meta.AlertBad, "The disk of master %s is full.", m.ID)
+		case m.Disk > 0:
+			l.add(MasterFull, m.ID, meta.AlertWarn, "The disk of master %s is nearly full.", m.ID)
 		}
 		clock("master "+m.ID, m.ClockBy)
 	}

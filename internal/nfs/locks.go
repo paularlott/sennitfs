@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -31,8 +32,34 @@ type locks struct {
 	clients map[string]bool
 	// pending are releases that failed. True is for all of the client's.
 	pending map[gonfs.LockOwner]bool
+	// late are locks that somebody gave back while there was no room to save what was
+	// written under them. The cluster has them until that is saved.
+	late []lateLock
 	// releasing is held to release for one owner late, and shared to lock.
 	releasing sync.RWMutex
+}
+
+type lateLock struct {
+	o    gonfs.LockOwner
+	path string
+	r    gonfs.LockRange
+}
+
+// without is what of l a lock taken anew leaves.
+func (l lateLock) without(o gonfs.LockOwner, path string, r gonfs.LockRange) (rest []lateLock) {
+	if l.o != o || l.path != path || r.End <= l.r.Start || r.Start >= l.r.End {
+		return []lateLock{l}
+	}
+	if l.r.Start < r.Start {
+		x := l
+		x.r.End = r.Start
+		rest = append(rest, x)
+	}
+	if l.r.End > r.End {
+		l.r.Start = r.End
+		rest = append(rest, l)
+	}
+	return rest
 }
 
 var (
@@ -83,6 +110,7 @@ func (l *locks) reset() func(ino uint64) bool {
 	was := l.mine
 	l.mine, l.clients = unlimited(), map[string]bool{}
 	clear(l.pending)
+	l.late = nil
 	return func(ino uint64) bool { return was != nil && anyLock(was, ino) }
 }
 
@@ -137,6 +165,11 @@ func (l *locks) lock(o gonfs.LockOwner, path string, r gonfs.LockRange) (here bo
 	}
 	l.mu.Lock()
 	m := l.mine
+	var late []lateLock
+	for _, x := range l.late {
+		late = append(late, x.without(o, path, r)...)
+	}
+	l.late = late
 	l.mu.Unlock()
 	_, err = m.Lock(o, path, r)
 	return here, nil, err
@@ -148,9 +181,22 @@ func (l *locks) Unlock(o gonfs.LockOwner, path string, r gonfs.LockRange) error 
 	if err != nil {
 		return err
 	}
-	if err := l.flush(ino); err != nil && codeOf(err) != gonfs.NFSStatusStale {
+	if err := l.flush(ino); codeOf(err) == gonfs.NFSStatusNoSPC {
+		// Programs don't expect this to fail, and may never use the file again if it
+		// does. So it is done later. Until then nobody else gets the lock, as he
+		// wouldn't see what was written.
+		l.mu.Lock()
+		l.late = append(l.late, lateLock{o, path, r})
+		l.mu.Unlock()
+		return nil
+	} else if err != nil && codeOf(err) != gonfs.NFSStatusStale {
 		return err
 	}
+	return l.unlock(o, path, ino, r)
+}
+
+// unlock is Unlock without saving.
+func (l *locks) unlock(o gonfs.LockOwner, path string, ino uint64, r gonfs.LockRange) error {
 	l.mu.Lock()
 	m := l.mine
 	l.mu.Unlock()
@@ -218,6 +264,7 @@ func (l *locks) release(o gonfs.LockOwner, all bool) {
 
 // again releases what couldn't be before.
 func (l *locks) again() {
+	l.againLate()
 	l.mu.Lock()
 	var todo []gonfs.LockOwner
 	for o := range l.pending {
@@ -239,6 +286,40 @@ func (l *locks) again() {
 					delete(l.pending, o)
 					l.mu.Unlock()
 				}
+			}
+		}()
+	}
+}
+
+func (l *locks) againLate() {
+	l.mu.Lock()
+	late := slices.Clone(l.late)
+	l.mu.Unlock()
+	failed := map[string]bool{}
+	for _, x := range late {
+		ino, err := strconv.ParseUint(x.path, 10, 64)
+		if err != nil || failed[x.path] {
+			continue
+		}
+		if err := l.flush(ino); err != nil && codeOf(err) != gonfs.NFSStatusStale {
+			failed[x.path] = true
+			continue
+		}
+		func() {
+			l.releasing.Lock() // so that it isn't taken anew meanwhile
+			defer l.releasing.Unlock()
+			l.mu.Lock()
+			i := slices.Index(l.late, x)
+			l.mu.Unlock()
+			if i < 0 {
+				return // some of it was: what is left is seen to next time
+			}
+			if l.unlock(x.o, x.path, ino, x.r) == nil {
+				l.mu.Lock()
+				if i := slices.Index(l.late, x); i >= 0 {
+					l.late = slices.Delete(l.late, i, i+1)
+				}
+				l.mu.Unlock()
 			}
 		}()
 	}

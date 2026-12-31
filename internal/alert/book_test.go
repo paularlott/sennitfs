@@ -239,7 +239,7 @@ func TestCheck(t *testing.T) {
 		unknown string
 	}{
 		"well":          {func(*meta.Status) {}, []*meta.Bucket{{Name: "a", Bytes: 5}, {Name: "b", Bytes: 5, Quota: 100, Snaps: rule(now)}}, "", ""},
-		"a master":      {func(s *meta.Status) { s.Masters[1].Reachable = false }, nil, "master/m2 bad", "clock/master m2"},
+		"a master":      {func(s *meta.Status) { s.Masters[1].Reachable = false }, nil, "master/m2 bad", "clock/master m2,masterfull/m2"},
 		"a stopped one": {func(s *meta.Status) { s.Masters[1].Mode = "stopped: no space" }, nil, "master/m2 bad", ""},
 		"a server":      {func(s *meta.Status) { s.Servers[0].Up = false; s.Servers[0].DiskStats[0].Error = "x" }, nil, "server/c1 bad", "disk/c1 ,diskfull/c1 ,clock/chunk server c1"},
 		"disks":         {func(s *meta.Status) { s.Servers[0].DiskStats[0].Error = "x"; s.Servers[1].DiskStats[1].Up = false }, nil, "disk/c1 /a bad,disk/c2 /b bad", ""},

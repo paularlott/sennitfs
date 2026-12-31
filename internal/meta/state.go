@@ -20,9 +20,10 @@ import (
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/bloom"
 	"github.com/cockroachdb/pebble/v2/sstable"
+	"github.com/cockroachdb/pebble/v2/vfs"
 
 	"github.com/paularlott/sennitfs/internal/mlog"
-
+	"github.com/paularlott/sennitfs/internal/room"
 	"github.com/paularlott/sennitfs/internal/version"
 )
 
@@ -37,8 +38,12 @@ type State struct {
 	cache int64
 	log   *slog.Logger
 
+	reserve *room.Reserve
+
 	use sync.RWMutex // held for reading while db is used, for writing to replace it
 	db  *pebble.DB
+	// files are db's, which waits when it finds no room for them.
+	files *room.FS
 
 	mu sync.RWMutex // held for writing by Apply
 	at mlog.Position
@@ -67,6 +72,11 @@ var (
 // use, named in the file CURRENT. cache is how many bytes of memory to use for
 // what is read, 0 for 256 MiB.
 func Open(dir string, cache int64, log *slog.Logger) (*State, error) {
+	return OpenWith(dir, cache, nil, log)
+}
+
+// OpenWith is Open with a reserve, to let go of when there is no room.
+func OpenWith(dir string, cache int64, reserve *room.Reserve, log *slog.Logger) (*State, error) {
 	if cache <= 0 {
 		cache = 256 << 20
 	}
@@ -76,7 +86,7 @@ func Open(dir string, cache int64, log *slog.Logger) (*State, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	s := &State{dir: dir, cache: cache, log: log}
+	s := &State{dir: dir, cache: cache, reserve: reserve, log: log}
 	cur, err := os.ReadFile(filepath.Join(dir, "CURRENT"))
 	if errors.Is(err, os.ErrNotExist) {
 		cur = []byte("state-1")
@@ -96,7 +106,7 @@ func Open(dir string, cache int64, log *slog.Logger) (*State, error) {
 			os.RemoveAll(filepath.Join(dir, e.Name()))
 		}
 	}
-	if s.db, err = openDB(filepath.Join(dir, string(cur)), cache, log); err != nil {
+	if s.db, s.files, err = s.openDB(filepath.Join(dir, string(cur))); err != nil {
 		return nil, err
 	}
 	if s.at, err = readApplied(s.db); err == nil {
@@ -156,18 +166,23 @@ func SyncDir(dir string) error {
 	return d.Sync()
 }
 
-func openDB(dir string, cache int64, log *slog.Logger) (*pebble.DB, error) {
+func (s *State) openDB(dir string) (*pebble.DB, *room.FS, error) {
+	if free, err := room.Free(s.dir); err == nil && free < 1<<20 && !s.reserve.Release() {
+		return nil, nil, fmt.Errorf("%w: opening %s takes a little more than the %d KiB left", mlog.ErrNoRoom, s.dir, free>>10)
+	}
+	files := room.NewFS(vfs.Default, dir, s.reserve, s.log)
 	o := &pebble.Options{
+		FS:                          files,
 		DisableWAL:                  true,
 		FormatMajorVersion:          pebble.FormatNewest,
-		CacheSize:                   cache,
+		CacheSize:                   s.cache,
 		MemTableSize:                64 << 20,
 		MemTableStopWritesThreshold: 6,
 		L0CompactionThreshold:       4,
 		LBaseMaxBytes:               256 << 20,
 		CompactionConcurrencyRange:  func() (int, int) { return 1, 3 },
 		BytesPerSync:                1 << 20,
-		Logger:                      pebbleLog{log},
+		Logger:                      pebbleLog{s.log},
 	}
 	for i := range o.Levels {
 		o.Levels[i].FilterPolicy = bloom.FilterPolicy(10)
@@ -175,7 +190,8 @@ func openDB(dir string, cache int64, log *slog.Logger) (*pebble.DB, error) {
 		o.Levels[i].BlockSize = 16 << 10
 		o.Levels[i].Compression = func() *sstable.CompressionProfile { return sstable.SnappyCompression }
 	}
-	return pebble.Open(dir, o)
+	db, err := pebble.Open(dir, o)
+	return db, files, err
 }
 
 // pebbleLog passes Pebble's errors on.
@@ -208,7 +224,13 @@ func (s *State) Close() error {
 	defer s.use.Unlock()
 	s.ahead.drop()
 	s.ahead = nil
-	return errors.Join(s.db.Flush(), s.db.Close())
+	err := s.files.Do(func() error { return errors.Join(s.db.Flush(), s.db.Close()) })
+	if errors.Is(err, room.ErrNone) {
+		// The log has all that is missing, as Sync never said otherwise.
+		s.log.Warn("the state couldn't be written, as the disk is full", "in", s.dir)
+		return nil
+	}
+	return err
 }
 
 func (s *State) Applied() mlog.Position {
@@ -239,7 +261,11 @@ func (s *State) set() (at mlog.Position, data []byte, err error) {
 func (s *State) Sync() error {
 	s.use.RLock()
 	defer s.use.RUnlock()
-	return s.db.Flush()
+	if err := s.files.Do(s.db.Flush); errors.Is(err, room.ErrNone) {
+		return mlog.ErrNoRoom
+	} else {
+		return err
+	}
 }
 
 // Short is a chunk that lacks copies, and whose session used it just now.
@@ -487,7 +513,13 @@ func (s *State) Restore(r io.Reader) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
-	db, err := openDB(dir, s.cache, s.log)
+	// It would wait for room half way, with nothing here to make any.
+	if free, err := room.Free(s.dir); err != nil {
+		return err
+	} else if n := s.db.Metrics().DiskSpaceUsage(); free < n+n/4+64<<20 {
+		return fmt.Errorf("%w for a copy of the state: %d MiB are free, and this one's takes %d MiB", mlog.ErrNoRoom, free>>20, n>>20)
+	}
+	db, files, err := s.openDB(dir)
 	if err != nil {
 		return err
 	}
@@ -563,7 +595,7 @@ func (s *State) Restore(r io.Reader) error {
 	s.ahead.drop()
 	s.ahead, s.recent = nil, recent{}
 	old := s.db
-	s.db, s.at, ok = db, at, true
+	s.db, s.files, s.at, ok = db, files, at, true
 	if err := s.readKeys(db); err != nil {
 		return err
 	}
