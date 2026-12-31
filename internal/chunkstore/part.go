@@ -17,7 +17,8 @@ import (
 // that a few KB can be read without the rest, a store has a checksum of each
 // block of a chunk: made in memory when all of it was checked against its name,
 // the first time a part is asked for. They go along with the part, and who asked
-// checks them too.
+// checks them too. Those of a large chunk are made as it is stored: it is looked
+// at then anyway, and the disk of a virtual machine is read here and there at once.
 
 const (
 	// BlockSize is what parts of chunks are made of.
@@ -29,6 +30,8 @@ const (
 	segmentWas = 64 << 10
 	// sumsKept is the default of Options.SumsBytes.
 	sumsKept = 64 << 20
+	// sumsFrom is how large a chunk has to be for that. Smaller ones are soon read.
+	sumsFrom = 256 << 10
 )
 
 // Part is some blocks of a chunk.

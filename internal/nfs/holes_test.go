@@ -1,8 +1,11 @@
 package nfs
 
 import (
+	"bytes"
 	"math/rand/v2"
 	"testing"
+
+	"github.com/paularlott/sennitfs/internal/meta"
 )
 
 func (m *machine) punch(ino, off, end uint64) error {
@@ -125,4 +128,23 @@ func TestHolesLockLost(t *testing.T) {
 		t.Error("it was done")
 	}
 	x.has(b, want)
+}
+
+// A snapshot keeps what was there.
+func TestHolesSnapshot(t *testing.T) {
+	x := newJournalTest(t, 3, 2)
+	a := x.machine("a")
+	want := x.steps(a)
+	if _, err := a.c.TakeSnapshot(a.ctx, &meta.TakeSnapshot{Bucket: "files", Name: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	x.ok(a.punch(x.ino, 0, uint64(len(want))))
+	x.has(a, make([]byte, len(want)))
+	i, err := a.c.Path(a.ctx, "files", ".snapshots/s/db")
+	x.ok(err)
+	got, err := a.read(i.Ino, 0, len(want))
+	x.ok(err)
+	if !bytes.Equal(got, want) {
+		t.Errorf("the snapshot has %q", short(got))
+	}
 }
