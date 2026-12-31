@@ -102,6 +102,8 @@ type Client struct {
 	folds *folds
 	slots chan struct{} // for uploads
 	here  here
+	slow  slow
+	upMem budget // for what is read of uploads and not stored yet
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -138,6 +140,9 @@ func (c *Client) Stay(ctx context.Context) {
 	}
 }
 
+// UploadRoom is how much memory there is for more of the uploads going on.
+func (c *Client) UploadRoom() int64 { return c.upMem.left.Load() }
+
 type session struct {
 	id   uint64
 	next uint64
@@ -167,6 +172,7 @@ func New(cfg Config) *Client {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
 	c := &Client{cfg: cfg, log: cfg.Logger, cache: newChunkCache(cfg.CacheBytes), slots: make(chan struct{}, cfg.Uploads)}
+	c.upMem.left.Store(uploadBytes)
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	go c.cache.tidy(c.ctx, cfg.RememberAge)
 	if cfg.DiskCache != "" {

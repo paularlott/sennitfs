@@ -539,6 +539,9 @@ func (c *Cluster) GetChunk(ctx context.Context, from meta.Address, h meta.Hash) 
 	if !ok {
 		return nil, chunkstore.ErrNotFound
 	}
+	if chunkstore.Sum(b) != h {
+		return nil, chunkstore.ErrCorrupt
+	}
 	return slices.Clone(b), nil
 }
 
@@ -559,6 +562,9 @@ func (c *Cluster) GetPart(ctx context.Context, from meta.Address, h meta.Hash, o
 	}
 	if c.Spoil != nil {
 		c.Spoil(from.ID, p)
+	}
+	if !p.Good(h) { // as wire.Remote does
+		return nil, chunkstore.ErrCorrupt
 	}
 	return p, nil
 }

@@ -322,28 +322,52 @@ func (l *large) folded(ino uint64, f *foldedPiece) {
 	l.replace(x, r)
 }
 
-// read notes a read, and fetches what comes next when the file is read in order.
-// If it isn't, it returns true.
-func (l *large) read(ino uint64, off int64, n, cs int, r *meta.PiecesReply) (few bool) {
-	if l.c.mem == nil || r.Inode.Size <= aheadSize || n <= 0 {
+// follow notes a read, and says whether what is near it isn't expected to be read
+// next. The head it returns has nothing in order then, or little. l.mu is held.
+func (l *large) follow(ino uint64, off, n int64, cs int) (h *head, few bool) {
+	h = l.file(ino).head(off, int64(largeShuffle*cs))
+	h.at = max(h.at, off+n)
+	if h.inOrder < 0 { // it is somewhere else
+		h.inOrder = 0
+		return h, true
+	}
+	h.inOrder += n
+	// Reads anywhere in a file that isn't very large are all near some head. They
+	// aren't in order if most of what they went over wasn't read.
+	if h.at-h.from > 2*h.inOrder+int64(largeShuffle*cs) {
+		h.at, h.from, h.inOrder, h.fetched = off+n, off, 0, 0
+		return h, true
+	}
+	return h, h.inOrder < min(wholeFrom, int64(cs))
+}
+
+// ranged is follow for part of a file that somebody asks for by itself, without a
+// memory of files: a range over S3.
+func (l *large) ranged(i *meta.Inode, off, n int64, cs int) (few bool) {
+	if i.Size <= partFrom || n <= 0 || n >= min(wholeFrom, int64(cs)) {
 		return false
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	h := l.file(ino).head(off, int64(largeShuffle*cs))
-	h.at = max(h.at, off+int64(n))
-	if h.inOrder < 0 { // it is somewhere else
-		h.inOrder = 0
-		return true
+	_, few = l.follow(i.Ino, off, n, cs)
+	return few
+}
+
+// read notes a read, and fetches what comes next when the file is read in order.
+// If it isn't, it returns true.
+func (l *large) read(ino uint64, off int64, n, cs int, r *meta.PiecesReply) (few bool) {
+	if l.c.mem == nil {
+		return l.ranged(r.Inode, off, int64(n), cs)
 	}
-	h.inOrder += int64(n)
-	// Reads anywhere in a file that isn't very large are all near some head. They
-	// aren't in order if most of what they went over wasn't read.
-	if h.at-h.from > 2*h.inOrder+int64(largeShuffle*cs) {
-		h.at, h.from, h.inOrder, h.fetched = off+int64(n), off, 0, 0
-		return true
+	if r.Inode.Size <= aheadSize || n <= 0 {
+		return false
 	}
-	few = h.inOrder < min(wholeFrom, int64(cs))
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	h, few := l.follow(ino, off, int64(n), cs)
+	if h.inOrder == 0 {
+		return few
+	}
 	far := min(h.inOrder*largeStart/int64(cs), max(largeAhead, largeBytes/int64(cs)), l.c.cfg.CacheBytes/4/int64(cs))
 	now := uint64(h.at-1) / uint64(cs)
 	for _, p := range r.Places {

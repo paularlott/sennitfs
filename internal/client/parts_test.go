@@ -25,15 +25,14 @@ func TestHere(t *testing.T) {
 	c := &Client{}
 	servers := map[string]string{"a": "192.0.2.1:1", "b": "192.0.2.2:1", "c": "127.0.0.1:1"}
 	for range 50 {
-		first := ""
-		c.from(t.Context(), meta.Hash{}, []meta.Copy{{Server: "a"}, {Server: "c"}, {Server: "b"}}, servers, func(a meta.Address) error {
-			if first == "" {
-				first = a.ID
-			}
-			return nil
-		})
-		if first != "c" {
-			t.Fatalf("%s was read first", first)
+		if l := c.order([]meta.Copy{{Server: "a"}, {Server: "c"}, {Server: "b"}}, servers); len(l) != 3 || l[0].Server != "c" {
+			t.Fatalf("they are read in this order: %v", l)
+		}
+	}
+	c.slow.note("c") // it hangs
+	for range 50 {
+		if l := c.order([]meta.Copy{{Server: "a"}, {Server: "c"}, {Server: "b"}, {Server: "gone"}}, servers); len(l) != 3 || l[2].Server != "c" {
+			t.Fatalf("they are read in this order: %v", l)
 		}
 	}
 }

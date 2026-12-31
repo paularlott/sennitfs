@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -53,23 +55,22 @@ func (c *Client) some(ctx context.Context, h meta.Hash, at []meta.Copy, servers 
 	}
 	// Four blocks take hardly longer than one. While memory is far from full they
 	// cost nothing there either, and others that are read soon are often near.
-	var p *chunkstore.Part
 	lo, hi := first/bs+miss, first/bs+last+1
 	if c.cache.roomy() {
 		lo, hi = lo-lo%aroundOne, min((hi+aroundOne-1)/aroundOne*aroundOne, (size+bs-1)/bs)
 	}
 	off := lo * bs
-	err := c.from(ctx, h, at, servers, func(a meta.Address) (err error) {
+	p, err := fromCopy(ctx, c, h, at, servers, func(ctx context.Context, a meta.Address) (*chunkstore.Part, error) {
 		what := "chunk part get, network"
 		if c.here.is(a.Addr) {
 			what = "chunk part get, here"
 		}
 		defer timing.Of(what).Since(time.Now())
-		p, err = c.cfg.Cluster.GetPart(ctx, a, h, off, (hi-lo)*bs)
-		if err == nil && (p.Off != off || !p.Good(h) || len(p.Data) == p.Size && chunkstore.Sum(p.Data) != h) {
+		p, err := c.cfg.Cluster.GetPart(ctx, a, h, off, (hi-lo)*bs) // which checks the blocks
+		if err == nil && (p.Off != off || len(p.Data) == p.Size && chunkstore.Sum(p.Data) != h) {
 			err = chunkstore.ErrCorrupt
 		}
-		return err
+		return p, err
 	})
 	if err != nil {
 		return nil, 0, err
@@ -127,18 +128,117 @@ func (c *Client) often(h meta.Hash, at []meta.Copy, servers map[string]string) {
 	}()
 }
 
-// from has get read a chunk, from one copy after another until one is good. Those
-// on this machine come first, as they take nothing of the network.
-func (c *Client) from(ctx context.Context, h meta.Hash, at []meta.Copy, servers map[string]string, get func(meta.Address) error) error {
-	copies := slices.Clone(at)
+const (
+	slowAfter = 3 * time.Second  // without an answer another copy is asked as well
+	slowFor   = 30 * time.Second // and so long that server is asked last
+)
+
+// slow are servers that didn't answer in time, and when.
+type slow struct {
+	mu sync.Mutex
+	m  map[string]time.Time
+}
+
+func (s *slow) is(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at, ok := s.m[id]
+	if ok && time.Since(at) > slowFor {
+		delete(s.m, id)
+		ok = false
+	}
+	return ok
+}
+
+func (s *slow) note(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.m == nil {
+		s.m = map[string]time.Time{}
+	}
+	s.m[id] = time.Now()
+}
+
+// order is in which the copies of a chunk are asked for. Those on this machine
+// come first, as they take nothing of the network, and those on servers that were
+// slow a moment ago last.
+func (c *Client) order(at []meta.Copy, servers map[string]string) []meta.Copy {
+	copies := slices.DeleteFunc(slices.Clone(at), func(cp meta.Copy) bool { return servers[cp.Server] == "" })
 	rand.Shuffle(len(copies), func(i, j int) { copies[i], copies[j] = copies[j], copies[i] })
-	for i, cp := range copies {
-		if c.here.is(servers[cp.Server]) {
-			copies[0], copies[i] = copies[i], copies[0]
-			break
+	rank := func(cp meta.Copy) int {
+		switch {
+		case c.slow.is(cp.Server):
+			return 2
+		case c.here.is(servers[cp.Server]):
+			return 0
+		}
+		return 1
+	}
+	slices.SortStableFunc(copies, func(a, b meta.Copy) int { return rank(a) - rank(b) })
+	return copies
+}
+
+// fromCopy has get read a chunk, from one copy after another until one is good. When
+// one takes long the next is asked as well, and the first answer counts: a disk
+// that hangs is no reason to wait for it.
+func fromCopy[T any](ctx context.Context, c *Client, h meta.Hash, at []meta.Copy, servers map[string]string, get func(context.Context, meta.Address) (T, error)) (T, error) {
+	type answer struct {
+		n   int
+		got T
+		err error
+	}
+	copies := c.order(at, servers)
+	all, cancel := context.WithCancel(ctx)
+	defer cancel()
+	answers := make(chan answer, len(copies))
+	next, waiting := 0, 0
+	ask := func() {
+		if next < len(copies) {
+			n, cp := next, copies[next]
+			next, waiting = next+1, waiting+1
+			go func() {
+				got, err := get(all, meta.Address{ID: cp.Server, Addr: servers[cp.Server]})
+				answers <- answer{n, got, err}
+			}()
 		}
 	}
-	return c.try(ctx, h, copies, servers, get)
+	var errs []error
+	var none T
+	answered := make([]bool, len(copies))
+	t := time.NewTimer(slowAfter)
+	defer t.Stop()
+	for ask(); waiting > 0; {
+		select {
+		case a := <-answers:
+			if a.err == nil {
+				return a.got, nil
+			}
+			if ctx.Err() != nil {
+				return none, ctx.Err()
+			}
+			waiting--
+			answered[a.n] = true
+			errs = append(errs, fmt.Errorf("%s: %w", copies[a.n].Server, a.err))
+			c.cfg.Cluster.ReportBad(h, copies[a.n])
+			if waiting == 0 {
+				ask()
+				t.Reset(slowAfter)
+			}
+		case <-t.C:
+			if next < len(copies) { // the last one isn't slower than any other
+				for n := range next {
+					if !answered[n] {
+						c.slow.note(copies[n].Server)
+					}
+				}
+				ask()
+				t.Reset(slowAfter)
+			}
+		case <-ctx.Done():
+			return none, ctx.Err()
+		}
+	}
+	return none, &meta.Error{Code: meta.Unavailable, Text: fmt.Sprintf("chunk %s can't be read from any of %d copies: %v", h, len(at), errors.Join(errs...))}
 }
 
 // here knows which addresses are this machine's.

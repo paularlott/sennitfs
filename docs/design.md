@@ -263,7 +263,7 @@ Mistakes in this would mix up versions silently, so it is tested against a model
 - **Nobody can hold it up.** A copy never waits for its output to be read. A user has at most two going on and eight open, all users together four, and root has four of its own. Paths longer than 4,096 bytes and, for users, folders of over a million files are refused. A copy ends when the program that asked does.
 - **Not looked at:** rules of SELinux or AppArmor about single files below the folder. POSIX ACLs don't exist here.
 
-Large files are built out of sight in batches and then given their name in one entry, so a half-written upload is never seen.
+Large files are built out of sight in batches and then given their name in one entry, so a half-written upload is never seen. A batch has up to 16 chunks. All uploads through one process share 128 MiB for what isn't stored yet, beside one chunk for each batch. With many at once the batches are smaller, and none waits for another.
 
 ### Locks across NFS servers
 
@@ -388,7 +388,7 @@ Chunks are never changed in place.
 
 ### Reading
 
-**A copy on the same machine is read first**, as that takes nothing of the network. A client knows it by its address being one of the machine's own. Otherwise one is chosen at random. If a copy can't be read or is wrong, the next one is.
+**A copy on the same machine is read first**, as that takes nothing of the network. A client knows it by its address being one of the machine's own. Otherwise one is chosen at random. If a copy can't be read or is wrong, the next one is. If a server takes more than 3 seconds, as one with a disk that hangs, another is asked as well and the first answer is taken. For the next 30 seconds that server is asked last.
 
 **What is read in order is fetched ahead**: up to 16 MiB or 16 chunks, whichever is more, 32 chunks at once, and never more than a quarter of `content_cache_mb`. A file can be read in order at up to 8 places at a time.
 
@@ -397,6 +397,8 @@ Chunks are never changed in place.
 - when at least half of one is asked for, or it has 16 KiB or less;
 - once 256 KiB, or a chunk if that is less, were read in order;
 - for files of up to 64 KiB.
+
+The same goes for small ranges of an object over S3, if it has more than 16 KiB.
 
 **A block is checked too, at both ends.** A chunk's name says whether all of it is right, and nothing about a part. So the chunk server makes a checksum (CRC-32C) of each block in memory when it has checked all of a chunk against its name: as it is stored if it has 256 KB or more, and otherwise the first time a part is asked for. After that it reads only the blocks, checks them, and sends the checksums along, for the client to check again. The chunk's name and the block's number go into each, so a block from somewhere else is noticed.
 

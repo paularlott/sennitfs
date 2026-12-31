@@ -8,10 +8,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
+	mrand "math/rand/v2"
+	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/paularlott/sennitfs/internal/chunkstore"
@@ -199,40 +201,15 @@ func (c *Client) chunk(ctx context.Context, h meta.Hash, at []meta.Copy, servers
 			return b, nil
 		}
 	}
-	err := c.from(ctx, h, at, servers, func(a meta.Address) (err error) {
+	b, err := fromCopy(ctx, c, h, at, servers, func(ctx context.Context, a meta.Address) ([]byte, error) {
 		defer timing.Of("chunk get").Since(time.Now())
-		b, err = c.cfg.Cluster.GetChunk(ctx, a, h)
-		if err == nil && chunkstore.Sum(b) != h {
-			err = errors.New("content doesn't match its hash")
-		}
-		return err
+		return c.cfg.Cluster.GetChunk(ctx, a, h) // which checks it
 	})
 	if err != nil {
 		return nil, err
 	}
 	c.keep(h, b)
 	return b, nil
-}
-
-// try has get read a chunk from one copy after another until one is good.
-func (c *Client) try(ctx context.Context, h meta.Hash, copies []meta.Copy, servers map[string]string, get func(meta.Address) error) error {
-	var errs []error
-	for _, cp := range copies {
-		addr := servers[cp.Server]
-		if addr == "" {
-			continue
-		}
-		err := get(meta.Address{ID: cp.Server, Addr: addr})
-		if err == nil {
-			return nil
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		errs = append(errs, fmt.Errorf("%s: %w", cp.Server, err))
-		c.cfg.Cluster.ReportBad(h, cp)
-	}
-	return &meta.Error{Code: meta.Unavailable, Text: fmt.Sprintf("chunk %s can't be read from any of %d copies: %v", h, len(copies), errors.Join(errs...))}
 }
 
 // pieces returns where part of a file's content is. What is remembered can be
@@ -280,6 +257,40 @@ func (c *Client) piecesNear(ctx context.Context, ino, first uint64, count int, f
 // ReadAt reads part of a file, and returns the file as it was when read. It
 // returns io.EOF when it reaches the end.
 func (c *Client) ReadAt(ctx context.Context, ino uint64, p []byte, off int64) (int, *meta.Inode, error) {
+	cs, err := c.cut(ctx, ino)
+	if err != nil {
+		return 0, nil, err
+	}
+	// The master says of so many pieces at most where they are, and what it leaves
+	// out would look like holes.
+	if int64(len(p)) <= int64(meta.MaxPieces)*int64(cs)-off%int64(cs) {
+		return c.readAt(ctx, ino, p, off)
+	}
+	for try := 0; ; try++ {
+		var was *meta.Inode
+		for n := 0; ; {
+			at := off + int64(n)
+			most := int64(meta.MaxPieces)*int64(cs) - at%int64(cs)
+			m, i, err := c.readAt(ctx, ino, p[n:min(int64(len(p)), int64(n)+most)], at)
+			if err != nil && err != io.EOF {
+				return 0, i, err
+			}
+			if was != nil && i.Data != was.Data { // not one version of the file
+				if try >= 5 {
+					return 0, i, &meta.Error{Code: meta.Changed, Text: "the file changed while it was read"}
+				}
+				break
+			}
+			was = i
+			if n += m; err == io.EOF || n == len(p) {
+				return n, i, err
+			}
+		}
+	}
+}
+
+// readAt is for what is in meta.MaxPieces chunks.
+func (c *Client) readAt(ctx context.Context, ino uint64, p []byte, off int64) (int, *meta.Inode, error) {
 	cs, err := c.cut(ctx, ino)
 	if err != nil {
 		return 0, nil, err
@@ -391,6 +402,7 @@ func (c *Client) stream(ctx context.Context, i *meta.Inode, off, length int64, w
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	end := off + length
+	few := c.mem == nil && c.large.ranged(i, off, length, cs)
 	// Without a memory of files each chunk would ask where it is. This asks for
 	// many at once, and if one isn't there any more, ReadAt finds it.
 	type places struct {
@@ -405,7 +417,7 @@ func (c *Client) stream(ctx context.Context, i *meta.Inode, off, length int64, w
 			}
 		})
 		if l.r != nil && l.r.Inode.Data == i.Data {
-			if n, err := c.fill(ctx, l.r, b, at, cs, false); err == nil {
+			if n, err := c.fill(ctx, l.r, b, at, cs, few); err == nil {
 				return n, l.r.Inode, nil
 			}
 		}
@@ -427,7 +439,8 @@ func (c *Client) stream(ctx context.Context, i *meta.Inode, off, length int64, w
 				return
 			}
 			go func() {
-				b := make([]byte, min(int64(cs), int64(i.Size)-at))
+				at, to := max(at, off), min(at+int64(cs), end, int64(i.Size)) // no more of the first and last than is wanted
+				b := make([]byte, max(to-at, 0))
 				var n int
 				var now *meta.Inode
 				var err error
@@ -446,17 +459,14 @@ func (c *Client) stream(ctx context.Context, i *meta.Inode, off, length int64, w
 			}()
 		}
 	}()
-	at := off - off%int64(cs)
 	for ch := range blocks {
 		b := <-ch
 		if b.err != nil {
 			return b.err
 		}
-		from, to := max(off-at, 0), min(int64(len(b.b)), end-at)
-		if _, err := w.Write(b.b[from:to]); err != nil {
+		if _, err := w.Write(b.b); err != nil {
 			return err
 		}
-		at += int64(cs)
 	}
 	return ctx.Err()
 }
@@ -869,6 +879,13 @@ func (c *Client) WriteAttrs(ctx context.Context, ino uint64, spans []Span, mtime
 			for try := 0; ; try++ {
 				r.i, r.err = c.writePieces(ctx, now, cs, part, byPiece, mtime, a, try > 0, turn)
 				if (meta.CodeOf(r.err) == meta.Changed || errors.Is(r.err, errRemembered)) && try < 200 {
+					if try >= 3 { // many at once: not all of them again at the same moment
+						select {
+						case <-time.After(mrand.N(min(time.Millisecond<<(try-3), 50*time.Millisecond))):
+						case <-ctx.Done():
+							return
+						}
+					}
 					continue // another changed a piece first: make ours on top of it
 				}
 				return
@@ -1169,12 +1186,33 @@ type Built struct {
 	MD5    [md5.Size]byte
 	blocks []block
 	bucket uint32
+	free   func() // gives back the memory of blocks, if set
 }
 
 func (b *Built) ETag() string { return hex.EncodeToString(b.MD5[:]) }
 
 // batch is how many chunks are stored and recorded together.
 const batch = 16
+
+// firstRead is how much of a file is read at first, and then four times as much
+// each time, as long as it may be a small one.
+const firstRead = 4 << 10
+
+// uploadBytes is the memory that all uploads share, beside one chunk each.
+const uploadBytes = 128 << 20
+
+// budget is memory that several share.
+type budget struct{ left atomic.Int64 }
+
+func (r *budget) take(n int64) bool {
+	if r.left.Add(-n) >= 0 {
+		return true
+	}
+	r.left.Add(n)
+	return false
+}
+
+func (r *budget) give(n int64) { r.left.Add(n) }
 
 // Build stores all of r for a bucket. A small file is only held until it is
 // named, unless asFile asks for one being built all the same. Use Discard for
@@ -1187,13 +1225,37 @@ func (c *Client) Build(ctx context.Context, b *meta.Bucket, r io.Reader, asFile 
 	out := &Built{bucket: b.ID}
 	sum := md5.New()
 	var idx uint64
-	next := func() (blocks []block, end bool, err error) {
+	// Each batch can have one chunk, and more while all uploads together don't take
+	// too much memory. So with many at once each goes on in smaller steps, and none
+	// has to wait for another.
+	next := func() (blocks []block, end bool, held int64, err error) {
+		defer func() {
+			if err != nil {
+				c.upMem.give(held)
+				held = 0
+			}
+		}()
 		for len(blocks) < batch {
-			data := make([]byte, cs)
+			if len(blocks) > 0 {
+				if !c.upMem.take(int64(cs)) {
+					return blocks, false, held, nil
+				}
+				held += int64(cs)
+			}
+			size := cs
+			if idx == 0 {
+				size = min(cs, firstRead) // most files are small
+			}
+			data := make([]byte, size)
 			// Not io.ReadFull, whose error for a short last piece looks like
 			// that of a body that was cut off.
 			n, err := 0, error(nil)
 			for n < cs && err == nil {
+				if n == len(data) {
+					more := make([]byte, min(cs, 4*n))
+					copy(more, data)
+					data = more
+				}
 				var m int
 				m, err = r.Read(data[n:])
 				n += m
@@ -1206,15 +1268,15 @@ func (c *Client) Build(ctx context.Context, b *meta.Bucket, r io.Reader, asFile 
 				out.Size += int64(n)
 			}
 			if err == io.EOF {
-				return blocks, true, nil
+				return blocks, true, held, nil
 			}
 			if err != nil {
-				return nil, false, err
+				return nil, false, held, err
 			}
 		}
-		return blocks, false, nil
+		return blocks, false, held, nil
 	}
-	blocks, end, err := next()
+	blocks, end, held, err := next()
 	if err != nil {
 		return nil, err
 	}
@@ -1224,10 +1286,16 @@ func (c *Client) Build(ctx context.Context, b *meta.Bucket, r io.Reader, asFile 
 			out.Pieces = append(out.Pieces, meta.Piece{Idx: b.idx, Hash: b.hash, Size: uint32(len(b.data))})
 		}
 		sum.Sum(out.MD5[:0])
+		if held > 0 {
+			// Put and Discard do it, and this if somebody forgets to call either.
+			out.free = sync.OnceFunc(func() { c.upMem.give(held) })
+			runtime.AddCleanup(out, func(free func()) { free() }, out.free)
+		}
 		return out, nil
 	}
 	i, err := do[meta.Inode](c, ctx, "build", &meta.Build{Bucket: b.Name})
 	if err != nil {
+		c.upMem.give(held)
 		return nil, err
 	}
 	out.Ino = i.Ino
@@ -1246,8 +1314,9 @@ func (c *Client) Build(ctx context.Context, b *meta.Bucket, r io.Reader, asFile 
 		if len(blocks) > 0 {
 			sem <- struct{}{}
 			wg.Add(1)
-			go func(blocks []block) {
+			go func(blocks []block, held int64) {
 				defer wg.Done()
+				defer c.upMem.give(held)
 				defer func() { <-sem }()
 				err := c.commit(ctx, b.ID, blocks, func(s *stored) error {
 					p := &meta.Patch{Ino: out.Ino, Receipts: s.receipts, Ticket: s.ticket}
@@ -1264,16 +1333,17 @@ func (c *Client) Build(ctx context.Context, b *meta.Bucket, r io.Reader, asFile 
 					}
 					cancel()
 				}
-			}(blocks)
+			}(blocks, held)
 		}
 		if end {
 			break
 		}
-		if blocks, end, err = next(); err != nil {
+		if blocks, end, held, err = next(); err != nil {
 			return nil, err
 		}
 		select {
 		case err := <-errs:
+			c.upMem.give(held)
 			return nil, err
 		default:
 		}
@@ -1290,6 +1360,9 @@ func (c *Client) Build(ctx context.Context, b *meta.Bucket, r io.Reader, asFile 
 
 // Discard drops what Build made.
 func (c *Client) Discard(b *Built) {
+	if b != nil && b.free != nil {
+		b.free()
+	}
 	if b != nil && b.Ino != 0 {
 		ctx, cancel := context.WithTimeout(c.ctx, c.cfg.Patience)
 		defer cancel()
@@ -1300,6 +1373,9 @@ func (c *Client) Discard(b *Built) {
 // Put gives a path what Build made. Set in r all but the content: Bucket, Path,
 // ETag, Attrs, UID, GID and the conditions.
 func (c *Client) Put(ctx context.Context, r *meta.PutObject, b *Built) (*meta.Inode, error) {
+	if b.free != nil {
+		defer b.free()
+	}
 	r.Ino, r.Pieces, r.Size = b.Ino, b.Pieces, uint64(b.Size)
 	var i *meta.Inode
 	err := c.commit(ctx, b.bucket, b.blocks, func(s *stored) (err error) {
