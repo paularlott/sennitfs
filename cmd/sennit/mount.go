@@ -31,7 +31,7 @@ var mountCommand = &cli.Command{
 		&cli.IntFlag{Name: "meta-cache-max-mb", DefaultValue: 512, EnvVars: []string{"SENNIT_MOUNT_META_CACHE_MAX_MB"}, Usage: "MB of it at most, 0 for none"},
 		&cli.DurationFlag{Name: "meta-cache-age", DefaultValue: 30 * time.Minute, EnvVars: []string{"SENNIT_MOUNT_META_CACHE_AGE"}, Usage: "between the two, what wasn't used for this long is dropped, and always files' content in memory"},
 		&cli.IntFlag{Name: "content-cache-mb", EnvVars: []string{"SENNIT_MOUNT_CONTENT_CACHE_MB"}, Usage: "MB of files' content to keep in memory, besides what the kernel keeps (default: 128, or 32 with --disk-cache)"},
-		&cli.StringFlag{Name: "disk-cache", EnvVars: []string{"SENNIT_MOUNT_DISK_CACHE"}, Usage: "folder on this machine to keep more of it in, and how much: /var/cache/sennit=10GB. Several mounts can share it"},
+		&cli.StringFlag{Name: "disk-cache", EnvVars: []string{"SENNIT_MOUNT_DISK_CACHE"}, Usage: "folder on this machine to keep more of it in, and how much: /var/cache/sennitfs=10GB. Several mounts can share it"},
 		&cli.StringFlag{Name: "compression", DefaultValue: "s2", EnvVars: []string{"SENNIT_MOUNT_COMPRESSION"}, Usage: "compress what is stored, where that helps: s2 or off"},
 		&cli.DurationFlag{Name: "keep-locks", DefaultValue: 10 * time.Second, EnvVars: []string{"SENNIT_MOUNT_KEEP_LOCKS"}, Usage: "a file whose locks are used often, as SQLite does, has them looked after here until another machine wants one or none was used for this long; 0 has the masters give each"},
 		&cli.BoolFlag{Name: "no-journals", EnvVars: []string{"SENNIT_MOUNT_NO_JOURNALS"}, Usage: "don't keep a journal of a file that is changed in small synced steps, as databases do: each step is then a change in the masters"},

@@ -67,7 +67,7 @@ Metadata of files and folders is kept in memory, some 600 bytes for each. Up to 
 **Content in memory, or on a disk of this machine.** What was read or written last stays in memory, 128 MB of it (`--content-cache-mb`), besides what the kernel keeps. What wasn't used for 30 minutes is dropped (`--meta-cache-age`). For more, give it a folder on a local disk and a size:
 
 ```bash
-bin/sennit mount --config .dev/m1.toml --disk-cache /var/cache/sennit=10GB /mnt
+bin/sennit mount --config .dev/m1.toml --disk-cache /var/cache/sennitfs=10GB /mnt
 ```
 
 - **Several mounts and gateways can share the folder.** What one read or wrote, the others find there. For gateways it is `disk_cache` in `[s3]` and `[nfs]`.
@@ -186,7 +186,7 @@ Each machine has one configuration with the roles it takes. Make the cluster key
 
 ```toml
 name = "node1"                       # different on each
-cluster_key_file = "/etc/sennit/key" # with a master. Without: key_file = "/etc/sennit/node1.key"
+cluster_key_file = "/etc/sennitfs/key" # with a master. Without: key_file = "/etc/sennitfs/node1.key"
 masters = ["node1=10.0.0.1:7700", "node2=10.0.0.2:7700", "node3=10.0.0.3:7700"]  # those it begins with, the same on all
 data = "/var/lib/sennit"
 listen = "10.0.0.1:7700"             # TCP for SennitFS. UDP and TCP one port further for gossip, only with the cluster key
@@ -212,7 +212,7 @@ allow = ["10.0.0.0/24"]              # these are believed about who their users 
 
 [ui]
 listen = "10.0.0.1:8080"
-password_file = "/etc/sennit/ui-password"
+password_file = "/etc/sennitfs/ui-password"
 ```
 
 #### Memory
@@ -233,7 +233,7 @@ Each part has settings of its own, also when several run in one process:
 A process takes more than these add up to, as each part needs some for its work.
 
 ```bash
-sennit run --config /etc/sennit/node1.toml
+sennit run --config /etc/sennitfs/node1.toml
 ```
 
 ### Keys
@@ -241,7 +241,7 @@ sennit run --config /etc/sennit/node1.toml
 The cluster key is the root of all others, and only masters need it. Give every other part a key of its own, so that a machine which is broken into can do no more than its part, and can be shut out:
 
 ```bash
-export SENNIT_CONFIG=/etc/sennit/node1.toml       # one with the cluster key, for the first
+export SENNIT_CONFIG=/etc/sennitfs/node1.toml       # one with the cluster key, for the first
 sennit key create ops --role admin                # for the command line. Writes ops.key
 sennit key create node4 --role chunks             # has to be named as the chunk server
 sennit key create gate1 --role s3 --role nfs      # one process with two parts
@@ -251,7 +251,7 @@ sennit key create laptop --role mount --bucket photos --bucket music:ro
 Copy the file to its machine, name it in the configuration with `key_file` in place of `cluster_key_file`, and delete it where it was made. This is all that a mount or the command line needs:
 
 ```toml
-key_file = "/etc/sennit/laptop.key"
+key_file = "/etc/sennitfs/laptop.key"
 masters = ["node1=10.0.0.1:7700", "node2=10.0.0.2:7700", "node3=10.0.0.3:7700"]
 ```
 
@@ -310,7 +310,7 @@ A cluster can begin with one machine and grow while it is used. This is all it t
 
 ```toml
 name = "node1"
-cluster_key_file = "/etc/sennit/key"
+cluster_key_file = "/etc/sennitfs/key"
 masters = ["node1=10.0.0.1:7700"]
 data = "/var/lib/sennit"
 listen = "10.0.0.1:7700"
@@ -349,8 +349,8 @@ sennit master remove node1             # asks first. Also for one that is gone f
 Content is on the chunk servers, but which files it belongs to is only on the masters. If the disks of all of them are gone, a copy of their metadata is what brings the files back. Make one from cron, once a day for instance:
 
 ```bash
-sennit master backup /backup/sennit.copy --keep 7 --config /etc/sennit/node1.toml
-sennit master backup --chunk-servers --config /etc/sennit/node1.toml     # or on up to 3 chunk servers' disks, the last 3 kept
+sennit master backup /backup/sennit.copy --keep 7 --config /etc/sennitfs/node1.toml
+sennit master backup --chunk-servers --config /etc/sennitfs/node1.toml     # or on up to 3 chunk servers' disks, the last 3 kept
 ```
 
 Both can be given at once. The file has names, owners, S3 users and where chunks are, and no content. It is there whole or not at all, and the exit code says if it failed. It isn't encrypted (S3 secrets are), so keep it where only root can read. The cluster key isn't in it, and without that key it can't be used: **keep a copy of the key elsewhere too**.
