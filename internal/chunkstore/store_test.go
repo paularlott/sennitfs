@@ -322,7 +322,7 @@ func TestPowerCut(t *testing.T) {
 				case i == 100 || i == 180:
 					check(t, s.Reclaim(context.Background()))
 				case r.IntN(40) == 0:
-					check(t, s.db.Flush()) // the index may be ahead
+					check(t, s.db.Flush())
 				case r.IntN(40) == 0:
 					check(t, s.flushNow())
 				}

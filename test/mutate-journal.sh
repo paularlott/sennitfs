@@ -55,6 +55,7 @@ one adds-after-seal journal/store.go '	was, last := j.live, j.last
 	j.live = false' '	was, last := j.live, j.last' &
 one gaps journal/store.go 'case n != j.last+1:' 'case false:' &
 one dropped-elsewhere journal/store.go 'return ErrUnknown // it may be' 'return nil // it may be' &
+one full-disk-ignored journal/store.go 'if s.Room != nil {' 'if false {' &
 one drops-too-much journal/store.go 'j.files[1].first <= upto+1' 'j.files[1].first <= upto+100' &
 wait
 # The mount.

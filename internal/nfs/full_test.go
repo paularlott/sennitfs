@@ -180,3 +180,37 @@ func TestLateLocks(t *testing.T) {
 		}
 	}
 }
+
+// A chunk server that has no room for a journal's next change refuses it. The file
+// is saved then. Only if that can't be done either the program is told, and all
+// that it was told is safe is still there for others, also when its machine is
+// gone.
+func TestJournalWithoutRoom(t *testing.T) {
+	x := newJournalTest(t, 3, 2)
+	a, b := x.machine("a"), x.machine("b")
+	var journals, chunks atomic.Bool
+	x.c.Fail = func(what string) error {
+		if journals.Load() && strings.HasPrefix(what, "journal:") || chunks.Load() && strings.HasPrefix(what, "put:") {
+			return &meta.Error{Code: meta.Full}
+		}
+		return nil
+	}
+	want := x.steps(a)
+	journals.Store(true)
+	x.ok(a.write(x.ino, 0, []byte("saved")))
+	x.ok(a.sync(x.ino))
+	x.has(b, grown(want, 0, []byte("saved")))
+
+	journals.Store(false)
+	time.Sleep(200 * time.Millisecond) // before it gets the next
+	want = x.steps(a)
+	journals.Store(true)
+	chunks.Store(true)
+	x.ok(a.write(x.ino, 0, []byte("refused")))
+	if err := a.sync(x.ino); codeOf(err) != gonfs.NFSStatusNoSPC {
+		t.Fatal("made safe without room:", err)
+	}
+	a.kill()
+	chunks.Store(false)
+	x.has(b, want)
+}

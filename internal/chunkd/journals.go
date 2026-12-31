@@ -12,6 +12,7 @@ import (
 	"github.com/paularlott/sennitfs/internal/chunkstore"
 	"github.com/paularlott/sennitfs/internal/journal"
 	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/room"
 	"github.com/paularlott/sennitfs/internal/wire"
 )
 
@@ -35,7 +36,7 @@ func (s *Server) registerJournals(mux *http.ServeMux) {
 		}
 		b, err := wire.ReadBody(w, r, journalStep)
 		if err == nil {
-			err = s.inJournals(func(j *journal.Store) error { return j.Add(id, n, upto, b) })
+			err = s.addJournal(id, n, upto, b)
 		}
 		if err != nil {
 			wire.Fail(w, err)
@@ -96,6 +97,15 @@ func (s *Server) inJournals(fn func(*journal.Store) error) error {
 	return &meta.Error{Code: meta.NoEntry, Text: journal.ErrUnknown.Error()}
 }
 
+// addJournal adds a change to a journal, unless the disk is full.
+func (s *Server) addJournal(id meta.JournalID, n, upto uint64, b []byte) error {
+	err := s.inJournals(func(j *journal.Store) error { return j.Add(id, n, upto, b) })
+	if errors.Is(err, chunkstore.ErrFull) || room.Lacks(err) {
+		return s.full()
+	}
+	return err
+}
+
 // newJournal makes one on a disk as a chunk would be put on one.
 func (s *Server) newJournal(id meta.JournalID) error {
 	s.mu.Lock()
@@ -106,10 +116,13 @@ func (s *Server) newJournal(id meta.JournalID) error {
 	for _, d := range s.disks {
 		d.use(func(st chunkstore.Store) error {
 			u, err := st.Usage()
-			if x := score(chunkstore.Sum(id[:]), st.ID(), u.Free); err == nil && x > most && !slices.Contains(draining, st.ID()) {
+			if err != nil || slices.Contains(draining, st.ID()) {
+				return err
+			}
+			if err = st.Room(chunkstore.MaxSize); errors.Is(err, chunkstore.ErrFull) {
+				full = true // also if compacting would make some, as it has to be done first
+			} else if x := score(chunkstore.Sum(id[:]), st.ID(), u.Free); err == nil && x > most {
 				best, most = d, x
-			} else if err == nil && errors.Is(st.Room(chunkstore.MaxSize), chunkstore.ErrFull) {
-				full = true
 			}
 			return err
 		})

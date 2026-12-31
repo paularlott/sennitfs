@@ -207,3 +207,49 @@ func TestJournalPack(t *testing.T) {
 		t.Error("cut off")
 	}
 }
+
+// Without room nothing is added, and what is there stays good. What is in the file
+// goes before that is looked at, or it would never get better.
+func TestJournalRoom(t *testing.T) {
+	dir := t.TempDir()
+	s, id := opened(t, dir, 0), meta.NewJournalID()
+	s.Create(id)
+	none := errors.New("no room")
+	left := int64(2*segment + 1000)
+	s.Room = func(n int) error {
+		if s.Size()+int64(n) > left {
+			return none
+		}
+		return nil
+	}
+	b := make([]byte, 1<<20)
+	n := uint64(0)
+	var err error
+	for err == nil {
+		if err = s.Add(id, n+1, 0, b); err == nil {
+			n++
+		}
+	}
+	if !errors.Is(err, none) || n < 7 || s.Size() > left {
+		t.Fatal(n, s.Size(), err)
+	}
+	if err := s.Add(id, n, 0, b); err != nil {
+		t.Fatal("the same one again:", err)
+	}
+	if err := s.Add(id, n+1, 5, b); err != nil {
+		t.Fatal("with the first ones saved:", err)
+	}
+	s.Close()
+	size := s.Size()
+	s = opened(t, dir, 0)
+	defer s.Close()
+	if d := s.Size() - size; d < 0 || d > 100 { // and the note of when the machine started
+		t.Fatalf("%d bytes, and %d before", s.Size(), size)
+	}
+	if st, err := s.Seal(id); err != nil || st.Last != n+1 || !st.Whole {
+		t.Fatal(st, err)
+	}
+	if err := s.Drop(id); err != nil || s.Size() != 0 {
+		t.Fatal(s.Size(), err)
+	}
+}

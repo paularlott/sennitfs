@@ -175,11 +175,13 @@ func (s *Server) open(d *disk) {
 		d.id, d.err = was, err
 		return
 	}
-	st, err := chunkstore.Open(d.path, chunkstore.Options{FlushEvery: s.cfg.FlushEvery, Logger: s.log, MinFree: s.cfg.MinFree, Limit: d.limit, CacheBytes: s.cfg.CacheBytes, SumsBytes: s.cfg.SumsBytes})
 	var journals *journal.Store
+	st, err := chunkstore.Open(d.path, chunkstore.Options{Others: func() int64 { return journals.Size() }, FlushEvery: s.cfg.FlushEvery, Logger: s.log, MinFree: s.cfg.MinFree, Limit: d.limit, CacheBytes: s.cfg.CacheBytes, SumsBytes: s.cfg.SumsBytes})
 	if err == nil {
 		if journals, err = journal.Open(journalsIn(d.path), s.cfg.FlushEvery); err != nil {
 			st.Close()
+		} else {
+			journals.Room = st.Room
 		}
 	}
 	d.mu.Lock()

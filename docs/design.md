@@ -352,6 +352,8 @@ A mount has a key of its own, which can be held to some buckets: see [Keys](#key
 
 Chunks are added to the end of **packs**, files of up to 512 MiB. All that arrives at about the same time is written together. Each record has the chunk's name, stamps and checksums, so **the index can be made again from the packs alone**, and is, if it is missing or damaged. A damaged place costs the chunks it is in and no others.
 
+**The index never gets to the disk before the packs do.** It has no log of its own, and is written out once some 32 MB have changed; the pack is flushed right before that. So after a power cut the index can only lack something, which is then read from the packs. Were it ahead, it would say that chunks are there which aren't, and forget the old place of one that was being moved. Should a disk lose what it said it had flushed, a start still notices: the index notes how far into the packs it goes. If the pack ends before that, all chunks that aren't there are struck out.
+
 Deleting only makes a note. When enough of a pack is garbage, what is left is copied to the current pack, flushed, and then the old one is deleted. That goes on by itself.
 
 ### Compression
@@ -406,13 +408,14 @@ Chunks are never changed in place.
 
 In the log, not only in the chunk servers' reports. A new active master then knows at once where everything is, and "are there enough copies left?" is decided in one order rather than from what one master believes. The cost is a log entry for each batch of repairs. Reports are used to correct it: when a chunk server starts it lists what it has. Copies it should have but doesn't are asked about again by stamp, then struck off and repaired. Ones nobody knows are leftovers.
 
-A disk can have a limit. It stops taking chunks a little below that (512 MiB, or a tenth of the limit if that is less), so that compacting, which writes before it deletes, has room as well.
+A disk can have a limit. It stops taking chunks a little below that (512 MiB, or a tenth of the limit if that is less), so that compacting, which writes before it deletes, has room as well. Journals and the masters' copies count towards it too.
 
 **A full disk** is one with less than `min_free_mb` left, so that deleting can still work, as it needs room itself: for its note in the index, and for the packs that compacting writes. Something else can fill the disk to the last byte, so there is more:
 
 - A file `reserve` (up to 16 MiB) is given up when there is no other room, and made again after. Only deleting and compacting get it. `reserve-start` (2 MiB) is for opening the index after a restart.
 - With no room at all the index's files wait for some instead of failing, as Pebble ends the process when it can't write. What is there can be read meanwhile.
 - When a disk is nearly full, compacting begins as soon as something was deleted, also in packs of which little is unused, and the master looks for unused chunks every minute or so instead of every 10. The waits before something is deleted stay as they are: they are there for messages that come late, and those don't come sooner on a full disk.
+- Journals leave the same room free as chunks, those that are there already as well. A change that finds none is refused, and the mount saves the file through the masters instead. If there is no room for that either, the program is told so. What it was told is safe stays in the journal until there is room to put it in the file.
 - The master chooses only servers with room. If too few have some, but enough are there, the answer is "full" and not "unavailable", so clients don't wait. Clients that hear so save what they write at once, and make no files in memory and no journals, as programs are to be told of it and not find out later.
 - A lack of room never makes an unlock fail. If what was written under the lock can't be saved, others get the lock only once it is, also those on the same mount.
 
