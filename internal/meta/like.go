@@ -202,19 +202,31 @@ func (v *View) Unfilled(ino, from uint64) (l []uint64) {
 	return l
 }
 
-// Within lists those of some folders that are in another, or are it.
+// Within lists those of some folders that are in another, or are it. Each folder
+// on the way up is looked at once, however many of them are below it.
 func (v *View) Within(in uint64, dirs []uint64) (l []uint64) {
+	inside := map[uint64]bool{in: true}
+	inside[0] = false // above the topmost
 	for _, dir := range dirs {
-		for d := dir; d != 0; {
-			if d == in {
-				l = append(l, dir)
+		var way []uint64
+		d, hit := dir, false
+		for {
+			known := false
+			if hit, known = inside[d]; known {
 				break
 			}
+			way = append(way, d)
 			i, ok := v.t.inode(d)
 			if !ok || i.Snap == Snapshots {
 				break
 			}
 			d = i.Parent
+		}
+		for _, d := range way {
+			inside[d] = hit
+		}
+		if hit {
+			l = append(l, dir)
 		}
 	}
 	return l

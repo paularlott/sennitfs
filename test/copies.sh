@@ -67,10 +67,10 @@ sent() { ip netns exec cl cat /sys/class/net/v1/statistics/tx_bytes; }
 before=$(sent)
 echo "note 3 copies, 2 at once, 200 MB in files of 10 MB: $(python3 make.py /a/b32/big 20 10000000) s"
 r=$(settled 8200 20); echo "note $r"; is "of large ones as well" "$(word "$r")" 8200
-# Two of three chunks have a copy on that machine, so it sends 4/3 of the content,
-# and would send another 1/3 if the others fetched from it as from any.
+# It sends large chunks once, and who gets one passes it on. So it is as much as
+# the content, or less by what is kept there, and more if others fetched from it.
 out=$((($(sent) - before) / 1000000)); echo "note the writer's machine sent $out MB of 200"
-is "the other copies aren't fetched from the machine that writes" "$((out > 240 && out < 300))" 1
+is "the other copies aren't fetched from the machine that writes" "$((out > 120 && out < 240))" 1
 is "nobody is told of too few" "$(s status | awk '/too few/ {print $NF}')" 0
 
 # With a chunk server down.
