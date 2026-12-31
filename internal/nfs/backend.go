@@ -668,7 +668,7 @@ func (b *backend) FSStat(ctx context.Context, ino uint64) (*gonfs.FSStat, error)
 			n := uint64(max(k.Copies, 1))
 			total, free = total/n, free/n
 			if k.Quota > 0 && k.Quota < total {
-				total, free = k.Quota, min(free, uint64(max(int64(k.Quota)-k.Bytes, 0)))
+				total, free = k.Quota, min(free, uint64(max(int64(k.Quota)-k.Bytes-k.OldBytes, 0)))
 			}
 		}
 	}

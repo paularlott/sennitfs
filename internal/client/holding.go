@@ -439,7 +439,7 @@ func (m *memory) mayName(dir uint64, name string) (old uint64, ok bool) {
 	// One with several names can be seen in folders that aren't held here, and has
 	// one less at once when this name goes.
 	k := m.known(e.ino)
-	return e.ino, k != nil && k.i.Kind == meta.File && k.i.Links == 0
+	return e.ino, k != nil && k.i.Kind == meta.File && k.i.Links == 0 && k.i.Lock == nil
 }
 
 func (m *memory) putDraft(i *meta.Inode) {

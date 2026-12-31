@@ -388,6 +388,10 @@ func (t *tx) room(b *Bucket, grow int64) *Error {
 	if v, _ := t.get(key(kCount, be8(uint64(b.ID)))); len(v) == 16 {
 		has = int64(be8u(v[8:]))
 	}
+	if b.Versioning != Unversioned {
+		_, old := t.oldCount(b.ID)
+		has += old
+	}
 	if has+grow <= int64(b.Quota) {
 		return nil
 	}

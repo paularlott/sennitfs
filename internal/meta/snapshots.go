@@ -269,7 +269,7 @@ func takeSnapshot(t *tx, r *TakeSnapshot) (any, *Error) {
 	}
 	t.freeWithin(b.Root)
 	i := &Inode{Ino: t.newIno(), Bucket: b.ID, Kind: Dir, Mode: from.Mode, UID: from.UID, GID: from.GID, Mtime: from.Mtime, Atime: from.Atime,
-		Type: from.Type, Meta: from.Meta, ChunkSize: b.ChunkSize, Parent: up.Ino, Name: name, Snap: InSnapshot}
+		Type: from.Type, Meta: from.Meta, Tags: from.Tags, ChunkSize: b.ChunkSize, Parent: up.Ino, Name: name, Snap: InSnapshot}
 	t.changed(i)
 	t.put(entryKey(up.Ino, name, true), be8(i.Ino))
 	t.touch(up)

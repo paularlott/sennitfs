@@ -52,7 +52,7 @@ func (v *View) Timing() Timing { return v.t.time }
 
 func (v *View) Inode(ino uint64) (*Inode, error) {
 	i, ok := v.t.inode(ino)
-	if !ok || i.Unlinked > Removed {
+	if !ok || i.Unlinked > Removed && i.Unlinked != Kept {
 		return nil, errf(Stale, "%d", ino)
 	}
 	v.t.shows(ino)
@@ -109,7 +109,13 @@ func (v *View) path(q *QPath) (*Inode, error) {
 		}
 		parent = i.Ino
 		if i, ok = v.t.lookup(i.Ino, n); !ok {
-			return nil, errf(NoEntry, "%s", path)
+			e := errf(NoEntry, "%s", path)
+			if b.Versioning != Unversioned && !isDir {
+				if at, x := v.t.newest(b.ID, path); x != nil && x.Ino == 0 {
+					e.Marker = x.id(at)
+				}
+			}
+			return nil, e
 		}
 	}
 	if isDir != (i.Kind == Dir) || i.Kind != Dir && i.Kind != File || isDir && i.Implicit {
@@ -170,6 +176,7 @@ type Object struct {
 	Size  uint64 `msgpack:"s"`
 	Mtime int64  `msgpack:"t"`
 	Tag   string `msgpack:"e"`
+	Ver   uint64 `msgpack:"v,omitempty"` // its version's id
 }
 
 type Listing struct {
@@ -294,7 +301,7 @@ func (v *View) list(bucket, prefix, delimiter, after string, max int, by *Who) (
 						l.Next = last
 						return false
 					}
-					l.Objects = append(l.Objects, Object{Path: path, Size: i.Size, Mtime: i.Mtime, Tag: i.Tag()})
+					l.Objects = append(l.Objects, Object{Path: path, Size: i.Size, Mtime: i.Mtime, Tag: i.Tag(), Ver: i.Ver})
 					last = path
 				}
 				if isDir && by.May(i, MayRead|MayExec) && !walk(e.ino, path) {
@@ -320,7 +327,7 @@ type Place struct {
 // Pieces returns the pieces of a file from index first on, with where they are,
 // and the file as it was at that moment.
 func (v *View) Pieces(ino, first uint64, count int) (*Inode, []Place, error) {
-	i, err := v.t.file(ino)
+	i, err := v.t.readable(ino)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -447,6 +454,9 @@ func (v *View) Buckets() []*Bucket {
 func (v *View) fill(b *Bucket) {
 	if c, ok := v.t.get(key(kCount, be8(uint64(b.ID)))); ok {
 		b.Files, b.Bytes = int64(be8u(c)), int64(be8u(c[8:]))
+	}
+	if b.Versioning != Unversioned {
+		b.OldVersions, b.OldBytes = v.t.oldCount(b.ID)
 	}
 }
 
@@ -674,6 +684,7 @@ func (v *View) Check() (problems []string) {
 		bad(errf(Internal, "%d folders are to be filled, and %d are recorded", n, v.t.info.Unfilled))
 	}
 	v.checkSnapshots(bad)
+	v.checkVersions(bad)
 	n = 0
 	for _, j := range all[Journal](v, kJournal) {
 		n++

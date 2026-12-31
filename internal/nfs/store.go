@@ -207,7 +207,7 @@ func (s *store) write(ctx context.Context, r *gonfs.WriteRequest) (*meta.Inode, 
 	}
 	s.mu.Unlock()
 	var i *meta.Inode
-	if known == nil || !r.Cred.Root() && meta.WithoutSetID(known.Mode) != known.Mode || !permsOf(known).MayIO(r.Cred, gonfs.MayWrite) {
+	if known == nil || known.Held(time.Now().UnixNano()) || !r.Cred.Root() && meta.WithoutSetID(known.Mode) != known.Mode || !permsOf(known).MayIO(r.Cred, gonfs.MayWrite) {
 		var err error
 		if i, err = s.c.Inode(ctx, r.Ino); err != nil {
 			return nil, [8]byte{}, status(err, true)
@@ -221,6 +221,8 @@ func (s *store) write(ctx context.Context, r *gonfs.WriteRequest) (*meta.Inode, 
 			return nil, [8]byte{}, fail(gonfs.NFSStatusInval, nil)
 		case i.Snap != 0:
 			return nil, [8]byte{}, fail(gonfs.NFSStatusROFS, nil)
+		case i.Held(time.Now().UnixNano()): // the masters would refuse it later
+			return nil, [8]byte{}, errPerm
 		case !permsOf(i).MayIO(r.Cred, gonfs.MayWrite), s.c.ReadOnly(i.Bucket):
 			return nil, [8]byte{}, errAccess
 		}

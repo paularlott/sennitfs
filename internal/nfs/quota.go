@@ -83,7 +83,7 @@ func (q *quotas) learn(ctx context.Context, s *store) error {
 	q.at, q.buckets = time.Now(), map[uint32]*quota{}
 	for _, b := range l {
 		if b.Quota > 0 {
-			q.buckets[b.ID] = &quota{int64(b.Quota), b.Bytes}
+			q.buckets[b.ID] = &quota{int64(b.Quota), b.Bytes + b.OldBytes}
 		}
 	}
 	if len(q.buckets) == 0 {

@@ -63,6 +63,9 @@ func linkFile(t *tx, r *Link) (any, *Error) {
 	case !ValidName(r.Name):
 		return nil, errf(Invalid, "name %q", r.Name)
 	}
+	if err := t.retained(i); err != nil {
+		return nil, err // with a second name it would be no version of an object
+	}
 	p, err := t.dir(r.Parent)
 	if err != nil {
 		return nil, err

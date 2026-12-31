@@ -64,6 +64,8 @@ func status(err error, again bool) error {
 		s = gonfs.NFSStatusStale
 	case meta.Denied:
 		s = gonfs.NFSStatusAccess
+	case meta.Retained:
+		s = gonfs.NFSStatusPerm // as for a file that was made immutable
 	case meta.ReadOnly:
 		s = gonfs.NFSStatusROFS
 	case meta.TooMany:

@@ -43,6 +43,7 @@ const (
 	Internal    Code = "internal"     //
 	NoWatcher   Code = "no-watcher"   // begin anew, knowing nothing
 	Unfilled    Code = "unfilled"     // Error.Ino is in the way, see like.go. Clients never get this
+	Retained    Code = "retained"     // a file that nobody may change or delete yet: see objectlock.go
 	Journaled   Code = "journaled"    // the same for a file: see journals.go
 	JournalGone Code = "journal-gone" // it was taken in by the active master
 )
@@ -55,6 +56,7 @@ type Error struct {
 	Chunks []Hash `msgpack:"h,omitempty"`
 	Lock   *Lock  `msgpack:"l,omitempty"`
 	Ino    uint64 `msgpack:"i,omitempty"`
+	Marker string `msgpack:"m,omitempty"` // the id of the delete marker that is there instead
 }
 
 func (e *Error) Error() string {
@@ -130,11 +132,18 @@ type Inode struct {
 	Atime int64  `msgpack:"at,omitempty"` // as somebody set it, 0: that of Mtime. Reading doesn't change it
 	// Snap marks what belongs to snapshots, which nobody can change.
 	Snap uint8 `msgpack:"sn,omitempty"`
+	// Ver is the version's id, 0 for the one called "null": see versions.go.
+	Ver  uint64            `msgpack:"vi,omitempty"`
+	Lock *ObjectLock       `msgpack:"ol,omitempty"`
+	Tags map[string]string `msgpack:"tg,omitempty"` // of S3, by which rules and policies go
 }
 
 const (
 	Building uint8 = 1
-	Removed  uint8 = 2
+	Removed  uint8 = 2 // one more once it is being purged
+	// Kept marks an older version of an object. It can be read and not changed,
+	// and Name is its whole path.
+	Kept uint8 = 4
 )
 
 // Tag is the file's ETag: the one S3 stored, or one made from its version,
@@ -165,14 +174,21 @@ type Bucket struct {
 	Snaps   *Snapshotting `msgpack:"sn,omitempty"`
 	// Quota is how many bytes its files may have, each counted once however many
 	// copies there are, and 0 for any. Snapshots don't count.
+	// Older versions of objects do.
 	Quota uint64 `msgpack:"q,omitempty"`
 	// Posix has S3 and the web UI go by owner, group and mode of files, see Who.
 	// Without it a user's right to the bucket is enough there.
 	Posix bool `msgpack:"px,omitempty"`
+	// Versioning is Unversioned, Versioned or Suspended.
+	Versioning uint8     `msgpack:"vs,omitempty"`
+	Lock       *LockRule `msgpack:"ol,omitempty"` // set if objects can be locked, which nobody can undo
 
 	// Filled when read.
 	Files int64 `msgpack:"f,omitempty"`
 	Bytes int64 `msgpack:"b,omitempty"`
+	// Older versions of objects, which Files and Bytes don't have.
+	OldVersions int64 `msgpack:"vn,omitempty"`
+	OldBytes    int64 `msgpack:"vb,omitempty"`
 }
 
 // DefaultWriteCopies is for buckets that are made without saying. It is given in
@@ -354,6 +370,8 @@ type Upload struct {
 	At     int64             `msgpack:"t"`
 	User   string            `msgpack:"u,omitempty"`
 	Key    string            `msgpack:"k,omitempty"` // of that user
+	Tags   map[string]string `msgpack:"tg,omitempty"`
+	Lock   *ObjectLock       `msgpack:"ol,omitempty"`
 }
 
 // Piece is a chunk at its place in a file. A piece missing from a file reads as
@@ -392,6 +410,8 @@ type Info struct {
 	Carried uint64 `msgpack:"a,omitempty"`
 	// Journals is how many files have one.
 	Journals uint64 `msgpack:"j,omitempty"`
+	// LastVersion is the last id that was given to a version of an object.
+	LastVersion uint64 `msgpack:"lv,omitempty"`
 }
 
 // Timing is how long things take to be given up. It is kept in the state, so all

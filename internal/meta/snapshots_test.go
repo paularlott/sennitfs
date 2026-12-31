@@ -18,7 +18,12 @@ type snapState struct {
 	s  *State
 	at uint64
 	b  Bucket
+
+	ahead time.Duration // of a second for each entry
+	log   []mlog.Entry
 }
+
+func (x *snapState) now() int64 { return int64(x.at)*int64(time.Second) + int64(x.ahead) }
 
 func newSnapState(t *testing.T) *snapState {
 	s, err := Open(t.TempDir(), 0, nil)
@@ -40,8 +45,9 @@ func (x *snapState) do(op string, body, out any) Code {
 	for {
 		x.at++
 		c := NewCommand(op, body)
-		c.Now = int64(x.at) * int64(time.Second)
-		r, err := x.s.Apply([]mlog.Entry{{Index: x.at, Epoch: 64, Data: Encode(c)}})
+		c.Now = x.now()
+		x.log = append(x.log, mlog.Entry{Index: x.at, Epoch: 64, Data: Encode(c)})
+		r, err := x.s.Apply(x.log[len(x.log)-1:])
 		if err != nil {
 			x.t.Fatal(err)
 		}

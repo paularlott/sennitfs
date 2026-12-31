@@ -101,6 +101,9 @@ type (
 		Archive *Archiving `msgpack:"id,omitempty"`
 		Quota   uint64     `msgpack:"q,omitempty"`
 		Posix   bool       `msgpack:"px,omitempty"`
+		// Lock has objects in it be lockable, for which it keeps versions.
+		Versioned bool `msgpack:"vs,omitempty"`
+		Lock      bool `msgpack:"ol,omitempty"`
 	} // Bucket
 	UpdateBucket struct { // what is 0 or nil stays as it is
 		Name        string     `msgpack:"n"`
@@ -264,6 +267,12 @@ type (
 		IfAbsent bool   `msgpack:"ia,omitempty"`
 		IfMatch  string `msgpack:"im,omitempty"` // its Tag
 		Upload   string `msgpack:"up,omitempty"` // multipart upload this ends
+
+		// With Parent it is as a mount puts it, and no version of what was there is
+		// kept, unless Keep is set.
+		Keep bool              `msgpack:"kp,omitempty"`
+		Tags map[string]string `msgpack:"tg,omitempty"`
+		Lock *ObjectLock       `msgpack:"ol,omitempty"` // nil for what the bucket has as its rule
 	} // Inode
 
 	Remove struct { // by name, as NFS does
@@ -292,7 +301,46 @@ type (
 		Path    string `msgpack:"p"`
 		IfMatch string `msgpack:"im,omitempty"`
 		By      *Who   `msgpack:"by,omitempty"`
+		// Version is the one to delete for good. Without, a bucket that keeps
+		// versions gets a delete marker.
+		Version string `msgpack:"v,omitempty"`
+		Bypass  bool   `msgpack:"bp,omitempty"` // of a lock in governance mode
+	} // Gone, in a bucket that keeps versions
+	// DropVersions deletes older versions and delete markers of all paths that
+	// begin with Prefix, some at a time, but for those that are locked.
+	DropVersions struct {
+		Bucket string `msgpack:"b"`
+		Prefix string `msgpack:"p"`
+		After  []byte `msgpack:"a,omitempty"` // as the answer before said
+	} // VersionsDropped
+	VersionsDropped struct {
+		Deleted int    `msgpack:"d"`
+		Locked  int    `msgpack:"l,omitempty"`
+		After   []byte `msgpack:"a,omitempty"`
+		More    bool   `msgpack:"m,omitempty"`
 	}
+	// SetObjects changes what a bucket does with objects over S3. What is nil
+	// stays as it is.
+	SetObjects struct {
+		Bucket     string    `msgpack:"b"`
+		Versioning *uint8    `msgpack:"vs,omitempty"`
+		Lock       *LockRule `msgpack:"ol,omitempty"`
+	} // Bucket
+	// MarkObject changes what an object, or one version of it, has besides its
+	// content and metadata. What is nil stays.
+	MarkObject struct {
+		Bucket  string `msgpack:"b"`
+		Path    string `msgpack:"p"`
+		Version string `msgpack:"v,omitempty"` // "" for the one that counts
+		By      *Who   `msgpack:"by,omitempty"`
+		// Tags replace all there are, if SetTags is set.
+		SetTags bool              `msgpack:"st,omitempty"`
+		Tags    map[string]string `msgpack:"tg,omitempty"`
+		// Retain is until when, and how, or with neither for not any more.
+		Retain *Retention `msgpack:"rt,omitempty"`
+		Hold   *bool      `msgpack:"h,omitempty"`
+		Bypass bool       `msgpack:"bp,omitempty"`
+	} // Gone, with the version's id
 	Rename struct {
 		FromParent uint64 `msgpack:"fp"`
 		FromName   string `msgpack:"fn"`
@@ -356,6 +404,8 @@ type (
 		User   string            `msgpack:"u,omitempty"`
 		Key    string            `msgpack:"k,omitempty"`
 		By     *Who              `msgpack:"by,omitempty"`
+		Tags   map[string]string `msgpack:"tg,omitempty"`
+		Lock   *ObjectLock       `msgpack:"ol,omitempty"`
 	}
 	PutPart struct { // replaces an earlier part of that number
 		Upload string `msgpack:"u"`
