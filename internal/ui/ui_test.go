@@ -224,6 +224,8 @@ func TestReadOnly(t *testing.T) {
 	}
 	r.refused(403, "GET", "/api/buckets/other/files", "")
 	r.refused(403, "GET", "/api/buckets/other/download?path=file", "")
+	r.refused(403, "GET", "/api/buckets/other/snapshots", "")
+	r.ok("GET", "/api/buckets/mine/snapshots", "", nil)
 
 	// What changes counts for who is signed in already.
 	eve := r.cookie
@@ -374,6 +376,8 @@ var apiCalls = []struct{ method, target string }{
 	{"GET", "/api/overview"}, {"GET", "/api/history?last=1h"}, {"GET", "/api/buckets"}, {"POST", "/api/buckets"}, {"PATCH", "/api/buckets/abc"},
 	{"DELETE", "/api/buckets/abc"}, {"GET", "/api/buckets/abc/files"}, {"DELETE", "/api/buckets/abc/files?path=x"},
 	{"GET", "/api/buckets/abc/download?path=x"}, {"GET", "/api/users"}, {"POST", "/api/users"},
+	{"PUT", "/api/buckets/abc/files?name=x"}, {"POST", "/api/buckets/abc/folders?name=x"}, {"POST", "/api/buckets/abc/restore"}, {"GET", "/api/buckets/abc/snapshots"},
+	{"POST", "/api/buckets/abc/snapshots"}, {"PUT", "/api/buckets/abc/snapshots"}, {"DELETE", "/api/buckets/abc/snapshots/x"},
 	{"POST", "/api/users/K/token"}, {"DELETE", "/api/users/K/token"}, {"PATCH", "/api/users/K"}, {"DELETE", "/api/users/K"}, {"POST", "/api/servers/s1/drain"}, {"POST", "/api/servers/s1/tags"}, {"POST", "/api/balance"},
 }
 
@@ -738,7 +742,7 @@ func TestPathsAndKinds(t *testing.T) {
 	r.refused(400, "GET", "/api/buckets/media/download?path=d", "")
 	r.refused(400, "GET", "/api/buckets/media/download", "")
 	r.refused(400, "GET", "/api/buckets/media/files?path=d/empty", "")
-	r.refused(400, "DELETE", "/api/buckets/media/files?path=d", "")
+	r.refused(409, "DELETE", "/api/buckets/media/files?path=d", "")
 	r.refused(400, "DELETE", "/api/buckets/media/files", "")
 	r.refused(404, "DELETE", "/api/buckets/media/files?path=d/none", "")
 	for _, p := range []string{"..", "d/..", "d//empty", "/d", "d/", "d%2F..", "d%00"} {

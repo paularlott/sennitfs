@@ -36,6 +36,7 @@
     <a class="brand" href="#/overview"><img src="logo.svg" alt="">SennitFS</a>
     <nav class="nav" aria-label="Sections">
       <a href="#/overview" :aria-current="current('overview')">Overview</a>
+      <a href="#/servers" :aria-current="current('servers')">Servers</a>
       <a href="#/buckets" :aria-current="current('buckets')">Buckets</a>
       <a href="#/users" x-show="me.write" :aria-current="current('users')">Users</a>
       <span class="pill looks" x-show="!me.write">Read only</span>
@@ -55,7 +56,7 @@
     <strong>The cluster isn’t answering.</strong> <span x-text="staleText()"></span>
   </div>
   <div class="banner banner-bad" role="alert" x-show="error" x-text="error"></div>
-  <div class="banner banner-good" role="status" x-show="notice" x-text="notice"></div>
+  <div class="toast" role="status" x-show="notice" x-text="notice"></div>
 
   <!-- overview -->
   <section x-show="tab === 'overview'" aria-label="Overview">
@@ -128,6 +129,36 @@
         </section>
 
         <section class="card">
+          <div class="head"><h2>Copies of chunks</h2></div>
+          <dl class="counts">
+            <div><dt>Too few copies</dt><dd :class="{ 'bad-text': status.repair.under > 0 }" x-text="count('under')"></dd></div>
+            <div><dt>Lost</dt><dd :class="{ 'bad-text': status.repair.lost > 0 }" x-text="count('lost')"></dd></div>
+            <div><dt>Too many copies</dt><dd x-text="count('over')"></dd></div>
+            <div><dt>Unused</dt><dd x-text="count('unused')"></dd></div>
+            <div x-show="status.repair.misplaced"><dt>At the wrong place</dt><dd x-text="count('misplaced')"></dd></div>
+            <div x-show="status.repair.sharing"><dt>With copies on one machine</dt><dd x-text="count('sharing')"></dd></div>
+            <div x-show="status.repair.archived"><dt>Archived</dt><dd x-text="count('archived')"></dd></div>
+            <div><dt>Repairing now</dt><dd x-text="number(status.repair.repairing)"></dd></div>
+          </dl>
+          <p class="dim pad" x-text="checkedText()"></p>
+          <div class="pad" x-show="status.repair.lostExamples.length">
+            <span class="bad-text">Some of the lost chunks:</span>
+            <ul><template x-for="h in status.repair.lostExamples" :key="h"><li class="mono any" x-text="h"></li></template></ul>
+          </div>
+        </section>
+
+      </div>
+    </template>
+  </section>
+
+  <!-- servers -->
+  <section x-show="tab === 'servers'" aria-label="Servers">
+    <p class="empty" x-show="!status && !stale()">Loading the servers.</p>
+    <template x-if="status">
+      <div class="stack" :class="{ 'is-stale': stale() }">
+        <h1>Servers</h1>
+        <p x-show="movingText()" x-text="movingText()"></p>
+        <section class="card">
           <div class="head"><h2>Chunk servers</h2><span class="dim" x-text="serversText()"></span>
             <button class="btn push" type="button" x-show="me.write && status.servers.length" :disabled="busy || stale()" @click="askBalance()" x-text="status.balance.asked ? 'Stop balancing' : 'Balance now'"></button></div>
           <p class="empty" x-show="!status.servers.length">No chunk server has joined. Start one and it appears here.</p>
@@ -190,26 +221,6 @@
           </table>
         </section>
 
-        <section class="card">
-          <div class="head"><h2>Copies of chunks</h2></div>
-          <dl class="counts">
-            <div><dt>Too few copies</dt><dd :class="{ 'bad-text': status.repair.under > 0 }" x-text="count('under')"></dd></div>
-            <div><dt>Lost</dt><dd :class="{ 'bad-text': status.repair.lost > 0 }" x-text="count('lost')"></dd></div>
-            <div><dt>Too many copies</dt><dd x-text="count('over')"></dd></div>
-            <div><dt>Unused</dt><dd x-text="count('unused')"></dd></div>
-            <div x-show="status.repair.misplaced"><dt>At the wrong place</dt><dd x-text="count('misplaced')"></dd></div>
-            <div x-show="status.repair.sharing"><dt>With copies on one machine</dt><dd x-text="count('sharing')"></dd></div>
-            <div x-show="status.repair.archived"><dt>Archived</dt><dd x-text="count('archived')"></dd></div>
-            <div><dt>Repairing now</dt><dd x-text="number(status.repair.repairing)"></dd></div>
-          </dl>
-          <p class="dim pad" x-text="checkedText()"></p>
-          <p class="pad" x-show="movingText()" x-text="movingText()"></p>
-          <div class="pad" x-show="status.repair.lostExamples.length">
-            <span class="bad-text">Some of the lost chunks:</span>
-            <ul><template x-for="h in status.repair.lostExamples" :key="h"><li class="mono any" x-text="h"></li></template></ul>
-          </div>
-        </section>
-
         <section class="card" x-show="status.members.length">
           <div class="head"><h2>Gateways and other members</h2></div>
           <table class="tbl stacks">
@@ -243,43 +254,53 @@
         <div class="grid3">
           <label class="field">Name
             <input id="b-name" type="text" required minlength="3" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="bucketForm.name">
+            <span class="hint">Lower case letters, digits, dots and hyphens.</span>
           </label>
-          <label class="field">Copies, and on which tags
-            <input type="text" required maxlength="500" placeholder="3, or 3 ssd, or 2 dc=mel, 1 dc=syd" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="bucketForm.rule">
+          <label class="field">Copies
+            <input type="text" required maxlength="500" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="bucketForm.rule">
+            <span class="hint">How many, each on another machine. With tags to choose disks: 3 ssd, or 2 dc=mel, 1 dc=syd.</span>
           </label>
-          <label class="field">A write waits for
-            <input type="number" required min="1" max="9" x-model="bucketForm.writeCopies">
-          </label>
-          <label class="field">Archive copies (optional)
-            <input type="text" maxlength="500" placeholder="3 hdd" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="bucketForm.archiveRule">
-          </label>
-          <label class="field">Archived when not written for (days)
-            <input type="number" required min="0.001" step="any" x-model="bucketForm.archiveDays">
-          </label>
-          <label class="field">Owner uid
-            <input type="number" required min="0" max="4294967295" x-model="bucketForm.uid">
-          </label>
-          <label class="field">Owner gid
-            <input type="number" required min="0" max="4294967295" x-model="bucketForm.gid">
-          </label>
-          <label class="field">Chunk size
+          <label class="field">Meant for
             <select x-model="bucketForm.chunkSize">
-              <option value="0">As the cluster (for files)</option>
-              <option value="65536">64 KiB (for databases and disks)</option>
-              <option value="262144">256 KiB</option>
-              <option value="1048576">1 MiB</option>
-              <option value="4194304">4 MiB (for large files)</option>
+              <option value="0">Files of all kinds</option>
+              <option value="65536">Databases and disks of machines (64 KiB chunks)</option>
+              <option value="262144">256 KiB chunks</option>
+              <option value="1048576">1 MiB chunks</option>
+              <option value="4194304">Large files only (4 MiB chunks)</option>
             </select>
-          </label>
-          <label class="field">File mode (octal)
-            <input type="text" required pattern="[0-7]{3,4}" inputmode="numeric" x-model="bucketForm.fileMode">
-          </label>
-          <label class="field">Folder mode (octal)
-            <input type="text" required pattern="[0-7]{3,4}" inputmode="numeric" x-model="bucketForm.dirMode">
+            <span class="hint">This can’t be changed later.</span>
           </label>
         </div>
-        <p class="dim" x-text="tagsText()"></p>
-        <p class="dim">Names use lower case letters, digits, dots and hyphens. The modes are for files and folders made over S3. The chunk size can't be changed later.</p>
+        <details>
+          <summary>More settings</summary>
+          <div class="grid3">
+            <label class="field">A write waits for
+              <input type="number" required min="1" max="9" x-model="bucketForm.writeCopies">
+              <span class="hint">copies. The others are made right after.</span>
+            </label>
+            <label class="field">Archive copies
+              <input type="text" maxlength="500" placeholder="none, or 3 hdd" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="bucketForm.archiveRule">
+              <span class="hint">Where files go that aren’t written any more.</span>
+            </label>
+            <label class="field">Archived when not written for (days)
+              <input type="number" required min="0.001" step="any" x-model="bucketForm.archiveDays">
+            </label>
+            <label class="field">Owner uid
+              <input type="number" required min="0" max="4294967295" x-model="bucketForm.uid">
+            </label>
+            <label class="field">Owner gid
+              <input type="number" required min="0" max="4294967295" x-model="bucketForm.gid">
+            </label>
+            <span></span>
+            <label class="field">Mode of files made over S3
+              <input type="text" required pattern="[0-7]{3,4}" inputmode="numeric" x-model="bucketForm.fileMode">
+            </label>
+            <label class="field">Mode of folders made over S3
+              <input type="text" required pattern="[0-7]{3,4}" inputmode="numeric" x-model="bucketForm.dirMode">
+            </label>
+          </div>
+          <p class="dim gap-top" x-text="tagsText()"></p>
+        </details>
         <div class="row">
           <button class="btn btn-main" type="submit" :disabled="busy">Create</button>
           <button class="btn" type="button" @click="closeBucket">Cancel</button>
@@ -289,22 +310,21 @@
 
     <div class="card">
       <p class="empty" x-show="buckets === null">Loading.</p>
-      <p class="empty" x-show="buckets && !buckets.length">There are no buckets. Create one to store files over S3 or NFS.</p>
+      <p class="empty" x-show="buckets && !buckets.length">There are no buckets. Create one to store files in it.</p>
       <template x-if="buckets && buckets.length">
         <table class="tbl stacks">
-          <thead><tr><th>Name</th><th class="num">Copies</th><th class="num" title="Files, folders and links">Items</th><th class="num">Size</th><th>Owner</th><th>Modes</th><th><span class="sr-only">Actions</span></th></tr></thead>
+          <thead><tr><th>Name</th><th class="num" title="Files, folders and links">Items</th><th class="num">Size</th><th>Copies</th><th>Snapshots</th><th><span class="sr-only">Actions</span></th></tr></thead>
           <tbody>
             <template x-for="b in buckets" :key="b.name">
               <tr>
-                <td data-label="Name"><a class="strong any" x-show="b.open" :href="bucketLink(b)" x-text="b.name"></a><span class="strong any" x-show="!b.open" x-text="b.name"></span></td>
-                <td class="num" data-label="Copies"><span><span x-text="copiesText(b)"></span><br x-show="b.archive"><span class="dim" x-text="archiveText(b)"></span></span></td>
+                <td data-label="Name"><a class="strong any" x-show="b.open" :href="bucketLink('files', b.name)" x-text="b.name"></a><span class="strong any" x-show="!b.open" x-text="b.name"></span></td>
                 <td class="num" data-label="Items" x-text="number(b.items)"></td>
                 <td class="num" data-label="Size" x-text="bytes(b.bytes)"></td>
-                <td data-label="Owner" x-text="b.uid + ':' + b.gid"></td>
-                <td data-label="Modes" class="mono" x-text="b.fileMode + ' / ' + b.dirMode"></td>
+                <td data-label="Copies"><span><span x-text="copiesText(b)"></span><br x-show="b.archive"><span class="dim" x-text="archiveText(b)"></span></span></td>
+                <td data-label="Snapshots"><span><template x-for="r in b.schedule.rules" :key="r.every"><span class="line" x-text="ruleText(r)"></span></template><span class="dim" x-show="!b.schedule.rules.length">Not scheduled</span></span></td>
                 <td class="actions">
-                  <button class="btn" type="button" x-show="me.write" @click="askCopies(b)">Copies</button>
-                  <button class="btn btn-danger" type="button" x-show="me.write" @click="askDeleteBucket(b)">Delete</button>
+                  <a class="btn" x-show="b.open" :href="bucketLink('snapshots', b.name)">Snapshots</a>
+                  <a class="btn" x-show="me.write" :href="bucketLink('settings', b.name)">Settings</a>
                 </td>
               </tr>
             </template>
@@ -314,48 +334,193 @@
     </div>
   </section>
 
-  <!-- files -->
-  <section class="stack" x-show="tab === 'files'" aria-label="Files">
-    <nav aria-label="Folder">
+  <!-- one bucket -->
+  <section class="stack" x-show="inBucket()" aria-label="Bucket">
+    <nav aria-label="Where you are">
       <ol class="crumbs">
         <li><a href="#/buckets">Buckets</a></li>
-        <li aria-hidden="true" class="dim">/</li>
-        <li><a class="strong any" :href="folderLink('')" x-text="bucketName"></a></li>
+        <li><span aria-hidden="true" class="dim">/</span><a class="strong any" :href="bucketLink('files', bucketName)" x-text="bucketName"></a></li>
         <template x-for="c in crumbs" :key="c.path">
           <li><span aria-hidden="true" class="dim">/</span><a class="name" :href="folderLink(c.path)" x-text="c.name"></a></li>
         </template>
       </ol>
     </nav>
-    <div class="card">
-      <p class="empty" x-show="entries === null && !error">Loading.</p>
-      <p class="empty" x-show="entries && !entries.length">This folder is empty.</p>
-      <template x-if="entries && entries.length">
-        <table class="tbl stacks">
-          <thead><tr><th>Name</th><th class="num">Size</th><th>Changed</th><th>Mode</th><th>uid:gid</th><th><span class="sr-only">Actions</span></th></tr></thead>
-          <tbody>
-            <template x-for="e in entries" :key="e.key">
-              <tr>
-                <td data-label="Name">
-                  <span>
-                    <template x-if="e.kind === 'dir'"><a class="name strong" :href="entryLink(e)" x-text="e.name + '/'"></a></template>
-                    <template x-if="e.kind !== 'dir'"><span class="name" x-text="e.name"></span></template>
-                    <template x-if="e.kind === 'link'"><span class="dim name" x-text="'link to ' + e.target"></span></template>
-                  </span>
-                </td>
-                <td class="num" data-label="Size" x-text="size(e)"></td>
-                <td data-label="Changed" class="nowrap" x-text="date(e.mtime)"></td>
-                <td data-label="Mode" class="mono nowrap" x-text="e.mode"></td>
-                <td data-label="uid:gid" x-text="e.uid + ':' + e.gid"></td>
-                <td class="actions">
-                  <template x-if="e.kind === 'file'"><a class="btn" :href="downloadLink(e)" download>Download</a></template>
-                  <template x-if="me.write && e.kind !== 'dir'"><button class="btn btn-danger" type="button" @click="askDeleteFile(e)">Delete</button></template>
-                </td>
-              </tr>
+    <nav class="tabs" aria-label="Of this bucket">
+      <a :href="bucketLink('files', bucketName)" :aria-current="part('files')">Files</a>
+      <a :href="bucketLink('snapshots', bucketName)" :aria-current="part('snapshots')">Snapshots</a>
+      <a x-show="me.write" :href="bucketLink('settings', bucketName)" :aria-current="part('settings')">Settings</a>
+    </nav>
+
+    <!-- its files -->
+    <div class="stack" x-show="tab === 'files'">
+      <div class="row" x-show="snapshot">
+        <p class="note grow"><strong x-text="snapshotTitle()"></strong> <span>Nothing here can be changed. Download a file, or restore a file or folder as a copy beside the present ones.</span></p>
+      </div>
+      <div class="row" x-show="me.write && !snapshot && entries">
+        <button class="btn btn-main" type="button" @click="pickFiles">Upload</button>
+        <button class="btn" type="button" @click="askFolder">New folder</button>
+        <span class="dim wide-only">or drop files on the list</span>
+        <input id="pick" type="file" multiple hidden @change="picked">
+      </div>
+      <ul class="card uploads" x-show="uploads.length" aria-label="Uploads">
+        <template x-for="u in uploads" :key="u.id">
+          <li>
+            <span class="name grow" x-text="u.name"></span>
+            <progress class="meter" max="100" :value="u.percent" x-show="u.state === 'sending'" :aria-label="'Upload of ' + u.name"></progress>
+            <span :class="u.state === 'failed' ? 'bad-text' : 'dim'" x-text="uploadText(u)"></span>
+            <button class="btn" type="button" x-show="u.taken" @click="replaceFile(u)">Replace it</button>
+            <button class="btn btn-quiet" type="button" @click="dropUpload(u)" x-text="u.state === 'sending' ? 'Cancel' : 'Dismiss'"></button>
+          </li>
+        </template>
+      </ul>
+      <div class="card" :class="{ dropping: dropping }" @dragover.prevent="dragOver" @dragleave="dragLeave" @drop.prevent="dropped">
+        <p class="empty" x-show="entries === null && !error">Loading.</p>
+        <p class="empty" x-show="entries && !entries.length" x-text="me.write && !snapshot ? 'This folder is empty. Drop files here to upload them.' : 'This folder is empty.'"></p>
+        <template x-if="entries && entries.length">
+          <table class="tbl stacks files">
+            <thead><tr><th>Name</th><th class="num">Size</th><th>Changed</th><th>Mode</th><th>uid:gid</th><th><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody>
+              <template x-for="e in entries" :key="e.key">
+                <tr>
+                  <td data-label="Name">
+                    <span class="file">
+                      <svg viewBox="0 0 24 24" aria-hidden="true" class="kind kind-dir" x-show="e.kind === 'dir'"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.300l2 2.5h8.700A1.5 1.5 0 0 1 21 9v8.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
+                      <svg viewBox="0 0 24 24" aria-hidden="true" class="kind" x-show="e.kind !== 'dir'"><path d="M6 3.5h7.5L18.5 8.5V20.5H6zM13.5 3.5v5h5"/></svg>
+                      <span class="grow">
+                        <template x-if="e.kind === 'dir'"><a class="name strong" :href="entryLink(e)" x-text="e.name"></a></template>
+                        <template x-if="e.kind !== 'dir'"><span class="name" x-text="e.name"></span></template>
+                        <template x-if="e.kind === 'link'"><span class="dim name" x-text="'link to ' + e.target"></span></template>
+                      </span>
+                    </span>
+                  </td>
+                  <td class="num" data-label="Size" x-text="size(e)"></td>
+                  <td data-label="Changed" class="nowrap" x-text="date(e.mtime)"></td>
+                  <td data-label="Mode" class="mono nowrap" x-text="e.mode"></td>
+                  <td data-label="uid:gid" x-text="e.uid + ':' + e.gid"></td>
+                  <td class="actions">
+                    <template x-if="e.kind === 'file'"><a class="btn" :href="downloadLink(e)" download>Download</a></template>
+                    <button class="btn" type="button" x-show="canRestore(e)" @click="askRestore(e)">Restore</button>
+                    <button class="btn btn-danger" type="button" x-show="me.write && !snapshot" @click="askDeleteFile(e)">Delete</button>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </template>
+        <div class="pad" x-show="next"><button class="btn" type="button" @click="more">Show more</button></div>
+      </div>
+    </div>
+
+    <!-- its snapshots -->
+    <div class="stack" x-show="tab === 'snapshots'">
+      <section class="card" x-show="schedule">
+        <div class="head"><h2>Schedule</h2>
+          <button class="btn push" type="button" x-show="me.write && !scheduleForm" @click="editSchedule" x-text="scheduled() ? 'Change' : 'Set up'"></button></div>
+        <template x-if="schedule && !scheduleForm">
+          <div class="pad low-pad">
+            <p class="dim" x-show="!scheduled()">Not scheduled. Snapshots are there only when somebody makes one.</p>
+            <ul><template x-for="r in schedule.rules" :key="r.every"><li x-text="ruleText(r)"></li></template></ul>
+          </div>
+        </template>
+        <template x-if="scheduleForm">
+          <form class="pad low-pad stack" method="post" @submit.prevent="saveSchedule" @keydown.escape="closeSchedule">
+            <p class="dim" x-show="!scheduleForm.rows.length">No snapshots are made by themselves.</p>
+            <template x-for="r in scheduleForm.rows" :key="r.id">
+              <div class="row rule">
+                <span>Every</span>
+                <input type="number" min="1" step="1" required x-model="r.every" aria-label="How often">
+                <select x-model="r.everyUnit" aria-label="Unit of how often"><option value="60">minutes</option><option value="3600">hours</option><option value="86400">days</option><option value="604800">weeks</option></select>
+                <span>kept for</span>
+                <input type="number" min="1" step="1" required x-model="r.keep" aria-label="How long it is kept">
+                <select x-model="r.keepUnit" aria-label="Unit of how long"><option value="60">minutes</option><option value="3600">hours</option><option value="86400">days</option><option value="604800">weeks</option></select>
+                <button class="btn btn-quiet" type="button" @click="dropRule(r)">Remove</button>
+              </div>
             </template>
-          </tbody>
-        </table>
+            <div class="row"><button class="btn" type="button" @click="addRule" x-show="scheduleForm.rows.length < 10">Add another</button>
+              <button class="btn" type="button" @click="commonRules">Hourly, daily and weekly</button></div>
+            <label class="field third">Folder they are in
+              <input type="text" required maxlength="255" pattern="\..+" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="scheduleForm.folder">
+              <span class="hint">In the bucket. It begins with a dot, and isn’t listed.</span>
+            </label>
+            <p class="dim">They are made on the hour or at midnight, by the clock of the active master. A change counts for snapshots made from then on.</p>
+            <div class="row"><button class="btn btn-main" type="submit" :disabled="busy">Save</button><button class="btn" type="button" @click="closeSchedule">Cancel</button></div>
+          </form>
+        </template>
+      </section>
+      <section class="card">
+        <div class="head"><h2>Snapshots</h2><span class="dim" x-text="snapshotsText()"></span>
+          <button class="btn btn-main push" type="button" x-show="me.write && snapshots" @click="askSnapshot">Make one now</button></div>
+        <p class="empty" x-show="snapshots === null && !error">Loading.</p>
+        <p class="empty" x-show="snapshots && !snapshots.length">There are none yet. A snapshot keeps what the bucket has at that moment, and takes room only for what changes later.</p>
+        <template x-if="snapshots && snapshots.length">
+          <table class="tbl stacks">
+            <thead><tr><th>Name</th><th>Made</th><th>Kept until</th><th class="num">Items</th><th class="num">Size then</th><th><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody>
+              <template x-for="x in snapshots" :key="x.name">
+                <tr>
+                  <td data-label="Name"><a class="strong any" :href="folderLink(x.path)" x-text="x.name"></a></td>
+                  <td data-label="Made" class="nowrap"><span><span x-text="date(x.at)"></span> <span class="dim" x-text="ago(x.at)"></span></span></td>
+                  <td data-label="Kept until" class="nowrap" x-text="untilText(x)"></td>
+                  <td class="num" data-label="Items" x-text="number(x.items)"></td>
+                  <td class="num" data-label="Size then" x-text="bytes(x.bytes)"></td>
+                  <td class="actions">
+                    <a class="btn" :href="folderLink(x.path)">Browse</a>
+                    <button class="btn btn-danger" type="button" x-show="me.write" @click="askDeleteSnapshot(x)">Delete</button>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </template>
+      </section>
+    </div>
+
+    <!-- its settings -->
+    <div class="stack" x-show="tab === 'settings'">
+      <p class="empty" x-show="!settings && !error">Loading.</p>
+      <template x-if="settings">
+        <form class="card pad stack" method="post" @submit.prevent="saveSettings">
+          <h2>Copies and archiving</h2>
+          <div class="grid3">
+            <label class="field">Copies
+              <input type="text" required maxlength="500" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="settings.rule">
+              <span class="hint">3, or 3 ssd, or 2 dc=mel+ssd, 1 dc=syd/dc=per. Each is on another machine as far as there are enough.</span>
+            </label>
+            <label class="field">A write waits for
+              <input type="number" required min="1" max="9" x-model="settings.writeCopies">
+              <span class="hint">copies. The others are made right after.</span>
+            </label>
+            <span></span>
+            <label class="field">Archive copies
+              <input type="text" maxlength="500" placeholder="none, or 3 hdd" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="settings.archiveRule">
+              <span class="hint">Where files go that aren’t written any more. Empty leaves them where they are.</span>
+            </label>
+            <label class="field" x-show="settings.archiveRule">Archived when not written for (days)
+              <input type="number" min="0.001" step="any" x-model="settings.archiveDays">
+            </label>
+          </div>
+          <p class="dim" x-text="tagsText()"></p>
+          <div class="row"><button class="btn btn-main" type="submit" :disabled="busy">Save</button><span class="dim">Changing copies moves data.</span></div>
+        </form>
       </template>
-      <div class="pad" x-show="next"><button class="btn" type="button" @click="more">Show more</button></div>
+      <template x-if="bucket">
+        <section class="card">
+          <div class="head"><h2>Set when it was made</h2></div>
+          <dl class="counts facts">
+            <div><dt>Owner</dt><dd x-text="bucket.uid + ':' + bucket.gid"></dd></div>
+            <div><dt>Mode of files</dt><dd x-text="bucket.fileMode"></dd></div>
+            <div><dt>Mode of folders</dt><dd x-text="bucket.dirMode"></dd></div>
+            <div><dt>Chunk size</dt><dd x-text="chunkText(bucket)"></dd></div>
+            <div><dt>Made</dt><dd x-text="date(bucket.created)"></dd></div>
+          </dl>
+        </section>
+      </template>
+      <template x-if="bucket">
+        <section class="card pad row">
+          <div class="grow"><h2>Delete this bucket</h2><p class="dim">Only when it has no files and no snapshots. This can’t be undone.</p></div>
+          <button class="btn btn-danger" type="button" @click="askDeleteBucket">Delete bucket</button>
+        </section>
+      </template>
     </div>
   </section>
 
@@ -425,7 +590,7 @@
             <template x-for="u in users" :key="u.key">
               <tr>
                 <td data-label="Name"><span class="strong name" x-text="u.name"></span></td>
-                <td data-label="Access key" class="mono any" x-text="u.key"></td>
+                <td data-label="Access key" class="mono nowrap" x-text="u.key"></td>
                 <td data-label="Buckets" x-text="access(u)"></td>
                 <td data-label="Web UI" x-text="uiText(u)"></td>
                 <td data-label="Token" x-text="tokenText(u)"></td>
@@ -449,23 +614,15 @@
   <form method="post" class="stack" @submit.prevent="confirm">
     <h2 id="ask-title" class="any" x-text="ask.title"></h2>
     <p class="any" x-text="ask.text"></p>
-    <label class="field" x-show="asksCopies()">Copies
-      <input type="text" maxlength="500" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="ask.value">
+    <label class="field" x-show="ask.label"><span x-text="ask.label"></span>
+      <input id="ask-text" type="text" maxlength="1000" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="ask.name">
     </label>
-    <label class="field" x-show="asksCopies()">A write waits for
-      <select x-model="ask.writes">
-        <option value="1">1</option><option value="2">2</option><option value="3">3</option>
-        <option value="4">4</option><option value="5">5</option><option value="6">6</option>
-        <option value="7">7</option><option value="8">8</option><option value="9">9</option>
+    <label class="field" x-show="asksKeep()">Keep it
+      <select x-model="ask.keep">
+        <option value="0">until it is deleted</option><option value="86400">1 day</option><option value="604800">1 week</option>
+        <option value="2592000">30 days</option><option value="31536000">1 year</option>
       </select>
     </label>
-    <label class="field" x-show="asksCopies()">Archive copies, empty to leave chunks where they are
-      <input type="text" maxlength="500" placeholder="3 hdd" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="ask.archiveRule">
-    </label>
-    <label class="field" x-show="asksCopies() && ask.archiveRule">Archived when not written for (days)
-      <input type="number" min="0.001" step="any" x-model="ask.archiveDays">
-    </label>
-    <p class="dim" x-show="asksCopies()" x-text="tagsText()"></p>
     <label class="field" x-show="asksTags()">Tags
       <input type="text" maxlength="1000" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="ask.value">
     </label>

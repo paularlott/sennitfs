@@ -159,6 +159,8 @@ function strip(id, p, name, clock) {
 document.addEventListener('alpine:init', () => {
   const every = 3000; // overview refresh, ms
   const staleAfter = 10000;
+  const chosen = new Map(); // the files being uploaded, by id: Alpine must not wrap them
+  let ids = 0;
 
   Alpine.data('sennit', () => ({
     screen: 'loading', // loading, login, app
@@ -177,6 +179,15 @@ document.addEventListener('alpine:init', () => {
 
     buckets: null,
     bucketForm: null,
+
+    bucket: null, // the one that is open, as in buckets
+    settings: null,
+    schedule: null,
+    scheduleForm: null,
+    snapshots: null,
+    uploads: [],
+    dropping: false,
+    snapshot: '',
 
     bucketName: '',
     path: '',
@@ -201,12 +212,19 @@ document.addEventListener('alpine:init', () => {
     rows: [],
     sizes: null,
 
-    ask: { title: '', text: '', ok: '', kind: '', danger: false, target: null, value: 0, writes: 0, had: false },
+    ask: { title: '', text: '', ok: '', kind: '', danger: false, target: null, value: 0, had: false, label: '', name: '', keep: '0' },
+    noticeAt: 0,
 
     async init() {
       window.addEventListener('hashchange', () => this.route());
       document.addEventListener('visibilitychange', () => { if (!document.hidden) this.poll(); });
-      setInterval(() => { this.now = Date.now(); }, 1000);
+      setInterval(() => {
+        this.now = Date.now();
+        if (!this.notice) this.noticeAt = 0;
+        else if (!this.noticeAt) this.noticeAt = this.now;
+        else if (this.now - this.noticeAt > 6000) this.notice = '';
+      }, 1000);
+      window.addEventListener('beforeunload', (e) => { if (this.uploads.some((u) => u.state === 'sending')) e.preventDefault(); });
       setInterval(() => { if (!document.hidden) this.poll(); }, every);
       this.sizes = new ResizeObserver(() => this.draw());
       try {
@@ -247,7 +265,9 @@ document.addEventListener('alpine:init', () => {
       this.screen = 'login';
       this.status = null;
       this.statusAt = 0;
-      this.buckets = this.entries = this.users = null;
+      this.buckets = this.entries = this.users = this.bucket = this.settings = this.schedule = this.scheduleForm = this.snapshots = null;
+      this.uploads.forEach((u) => { if (u.stop) u.stop(); });
+      this.uploads = [];
       this.bucketForm = this.userForm = null;
       this.closeSecret();
       this.closeAsk();
@@ -296,14 +316,16 @@ document.addEventListener('alpine:init', () => {
       const parts = location.hash.replace(/^#\/?/, '').split('/');
       this.error = this.notice = '';
       this.bucketForm = this.userForm = null;
-      if (parts[0] === 'files' && parts[1]) {
-        this.tab = 'files';
-        this.bucketName = decodeURIComponent(parts[1]);
-        this.path = parts.slice(2).join('/');
-        this.entries = null;
+      if (['files', 'snapshots', 'settings'].includes(parts[0]) && parts[1]) {
+        this.tab = parts[0];
+        const name = decodeURIComponent(parts[1]);
+        if (name !== this.bucketName) this.uploads = this.uploads.filter((u) => u.state === 'sending');
+        this.bucketName = name;
+        this.path = parts[0] === 'files' ? parts.slice(2).join('/') : '';
+        this.entries = this.snapshots = this.schedule = this.scheduleForm = this.bucket = this.settings = null;
         this.crumbs = [];
-        this.next = '';
-        this.loadFiles();
+        this.next = this.snapshot = '';
+        this.reload();
       } else if (parts[0] === 'buckets') {
         this.tab = 'buckets';
         this.loadBuckets();
@@ -311,12 +333,29 @@ document.addEventListener('alpine:init', () => {
         this.tab = 'users';
         this.loadUsers();
       } else {
-        this.tab = 'overview';
+        this.tab = parts[0] === 'servers' ? 'servers' : 'overview';
       }
+      window.scrollTo(0, 0);
+    },
+
+    // What the open part of a bucket shows, again.
+    reload() {
+      if (this.tab === 'files') return this.loadFiles();
+      if (this.tab === 'snapshots') return this.loadSnapshots();
+      return this.loadSettings();
+    },
+
+    inBucket() {
+      return ['files', 'snapshots', 'settings'].includes(this.tab);
     },
 
     current(t) {
-      return this.tab === t || (t === 'buckets' && this.tab === 'files') ? 'page' : false;
+      return this.tab === t || (t === 'buckets' && this.inBucket()) ? 'page' : false;
+    },
+
+    // The files of a snapshot belong to the snapshots.
+    part(t) {
+      return (this.tab === 'files' && this.snapshot ? 'snapshots' : this.tab) === t ? 'page' : false;
     },
 
     // ---- overview
@@ -696,16 +735,259 @@ document.addEventListener('alpine:init', () => {
       });
     },
 
-    askCopies(b) {
-      this.open({ kind: 'copies', target: b.name, value: b.rule, writes: b.writeCopies, archiveRule: b.archive ? b.archive.rule : '', archiveDays: b.archive ? b.archive.after / 86400 : 7, title: 'Copies of ' + b.name, text: 'How many copies each chunk has, each on another machine as far as there are enough, and on disks with which tags: 3, or 3 ssd, or 2 dc=mel+ssd, 1 dc=syd/dc=per. Changing it moves data. A write waits for some of them, and the chunk servers make the others right after.', ok: 'Change' });
+    bucketLink(part, name) {
+      return '#/' + part + '/' + encodeURIComponent(name);
     },
 
-    askDeleteBucket(b) {
-      this.open({ kind: 'bucket', target: b.name, danger: true, title: 'Delete bucket ' + b.name + '?', text: 'Only an empty bucket can be deleted. This can’t be undone.', ok: 'Delete bucket' });
+    // ---- one bucket: its settings
+
+    bucketURL(rest) {
+      return 'api/buckets/' + encodeURIComponent(this.bucketName) + (rest || '');
     },
 
-    bucketLink(b) {
-      return '#/files/' + encodeURIComponent(b.name);
+    async loadSettings() {
+      const name = this.bucketName;
+      try {
+        const l = await this.api('GET', 'api/buckets');
+        if (name !== this.bucketName || this.tab !== 'settings') return;
+        const b = l.find((x) => x.name === name);
+        if (!b) throw new Error('There is no bucket ' + name + '.');
+        this.bucket = b;
+        this.settings = { rule: b.rule, writeCopies: b.writeCopies, archiveRule: b.archive ? b.archive.rule : '', archiveDays: b.archive ? b.archive.after / 86400 : 7 };
+      } catch (e) {
+        this.error = e.message;
+      }
+    },
+
+    async saveSettings() {
+      const f = this.settings;
+      await this.change(async () => {
+        await this.api('PATCH', this.bucketURL(), { rule: f.rule, writeCopies: Math.min(f.writeCopies, this.total(f.rule)), archive: this.archiveOf(f) });
+        this.notice = 'Saved.';
+        this.loadSettings();
+      });
+    },
+
+    chunkText(b) {
+      if (!b.chunkSize) return 'as the cluster';
+      return b.chunkSize >= 1048576 ? b.chunkSize / 1048576 + ' MiB' : b.chunkSize / 1024 + ' KiB';
+    },
+
+    askDeleteBucket() {
+      this.open({ kind: 'bucket', target: this.bucketName, danger: true, title: 'Delete bucket ' + this.bucketName + '?', text: 'Only an empty bucket can be deleted. This can’t be undone.', ok: 'Delete bucket' });
+    },
+
+    // ---- one bucket: its snapshots
+
+    async loadSnapshots() {
+      const name = this.bucketName;
+      try {
+        const l = await this.api('GET', this.bucketURL('/snapshots'));
+        if (name !== this.bucketName || this.tab !== 'snapshots') return;
+        this.schedule = l.schedule;
+        this.snapshots = l.snapshots;
+      } catch (e) {
+        this.error = e.message;
+      }
+    },
+
+    scheduled() {
+      return !!(this.schedule && this.schedule.rules.length);
+    },
+
+    // The largest unit that a time is a whole number of.
+    inUnits(s) {
+      const unit = [604800, 86400, 3600, 60].find((u) => s % u === 0) || 60;
+      return { n: Math.max(1, Math.round(s / unit)), unit };
+    },
+
+    spanText(s, one) {
+      const { n, unit } = this.inUnits(s);
+      const name = { 604800: 'week', 86400: 'day', 3600: 'hour', 60: 'minute' }[unit];
+      return n === 1 ? one + name : n + ' ' + name + 's';
+    },
+
+    ruleText(r) {
+      return 'Every ' + this.spanText(r.every, '') + ', kept for ' + this.spanText(r.keep, '1 ');
+    },
+
+    ruleRow(every, keep) {
+      const e = this.inUnits(every), k = this.inUnits(keep);
+      return { id: 'rule-' + (++ids), every: e.n, everyUnit: String(e.unit), keep: k.n, keepUnit: String(k.unit) };
+    },
+
+    editSchedule() {
+      this.scheduleForm = { folder: this.schedule.folder, rows: this.schedule.rules.map((r) => this.ruleRow(r.every, r.keep)) };
+      if (!this.scheduleForm.rows.length) this.commonRules();
+    },
+
+    closeSchedule() {
+      this.scheduleForm = null;
+    },
+
+    commonRules() {
+      this.scheduleForm.rows = [this.ruleRow(3600, 2 * 86400), this.ruleRow(86400, 30 * 86400), this.ruleRow(604800, 12 * 604800)];
+    },
+
+    addRule() {
+      this.scheduleForm.rows.push(this.ruleRow(86400, 30 * 86400));
+    },
+
+    dropRule(r) {
+      this.scheduleForm.rows = this.scheduleForm.rows.filter((x) => x.id !== r.id);
+    },
+
+    async saveSchedule() {
+      const f = this.scheduleForm;
+      await this.change(async () => {
+        await this.api('PUT', this.bucketURL('/snapshots'), { folder: f.folder, rules: f.rows.map((r) => ({ every: Math.round(r.every * r.everyUnit), keep: Math.round(r.keep * r.keepUnit) })) });
+        this.scheduleForm = null;
+        this.notice = f.rows.length ? 'Schedule saved.' : 'No more snapshots are made by themselves. Those there are stay until their time is over.';
+        this.loadSnapshots();
+      });
+    },
+
+    snapshotsText() {
+      const n = this.snapshots ? this.snapshots.length : 0;
+      return n ? this.number(n) + ', the newest ' + this.ago(this.snapshots[0].at) : '';
+    },
+
+    untilText(x) {
+      if (x.send) return 'the next send';
+      return x.until ? this.date(x.until) : 'it is deleted';
+    },
+
+    askSnapshot() {
+      this.open({ kind: 'snapshot', title: 'Make a snapshot of ' + this.bucketName, text: 'It is there at once, and can’t be changed.', label: 'Name, or empty for the time', name: '', keep: '2592000', ok: 'Make snapshot' });
+      this.focus('ask-text');
+    },
+
+    asksKeep() {
+      return this.ask.kind === 'snapshot';
+    },
+
+    askDeleteSnapshot(x) {
+      this.open({ kind: 'unsnapshot', target: x.name, danger: true, title: 'Delete snapshot ' + x.name + '?', text: 'What only it still has, such as files deleted since, is gone then. This can’t be undone.', ok: 'Delete snapshot' });
+    },
+
+    snapshotTitle() {
+      return this.snapshot === 'all' ? 'Snapshots of this bucket.' : 'Snapshot ' + this.snapshot + '.';
+    },
+
+    canRestore(e) {
+      return this.me.write && this.snapshot !== '' && (e.kind === 'dir' || e.kind === 'file' || e.kind === 'link');
+    },
+
+    // It goes beside where it was, with a name that shows what it is.
+    askRestore(e) {
+      const folder = this.crumbs.slice(2).map((c) => c.name).join('/');
+      const dot = e.kind === 'file' ? e.name.lastIndexOf('.') : -1;
+      const name = dot > 0 ? e.name.slice(0, dot) + '-restored' + e.name.slice(dot) : e.name + '-restored';
+      this.open({ kind: 'restore', target: this.join(e.key), title: 'Restore ' + e.name, text: 'A copy is put in the bucket ' + this.bucketName + '. What is there now stays as it is.', label: 'Restore as', name: folder ? folder + '/' + name : name, ok: 'Restore' });
+      this.focus('ask-text');
+    },
+
+    // ---- uploading
+
+    pickFiles() {
+      document.getElementById('pick').click();
+    },
+
+    picked() {
+      const field = document.getElementById('pick');
+      this.upload([...field.files]);
+      field.value = '';
+    },
+
+    canDrop() {
+      return this.me.write && !this.snapshot && this.entries !== null;
+    },
+
+    dragOver() {
+      this.dropping = this.canDrop();
+    },
+
+    dragLeave() {
+      this.dropping = false;
+    },
+
+    dropped(ev) {
+      this.dropping = false;
+      if (!this.canDrop()) return;
+      // A folder that is dropped looks like a file that can't be read.
+      const items = [...ev.dataTransfer.items].filter((x) => x.kind === 'file');
+      const folder = items.some((x) => x.webkitGetAsEntry && x.webkitGetAsEntry() && x.webkitGetAsEntry().isDirectory);
+      if (folder) {
+        this.error = 'Folders can’t be uploaded here. Copy them over a mount, NFS or S3.';
+        return;
+      }
+      this.upload([...ev.dataTransfer.files]);
+    },
+
+    upload(files) {
+      this.error = '';
+      this.uploads = this.uploads.filter((u) => u.state !== 'done');
+      for (const file of files) {
+        this.uploads.push({ id: 'upload-' + (++ids), name: file.name, size: file.size, percent: 0, state: 'waiting', why: '', taken: false, replace: false, url: this.filesURL('files', this.path) + '&name=' + encodeURIComponent(file.name), at: this.bucketName + '/' + this.path, stop: null });
+        chosen.set('upload-' + ids, file);
+      }
+      this.sendNext();
+    },
+
+    // One at a time, in order.
+    sendNext() {
+      const u = this.uploads.find((x) => x.state === 'waiting');
+      if (!u || this.uploads.some((x) => x.state === 'sending')) return;
+      const req = new XMLHttpRequest();
+      u.state = 'sending';
+      u.stop = () => req.abort();
+      const end = (state, why) => {
+        u.state = state;
+        u.why = why;
+        u.stop = null;
+        if (state === 'done') chosen.delete(u.id);
+        if (u.at === this.bucketName + '/' + this.path && this.tab === 'files' && !this.uploads.some((x) => x.state === 'waiting')) this.loadFiles();
+        this.sendNext();
+      };
+      req.upload.onprogress = (e) => { if (e.lengthComputable && e.total) u.percent = Math.round(e.loaded / e.total * 100); };
+      req.onload = () => {
+        let said = '';
+        try { said = JSON.parse(req.responseText).error; } catch (e) { /* no answer of ours */ }
+        if (req.status === 401) this.toLogin();
+        u.taken = req.status === 409 && !u.replace;
+        if (req.status < 300) end('done', ''); else end('failed', said || 'Failed (' + req.status + ').');
+      };
+      req.onerror = () => end('failed', 'The connection was lost, or the file can’t be read.');
+      req.onabort = () => end('failed', 'Cancelled.');
+      req.open('PUT', u.url + (u.replace ? '&replace=1' : ''));
+      req.setRequestHeader('X-SennitFS', '1');
+      req.setRequestHeader('Content-Type', 'application/octet-stream');
+      req.send(chosen.get(u.id));
+    },
+
+    uploadText(u) {
+      if (u.state === 'waiting') return 'waiting';
+      if (u.state === 'sending') return u.percent < 100 ? u.percent + '% of ' + this.bytes(u.size) : 'being stored';
+      return u.state === 'done' ? 'done, ' + this.bytes(u.size) : u.why;
+    },
+
+    replaceFile(u) {
+      u.replace = true;
+      u.taken = false;
+      u.percent = 0;
+      u.state = 'waiting';
+      this.sendNext();
+    },
+
+    dropUpload(u) {
+      if (u.stop) { u.stop(); return; }
+      chosen.delete(u.id);
+      this.uploads = this.uploads.filter((x) => x.id !== u.id);
+    },
+
+    askFolder() {
+      this.open({ kind: 'folder', target: this.filesURL('folders', this.path), title: 'New folder', text: 'In ' + [this.bucketName].concat(this.crumbs.map((c) => c.name)).join('/') + '.', label: 'Name', name: '', ok: 'Make folder' });
+      this.focus('ask-text');
     },
 
     // ---- files
@@ -722,6 +1004,7 @@ document.addEventListener('alpine:init', () => {
         this.crumbs = f.crumbs;
         this.entries = after ? this.entries.concat(f.entries) : f.entries;
         this.next = f.next;
+        this.snapshot = f.snapshot;
       } catch (e) {
         this.error = e.message;
       }
@@ -748,7 +1031,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     askDeleteFile(e) {
-      this.open({ kind: 'file', target: this.filesURL('files', this.join(e.key)), danger: true, title: 'Delete ' + (e.kind === 'link' ? 'link' : 'file') + '?', text: e.name, ok: 'Delete' });
+      this.open({ kind: 'file', target: this.filesURL('files', this.join(e.key)), danger: true, title: 'Delete ' + ({ link: 'link', dir: 'folder' }[e.kind] || 'file') + '?', text: e.name + (e.kind === 'dir' ? ' has to be empty.' : ''), ok: 'Delete' });
     },
 
     // ---- users
@@ -775,7 +1058,7 @@ document.addEventListener('alpine:init', () => {
       const names = ['*'].concat((this.buckets || []).map(b => b.name));
       for (const n of has.keys()) if (!names.includes(n)) names.push(n);
       this.userForm = {
-        key: u ? u.key : '', ui: u ? u.ui : '', had: u ? u.ui !== '' : false, password: '', name: u ? u.name : '', admin: u ? u.admin : false, uid: u ? u.uid : 0, gid: u ? u.gid : 0,
+        key: u ? u.key : '', was: u ? u.name : '', ui: u ? u.ui : '', had: u ? u.ui !== '' : false, password: '', name: u ? u.name : '', admin: u ? u.admin : false, uid: u ? u.uid : 0, gid: u ? u.gid : 0,
         rows: names.map((n, i) => ({ bucket: n, id: 'grant-' + i, label: n === '*' ? 'All buckets' : n, access: has.get(n) || 'none' })),
       };
       this.focus('u-name');
@@ -790,7 +1073,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     userTitle() {
-      return this.userForm.key ? 'Edit ' + this.userForm.key : 'New user';
+      return this.userForm.key ? 'Edit ' + this.userForm.was : 'New user';
     },
 
     passwordHint() {
@@ -891,7 +1174,7 @@ document.addEventListener('alpine:init', () => {
 
     open(ask) {
       this.error = this.notice = '';
-      this.ask = Object.assign({ title: '', text: '', ok: 'OK', kind: '', danger: false, target: null, value: 0, writes: 0, had: false }, ask);
+      this.ask = Object.assign({ title: '', text: '', ok: 'OK', kind: '', danger: false, target: null, value: 0, had: false, label: '', name: '', keep: '0' }, ask);
       document.getElementById('ask-dialog').showModal();
     },
 
@@ -904,12 +1187,8 @@ document.addEventListener('alpine:init', () => {
       return this.ask.kind === 'tags';
     },
 
-    asksCopies() {
-      return this.ask.kind === 'copies';
-    },
-
     async confirm() {
-      const { kind, target, value, writes, archiveRule, archiveDays } = this.ask;
+      const { kind, target, value, name, keep } = this.ask;
       this.closeAsk();
       await this.change(async () => {
         if (kind === 'drain') {
@@ -921,12 +1200,23 @@ document.addEventListener('alpine:init', () => {
         } else if (kind === 'tags') {
           await this.api('POST', 'api/servers/' + encodeURIComponent(target.id) + '/tags', { disk: target.disk, tags: value.split(/\s+/).filter(Boolean) });
           this.notice = 'Tags of ' + target.name + ' set.';
-        } else if (kind === 'copies') {
-          await this.api('PATCH', 'api/buckets/' + encodeURIComponent(target), { rule: value, writeCopies: Math.min(writes, this.total(value)), archive: this.archiveOf({ archiveRule, archiveDays }) });
-          this.notice = 'Copies of ' + target + ' set to ' + value + '.';
+        } else if (kind === 'snapshot') {
+          const x = await this.api('POST', this.bucketURL('/snapshots'), { name, keep: Number(keep) });
+          this.notice = 'Snapshot ' + x.name + ' made.';
+        } else if (kind === 'unsnapshot') {
+          await this.api('DELETE', this.bucketURL('/snapshots/' + encodeURIComponent(target)));
+          this.notice = 'Snapshot ' + target + ' deleted.';
+        } else if (kind === 'folder') {
+          await this.api('POST', target + '&name=' + encodeURIComponent(name));
+          this.notice = 'Folder ' + name + ' made.';
+        } else if (kind === 'restore') {
+          await this.api('POST', this.bucketURL('/restore'), { from: target, to: name });
+          this.notice = 'Restored as ' + name + '.';
         } else if (kind === 'bucket') {
           await this.api('DELETE', 'api/buckets/' + encodeURIComponent(target));
-          this.notice = 'Bucket ' + target + ' deleted.';
+          location.hash = '#/buckets';
+          this.buckets = null;
+          setTimeout(() => { this.notice = 'Bucket ' + target + ' deleted.'; }, 50);
         } else if (kind === 'file') {
           await this.api('DELETE', target);
           this.notice = 'Deleted.';
@@ -939,9 +1229,9 @@ document.addEventListener('alpine:init', () => {
         }
       });
       if (kind === 'drain' || kind === 'balance' || kind === 'tags') this.poll();
-      else if (kind === 'file') this.loadFiles();
+      else if (kind === 'file' || kind === 'folder') this.loadFiles();
+      else if (kind === 'snapshot' || kind === 'unsnapshot') this.loadSnapshots();
       else if (kind === 'user' || kind === 'token') this.loadUsers();
-      else this.loadBuckets();
     },
 
     async change(fn) {

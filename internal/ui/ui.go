@@ -149,6 +149,13 @@ func (s *server) handler() http.Handler {
 	api("GET /api/buckets/{bucket}/files", s.files)
 	api("DELETE /api/buckets/{bucket}/files", s.deleteFile)
 	api("GET /api/buckets/{bucket}/download", s.download)
+	api("PUT /api/buckets/{bucket}/files", s.upload)
+	api("POST /api/buckets/{bucket}/folders", s.makeFolder)
+	api("POST /api/buckets/{bucket}/restore", s.restore)
+	api("GET /api/buckets/{bucket}/snapshots", s.snapshots)
+	api("POST /api/buckets/{bucket}/snapshots", s.takeSnapshot)
+	api("PUT /api/buckets/{bucket}/snapshots", s.setSchedule)
+	api("DELETE /api/buckets/{bucket}/snapshots/{name}", s.deleteSnapshot)
 	api("GET /api/users", s.users)
 	api("POST /api/users", s.createUser)
 	api("PATCH /api/users/{key}", s.updateUser)
@@ -208,7 +215,10 @@ func csrf(next http.Handler) http.Handler {
 				return
 			}
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		// Only an upload is larger, which is read when it is known who sends it.
+		if r.Method != http.MethodPut || !strings.HasSuffix(r.URL.Path, "/files") {
+			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		}
 		next.ServeHTTP(w, r)
 	})
 }

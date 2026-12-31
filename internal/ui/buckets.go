@@ -31,6 +31,7 @@ type bucket struct {
 	Created  int64    `json:"created"`   // Unix ms
 	Chunk    uint32   `json:"chunkSize"` // 0 for the cluster's
 	Open     bool     `json:"open"`      // whoever asks may see its files
+	Schedule schedule `json:"schedule"`  // of its snapshots
 }
 
 var closed = &refusal{http.StatusForbidden, "Your account has no access to the files of this bucket."}
@@ -64,7 +65,7 @@ func toBucket(b *meta.Bucket) bucket {
 		i = &archive{meta.ShowGroups(x.Groups), x.After / 1e9}
 	}
 	return bucket{Name: b.Name, Copies: b.Copies, Rule: b.Copying(), Archive: i, Writes: b.Writes(), Items: b.Files, Bytes: b.Bytes, UID: b.UID, GID: b.GID,
-		FileMode: fmt.Sprintf("%04o", b.FileMode), DirMode: fmt.Sprintf("%04o", b.DirMode), Created: b.Created / 1e6, Chunk: b.ChunkSize}
+		FileMode: fmt.Sprintf("%04o", b.FileMode), DirMode: fmt.Sprintf("%04o", b.DirMode), Created: b.Created / 1e6, Chunk: b.ChunkSize, Schedule: toSchedule(b)}
 }
 
 func (s *server) buckets(w http.ResponseWriter, r *http.Request) error {
@@ -209,7 +210,7 @@ func (s *server) deleteBucket(w http.ResponseWriter, r *http.Request) error {
 	name := r.PathValue("bucket")
 	if err := s.c.DeleteBucket(ctx, name); err != nil {
 		if errors.Is(err, meta.Err(meta.NotEmpty)) {
-			return &refusal{http.StatusConflict, "Only an empty bucket can be deleted. Delete its files first."}
+			return &refusal{http.StatusConflict, "Only an empty bucket can be deleted. Delete its files and snapshots first."}
 		}
 		return err
 	}
@@ -242,8 +243,9 @@ type crumb struct {
 }
 
 type folder struct {
-	Crumbs  []crumb `json:"crumbs"`
-	Entries []entry `json:"entries"`
+	Snapshot string  `json:"snapshot"` // the one it is in, "" if it isn't in any
+	Crumbs   []crumb `json:"crumbs"`
+	Entries  []entry `json:"entries"`
 	// Next, when set, is what to pass as after for the rest.
 	Next string `json:"next"`
 }
@@ -336,6 +338,11 @@ func (s *server) files(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	out := folder{Crumbs: []crumb{}, Entries: []entry{}}
+	if at.Snap != 0 {
+		if out.Snapshot = "all"; len(names) > 1 {
+			out.Snapshot = shown(names[1])
+		}
+	}
 	path := ""
 	for _, n := range names {
 		if path != "" {
@@ -373,10 +380,18 @@ func (s *server) deleteFile(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if parent == nil || at.Kind == meta.Dir {
-		return bad("Only files and links can be deleted here.")
+	if parent == nil {
+		return bad("That is the bucket itself.")
 	}
 	name := names[len(names)-1]
+	if at.Kind == meta.Dir {
+		if err = s.c.Remove(ctx, parent.Ino, name, true); errors.Is(err, meta.Err(meta.NotEmpty)) {
+			return &refusal{http.StatusConflict, "Only an empty folder can be deleted here."}
+		} else if err == nil {
+			reply(w, http.StatusOK, struct{}{})
+		}
+		return err
+	}
 	// By path, as S3 does, folders that were only there for this file go too.
 	// Such a path has a limit that a folder made over NFS doesn't.
 	if len(path) <= 1024 && len(strings.Join(names, "/")) <= 1024 {
@@ -447,4 +462,73 @@ func disposition(name string) string {
 		return d
 	}
 	return "attachment"
+}
+
+// into is the folder that something is to be put in, and its name.
+func (s *server) into(ctx context.Context, r *http.Request) (*meta.Bucket, *meta.Inode, string, error) {
+	b, _, at, _, err := s.walk(ctx, r.PathValue("bucket"), r.URL.Query().Get("path"))
+	name := r.URL.Query().Get("name")
+	switch {
+	case err != nil:
+		return nil, nil, "", err
+	case at.Kind != meta.Dir:
+		return nil, nil, "", bad("That isn't a folder.")
+	case at.Snap != 0:
+		return nil, nil, "", meta.Err(meta.ReadOnly)
+	case !meta.ValidName(name) || !utf8.ValidString(name):
+		return nil, nil, "", bad("A name has up to 255 bytes and no slash.")
+	}
+	return b, at, name, nil
+}
+
+// upload makes a file of the request's body. One that is there is only replaced
+// with replace=1.
+func (s *server) upload(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context() // it takes as long as it takes
+	b, at, name, err := s.into(ctx, r)
+	if err != nil {
+		return err
+	}
+	req := &meta.PutObject{Bucket: b.Name, Parent: at.Ino, Path: name, UID: at.UID, GID: at.GID}
+	switch old, err := s.c.Lookup(ctx, at.Ino, name); {
+	case errors.Is(err, meta.Err(meta.NoEntry)):
+	case err != nil:
+		return err
+	case old.Kind == meta.Dir || r.URL.Query().Get("replace") != "1":
+		return &refusal{http.StatusConflict, "There is something with that name already."}
+	default:
+		req.Replace = old.Ino
+	}
+	x, err := s.c.Build(ctx, b, r.Body, false)
+	if err != nil {
+		return err
+	}
+	if r.ContentLength >= 0 && x.Size != r.ContentLength {
+		s.c.Discard(x)
+		return bad("The upload was cut off.")
+	}
+	req.ETag = x.ETag()
+	if _, err := s.c.Put(ctx, req, x); err != nil {
+		s.c.Discard(x)
+		return err
+	}
+	reply(w, http.StatusCreated, struct{}{})
+	return nil
+}
+
+func (s *server) makeFolder(w http.ResponseWriter, r *http.Request) error {
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
+	b, at, name, err := s.into(ctx, r)
+	if err != nil {
+		return err
+	}
+	if _, err := s.c.Make(ctx, &meta.Make{Parent: at.Ino, Name: name, Kind: meta.Dir, Mode: b.DirMode, UID: at.UID, GID: at.GID}); err != nil {
+		if errors.Is(err, meta.Err(meta.Exists)) {
+			return &refusal{http.StatusConflict, "There is something with that name already."}
+		}
+		return err
+	}
+	reply(w, http.StatusCreated, struct{}{})
+	return nil
 }

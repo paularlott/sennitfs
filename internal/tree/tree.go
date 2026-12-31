@@ -773,3 +773,40 @@ func (k *copier) single(ctx context.Context, x *item, why meta.Code) (*meta.Inod
 		return i, nil
 	}
 }
+
+// File copies one file or link into a folder, under a name that must be free.
+func File(ctx context.Context, c *client.Client, src, folder *meta.Inode, name string) error {
+	var why string
+	k := &copier{c: c, o: Options{Failed: func(_, s string) { why = s }}}
+	cs, err := c.ChunkSize(ctx)
+	if err != nil {
+		return err
+	}
+	k.cs = uint64(cs)
+	all, err := c.Buckets(ctx)
+	if err != nil {
+		return err
+	}
+	for _, b := range all {
+		if b.ID == folder.Bucket {
+			k.to = b
+		}
+	}
+	if k.to == nil {
+		return meta.Err(meta.NoBucket)
+	}
+	n, err := k.number(ctx)
+	if err != nil {
+		return err
+	}
+	err = k.send(ctx, []item{{meta.CopyItem{Ino: n, Parent: folder.Ino, Name: name, From: src.Ino, Attrs: k.attrs(src, nil, nil)}, name, src, nil}})
+	switch {
+	case err != nil:
+		return err
+	case k.r.Gone > 0:
+		return meta.Err(meta.NoEntry)
+	case why != "":
+		return &meta.Error{Code: meta.Exists, Text: why}
+	}
+	return nil
+}

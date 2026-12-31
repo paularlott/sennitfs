@@ -236,6 +236,18 @@ func seed(ctx context.Context, cl *client.Client) error {
 			return fmt.Errorf("%s: %w", f.path, err)
 		}
 	}
+	rules := []meta.SnapRule{{Every: int64(time.Hour), Keep: int64(48 * time.Hour)}, {Every: int64(24 * time.Hour), Keep: int64(30 * 24 * time.Hour)}}
+	if _, err := cl.SetSnapshots(ctx, &meta.SetSnapshots{Bucket: "media", Rules: &rules}); err != nil {
+		return err
+	}
+	for name, keep := range map[string]time.Duration{"before-cleanup": 0, time.Now().Format("2006-01-02_1504"): 48 * time.Hour} {
+		if _, err := cl.TakeSnapshot(ctx, &meta.TakeSnapshot{Bucket: "media", Name: name, Keep: int64(keep)}); err != nil {
+			return err
+		}
+	}
+	if err := cl.RemoveObject(ctx, &meta.RemoveObject{Bucket: "media", Path: "photos/readme.txt"}); err != nil {
+		return err
+	}
 	users := []meta.User{
 		{Name: "admin", Admin: true},
 		{Name: "backup job", UID: 1001, GID: 1001, Grants: []meta.Grant{{Bucket: "backups", Write: true}}},
