@@ -275,7 +275,7 @@ func createBucket(t *tx, r *CreateBucket) (any, *Error) {
 		r.DirMode = 0755
 	}
 	b := &Bucket{ID: uint32(t.newID()), Name: r.Name, Root: t.newIno(), Copies: where.Copies, Groups: where.Groups, Archive: where.Archive, WriteCopies: r.WriteCopies, Created: t.now,
-		FileMode: r.FileMode & 07777, DirMode: r.DirMode & 07777, UID: r.UID, GID: r.GID, ChunkSize: r.ChunkSize, Quota: r.Quota}
+		FileMode: r.FileMode & 07777, DirMode: r.DirMode & 07777, UID: r.UID, GID: r.GID, ChunkSize: r.ChunkSize, Quota: r.Quota, Posix: r.Posix}
 	t.in(b.ID)
 	t.save(key(kBucket, []byte(b.Name)), b)
 	t.put(key(kBucketID, be8(uint64(b.ID))), []byte(b.Name))
@@ -302,6 +302,9 @@ func updateBucket(t *tx, r *UpdateBucket) (any, *Error) {
 			return nil, errf(Invalid, "a quota of %d bytes", *r.Quota)
 		}
 		b.Quota = *r.Quota
+	}
+	if r.Posix != nil {
+		b.Posix = *r.Posix
 	}
 	t.in(b.ID)
 	t.save(key(kBucket, []byte(b.Name)), b)
@@ -573,10 +576,17 @@ func setAttr(t *tx, r *SetAttr) (any, *Error) {
 	if r.IfVersion != 0 && r.IfVersion != i.Version {
 		return nil, errf(Changed, "%d", r.Ino)
 	}
-	if !r.By.May(i, MayWrite) {
+	var by *Who
+	if b, ok := t.bucketByID(i.Bucket); ok {
+		var err *Error
+		if by, err = b.For(r.By); err != nil {
+			return nil, err
+		}
+	}
+	if !by.May(i, MayWrite) {
 		return nil, errf(Denied, "%d", r.Ino)
 	}
-	attrs := r.By.narrow(r.Attrs, i)
+	attrs := by.narrow(r.Attrs, i)
 	attrs.apply(i)
 	t.changed(i)
 	return i, nil
@@ -1115,12 +1125,16 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 			return nil, errf(Denied, "%s", r.Path)
 		}
 	}
-	if err := t.mayPut(r.By, p, names, isDir); err != nil {
+	by, err := b.For(r.By)
+	if err == nil {
+		err = t.mayPut(by, p, names, isDir)
+	}
+	if err != nil {
 		return nil, err
 	}
 	own := func() (uint32, uint32) {
-		if r.By != nil {
-			return r.By.Owner(p)
+		if by != nil {
+			return by.Owner(p)
 		}
 		if r.Inherit {
 			return p.UID, p.GID
@@ -1137,7 +1151,7 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 		if !ok {
 			uid, gid := own()
 			next = &Inode{Ino: t.newIno(), Bucket: b.ID, Kind: Dir, Mode: b.DirMode, UID: uid, GID: gid, Mtime: t.now, Implicit: true, ChunkSize: b.ChunkSize}
-			if r.By != nil {
+			if by != nil {
 				next.Mode |= p.Mode & 02000
 			}
 			t.link(p, n, next)
@@ -1163,7 +1177,7 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 			return nil, errf(Changed, "%s", r.Path)
 		}
 		p.Implicit = false
-		attrs := r.By.narrow(r.Attrs, p)
+		attrs := by.narrow(r.Attrs, p)
 		attrs.apply(p)
 		t.changed(p)
 		return p, nil
@@ -1227,7 +1241,7 @@ func putObject(t *tx, r *PutObject) (any, *Error) {
 		}
 		t.unlink(p, name, old)
 	}
-	attrs := r.By.narrow(r.Attrs, i)
+	attrs := by.narrow(r.Attrs, i)
 	attrs.apply(i)
 	i.ETag = r.ETag
 	t.link(p, name, i)
@@ -1247,6 +1261,10 @@ func removeObject(t *tx, r *RemoveObject) (any, *Error) {
 	if err != nil {
 		return nil, err
 	}
+	by, err := b.For(r.By)
+	if err != nil {
+		return nil, err
+	}
 	i, _ := t.inode(b.Root)
 	above := []*Inode{}
 	for _, n := range names {
@@ -1254,7 +1272,7 @@ func removeObject(t *tx, r *RemoveObject) (any, *Error) {
 		if i.Kind != Dir {
 			return nil, nil
 		}
-		if !r.By.May(i, MayExec) {
+		if !by.May(i, MayExec) {
 			return nil, errf(Denied, "%s", r.Path)
 		}
 		if i, ok = t.lookup(i.Ino, n); !ok {
@@ -1267,7 +1285,7 @@ func removeObject(t *tx, r *RemoveObject) (any, *Error) {
 	if isDir != (i.Kind == Dir) {
 		return nil, nil
 	}
-	if !r.By.mayTake(above[len(above)-1], i) {
+	if !by.mayTake(above[len(above)-1], i) {
 		return nil, errf(Denied, "%s", r.Path)
 	}
 	if r.IfMatch != "" && i.Tag() != r.IfMatch {
@@ -1279,7 +1297,7 @@ func removeObject(t *tx, r *RemoveObject) (any, *Error) {
 		return nil, nil
 	}
 	t.unlink(above[len(above)-1], names[len(names)-1], i)
-	for k := len(above) - 1; k > 0 && above[k].Implicit && t.emptyDir(above[k].Ino) && r.By.mayTake(above[k-1], above[k]); k-- {
+	for k := len(above) - 1; k > 0 && above[k].Implicit && t.emptyDir(above[k].Ino) && by.mayTake(above[k-1], above[k]); k-- {
 		t.unlink(above[k-1], above[k].Name, above[k])
 	}
 	return nil, nil
@@ -1297,7 +1315,11 @@ func startUpload(t *tx, r *StartUpload) (any, *Error) {
 		return nil, errf(Invalid, "path %q", r.Path)
 	}
 	if root, ok := t.inode(b.Root); ok {
-		if err := t.mayPut(r.By, root, names, false); err != nil {
+		by, err := b.For(r.By)
+		if err == nil {
+			err = t.mayPut(by, root, names, false)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}

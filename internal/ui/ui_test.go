@@ -235,7 +235,17 @@ func TestReadOnly(t *testing.T) {
 		r.ok("PATCH", "/api/users/EVE", body, nil)
 		r.cookie = eve
 	}
-	// With a uid, owner and mode count too.
+	// Where a bucket goes by owner and mode, those count too.
+	posix := func(on string) {
+		t.Helper()
+		r.cookie = admin
+		r.ok("PATCH", "/api/buckets/mine", `{"copies":1,"writeCopies":1,"posix":`+on+`}`, nil)
+		r.cookie = eve
+	}
+	posix("true")
+	if why := r.refused(403, "GET", "/api/buckets/mine/files", ""); !strings.Contains(why, "no user id") {
+		t.Error(why)
+	}
 	change(`{"name":"eve","ui":"read","uid":1000,"gids":[1000,5],"grants":[{"bucket":"mine"}]}`)
 	mode := func(path string, m uint32) {
 		t.Helper()
@@ -256,7 +266,7 @@ func TestReadOnly(t *testing.T) {
 	change(`{"name":"eve","ui":"write","uid":1000,"gids":[1000,5]}`)
 	r.cookie = admin
 	r.refused(400, "PATCH", "/api/users/EVE", `{"name":"eve","uid":0,"gids":[5]}`)
-	r.cookie = eve
+	posix("false")
 
 	change(`{"name":"eve","ui":"write"}`)
 	r.ok("GET", "/api/buckets/other/files", "", nil)

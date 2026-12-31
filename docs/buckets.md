@@ -11,6 +11,27 @@ sennit bucket delete photos            # only an empty one
 
 **A new bucket's top folder** belongs to root with mode 0755 unless you say otherwise, so ordinary users can't write there over a mount or NFS until you `chown` it.
 
+## Permissions
+
+What S3 and the web UI go by, set when a bucket is made or changed later:
+
+```bash
+sennit bucket set team --permissions posix
+```
+
+| | `bucket`, unless said otherwise | `posix` |
+| --- | --- | --- |
+| **Over S3 and in the web UI** | Who may use the bucket may use all files in it, as with other S3 storage | Owner, group and mode of files and folders count too, as on a mount |
+| **A new file belongs to** | The owner of the folder it is put in, at the top that of the bucket | The [user](users.md#uid-and-groups) who made it. A folder with setgid gives its group on |
+| **Users without a uid** | Like all others | Are refused, but for S3 admins |
+| **Mounts and NFS** | Owner, group and mode count | The same |
+
+- **S3 admins** and who may do everything in the web UI aren't checked, like root.
+- **A listing leaves out** what is in folders the user can't read. Asking for such a folder is refused.
+- **Uploads in parts** are seen only by the user who began them.
+- **Changing it** changes no file: each has its owner and mode in both. With `posix`, use `chown` and `chmod` as root on a mount to put right what was made before. With `bucket`, everybody with access to the bucket can open all of it over S3.
+- **Between people who mustn't see each other's files, use a bucket for each.** `posix` is for those who share one. It counts for S3 and the web UI. On a mount, root of that machine gets at everything the token may.
+
 ## Copies
 
 Each bucket says on how many machines its chunks are kept, and how many of those copies a write waits for:

@@ -1246,6 +1246,13 @@ func TestQuota(t *testing.T) {
 func TestOwners(t *testing.T) {
 	g, root := setup(t)
 	ctx := t.Context()
+	yes, no := true, false
+	posix := func(on *bool) {
+		if _, err := g.c.UpdateBucket(ctx, &meta.UpdateBucket{Name: "bkt", Posix: on}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	posix(&yes)
 	make := func(name string, uid uint32, gids ...uint32) *user {
 		return g.user(meta.User{Name: name, UID: uid, GIDs: gids, Grants: []meta.Grant{{Bucket: "bkt", Write: true}}})
 	}
@@ -1283,7 +1290,11 @@ func TestOwners(t *testing.T) {
 	anna.want(200, "PUT", "/bkt/home/a/b", nil, []byte("hers"))
 	is("home/a/b", 1000, 1000, 0644)
 	anna.want(200, "GET", "/bkt/home/a/b", nil, nil)
-	free.want(200, "GET", "/bkt/home/a/b", nil, nil) // only the bucket counts
+	free.fails(403, "AccessDenied", "GET", "/bkt/read/file", nil, nil) // without a uid
+	free.fails(403, "AccessDenied", "GET", "/bkt", nil, nil)
+	free.fails(403, "AccessDenied", "PUT", "/bkt/tmp/free", nil, []byte("x"))
+	free.fails(403, "AccessDenied", "DELETE", "/bkt/read/file", nil, nil)
+	free.fails(403, "AccessDenied", "POST", "/bkt/tmp/free?uploads", nil, nil)
 	ben.fails(403, "AccessDenied", "GET", "/bkt/home/a/b", nil, nil)
 	ben.fails(403, "AccessDenied", "GET", "/bkt/home/none", nil, nil)
 	ben.fails(403, "AccessDenied", "PUT", "/bkt/home/a/b", nil, []byte("x"))
@@ -1335,9 +1346,6 @@ func TestOwners(t *testing.T) {
 	if l, want := list(anna), "home/ home/a/b read/ read/file read/shut team/ team/new/f tmp/ tmp/copy"; l != want {
 		t.Errorf("anna sees %s\nwant %s", l, want)
 	}
-	if l := list(free); l != list(anna) {
-		t.Errorf("free sees %s", l)
-	}
 
 	// An upload in parts is its user's.
 	b := anna.want(200, "POST", "/bkt/tmp/parts?uploads", nil, nil).body
@@ -1345,4 +1353,14 @@ func TestOwners(t *testing.T) {
 	ben.fails(404, "NoSuchUpload", "PUT", "/bkt/tmp/parts?partNumber=1&uploadId="+id, nil, []byte("x"))
 	ben.fails(404, "NoSuchUpload", "DELETE", "/bkt/tmp/parts?uploadId="+id, nil, nil)
 	anna.want(204, "DELETE", "/bkt/tmp/parts?uploadId="+id, nil, nil)
+
+	// Without it the right to the bucket is all that counts.
+	posix(&no)
+	ben.want(200, "GET", "/bkt/home/a/b", nil, nil)
+	ben.want(200, "GET", "/bkt/read/shut", nil, nil)
+	ben.want(200, "PUT", "/bkt/home/bens", nil, []byte("x"))
+	is("home/bens", 1000, 1000, 0644) // of the folder's owner
+	if l := list(free); l != list(ben) || !strings.Contains(l, "home/a/b") {
+		t.Errorf("free sees %s", l)
+	}
 }

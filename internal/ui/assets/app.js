@@ -700,12 +700,12 @@ document.addEventListener('alpine:init', () => {
     newBucket() {
       this.error = this.notice = '';
       const machines = new Set(((this.status && this.status.servers) || []).map(s => s.machine)).size;
-      this.bucketForm = { was: '', name: '', rule: machines === 1 ? '1' : '2', writeCopies: 2, archiveRule: '', archiveDays: 7, quota: '', quotaUnit: '1000000000', chunkSize: '0', uid: 0, gid: 0, fileMode: '0644', dirMode: '0755' };
+      this.bucketForm = { was: '', name: '', rule: machines === 1 ? '1' : '2', writeCopies: 2, archiveRule: '', archiveDays: 7, quota: '', quotaUnit: '1000000000', permissions: 'bucket', chunkSize: '0', uid: 0, gid: 0, fileMode: '0644', dirMode: '0755' };
       this.openForm('bucket-dialog', 'b-name');
     },
 
     editBucket(b) {
-      this.bucketForm = { was: b.name, name: b.name, rule: b.rule, writeCopies: b.writeCopies, archiveRule: b.archive ? b.archive.rule : '', archiveDays: b.archive ? b.archive.after / 86400 : 7, ...this.inSize(b.quota) };
+      this.bucketForm = { was: b.name, name: b.name, rule: b.rule, writeCopies: b.writeCopies, archiveRule: b.archive ? b.archive.rule : '', archiveDays: b.archive ? b.archive.after / 86400 : 7, permissions: b.posix ? 'posix' : 'bucket', had: b.posix ? 'posix' : 'bucket', ...this.inSize(b.quota) };
       this.openForm('bucket-dialog', 'b-rule');
     },
 
@@ -715,7 +715,7 @@ document.addEventListener('alpine:init', () => {
 
     async saveBucket() {
       const f = this.bucketForm;
-      const body = { rule: f.rule, writeCopies: Math.min(f.writeCopies, this.total(f.rule)), archive: this.archiveOf(f), quota: Math.round((Number(f.quota) || 0) * f.quotaUnit) };
+      const body = { rule: f.rule, writeCopies: Math.min(f.writeCopies, this.total(f.rule)), archive: this.archiveOf(f), quota: Math.round((Number(f.quota) || 0) * f.quotaUnit), posix: f.permissions === 'posix' };
       const ok = await this.submit(() => {
         if (f.was) return this.api('PATCH', 'api/buckets/' + encodeURIComponent(f.was), body);
         return this.api('POST', 'api/buckets', Object.assign(body, { name: f.name, chunkSize: Number(f.chunkSize), uid: Number(f.uid), gid: Number(f.gid), fileMode: f.fileMode, dirMode: f.dirMode }));
@@ -730,6 +730,14 @@ document.addEventListener('alpine:init', () => {
     inSize(n) {
       const unit = [1e12, 1e9, 1e6].find((u) => n >= u && n % (u / 1000) === 0) || 1e6;
       return { quota: n ? n / unit : '', quotaUnit: String(unit) };
+    },
+
+    // What a change of them means for who uses the bucket now.
+    permissionsNote() {
+      const f = this.bucketForm;
+      if (!f.was || f.permissions === f.had) return '';
+      if (f.permissions === 'bucket') return 'Everybody with access to this bucket can then open all files in it over S3, whoever owns them.';
+      return 'Users without a user id are then refused at once, and the others by the owner and mode that files have now. To change those, use chown and chmod on a mount.';
     },
 
     quotaPercent(b) {

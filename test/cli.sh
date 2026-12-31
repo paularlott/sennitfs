@@ -80,6 +80,10 @@ no "bucket set, not a number" "has to begin with the number" bucket set one --co
 has "bucket set, quota" "" bucket set one --quota 5GB
 has "  in the list" "^one .* 4\.7 GiB " bucket list
 no "bucket set, not a size" "." bucket set one --quota lots
+has "bucket set, permissions" "" bucket set one --permissions posix
+has "  in the list" "^one .* posix " bucket list
+no "bucket set, no such permissions" "bucket or posix" bucket set one --permissions nfs
+has "bucket set, permissions back" "" bucket set one --permissions bucket
 has "bucket set, no quota" "" bucket set one --quota none
 disk1=$("$s" server list | awk '$1=="c1"{print $4}')
 has "server tag" "" server tag c1 dc=mel rack=1
@@ -157,16 +161,22 @@ no "send, a path here" "BUCKET:PATH" send $to /tmp cps:x
 has "bucket delete" "" bucket delete one
 no "bucket delete, again" "." bucket delete one
 
-has "user create" "^secret key" user create anna --read two,demo --write "*"
-has "  has its rights" "^anna .* - +- +two \(read\), demo \(read\), \* \(write\)" user list
+has "user create" "^secret key" user create anna --uid 1000 --gid 1000,50 --read two,demo --write "*"
+has "  has its rights" "^anna .* 1000:1000,50 +- +- +two \(read\), demo \(read\), \* \(write\)" user list
 head -c 30 /dev/urandom | base64 >"$tmp/secret"
+has "user access, the ids stay" "" user access anna --read two
+has "  as they were" "^anna .* 1000:1000,50 +- +- +two" user list
+no "user access, groups alone" "needs a uid" user access anna --read two --uid 0 --gid 5
+has "user access, no ids" "" user access anna --read two --uid 0
+has "  are gone" "^anna +[A-Z0-9]+ +- +- +- +two" user list
+no "user access, no number" "it is a number" user access anna --uid anna
 has "user create, own key and secret" "^access key +SENNITCLITEST" user create ben --admin --key SENNITCLITEST --secret-file "$tmp/secret"
 if echo "$out" | grep -q secret; then fail "  doesn't show the secret"; else ok "  doesn't show the secret"; fi
 has "  is an admin" "^ben +SENNITCLITEST .* admin" user list
 : >"$tmp/empty"
 no "user create, empty secret" "has nothing in it" user create carl --secret-file "$tmp/empty"
 has "user access" "" user access SENNITCLITEST --read two
-has "  replaces all rights" "^ben +SENNITCLITEST +- +- +two \(read\)$" user list
+has "  replaces all rights" "^ben +SENNITCLITEST +- +- +- +two \(read\)$" user list
 no "user access, unknown" "no user has" user access NOBODY --admin
 echo "a password for this" >"$tmp/password"
 has "user access, by name and with the web UI" "" user access ben --read two --ui read --password-file "$tmp/password"

@@ -25,6 +25,7 @@ type bucket struct {
 	Items    int64    `json:"items"`       // files, folders and links
 	Bytes    int64    `json:"bytes"`
 	Quota    uint64   `json:"quota"` // of bytes, 0 for none
+	Posix    bool     `json:"posix"` // S3 goes by owner and mode of files
 	UID      uint32   `json:"uid"`
 	GID      uint32   `json:"gid"`
 	FileMode string   `json:"fileMode"`
@@ -68,7 +69,7 @@ func toBucket(b *meta.Bucket) bucket {
 	if x := b.Archive; x != nil {
 		i = &archive{meta.ShowGroups(x.Groups), x.After / 1e9}
 	}
-	return bucket{Name: b.Name, Copies: b.Copies, Rule: b.Copying(), Archive: i, Writes: b.Writes(), Items: b.Files, Bytes: b.Bytes, Quota: b.Quota, UID: b.UID, GID: b.GID,
+	return bucket{Name: b.Name, Copies: b.Copies, Rule: b.Copying(), Archive: i, Writes: b.Writes(), Items: b.Files, Bytes: b.Bytes, Quota: b.Quota, Posix: b.Posix, UID: b.UID, GID: b.GID,
 		FileMode: fmt.Sprintf("%04o", b.FileMode), DirMode: fmt.Sprintf("%04o", b.DirMode), Created: b.Created / 1e6, Chunk: b.ChunkSize, Schedule: toSchedule(b)}
 }
 
@@ -124,6 +125,7 @@ func (s *server) createBucket(w http.ResponseWriter, r *http.Request) error {
 		DirMode  string   `json:"dirMode"`
 		Chunk    uint32   `json:"chunkSize"`
 		Quota    uint64   `json:"quota"`
+		Posix    bool     `json:"posix"`
 	}
 	if err := input(r, &in); err != nil {
 		return err
@@ -165,7 +167,7 @@ func (s *server) createBucket(w http.ResponseWriter, r *http.Request) error {
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
 	b, err := s.c.CreateBucket(ctx, &meta.CreateBucket{Name: in.Name, Copies: n, Groups: groups, Archive: archiving, WriteCopies: in.Writes, UID: in.UID, GID: in.GID,
-		FileMode: fm, DirMode: dm, ChunkSize: in.Chunk, Quota: in.Quota})
+		FileMode: fm, DirMode: dm, ChunkSize: in.Chunk, Quota: in.Quota, Posix: in.Posix})
 	if err != nil {
 		return err
 	}
@@ -181,6 +183,7 @@ func (s *server) updateBucket(w http.ResponseWriter, r *http.Request) error {
 		Writes  int      `json:"writeCopies"`
 		Archive *archive `json:"archive"` // as it is if it isn't given
 		Quota   *uint64  `json:"quota"`   // so is this
+		Posix   *bool    `json:"posix"`   // and this
 	}
 	if err := input(r, &in); err != nil {
 		return err
@@ -201,7 +204,7 @@ func (s *server) updateBucket(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
-	b, err := s.c.UpdateBucket(ctx, &meta.UpdateBucket{Name: r.PathValue("bucket"), Copies: in.Copies, Groups: groups, Archive: archiving, WriteCopies: in.Writes, Quota: in.Quota})
+	b, err := s.c.UpdateBucket(ctx, &meta.UpdateBucket{Name: r.PathValue("bucket"), Copies: in.Copies, Groups: groups, Archive: archiving, WriteCopies: in.Writes, Quota: in.Quota, Posix: in.Posix})
 	if err != nil {
 		return err
 	}
@@ -298,10 +301,22 @@ func modeString(i *meta.Inode) string {
 	return string(b)
 }
 
+// holds is Bucket.For, with an error as it is told here.
+func holds(b *meta.Bucket, by *meta.Who) (*meta.Who, error) {
+	w, err := b.For(by)
+	if err != nil {
+		return nil, &refusal{http.StatusForbidden, "This bucket goes by owner and mode of files, and your account has no user id."}
+	}
+	return w, nil
+}
+
 // walk finds what a path in a bucket names, "" for the bucket's root, and the
 // folder it is in. Who asks has to be allowed to do with it what they need.
 func (s *server) walk(ctx context.Context, by *meta.Who, need uint32, name, path string) (b *meta.Bucket, parent, at *meta.Inode, names []string, err error) {
 	if b, err = s.c.Bucket(ctx, name); err != nil {
+		return
+	}
+	if by, err = holds(b, by); err != nil {
 		return
 	}
 	if at, err = s.c.Inode(ctx, b.Root); err != nil {
@@ -542,7 +557,7 @@ func (s *server) makeFolder(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	uid, gid, mode := at.UID, at.GID, b.DirMode
-	if w := whoAsks(r).who(); w != nil {
+	if w, _ := b.For(whoAsks(r).who()); w != nil {
 		uid, gid = w.Owner(at)
 		mode |= at.Mode & 02000
 	}

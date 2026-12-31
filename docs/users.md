@@ -16,10 +16,23 @@ sennit user access anna --write photos       # from now on this and nothing else
 | Control | `--control` with `token` | The token may also look after the cluster on the command line. **That includes making users and keys, so in effect it is everything** |
 
 - **All of it is in the web UI too**, under Users.
-- **Who owns their files:** made over S3 or uploaded in the web UI, a file belongs to the owner of the folder it is put in, at the top that of the bucket (`sennit bucket create --uid 1000 --gid 1000`). A program that sends `x-amz-meta-uid` and `-gid`, as rclone does with `--metadata`, sets another. A mount and NFS give each file the uid of who makes it on that machine, as on any disk.
+- **Which files:** all in their buckets, unless the bucket has [POSIX permissions](buckets.md#permissions). Then owner, group and mode count too, and the user needs a uid.
 - **Rights change at once** for tokens, within 2 seconds in the web UI and within 30 over S3, without a new token or signing in again. Deleting a user ends the token as well.
 - **Secret key, made up password and token are shown once.** A user has one token: a new one ends the one before. For machines that should be shut out one by one, make a user for each, or [keys](keys.md).
 - **The account in `[ui]`** is separate from these, and works also while no master is active. Leave out its password to have only users. There is no password unless one is set.
+
+## Uid and groups
+
+```bash
+sennit user create anna --write team --uid 1000 --gid 1000,50
+```
+
+- **Only for buckets with [POSIX permissions](buckets.md#permissions).** S3 and the web UI go by them there, and what the user makes belongs to them.
+- **Up to 16 groups.** The first is that of new files. Without `--gid` it is the same number as the uid.
+- `user access` leaves both as they are unless given. `--uid 0` takes them away.
+- **A mount doesn't use them:** there, people have the uid they have on that machine, and its root is root. So give a token only for buckets whose files all may be seen by who runs the machine.
+
+## Other commands
 
 ```bash
 sennit user list

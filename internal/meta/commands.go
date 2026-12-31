@@ -100,6 +100,7 @@ type (
 		Groups  []Group    `msgpack:"gs,omitempty"`
 		Archive *Archiving `msgpack:"id,omitempty"`
 		Quota   uint64     `msgpack:"q,omitempty"`
+		Posix   bool       `msgpack:"px,omitempty"`
 	} // Bucket
 	UpdateBucket struct { // what is 0 or nil stays as it is
 		Name        string     `msgpack:"n"`
@@ -108,6 +109,7 @@ type (
 		Groups      []Group    `msgpack:"gs,omitempty"`
 		Archive     *Archiving `msgpack:"id,omitempty"` // with no groups for none
 		Quota       *uint64    `msgpack:"q,omitempty"`  // 0 for none
+		Posix       *bool      `msgpack:"px,omitempty"`
 	} // Bucket
 	DeleteBucket struct {
 		Name string `msgpack:"n"`

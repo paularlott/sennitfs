@@ -63,17 +63,20 @@ func (rq *request) upload() (*meta.UploadReply, error) {
 	if err != nil {
 		return nil, noUpload(err)
 	}
-	if u.Bucket != rq.bucket || u.Upload.Path != rq.object || !rq.sees(u.Upload) {
+	b, err := rq.s.c.Bucket(rq.ctx, rq.bucket)
+	if err != nil {
+		return nil, err
+	}
+	if u.Bucket != rq.bucket || u.Upload.Path != rq.object || !rq.sees(b, u.Upload) {
 		return nil, errNoSuchUpload
 	}
 	return u, nil
 }
 
-// sees says whether an upload is the user's business: one with a uid has only
-// their own, as the folders of the others may be closed to them.
-func (rq *request) sees(u *meta.Upload) bool {
-	w := rq.user.Who()
-	return w == nil || w.All || u.Key == rq.user.Key
+// sees says whether an upload is the user's business. In a bucket that goes by
+// owner and mode only their own are, as others' folders may be closed to them.
+func (rq *request) sees(b *meta.Bucket, u *meta.Upload) bool {
+	return !b.Posix || rq.user.Admin || u.Key == rq.user.Key
 }
 
 func noUpload(err error) error {
@@ -412,6 +415,10 @@ func (rq *request) listUploads() error {
 	if err != nil {
 		return err
 	}
+	b, err := rq.s.c.Bucket(rq.ctx, rq.bucket)
+	if err != nil {
+		return err
+	}
 	l, err := rq.s.c.Uploads(rq.ctx, rq.bucket)
 	if err != nil {
 		return err
@@ -437,7 +444,7 @@ func (rq *request) listUploads() error {
 		Uploads            []upload `xml:"Upload"`
 	}{Xmlns: xmlns, Bucket: rq.bucket, KeyMarker: enc(key), UploadIdMarker: id, Prefix: enc(prefix), EncodingType: encoding, MaxUploads: most}
 	for _, u := range l {
-		if !rq.sees(u) || !strings.HasPrefix(u.Path, prefix) || u.Path < key || u.Path == key && key != "" && (id == "" || u.ID <= id) {
+		if !rq.sees(b, u) || !strings.HasPrefix(u.Path, prefix) || u.Path < key || u.Path == key && key != "" && (id == "" || u.ID <= id) {
 			continue
 		}
 		if len(out.Uploads) == most {

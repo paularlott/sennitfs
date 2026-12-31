@@ -171,7 +171,7 @@ func access() []cli.Flag {
 		&cli.StringFlag{Name: "read", Usage: "buckets to read, by comma; \"*\" for all"},
 		&cli.StringFlag{Name: "write", Usage: "buckets to read and write, by comma; \"*\" for all"},
 		&cli.StringFlag{Name: "ui", Usage: "web UI: read for looking only, write for everything there; none unless given"},
-		&cli.StringFlag{Name: "uid", Usage: "uid that S3 and the web UI hold them to, by owner and mode of files and folders, and that owns what they make there; 0 for none, when only the bucket counts"},
+		&cli.StringFlag{Name: "uid", Usage: "uid in buckets with POSIX permissions: S3 and the web UI go by it there, and it owns what they make; 0 for none"},
 		&cli.StringFlag{Name: "gid", Usage: "their groups, by comma, at most 16; the first is that of new files. The same as --uid unless given with it"},
 	}
 }

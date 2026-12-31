@@ -203,7 +203,7 @@ A folder's link count is 1, as in btrfs, which says that the folders in it aren'
 Each has uid, gid, mode, size, mtime, ctime, a version, S3 user metadata and content type. The version is the index of the log entry that last changed it, so it only goes up, and never repeats. The time of the last access is what somebody set, or else that of the last change: reading doesn't change it.
 
 - **NFS:** all are real. New files belong to the user making them, as the client says (AUTH_SYS). The **server** checks permissions. A Linux client doesn't do it all by itself: tried without, any user could `chmod` another's file.
-- **S3:** new files belong to the owner of the folder they are put in, and get the bucket's default modes. `x-amz-meta-uid`, `-gid`, `-mode` and `-mtime`, the names `rclone` and `s3fs` use, set and show the real attributes.
+- **S3:** new files belong to the owner of the folder they are put in, or in a bucket with POSIX permissions to the user, whom the masters then check by owner, group and mode in the same step as the change, and get the bucket's default modes. `x-amz-meta-uid`, `-gid`, `-mode` and `-mtime`, the names `rclone` and `s3fs` use, set and show the real attributes.
 
 ### Chunks
 

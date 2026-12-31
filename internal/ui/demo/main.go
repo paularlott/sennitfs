@@ -199,7 +199,7 @@ func seed(ctx context.Context, cl *client.Client) error {
 	buckets := []meta.CreateBucket{
 		{Name: "backups", Copies: 3, Groups: []meta.Group{{N: 2, Any: [][]string{{"ssd"}}}, {N: 1, Any: [][]string{{"dc=mel", "hdd"}}}},
 			Archive: &meta.Archiving{Groups: []meta.Group{{N: 3, Any: [][]string{{"hdd"}}}}}},
-		{Name: "media", Copies: 2, Quota: 5e9, UID: 1000, GID: 1000},
+		{Name: "media", Copies: 2, Quota: 5e9, Posix: true, UID: 1000, GID: 1000},
 		{Name: "scratch", Copies: 1, UID: 1000, GID: 100, FileMode: 0664, DirMode: 02775},
 	}
 	for _, b := range buckets {
@@ -251,7 +251,7 @@ func seed(ctx context.Context, cl *client.Client) error {
 	users := []meta.User{
 		{Name: "admin", Admin: true},
 		{Name: "backup job", UID: 1000, GIDs: []uint32{1000, 50}, Grants: []meta.Grant{{Bucket: "backups", Write: true}}},
-		{Name: "viewer", UI: meta.UIRead, Grants: []meta.Grant{{Bucket: "media"}}},
+		{Name: "viewer", UID: 1001, GIDs: []uint32{1001}, UI: meta.UIRead, Grants: []meta.Grant{{Bucket: "media"}}},
 		{Name: "media player", Grants: []meta.Grant{{Bucket: "media"}, {Bucket: "scratch", Write: true}}},
 	}
 	for _, u := range users {

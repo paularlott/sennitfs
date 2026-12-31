@@ -166,6 +166,9 @@ type Bucket struct {
 	// Quota is how many bytes its files may have, each counted once however many
 	// copies there are, and 0 for any. Snapshots don't count.
 	Quota uint64 `msgpack:"q,omitempty"`
+	// Posix has S3 and the web UI go by owner, group and mode of files, see Who.
+	// Without it a user's right to the bucket is enough there.
+	Posix bool `msgpack:"px,omitempty"`
 
 	// Filled when read.
 	Files int64 `msgpack:"f,omitempty"`

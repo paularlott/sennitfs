@@ -90,6 +90,10 @@ func (v *View) path(q *QPath) (*Inode, error) {
 	if !ok {
 		return nil, errf(NoBucket, "%s", bucket)
 	}
+	by, e := b.For(q.By)
+	if e != nil {
+		return nil, e
+	}
 	names, isDir, e := SplitPath(path)
 	if e != nil {
 		return nil, errf(NoEntry, "%s", path)
@@ -100,7 +104,7 @@ func (v *View) path(q *QPath) (*Inode, error) {
 		if i == nil || i.Kind != Dir {
 			return nil, errf(NoEntry, "%s", path)
 		}
-		if !q.By.May(i, MayExec) {
+		if !by.May(i, MayExec) {
 			return nil, errf(Denied, "%s", path)
 		}
 		parent = i.Ino
@@ -111,7 +115,7 @@ func (v *View) path(q *QPath) (*Inode, error) {
 	if isDir != (i.Kind == Dir) || i.Kind != Dir && i.Kind != File || isDir && i.Implicit {
 		return nil, errf(NoEntry, "%s", path)
 	}
-	if !q.By.May(i, q.Need) {
+	if !by.May(i, q.Need) {
 		return nil, errf(Denied, "%s", path)
 	}
 	v.t.shows(i.Ino)
@@ -187,6 +191,10 @@ func (v *View) list(bucket, prefix, delimiter, after string, max int, by *Who) (
 	}
 	if delimiter != "" && delimiter != "/" {
 		return nil, errf(Invalid, "delimiter %q", delimiter)
+	}
+	by, e := b.For(by)
+	if e != nil {
+		return nil, e
 	}
 	l := &Listing{}
 	if max <= 0 {

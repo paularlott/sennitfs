@@ -398,12 +398,13 @@
       <p class="empty" x-show="!bucket && !error">Loading.</p>
       <template x-if="bucket">
         <section class="card">
-          <div class="head"><h2>Copies, archiving and quota</h2><button class="btn push" type="button" @click="editBucket(bucket)">Edit</button></div>
+          <div class="head"><h2>Copies, archiving, quota and permissions</h2><button class="btn push" type="button" @click="editBucket(bucket)">Edit</button></div>
           <dl class="counts facts">
             <div><dt>Copies</dt><dd class="any" x-text="bucket.rule"></dd></div>
             <div><dt>A write waits for</dt><dd x-text="bucket.writeCopies === 1 ? '1 copy' : bucket.writeCopies + ' copies'"></dd></div>
             <div><dt>Archive</dt><dd class="any" x-text="archiveFact()"></dd></div>
             <div><dt>Quota</dt><dd x-text="quotaFact(bucket)"></dd></div>
+            <div><dt>Permissions over S3</dt><dd x-text="bucket.posix ? 'POSIX: owner, group and mode' : 'Bucket: all files in it'"></dd></div>
           </dl>
         </section>
       </template>
@@ -500,6 +501,14 @@
       </div>
       <span class="hint" id="b-quota-hint">How large its files may get together. Each counts once, however many copies there are, and snapshots don’t count.</span>
     </div>
+    <label class="field">Permissions over S3 and here
+      <select aria-describedby="b-posix-hint" x-model="bucketForm.permissions">
+        <option value="bucket">Bucket: who may use it may use all files in it</option>
+        <option value="posix">POSIX: owner, group and mode of files count too</option>
+      </select>
+      <span class="hint" id="b-posix-hint">With POSIX, users need a user id to use the bucket. Mounts and NFS always go by owner and mode.</span>
+    </label>
+    <p class="note" role="status" x-text="permissionsNote()"></p>
     <p class="hint" x-show="bucketForm.was">Changing copies moves data.</p>
     <template x-if="!bucketForm.was">
       <div class="stack">
@@ -529,7 +538,7 @@
               <input type="text" required pattern="[0-7]{3,4}" title="Three or four digits from 0 to 7" inputmode="numeric" x-model="bucketForm.dirMode">
             </label>
           </div>
-          <p class="hint gap-top">Files uploaded here or over S3 belong to the owner of the folder they are put in. These are for the top one.</p>
+          <p class="hint gap-top">Files uploaded here or over S3 belong to the owner of the folder they are put in, or with POSIX permissions to the user. These are for the top one.</p>
         </details>
       </div>
     </template>
@@ -570,7 +579,7 @@
         <input type="text" inputmode="numeric" autocomplete="off" pattern="\s*[0-9]+(\s*[, ]\s*[0-9]+)*\s*" title="Numbers, by comma" placeholder="the same as the user id" aria-describedby="u-ids" x-model="userForm.gids">
       </label>
     </div>
-    <p class="hint" id="u-ids">With a user id, S3 goes by owner, group and mode of files and folders, as a mount does, and new files are theirs. With none, only the buckets below count, and a new file belongs to the owner of its folder. Up to 16 groups; the first is that of new files.</p>
+    <p class="hint" id="u-ids">Only for buckets with POSIX permissions, and needed there: S3 then goes by owner, group and mode of files, and new files are theirs. Up to 16 groups; the first is that of new files.</p>
     <fieldset x-show="!userForm.admin">
       <legend class="strong gap">Buckets, over S3 and with the token</legend>
       <div class="grid2">

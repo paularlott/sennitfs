@@ -13,8 +13,9 @@ const (
 )
 
 // Who is the user that a request is made for, by the ids that files know them
-// by. The masters then hold them to owner, group and mode as a mount does. With
-// none, nothing is checked, and what is made belongs to whoever the folder does.
+// by. In a bucket that goes by those (Bucket.Posix) the masters hold them to
+// owner, group and mode as a mount does. With none, and in other buckets, nothing
+// is checked, and what is made belongs to whoever the folder does.
 type Who struct {
 	UID  uint32   `msgpack:"u"`
 	GIDs []uint32 `msgpack:"g"` // the first is that of new files
@@ -22,12 +23,22 @@ type Who struct {
 	All bool `msgpack:"a,omitempty"`
 }
 
-// Who returns the user as files know them, nil for one without a uid.
-func (u *User) Who() *Who {
-	if u.UID == 0 || len(u.GIDs) == 0 {
-		return nil
+// Who returns the user as files know them. One without a uid has none there.
+func (u *User) Who() *Who { return &Who{UID: u.UID, GIDs: u.GIDs, All: u.Admin} }
+
+// For returns who a request for something in a bucket is held to: nobody unless
+// the bucket goes by owner and mode. Then a user has to have a uid, as they
+// could get around the checks by not having one, or may do everything.
+func (b *Bucket) For(w *Who) (*Who, *Error) {
+	switch {
+	case w == nil || !b.Posix:
+		return nil, nil
+	case w.UID != 0 && len(w.GIDs) > 0:
+		return w, nil
+	case w.All:
+		return nil, nil
 	}
-	return &Who{UID: u.UID, GIDs: u.GIDs, All: u.Admin}
+	return nil, errf(Denied, "bucket %s goes by owner and mode, and the user has no uid", b.Name)
 }
 
 // ids checks the uid and groups of a user, 0 and 0 being none.
