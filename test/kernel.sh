@@ -101,9 +101,12 @@ for n in range(1, 60):
 for n in range(20):
     stat(A + f'n{n}'); open(B + f'n{n}', 'w').write('x')
     sees('made', lambda: stat(A + f'n{n}') is not None)
+for n in range(40):
+    os.listdir(A); os.listdir(A); open(B + f'l{n}', 'w').close(); sees('new one listed', lambda: f'l{n}' in os.listdir(A))
+    os.listdir(A); os.unlink(B + f'l{n}'); sees('removed one not listed', lambda: f'l{n}' not in os.listdir(A))
 print('seen'); print('note longest, in ms:', ', '.join(f'{k} {v*1000:.0f}' for k, v in worst.items()), file=sys.stderr)
 P
-is "written, mode, replaced, removed and made are seen" "$(python3 sees.py)" seen
+is "written, mode, replaced, removed, made and listed are seen" "$(python3 sees.py)" seen
 
 # Much at once from there, while all is looked at here. Then both are the same.
 cat >churn.py <<'P'

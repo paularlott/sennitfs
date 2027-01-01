@@ -320,9 +320,10 @@ So a gateway that hangs holds up nobody, and after a second it uses nothing from
 
 With one of 16 clients hanging the longest change took 9 ms, and 1.1 s before.
 
-**The kernel of a machine with a mount** keeps names and attributes too, and then the mount isn't even asked. An `rsync` of 60,000 files with nothing to copy took 0.15 s that way and 1.5 s without.
+**The kernel of a machine with a mount** keeps names and attributes too, and then the mount isn't even asked. In a virtual machine, an `rsync` of 60,000 files in 2,400 folders with nothing to copy took 0.15 s that way and 1.5 s without. With 123,000 files in 19,000 folders it was 2.0 s and 6.0 s: what is left is mostly folders' names.
 
 - It may keep a file's for 10 minutes, but only what the mount has in memory as well. So the mount knows what to have it forget: what another machine changed, a few ms later; a folder that another mount takes; what has no room in memory any more; and **everything once contact with the masters is lost**.
+- It keeps what a folder lists as well, and uses that again while the folder's version is the one it had when the list was begun.
 - It is told of a name twice, a second apart, as an answer that was on its way the first time could bring the old one back.
 - After a lock was given by the masters, the kernel has been told all there was to tell before the program goes on.
 - That a name isn't there it believes for a second only, and so what folders are called. To have it forget a folder's name would take it away from programs that are in there.

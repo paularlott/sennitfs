@@ -74,6 +74,7 @@ type Mount struct {
 	mu sync.Mutex
 	// pages has the version of the content that the kernel has pages of.
 	pages map[uint64]uint64
+	lists map[uint64]listed // the same for folders
 	// tell is for the kernel, which has to forget it, and left what it is being told
 	// of now, a round at a time. The value says whether that goes for content too.
 	tell, left map[note]bool
@@ -83,6 +84,12 @@ type Mount struct {
 	// telling is what it is being told of, and toldIt is closed after that.
 	telling note
 	toldIt  chan struct{}
+}
+
+// listed is a folder as it was when the kernel began to list it, and when that was.
+type listed struct {
+	version uint64
+	at      time.Time
 }
 
 type note struct {
@@ -156,7 +163,7 @@ func newMount(c *client.Client, o MountOptions, ready func(*Mount)) (*Mount, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Mount{RawFileSystem: fuse.NewDefaultRawFileSystem(), c: c, log: o.Logger, ctx: ctx, cancel: cancel,
-		at: o.At, id: "mount " + strconv.FormatInt(time.Now().UnixNano(), 36), pages: map[uint64]uint64{}, tell: map[note]bool{}, round: make(chan struct{}), other: o.other, jobs: make(chan struct{}, 4), roots: make(chan struct{}, 4), theirs: map[uint32]*theirs{}, targets: map[string]target{}, told: make(chan struct{}, 1)}
+		at: o.At, id: "mount " + strconv.FormatInt(time.Now().UnixNano(), 36), pages: map[uint64]uint64{}, lists: map[uint64]listed{}, tell: map[note]bool{}, round: make(chan struct{}), other: o.other, jobs: make(chan struct{}, 4), roots: make(chan struct{}, 4), theirs: map[uint32]*theirs{}, targets: map[string]target{}, told: make(chan struct{}, 1)}
 	m.locks = newLocks(ctx, c, o.Logger)
 	m.data = newStore(ctx, c, o.Logger, o.MaxDirty, m.locks.held)
 	m.data.saved = m.saved
@@ -298,6 +305,7 @@ func (m *Mount) Touched(kind meta.KeyKind, ino uint64, name string) {
 	defer m.mu.Unlock()
 	if name == "" {
 		delete(m.pages, ino)
+		delete(m.lists, ino)
 	}
 	m.toTell(note{ino, name}, true)
 }
@@ -1274,7 +1282,29 @@ func (m *Mount) SessionLost() {
 func (m *Mount) OpenDir(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut) fuse.Status {
 	defer tOpenDir.Since(time.Now())
 	out.Fh = m.next.Add(1)
-	m.handles.Store(out.Fh, &handle{ino: m.ino(in.NodeId)})
+	ino := m.ino(in.NodeId)
+	m.handles.Store(out.Fh, &handle{ino: ino})
+	// The kernel may keep the list, and use the one it has if the folder is as it
+	// was when that was begun. Files' attributes come with a new one, so it gets
+	// one before those are too old.
+	if _, _, attrs := m.keeps(ino); !attrs {
+		return fuse.OK
+	}
+	i := m.c.Remembered(ino)
+	if i == nil {
+		return fuse.OK
+	}
+	out.OpenFlags |= fuse.FOPEN_CACHE_DIR
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if l := m.lists[ino]; l.version == i.Version && time.Since(l.at) < client.KeepsFor {
+		out.OpenFlags |= fuse.FOPEN_KEEP_CACHE
+		return fuse.OK
+	}
+	if len(m.lists) > 1_000_000 {
+		clear(m.lists)
+	}
+	m.lists[ino] = listed{i.Version, time.Now()}
 	return fuse.OK
 }
 
