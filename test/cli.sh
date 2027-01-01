@@ -107,8 +107,8 @@ no "bucket set, versions of locked ones" "lock" bucket set old1 --versioning sus
 no "bucket set, no such lock" "." bucket set old1 --object-lock forever
 has "bucket delete-versions" "^0 deleted" bucket delete-versions old1
 has "bucket lifecycle, none" "nothing is deleted" bucket lifecycle old1
-has "bucket lifecycle" "^tmp/ .*delete after 7 days" bucket lifecycle old1 --prefix tmp/ --expire 7d --uploads 3d
-has "bucket lifecycle, one more" "^all .*after 90 days but for the newest 3" bucket lifecycle old1 --old-versions 90d --keep 3
+has "bucket lifecycle" "^tmp/ .*delete files after 7 days" bucket lifecycle old1 --prefix tmp/ --expire 7d --uploads 3d
+has "bucket lifecycle, one more" "^all .*after 90 days except the newest 3" bucket lifecycle old1 --old-versions 90d --keep 3
 no "bucket lifecycle, nothing said" "what is deleted, and when" bucket lifecycle old1 --rule x --keep 3
 no "bucket lifecycle, no such rule" "no rule" bucket lifecycle old1 --remove none
 has "bucket lifecycle --remove" "^all " bucket lifecycle old1 --remove tmp/

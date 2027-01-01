@@ -5,7 +5,7 @@ Rules for a bucket, by which files and old versions are deleted when their time 
 ```bash
 sennit bucket lifecycle logs --expire 30d                              # all files, 30 days old
 sennit bucket lifecycle photos --prefix tmp/ --expire 7d --uploads 3d  # one more rule, for tmp/
-sennit bucket lifecycle photos --old-versions 90d --keep 3             # old versions, but for the newest 3 of each
+sennit bucket lifecycle photos --old-versions 90d --keep 3             # old versions, except the newest 3 of each
 sennit bucket lifecycle photos                                         # shows them
 sennit bucket lifecycle photos --remove tmp/
 ```

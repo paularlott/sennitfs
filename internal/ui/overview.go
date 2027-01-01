@@ -176,7 +176,7 @@ func summarise(st *meta.Status) *overview {
 		o.Balance.Drains = append(o.Balance.Drains, drain{d.Server, d.Disk, d.Left, d.Known, d.Copied})
 	}
 	if rp.Lost > 0 {
-		say(&bads, alerts.Lost+"/", "%s lost: in use, with no copy anywhere.", plural(rp.Lost, "chunk is", "chunks are"))
+		say(&bads, alerts.Lost+"/", "%s lost: still in use, but no copy is left.", plural(rp.Lost, "chunk is", "chunks are"))
 	}
 	if rp.Under > 0 {
 		say(&bads, alerts.Copies+"/", "%s too few copies.", plural(rp.Under, "chunk has", "chunks have"))
@@ -196,7 +196,7 @@ func summarise(st *meta.Status) *overview {
 		case m.Mode == "active":
 			active++
 		case strings.HasPrefix(m.Mode, "stopped"):
-			say(&bads, meta.Named(alerts.Master, m.ID), "Master %s no longer takes part: its log says why.", m.ID)
+			say(&bads, meta.Named(alerts.Master, m.ID), "Master %s has stopped taking part. See its log for the reason.", m.ID)
 		case m.Mode == "recovering":
 			say(&warns, "", "Master %s is recovering and doesn't count towards a majority.", m.ID)
 		}
@@ -209,7 +209,7 @@ func summarise(st *meta.Status) *overview {
 		say(&bads, alerts.Full+"/", "Nothing more can be written: %s.", st.Space.Full)
 	}
 	if st.Space.Waits != "" {
-		say(&bads, "", "Copies can't be made or moved: %s.", st.Space.Waits)
+		say(&bads, "", "Copies can't be created or moved: %s.", st.Space.Waits)
 	}
 	for _, x := range st.Space.Filling {
 		say(&warns, "", "Nearly full: %s.", x)
@@ -246,12 +246,12 @@ func summarise(st *meta.Status) *overview {
 		o.Servers = append(o.Servers, c)
 	}
 	if len(st.Servers) == 0 {
-		say(&warns, "", "No chunk server has joined, so no file can be stored.")
+		say(&warns, "", "There are no chunk servers yet, so no files can be stored.")
 	}
 	o.Single, o.OneHost = append([]string{}, st.Single()...), append([]string{}, st.OneHost()...)
 	if o.NewKey = []string{}; st.KeyChange != nil {
 		if o.NewKey = append(o.NewKey, st.KeyChange.Left()...); st.KeyChange.Done() {
-			o.NewKey = append(o.NewKey, "all have it, so the old one can go: sennit key rotate --finish")
+			o.NewKey = append(o.NewKey, "everything has it, so you can remove the old key: sennit key rotate --finish")
 		}
 	}
 	if st.Info.Maintenance {

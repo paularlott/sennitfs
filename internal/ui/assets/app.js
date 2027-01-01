@@ -44,7 +44,7 @@ function frame(id, p) {
     });
   }
   const g = box.g;
-  g.wait.textContent = p.at.length < 2 ? 'Collecting. The first points come within some seconds.' : '';
+  g.wait.textContent = p.at.length < 2 ? 'Collecting data. The first points appear in a few seconds.' : '';
   g.svg.replaceChildren();
   g.w = g.svg.clientWidth;
   g.h = g.svg.clientHeight;
@@ -126,9 +126,9 @@ function graph(id, p, series, show, least, clock) {
     flush();
   }
   times(g, left, right, g.h - 3, clock);
-  const value = v => (v === null ? 'not known' : show(v));
+  const value = v => (v === null ? 'unknown' : show(v));
   const last = p.at.length - 1;
-  g.svg.setAttribute('aria-label', last < 0 ? 'Nothing yet' : series.map(([name, l]) => name + ' now ' + value(l[last])).join(', ') + '. Arrow keys go through the values.');
+  g.svg.setAttribute('aria-label', last < 0 ? 'No data yet' : series.map(([name, l]) => name + ' now ' + value(l[last])).join(', ') + '. Use the arrow keys to step through the values.');
   pointer(g, p, xs, left, top, bottom, clock, i => series.map(([name, l, n]) => [name, value(l[i]), 'key-' + n]),
     (layer, i, x) => { for (const [, l, n] of series) if (l[i] !== null) layer.append(part('circle', { cx: x, cy: y(l[i]), r: 5, class: 'g-dot f' + n })); });
   g.show();
@@ -151,7 +151,7 @@ function strip(id, p, name, clock) {
   }
   times(g, 0, right, g.h - 3, clock);
   const last = p.at.length - 1;
-  g.svg.setAttribute('aria-label', last < 0 ? 'Nothing yet' : 'Health now: ' + name(p.health[last]));
+  g.svg.setAttribute('aria-label', last < 0 ? 'No data yet' : 'Health now: ' + name(p.health[last]));
   pointer(g, p, p.at.map(x), 0, 0, 24, clock, k => [['', name(p.health[k]), ['hk0', 'hk1', 'hk2', ''][p.health[k]]]]);
   g.show();
 }
@@ -251,14 +251,14 @@ document.addEventListener('alpine:init', () => {
         res = await fetch(url, opts);
         data = await res.json();
       } catch (e) {
-        if (!res) throw new Error('The UI server can’t be reached.');
+        if (!res) throw new Error('Can’t reach the web UI server.');
       }
       if (res.status === 401 && url !== 'api/login') {
         this.toLogin();
-        throw new Error('Sign in again.');
+        throw new Error('Please sign in again.');
       }
       if (!res.ok) throw new Error((data && data.error) || 'Request failed (' + res.status + ').');
-      if (data === null) throw new Error('The answer can’t be read.');
+      if (data === null) throw new Error('Can’t read the server’s response.');
       return data;
     },
 
@@ -397,13 +397,13 @@ document.addEventListener('alpine:init', () => {
     },
 
     staleText() {
-      const why = this.statusError || 'No fresh answer.';
-      if (!this.statusAt) return why + ' There is nothing to show yet.';
-      return why + ' What is shown is from ' + this.clock(this.statusAt) + ', ' + this.seconds((this.now - this.statusAt) / 1000) + ' ago, and may no longer be true.';
+      const why = this.statusError || 'No recent update.';
+      if (!this.statusAt) return why + ' There is no data to show yet.';
+      return why + ' You are seeing data from ' + this.clock(this.statusAt) + ', ' + this.seconds((this.now - this.statusAt) / 1000) + ' ago, which may be out of date.';
     },
 
     health() {
-      if (this.stale()) return 'Not answering';
+      if (this.stale()) return 'Not responding';
       if (!this.status) return 'Loading';
       const bad = this.status.alerts.filter(a => a.level === 'bad').length;
       if (bad) return bad === 1 ? '1 problem' : bad + ' problems';
@@ -432,7 +432,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     verdict() {
-      return { good: 'Everything is well', warn: 'Working, with something to look at', bad: 'Something is wrong' }[this.level()];
+      return { good: 'Everything is healthy', warn: 'Working, but needs attention', bad: 'There is a problem' }[this.level()];
     },
 
     summary() {
@@ -441,7 +441,7 @@ document.addEventListener('alpine:init', () => {
       const disks = s.servers.flatMap(x => x.disks);
       return some(s.masters.filter(m => m.reachable).length, s.masters.length, 'master', 'masters') + ', ' +
         some(s.servers.filter(x => x.up).length, s.servers.length, 'chunk server', 'chunk servers') + ' and ' +
-        some(disks.filter(d => d.up).length, disks.length, 'disk', 'disks') + ' answer.';
+        some(disks.filter(d => d.up).length, disks.length, 'disk', 'disks') + ' are up.';
     },
 
     // ---- figures and graphs
@@ -499,7 +499,7 @@ document.addEventListener('alpine:init', () => {
       const s = this.space();
       if (!s.total) return '';
       const other = Math.max(s.used - s.own, 0);
-      return s.disks + (s.disks === 1 ? ' disk' : ' disks') + ', all copies counted. ' + this.bytes(s.free) + ' free' + (other > s.total / 100 ? ', ' + this.bytes(other) + ' other files and reserved.' : '.');
+      return s.disks + (s.disks === 1 ? ' disk' : ' disks') + ', including all copies. ' + this.bytes(s.free) + ' free' + (other > s.total / 100 ? ', ' + this.bytes(other) + ' other files and reserved.' : '.');
     },
 
     serversText() {
@@ -516,7 +516,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     themeLabel() {
-      return { auto: 'Colours: as the system', light: 'Colours: light', dark: 'Colours: dark' }[this.theme];
+      return { auto: 'Theme: same as system', light: 'Theme: light', dark: 'Theme: dark' }[this.theme];
     },
 
     setRange(r) {
@@ -538,7 +538,7 @@ document.addEventListener('alpine:init', () => {
         this.past = p;
         this.historyError = '';
       } catch (e) {
-        this.historyError = 'The graphs can’t be brought up to date. ' + e.message;
+        this.historyError = 'Can’t update the graphs. ' + e.message;
         return;
       }
       this.makeRows();
@@ -550,7 +550,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     healthName(h) {
-      return ['Healthy', 'Warning', 'Problem', 'No answer'][h];
+      return ['Healthy', 'Warning', 'Problem', 'No data'][h];
     },
 
     makeRows() {
@@ -588,9 +588,9 @@ document.addEventListener('alpine:init', () => {
 
     checkedText() {
       const r = this.status.repair;
-      if (!r.checked) return 'No full check of the chunks has finished since this master became active.';
-      return 'Last full check ' + this.ago(r.checked) + ', of ' + this.number(r.scanned) + ' chunks. Since this master became active: ' +
-        this.number(r.copiesMade) + ' copies made, ' + this.number(r.copiesCut) + ' removed.';
+      if (!r.checked) return 'The first full check of all chunks since this master became active hasn’t finished yet.';
+      return 'Last full check ' + this.ago(r.checked) + ', of ' + this.number(r.scanned) + ' chunks. Since this master became active, ' +
+        this.number(r.copiesMade) + ' copies were made and ' + this.number(r.copiesCut) + ' extra ones removed.';
     },
 
     // It comes and goes by itself, so it has a place where it moves nothing.
@@ -610,7 +610,7 @@ document.addEventListener('alpine:init', () => {
       const t = b.maintenance ? ['Maintenance: Until you end it, the cluster will not rebalance storage or repair under-replicated chunks.'] : [];
       for (const d of b.drains) {
         const what = d.server + (d.disk ? ' ' + d.disk : '');
-        t.push('Draining ' + what + ': ' + (!d.known ? 'being counted.' : d.left ? this.number(d.left) + ' chunks left' + (d.copied ? ', all copied elsewhere, being deleted here.' : '.') : 'nothing there is needed any more, can be taken away.'));
+        t.push('Draining ' + what + ': ' + (!d.known ? 'counting chunks.' : d.left ? this.number(d.left) + ' chunks left' + (d.copied ? ', already copied elsewhere, now being deleted here.' : '.') : 'finished, it is safe to remove.'));
       }
       return t.join(' ');
     },
@@ -680,8 +680,8 @@ document.addEventListener('alpine:init', () => {
       this.open({
         kind: 'drain', target: { id: s.id, drain }, danger: drain,
         title: (drain ? 'Drain ' : 'Stop draining ') + s.id + '?',
-        text: drain ? 'Its chunks are copied to other servers and no new ones are put on it. This moves data over the network.'
-          : 'New chunks can be put on it again.',
+        text: drain ? 'Its chunks are copied to other servers, and it gets no new ones. This moves data over the network.'
+          : 'It can get new chunks again.',
         ok: drain ? 'Drain' : 'Stop draining',
       });
     },
@@ -702,7 +702,7 @@ document.addEventListener('alpine:init', () => {
       this.open({
         kind: 'balance', target: on, danger: false,
         title: on ? 'Balance the disks now?' : 'Stop balancing?',
-        text: on ? 'Chunks move until all disks are equally full for their size, also when they nearly are. This moves data over the network.'
+        text: on ? 'Moves chunks until all disks are equally full for their size, even if the difference is small. This moves data over the network.'
           : 'Chunks that have already moved stay where they are. The cluster still rebalances larger differences automatically.',
         ok: on ? 'Balance now' : 'Stop',
       });
@@ -713,8 +713,8 @@ document.addEventListener('alpine:init', () => {
       this.open({
         kind: 'drain', target: { id: s.id, disk: d.id, name: name + ' on ' + s.id, drain }, danger: drain,
         title: (drain ? 'Drain ' : 'Stop draining ') + name + ' on ' + s.id + '?',
-        text: drain ? 'Its chunks move to other disks and no new ones are put on it. The other disks of ' + s.id + ' stay in use.'
-          : 'New chunks can be put on it again.',
+        text: drain ? 'Its chunks are moved to other disks, and it gets no new ones. The other disks of ' + s.id + ' stay in use.'
+          : 'It can get new chunks again.',
         ok: drain ? 'Drain disk' : 'Stop draining',
       });
     },
@@ -722,7 +722,7 @@ document.addEventListener('alpine:init', () => {
     diskDrain(s, d) {
       const x = this.status.balance.drains.find((x) => x.server === s.id && (x.disk === d.path || x.disk === d.id));
       if (!x || !x.known) return 'draining';
-      return x.left ? 'draining, ' + this.number(x.left) + ' chunks left' : 'nothing there is needed any more, can be taken away';
+      return x.left ? 'draining, ' + this.number(x.left) + ' chunks left' : 'drained, safe to remove';
     },
 
     // ---- buckets
@@ -761,7 +761,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     bucketTitle() {
-      return this.bucketForm.was ? 'Edit ' + this.bucketForm.was : 'New bucket';
+      return this.bucketForm.was ? 'Edit bucket ' + this.bucketForm.was : 'New bucket';
     },
 
     async saveBucket() {
@@ -831,8 +831,8 @@ document.addEventListener('alpine:init', () => {
     permissionsNote() {
       const f = this.bucketForm;
       if (!f.was || f.permissions === f.had) return '';
-      if (f.permissions === 'bucket') return 'Everybody with access to this bucket can then open all files in it over S3, whoever owns them.';
-      return 'Users without a user id are then refused at once, and the others by the owner and mode that files have now. To change those, use chown and chmod on a mount.';
+      if (f.permissions === 'bucket') return 'Everyone with access to this bucket will be able to open all its files over S3, no matter who owns them.';
+      return 'Users without a user id will lose access immediately. Other users get access by the current owner, group and mode of each file. To change those, use chown and chmod on a mount.';
     },
 
     quotaPercent(b) {
@@ -854,7 +854,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     copiesText(b) {
-      return b.rule + (b.writeCopies < b.copies ? ' (' + b.writeCopies + ' at once)' : '');
+      return b.rule + (b.writeCopies < b.copies ? ' (' + b.writeCopies + ' written first)' : '');
     },
 
     archiveText(b) {
@@ -867,15 +867,15 @@ document.addEventListener('alpine:init', () => {
         s.tags.forEach((t) => l.add(t));
         s.disks.forEach((d) => d.tags.forEach((t) => l.add(t)));
       }
-      return l.size ? 'Tags there are: ' + [...l].sort().join(', ') + '.' : 'No disk has a tag yet: give some on the overview.';
+      return l.size ? 'Available tags: ' + [...l].sort().join(', ') + '.' : 'No tags yet. You can add them on the Servers page.';
     },
 
     askTags(s, d) {
       const name = d ? (d.path || d.id) + ' on ' + s.id : s.id;
       this.open({
-        kind: 'tags', target: { id: s.id, disk: d ? d.id : '', name }, value: (d || s).tags.join(' '), title: 'Tags of ' + name,
-        text: 'Any words, with spaces between them, such as ' + (d ? 'ssd' : 'dc=mel rack=1') + '. ' + (d ? 'Those of the server count for this disk too. ' : 'They count for all its disks. ') + 'Copies of buckets whose rules name them move.',
-        ok: 'Set tags',
+        kind: 'tags', target: { id: s.id, disk: d ? d.id : '', name }, value: (d || s).tags.join(' '), title: 'Tags for ' + name,
+        text: 'Words separated by spaces, like ' + (d ? 'ssd' : 'dc=mel rack=1') + '. ' + (d ? 'The disk also has the tags of its server. ' : 'They apply to all its disks. ') + 'Changing tags moves the copies of buckets that use them.',
+        ok: 'Save tags',
       });
     },
 
@@ -909,7 +909,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     chunkText(b) {
-      if (!b.chunkSize) return 'as the cluster';
+      if (!b.chunkSize) return 'cluster default';
       return b.chunkSize >= 1048576 ? b.chunkSize / 1048576 + ' MiB' : b.chunkSize / 1024 + ' KiB';
     },
 
@@ -920,8 +920,7 @@ document.addEventListener('alpine:init', () => {
     // ---- one bucket: what is deleted when it is old
 
     lifeText(r) {
-      const what = r.what.charAt(0).toUpperCase() + r.what.slice(1);
-      return (r.off ? 'Off: ' : '') + what + (r.which === 'all' ? '.' : ', of ' + r.which + '.');
+      return (r.off ? 'Off. ' : '') + (r.which === 'all' ? 'Whole bucket' : r.which) + ': ' + r.what + '.';
     },
 
     // One with what can only be set over S3 or on the command line keeps that.
@@ -929,12 +928,12 @@ document.addEventListener('alpine:init', () => {
       const n = (x) => x || '';
       const more = [];
       for (const [k, v] of Object.entries(r.tags || {})) more.push('tag ' + k + '=' + v);
-      if (r.min) more.push('from ' + r.min + ' bytes');
-      if (r.max) more.push('under ' + r.max + ' bytes');
-      if (r.from) more.push('files are deleted from ' + r.from + ' on');
-      if (r.markers) more.push('delete markers go with the last version');
+      if (r.min) more.push('files of at least ' + r.min + ' bytes');
+      if (r.max) more.push('files smaller than ' + r.max + ' bytes');
+      if (r.from) more.push('files are deleted from ' + r.from);
+      if (r.markers) more.push('delete markers are removed with the last version');
       if (r.off) more.push('switched off');
-      return { id: 'life-' + (++ids), was: r, more: more.length ? 'Set elsewhere: ' + more.join(', ') + '.' : '', prefix: r.prefix, days: n(r.days), oldDays: n(r.oldDays), oldKeep: n(r.oldKeep), uploads: n(r.uploads) };
+      return { id: 'life-' + (++ids), was: r, more: more.length ? 'Also set, outside this web UI: ' + more.join(', ') + '.' : '', prefix: r.prefix, days: n(r.days), oldDays: n(r.oldDays), oldKeep: n(r.oldKeep), uploads: n(r.uploads) };
     },
 
     editLife() {
@@ -952,7 +951,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     lifeNote() {
-      return this.lifeForm.rows.some((r) => r.days) ? 'What is old enough already goes a moment after this is saved.' : '';
+      return this.lifeForm.rows.some((r) => r.days) ? 'Files that are already old enough will be deleted right after you save.' : '';
     },
 
     async saveLife() {
@@ -965,7 +964,7 @@ document.addEventListener('alpine:init', () => {
         return Object.assign({}, r.was, { name, prefix: r.prefix, days: Number(r.days), oldDays: Number(r.oldDays), oldKeep: r.oldDays ? Number(r.oldKeep) : 0, uploads: Number(r.uploads) });
       });
       if (!await this.submit(() => this.api('PUT', this.bucketURL('/lifecycle'), rules))) return;
-      this.notice = rules.length ? 'Rules saved.' : 'Nothing is deleted by itself any more.';
+      this.notice = rules.length ? 'Rules saved.' : 'Automatic deletion is off.';
       this.loadSettings();
     },
 
@@ -1030,18 +1029,18 @@ document.addEventListener('alpine:init', () => {
       const f = this.scheduleForm;
       const rules = f.rows.map((r) => ({ every: Math.round(r.every * r.everyUnit), keep: Math.round(r.keep * r.keepUnit), lock: r.lock }));
       if (!await this.submit(() => this.api('PUT', this.bucketURL('/snapshots'), { folder: f.folder, rules }))) return;
-      this.notice = rules.length ? 'Schedule saved.' : 'No more snapshots are made by themselves. Those there are stay until their time is over.';
+      this.notice = rules.length ? 'Schedule saved.' : 'Schedule removed. Existing snapshots are kept until their time is over.';
       this.loadSnapshots();
     },
 
     snapshotsText() {
       const n = this.snapshots ? this.snapshots.length : 0;
-      return n ? this.number(n) + ', the newest ' + this.ago(this.snapshots[0].at) : '';
+      return n ? this.number(n) + ', newest ' + this.ago(this.snapshots[0].at) : '';
     },
 
     untilText(x) {
       if (x.send) return 'the next send';
-      if (!x.until) return 'it is deleted';
+      if (!x.until) return 'someone deletes it';
       return this.date(x.until) + (!this.isLocked(x) ? '' : x.locked === x.until ? ', locked' : ', locked until ' + this.date(x.locked));
     },
 
@@ -1050,7 +1049,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     askSnapshot() {
-      this.open({ kind: 'snapshot', title: 'Make a snapshot of ' + this.bucketName, text: 'It is there at once, and can’t be changed.', label: 'Name, or empty for the time', name: '', keep: '2592000', lock: false, ok: 'Make snapshot' });
+      this.open({ kind: 'snapshot', title: 'New snapshot of ' + this.bucketName, text: 'The snapshot is ready immediately, and its files can’t be changed.', label: 'Name (leave empty to use the current time)', name: '', keep: '2592000', lock: false, ok: 'Create snapshot' });
       this.focus('ask-text');
     },
 
@@ -1059,7 +1058,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     askDeleteSnapshot(x) {
-      this.open({ kind: 'unsnapshot', target: x.name, danger: true, title: 'Delete snapshot ' + x.name + '?', text: 'What only it still has, such as files deleted since, is gone then. This can’t be undone.', ok: 'Delete snapshot' });
+      this.open({ kind: 'unsnapshot', target: x.name, danger: true, title: 'Delete snapshot ' + x.name + '?', text: 'Files that only this snapshot still has, such as files deleted since, will be lost. This can’t be undone.', ok: 'Delete snapshot' });
     },
 
     snapshotTitle() {
@@ -1075,7 +1074,7 @@ document.addEventListener('alpine:init', () => {
       const folder = this.crumbs.slice(2).map((c) => c.name).join('/');
       const dot = e.kind === 'file' ? e.name.lastIndexOf('.') : -1;
       const name = dot > 0 ? e.name.slice(0, dot) + '-restored' + e.name.slice(dot) : e.name + '-restored';
-      this.open({ kind: 'restore', target: this.join(e.key), title: 'Restore ' + e.name, text: 'A copy is put in the bucket ' + this.bucketName + '. What is there now stays as it is.', label: 'Restore as', name: folder ? folder + '/' + name : name, ok: 'Restore' });
+      this.open({ kind: 'restore', target: this.join(e.key), title: 'Restore ' + e.name, text: 'This adds a copy to the bucket ' + this.bucketName + '. Current files are not changed.', label: 'Restore as', name: folder ? folder + '/' + name : name, ok: 'Restore' });
       this.focus('ask-text');
     },
 
@@ -1110,7 +1109,7 @@ document.addEventListener('alpine:init', () => {
       const items = [...ev.dataTransfer.items].filter((x) => x.kind === 'file');
       const folder = items.some((x) => x.webkitGetAsEntry && x.webkitGetAsEntry() && x.webkitGetAsEntry().isDirectory);
       if (folder) {
-        this.error = 'Folders can’t be uploaded here. Copy them over a mount, NFS or S3.';
+        this.error = 'You can’t upload folders here. Use a mount, NFS or S3 instead.';
         return;
       }
       this.upload([...ev.dataTransfer.files]);
@@ -1149,7 +1148,7 @@ document.addEventListener('alpine:init', () => {
         u.taken = req.status === 409 && !u.replace;
         if (req.status < 300) end('done', ''); else end('failed', said || 'Failed (' + req.status + ').');
       };
-      req.onerror = () => end('failed', 'The connection was lost, or the file can’t be read.');
+      req.onerror = () => end('failed', 'The connection was lost, or the file couldn’t be read.');
       req.onabort = () => end('failed', 'Cancelled.');
       req.open('PUT', u.url + (u.replace ? '&replace=1' : ''));
       req.setRequestHeader('X-SennitFS', '1');
@@ -1159,7 +1158,7 @@ document.addEventListener('alpine:init', () => {
 
     uploadText(u) {
       if (u.state === 'waiting') return 'waiting';
-      if (u.state === 'sending') return u.percent < 100 ? u.percent + '% of ' + this.bytes(u.size) : 'being stored';
+      if (u.state === 'sending') return u.percent < 100 ? u.percent + '% of ' + this.bytes(u.size) : 'saving';
       return u.state === 'done' ? 'done, ' + this.bytes(u.size) : u.why;
     },
 
@@ -1178,7 +1177,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     askFolder() {
-      this.open({ kind: 'folder', target: this.filesURL('folders', this.path), title: 'New folder', text: 'In ' + [this.bucketName].concat(this.crumbs.map((c) => c.name)).join('/') + '.', label: 'Name', name: '', ok: 'Make folder' });
+      this.open({ kind: 'folder', target: this.filesURL('folders', this.path), title: 'New folder', text: 'In ' + [this.bucketName].concat(this.crumbs.map((c) => c.name)).join('/') + '.', label: 'Name', name: '', ok: 'Create folder' });
       this.focus('ask-text');
     },
 
@@ -1223,7 +1222,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     askDeleteFile(e) {
-      this.open({ kind: 'file', target: this.filesURL('files', this.join(e.key)), danger: true, title: 'Delete ' + ({ link: 'link', dir: 'folder' }[e.kind] || 'file') + '?', text: e.name + (e.kind === 'dir' ? ' has to be empty.' : ''), ok: 'Delete' });
+      this.open({ kind: 'file', target: this.filesURL('files', this.join(e.key)), danger: true, title: 'Delete ' + ({ link: 'link', dir: 'folder' }[e.kind] || 'file') + '?', text: e.name + (e.kind === 'dir' ? ' must be empty.' : ''), ok: 'Delete' });
     },
 
     // ---- users
@@ -1239,7 +1238,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     access(u) {
-      if (u.admin) return 'All, and makes buckets';
+      if (u.admin) return 'All, can create buckets';
       return this.grantsText(u.grants);
     },
 
@@ -1292,7 +1291,7 @@ document.addEventListener('alpine:init', () => {
     async savePassword() {
       const f = this.passwordForm;
       const ok = await this.submit(async () => {
-        if (f.password !== f.again) throw new Error('The new passwords aren’t the same.');
+        if (f.password !== f.again) throw new Error('The new passwords don’t match.');
         await this.api('POST', 'api/password', { was: f.was, password: f.password });
       });
       if (ok) this.notice = 'Password changed.';
@@ -1307,14 +1306,14 @@ document.addEventListener('alpine:init', () => {
     },
 
     passwordHint() {
-      return this.userForm.had ? 'empty keeps it' : 'empty makes one up';
+      return this.userForm.had ? 'leave empty to keep it' : 'leave empty to generate one';
     },
 
     controlHint() {
       const f = this.userForm;
-      if (this.formEndsToken() || f.token === 'control' && !f.control) return 'Saving this revokes the token they have now.';
-      if (f.token === 'mount' && f.control) return 'The token they have now stays as it is. Replace it to have this.';
-      return 'The same as “Full access” in the web UI, with the sennit command.';
+      if (this.formEndsToken() || f.token === 'control' && !f.control) return 'Saving this revokes their current token.';
+      if (f.token === 'mount' && f.control) return 'Their current token doesn’t allow this. Replace it after saving.';
+      return 'The same rights as “Full access” in the web UI, with the sennit command.';
     },
 
     idsText(u) {
@@ -1344,18 +1343,18 @@ document.addEventListener('alpine:init', () => {
       });
       if (!ok) return;
       if (!f.key) this.showSecret(Object.assign({ title: 'User created' }, made));
-      else if (made.password || made.secret) this.showSecret({ title: 'New for ' + f.name, key: made.secret ? f.key : '', secret: made.secret, password: made.password });
-      if (f.key) this.notice = 'User saved. S3 servers apply it within 30 s.';
+      else if (made.password || made.secret) this.showSecret({ title: 'New credentials for ' + f.name, key: made.secret ? f.key : '', secret: made.secret, password: made.password });
+      if (f.key) this.notice = 'User saved. It can take up to 30 seconds to apply to S3.';
       this.loadUsers();
     },
 
     askDeleteUser(u) {
-      this.open({ kind: 'user', target: u.key, danger: true, title: 'Delete user ' + u.name + '?', text: 'Access key ' + u.key + ' stops working within 30 s, and the token at once. This can’t be undone.', ok: 'Delete user' });
+      this.open({ kind: 'user', target: u.key, danger: true, title: 'Delete user ' + u.name + '?', text: 'Access key ' + u.key + ' stops working within 30 seconds, and any token stops immediately. This can’t be undone.', ok: 'Delete user' });
     },
 
     askSecret(u) {
       this.open({ kind: 'secret', target: u.key, title: 'S3 key of ' + u.name, ok: 'Replace',
-        text: u.name + ' has the access key ' + u.key + ' and a secret key. If you replace the secret key, everything that uses it stops working within 30 s, until it gets the new one. The access key stays the same.' });
+        text: u.name + ' has the access key ' + u.key + ' and a secret key. If you replace the secret key, everything that uses it stops working within 30 seconds, until it gets the new one. The access key stays the same.' });
     },
 
     askToken(u) {
@@ -1363,7 +1362,7 @@ document.addEventListener('alpine:init', () => {
       this.open({ kind: 'token', target: u.key, value: u.control, had, title: this.tokenName(u) + ' of ' + u.name, ok: had ? 'Replace' : 'Create',
         text: had ? u.name + ' has a token. If you replace or revoke it, everything that uses it stops working until it gets a new one.'
           : (u.admin || u.mounts.length ? 'With a token, a mount or an NFS server can use the buckets as ' + u.name + '. ' : '')
-            + (u.control ? 'With a token, the sennit command can manage the cluster as ' + u.name + '. ' : '') + 'No token exists.' });
+            + (u.control ? 'With a token, the sennit command can manage the cluster as ' + u.name + '. ' : '') + 'There is no token yet.' });
     },
 
     asksToken() {
@@ -1484,25 +1483,25 @@ document.addEventListener('alpine:init', () => {
       await this.change(async () => {
         if (kind === 'drain') {
           await this.api('POST', 'api/servers/' + encodeURIComponent(target.id) + '/drain', { drain: target.drain, disk: target.disk || '' });
-          this.notice = (target.name || target.id) + (target.drain ? ' is being drained.' : ' is no longer draining.');
+          this.notice = (target.name || target.id) + (target.drain ? ' is draining.' : ' is no longer draining.');
         } else if (kind === 'maintenance') {
           await this.api('POST', 'api/maintenance', { on: target });
-          this.notice = target ? 'The cluster is in maintenance.' : 'Maintenance is over.';
+          this.notice = target ? 'The cluster is in maintenance.' : 'Maintenance has ended.';
         } else if (kind === 'balance') {
           await this.api('POST', 'api/balance', { on: target });
           this.notice = target ? 'Rebalancing started.' : 'Rebalancing stopped.';
         } else if (kind === 'tags') {
           await this.api('POST', 'api/servers/' + encodeURIComponent(target.id) + '/tags', { disk: target.disk, tags: value.split(/\s+/).filter(Boolean) });
-          this.notice = 'Tags of ' + target.name + ' set.';
+          this.notice = 'Tags for ' + target.name + ' saved.';
         } else if (kind === 'snapshot') {
           const x = await this.api('POST', this.bucketURL('/snapshots'), { name, keep: Number(keep), lock: lock && keep !== '0' });
-          this.notice = 'Snapshot ' + x.name + ' made.';
+          this.notice = 'Snapshot ' + x.name + ' created.';
         } else if (kind === 'unsnapshot') {
           await this.api('DELETE', this.bucketURL('/snapshots/' + encodeURIComponent(target)));
           this.notice = 'Snapshot ' + target + ' deleted.';
         } else if (kind === 'folder') {
           await this.api('POST', target + '&name=' + encodeURIComponent(name));
-          this.notice = 'Folder ' + name + ' made.';
+          this.notice = 'Folder ' + name + ' created.';
         } else if (kind === 'restore') {
           await this.api('POST', this.bucketURL('/restore'), { from: target, to: name });
           this.notice = 'Restored as ' + name + '.';
@@ -1513,7 +1512,7 @@ document.addEventListener('alpine:init', () => {
           setTimeout(() => { this.notice = 'Bucket ' + target + ' deleted.'; }, 50);
         } else if (kind === 'versions') {
           const x = await this.api('DELETE', this.bucketURL('/versions'));
-          this.notice = x.deleted.toLocaleString() + ' old versions deleted' + (x.locked ? ', ' + x.locked.toLocaleString() + ' are locked and stay.' : '.');
+          this.notice = x.deleted.toLocaleString() + ' old versions deleted' + (x.locked ? ', ' + x.locked.toLocaleString() + ' locked ones were kept.' : '.');
         } else if (kind === 'file') {
           await this.api('DELETE', target);
           this.notice = 'Deleted.';

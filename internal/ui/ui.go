@@ -267,7 +267,7 @@ func (e *refusal) Error() string { return e.text }
 
 func bad(text string) error { return &refusal{http.StatusBadRequest, text} }
 
-var readOnly = &refusal{http.StatusForbidden, "Your account may only look."}
+var readOnly = &refusal{http.StatusForbidden, "Your account is read only."}
 
 func notFound(text string) error { return &refusal{http.StatusNotFound, text} }
 
@@ -278,12 +278,12 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		unknown *client.Unknown
 		e       *meta.Error
 	)
-	status, text := http.StatusInternalServerError, "Something went wrong. The server's log says what."
+	status, text := http.StatusInternalServerError, "Something went wrong. See the web UI server's log for details."
 	switch {
 	case errors.As(err, &ref):
 		status, text = ref.status, ref.text
 	case errors.As(err, &unknown):
-		status, text = http.StatusServiceUnavailable, "It isn't known whether this was done. Check before trying again."
+		status, text = http.StatusServiceUnavailable, "The cluster didn't confirm this in time, so it may or may not have been done. Check before trying again."
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		status, text = http.StatusServiceUnavailable, "The cluster didn't answer in time."
 	case errors.As(err, &e):

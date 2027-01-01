@@ -50,7 +50,7 @@ func toUser(u *meta.User) user {
 func (in *userInput) check() error {
 	in.Name = strings.TrimSpace(in.Name)
 	if in.Name == "" || len(in.Name) > 100 {
-		return bad("A user needs a name of at most 100 characters.")
+		return bad("Enter a name of up to 100 characters.")
 	}
 	if in.UI != "" && in.UI != meta.UIRead && in.UI != meta.UIWrite {
 		return bad("Web UI access is empty, read or write.")
@@ -149,7 +149,7 @@ func (s *server) staysOne(ctx context.Context, key string) error {
 	}
 	if slices.ContainsFunc(l, func(u *meta.User) bool { return u.Key == key && mayAll(u) }) &&
 		!slices.ContainsFunc(l, func(u *meta.User) bool { return u.Key != key && mayAll(u) }) {
-		return &refusal{http.StatusConflict, "This is the only user who may do everything here. Make another one first."}
+		return &refusal{http.StatusConflict, "This is the only user with full access to the web UI. Create another one first."}
 	}
 	return nil
 }
@@ -223,7 +223,7 @@ func (s *server) createSecret(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if !u.UsesS3() {
-		return bad("This user has no bucket over S3.")
+		return bad("This user has no access over S3.")
 	}
 	secret := client.NewSecret()
 	if _, err := s.c.PutUser(ctx, *u, secret); err != nil {

@@ -1211,7 +1211,7 @@ func TestClusterNotAnswering(t *testing.T) {
 		return nil
 	})
 	w := r.send("POST", "/api/servers/s1/drain", `{"drain":true}`, short)
-	if w.Code != 503 || !strings.Contains(w.Body.String(), "known") {
+	if w.Code != 503 || !strings.Contains(w.Body.String(), "may or may not") {
 		t.Errorf("unknown: %d %s", w.Code, w.Body)
 	}
 	set(func(string) error { return nil })

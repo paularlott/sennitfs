@@ -8,7 +8,7 @@ sennit snapshot schedule photos hourly=2d daily=30d,lock           # each day, b
 sennit snapshot list photos                                        # shows which are locked, and until when
 ```
 
-In the web UI: open the bucket, **Snapshots**, and tick **Lock it for that time**, or **Locked** in the schedule.
+In the web UI: open the bucket, **Snapshots**, and tick **Lock it for this time**, or **Locked** in the schedule.
 
 - **Nobody can undo it,** not even with the cluster key. Try it with a short time first, like `--keep 1h`.
 - **Afterwards it is deleted by itself,** as any snapshot with a time to be kept.

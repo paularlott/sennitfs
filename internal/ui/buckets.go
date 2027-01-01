@@ -39,7 +39,7 @@ type bucket struct {
 }
 
 // shut is for what an owner and mode keep from who asks.
-var shut = &refusal{http.StatusForbidden, "The owner and mode of a folder or file on this path keep it from you."}
+var shut = &refusal{http.StatusForbidden, "You don't have permission to open this file or folder."}
 
 var closed = &refusal{http.StatusForbidden, "Your account has no access to the files of this bucket."}
 
@@ -98,7 +98,7 @@ func mode(s string) (uint32, error) {
 	}
 	m, err := strconv.ParseUint(s, 8, 32)
 	if err != nil || m == 0 || m > 07777 {
-		return 0, bad("A mode is an octal number from 0001 to 7777, such as 0644.")
+		return 0, bad("A mode must be an octal number from 0001 to 7777, like 0644.")
 	}
 	return uint32(m), nil
 }
@@ -106,10 +106,10 @@ func mode(s string) (uint32, error) {
 // copies checks both numbers. writes is 0 if it wasn't given.
 func copies(n, writes int) error {
 	if n < 1 || n > 9 {
-		return bad("Copies has to be from 1 to 9.")
+		return bad("Copies must be from 1 to 9.")
 	}
 	if writes < 0 || writes > n {
-		return bad("The copies a write waits for have to be from 1 to all of them.")
+		return bad("The copies before a write is confirmed must be at least 1, and no more than all copies.")
 	}
 	return nil
 }
@@ -329,7 +329,7 @@ func modeString(i *meta.Inode) string {
 func holds(b *meta.Bucket, by *meta.Who) (*meta.Who, error) {
 	w, err := b.For(by)
 	if err != nil {
-		return nil, &refusal{http.StatusForbidden, "This bucket goes by owner and mode of files, and your account has no user id."}
+		return nil, &refusal{http.StatusForbidden, "This bucket uses permissions by file, and your account has no user id."}
 	}
 	return w, nil
 }
@@ -354,7 +354,7 @@ func (s *server) walk(ctx context.Context, by *meta.Who, need uint32, name, path
 	}
 	names = strings.Split(path, "/")
 	if len(names) > 128 {
-		err = bad("The path is too deep.")
+		err = bad("The path has too many folders.")
 		return
 	}
 	for _, n := range names {
@@ -438,7 +438,7 @@ func (s *server) deleteFile(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if parent == nil {
-		return bad("That is the bucket itself.")
+		return bad("The bucket itself can't be deleted here.")
 	}
 	name := names[len(names)-1]
 	if at.Kind == meta.Dir {
@@ -533,7 +533,7 @@ func (s *server) into(ctx context.Context, r *http.Request) (*meta.Bucket, *meta
 	case at.Snap != 0:
 		return nil, nil, "", meta.Err(meta.ReadOnly)
 	case !meta.ValidName(name) || !utf8.ValidString(name):
-		return nil, nil, "", bad("A name has up to 255 bytes and no slash.")
+		return nil, nil, "", bad("A name can have up to 255 bytes and no slash.")
 	}
 	return b, at, name, nil
 }
@@ -552,7 +552,7 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) error {
 	case err != nil:
 		return err
 	case old.Kind == meta.Dir || r.URL.Query().Get("replace") != "1":
-		return &refusal{http.StatusConflict, "There is something with that name already."}
+		return &refusal{http.StatusConflict, "Something with that name already exists."}
 	default:
 		req.Replace = old.Ino
 	}
@@ -562,7 +562,7 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) error {
 	}
 	if r.ContentLength >= 0 && x.Size != r.ContentLength {
 		s.c.Discard(x)
-		return bad("The upload was cut off.")
+		return bad("The upload was interrupted.")
 	}
 	req.ETag = x.ETag()
 	if _, err := s.c.Put(ctx, req, x); err != nil {
@@ -587,7 +587,7 @@ func (s *server) makeFolder(w http.ResponseWriter, r *http.Request) error {
 	}
 	if _, err := s.c.Make(ctx, &meta.Make{Parent: at.Ino, Name: name, Kind: meta.Dir, Mode: mode, UID: uid, GID: gid}); err != nil {
 		if errors.Is(err, meta.Err(meta.Exists)) {
-			return &refusal{http.StatusConflict, "There is something with that name already."}
+			return &refusal{http.StatusConflict, "Something with that name already exists."}
 		}
 		return err
 	}

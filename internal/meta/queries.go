@@ -589,14 +589,14 @@ const MaxLocked = 10000
 // loses data. It is no error: a cluster may begin like that.
 func (s *Status) Single() (l []string) {
 	if len(s.Masters) == 1 {
-		l = append(l, "there is one master. If its disk is lost, so is what all files are called and where they are.")
+		l = append(l, "there is only one master. If its disk is lost, all file names are lost, and with them the files.")
 	}
 	machines := map[string]bool{}
 	for _, x := range s.Servers {
 		machines[x.Machine] = true
 	}
 	if len(machines) == 1 {
-		l = append(l, "all chunk servers are on one machine, so there is one copy of each chunk.")
+		l = append(l, "all chunk servers are on one machine, so there is only one copy of each chunk.")
 	}
 	return l
 }
@@ -648,7 +648,7 @@ func (c *KeyChange) Left() (l []string) {
 		l = append(l, "without the new key: "+strings.Join(c.Without, ", ")+". Give each the new cluster key file and restart it")
 	}
 	if c.Secrets > 0 && len(c.Without) == 0 {
-		l = append(l, fmt.Sprintf("%d S3 secrets are still to be encrypted with the new key, which is done by itself", c.Secrets))
+		l = append(l, fmt.Sprintf("%d S3 secrets are still to be encrypted with the new key, which happens automatically", c.Secrets))
 	}
 	if len(c.Parts) > 0 {
 		l = append(l, "would be shut out: "+strings.Join(c.Parts, ", ")+". Each takes the new key by itself when it runs. If one doesn't run, run \"sennit key renew\" with its configuration, or make it a new one")
@@ -678,7 +678,7 @@ func (s *Status) OneHost() []string {
 	}
 	for _, h := range hosts {
 		if l := by[h]; len(l) > 1 {
-			out = append(out, fmt.Sprintf("the masters %s have the same address, %s. If that machine is lost, so are all of them", strings.Join(l, ", "), h))
+			out = append(out, fmt.Sprintf("the masters %s have the same address, %s. If they are on one machine and it is lost, all of them are", strings.Join(l, ", "), h))
 		}
 	}
 	return out

@@ -393,7 +393,7 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	case !ok:
 		s.log.Warn("ui: wrong password when changing it", "name", p.name, "from", r.RemoteAddr)
-		err = &refusal{http.StatusForbidden, "That isn't your password now."}
+		err = &refusal{http.StatusForbidden, "The current password is wrong."}
 	default:
 		s.known.forget()
 		s.log.Info("ui: password changed", "name", p.name, "from", r.RemoteAddr)
@@ -410,7 +410,7 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 func (s *server) tooMany(w http.ResponseWriter, retry time.Duration) {
 	secs := strconv.Itoa(int(retry/time.Second) + 1)
 	w.Header().Set("Retry-After", secs)
-	reply(w, http.StatusTooManyRequests, problem{"Too many wrong passwords. Try again in " + secs + " s."})
+	reply(w, http.StatusTooManyRequests, problem{"Too many wrong passwords. Try again in " + secs + " seconds."})
 }
 
 func (s *server) logout(w http.ResponseWriter, r *http.Request) {

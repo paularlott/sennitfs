@@ -88,7 +88,7 @@ func (s *server) takeSnapshot(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if in.Keep < 0 || in.Keep > 100*365*86400 {
-		return bad("The time to keep it is out of range.")
+		return bad("The time to keep it must be less than 100 years.")
 	}
 	if in.Name = strings.TrimSpace(in.Name); in.Name == "" {
 		in.Name = time.Now().Format("2006-01-02_150405")
@@ -125,7 +125,7 @@ func (s *server) setSchedule(w http.ResponseWriter, r *http.Request) error {
 	rules := []meta.SnapRule{}
 	for _, x := range in.Rules {
 		if x.Every <= 0 || x.Keep <= 0 || max(x.Every, x.Keep) > 100*365*86400 {
-			return bad("How often and how long have to be more than nothing, and less than 100 years.")
+			return bad("Times must be more than zero and less than 100 years.")
 		}
 		rules = append(rules, meta.SnapRule{Every: x.Every * 1e9, Keep: x.Keep * 1e9, Lock: x.Lock})
 	}
@@ -158,7 +158,7 @@ func (s *server) restore(w http.ResponseWriter, r *http.Request) error {
 	to := strings.Split(strings.Trim(in.To, "/"), "/")
 	for _, n := range to {
 		if !meta.ValidName(n) {
-			return bad("Give a name or a path in the bucket, like site-restored.")
+			return bad("Enter a name or a path in the bucket, like site-restored.")
 		}
 	}
 	name := r.PathValue("bucket")
