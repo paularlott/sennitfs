@@ -250,7 +250,7 @@ These tests ran on one Mac, with the cluster in memory unless stated otherwise.
 - **Three real masters** (`TestLifecycle` in `internal/master`): rules are carried out while the active master is stopped, while a clone is being filled, while a mount holds the folder, and after a rescue.
 - **Over HTTP with AWS's signature** (`internal/s3`): every operation, what is refused, versions read while they are replaced, requests repeated after a lost answer, and policies with users, with admins, and without a key. rclone's versions, `backend versioning` and `cleanup-hidden` are tested as well.
 - **Fuzzing**, a minute each: the XML of all settings (1.45 million inputs), policies (9.8 million), and patterns with `*` and `?` compared with Go's regular expressions. Nothing was found.
-- **Not tested:** the AWS command line and SDKs, Terraform, years that really pass, and a bucket with millions of old versions. The test with real failures (`test/fault/run.sh`) has not been run since these features were built.
+- **Not tested:** Terraform, years that really pass, and a bucket with millions of old versions. The test with real failures (`test/fault/run.sh`) has not been run since these features were built.
 
 ## S3 and NFS
 
@@ -260,9 +260,14 @@ These tests ran on one Mac, with the cluster in memory unless stated otherwise.
 - **`test/samba.sh`** passed: two Samba servers, each on its own mount, with Samba's own client. Files, names, owners and changes are the same on both servers and on the mount. Only the server that a client is connected to knows which files the client has open. Real Windows and macOS clients weren't tested.
 - **HTTPS with certificates created by SennitFS**: `go test ./internal/app`, and curl against a real server. With one file, curl trusts any server of the cluster, and it refuses another cluster's server and a wrong name. Browsers weren't tested.
 - **`test/s3.sh`** with rclone, passed: a 150 MiB multipart upload, ranges, server-side copy, move, and sync with deletions, with all content compared through the other server.
+- **`test/s3clients.sh`** with a cluster of 9 processes and two S3 servers:
+  - **AWS command line** (version 2), passed: copies, sync, moves, a pipe, multipart uploads, all five kinds of checksum, signed links, tags, versions, lifecycle rules and policies. What one server wrote was read through the other.
+  - **boto3**, passed: the same, and names with special characters, 32 requests at once, and 32 attempts to create the same object, of which only one succeeds.
+  - **[Ceph's S3 tests](https://github.com/ceph/s3-tests)**: 280 passed and 452 failed. Most of those that fail need something that SennitFS refuses, such as ACLs, encryption, form uploads or signature version 2. The list is in `test/s3clients/ceph-fails.txt`, with the reasons, and the script reports any failure that isn't in it. Tests that only run with Ceph's shortened days, for lifecycle rules and logging, are left out.
+  - They found mistakes that are now fixed: names of metadata were sent with capital letters, conditions on size when deleting several objects were ignored, and a lock could be changed from governance to compliance mode without the right to do so.
 - **`internal/nfs/linuxtest/run.sh`**: 336 checks passed over NFSv3, NFSv4.0 and the mount, against the cluster in memory. They cover creating, renaming, partial writes, chown, chmod, locks between servers, `git`, `fio`, and what ordinary users may not do.
 
-Not tested: the mount on a kernel other than OrbStack's, the AWS command line and SDKs, Windows as an NFS client, and Kerberos.
+Not tested: the mount on a kernel other than OrbStack's, AWS SDKs other than the one for Python, S3 while servers are killed during large uploads, Windows as an NFS client, and Kerberos.
 
 ## Limits
 
@@ -339,6 +344,7 @@ All but the first four need Docker. They use their own containers and remove the
 | `test/db-one.sh` | The same in one folder, also on the mount of a real cluster |
 | `test/copies.sh` | Copies created after the write, with a chunk server down and the active master killed |
 | `test/masters.sh` | A cluster that starts as one process, grows to three machines, loses the first permanently, and shrinks again, with files written the whole time |
+| `test/s3clients.sh` | The AWS command line, boto3 and Ceph's S3 tests, on a cluster of its own. Downloads them into container images |
 | `test/two.sh` | Two clusters on one machine, also a Mac: sending to an empty bucket, to one that was sent to before, and to one with other files in it, and how much space that takes there. Snapshots attacked over S3. All masters lost and rescued from a file, and again from chunk servers. Needs rclone |
 | `test/rescue.sh` | All masters lost permanently, and the cluster started again from a copy of the metadata |
 | `test/mutate-rescue.sh` | Breaks each rule of the rescue in turn, to check that a test notices |

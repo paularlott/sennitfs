@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"slices"
 	"strconv"
@@ -74,6 +75,11 @@ func parseSignature(r *http.Request, q url.Values, now time.Time) (*sigRequest, 
 			}
 		}
 		sr.AmzDate = r.Header.Get("X-Amz-Date")
+		if sr.AmzDate == "" && slices.Contains(sr.SignedHeaders, "date") {
+			if t, err := mail.ParseDate(r.Header.Get("Date")); err == nil { // boto3 writes the zone as -0000
+				sr.AmzDate = t.UTC().Format(amzDateFormat)
+			}
+		}
 		if sr.PayloadHash = r.Header.Get("X-Amz-Content-Sha256"); sr.PayloadHash == "" {
 			return nil, &s3Error{http.StatusBadRequest, "InvalidRequest", "Missing required header for this request: x-amz-content-sha256"}
 		}

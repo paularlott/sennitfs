@@ -448,11 +448,16 @@ func TestBuckets(t *testing.T) {
 	a.fails(404, "NoSuchBucket", "PUT", "/nope/k", nil, []byte("x"))
 	a.want(200, "GET", "/bkt?location", nil, nil)
 	a.want(200, "GET", "/bkt?versioning", nil, nil)
+	for _, x := range []string{"cors NoSuchCORSConfiguration", "tagging NoSuchTagSet", "encryption ServerSideEncryptionConfigurationNotFoundError"} {
+		what, code, _ := strings.Cut(x, " ")
+		a.fails(404, code, "GET", "/bkt?"+what, nil, nil)
+		a.fails(404, "NoSuchBucket", "GET", "/nope?"+what, nil, nil)
+	}
 	a.want(200, "PUT", "/bkt/d/k", nil, []byte("x"))
 	a.fails(409, "BucketNotEmpty", "DELETE", "/bkt", nil, nil)
 	a.want(204, "DELETE", "/bkt/d/k", nil, nil)
 	// What isn't supported is refused and not taken for something else.
-	for _, x := range []string{"POST /bkt?lifecycle", "POST /bkt?policy", "GET /bkt?policyStatus", "DELETE /bkt?acl", "POST /bkt?versions", "POST /bkt/k?tagging", "DELETE /bkt/k?retention", "PUT /bkt/k?versionId=null", "GET /bkt/k?attributes", "POST /bkt/k?restore", "POST /bkt/k", "PUT /bkt/k?append", "PATCH /bkt/k", "POST /", "GET /bkt?delimiter=x"} {
+	for _, x := range []string{"POST /bkt?lifecycle", "POST /bkt?policy", "GET /bkt?policyStatus", "DELETE /bkt?acl", "POST /bkt?versions", "POST /bkt/k?tagging", "DELETE /bkt/k?retention", "PUT /bkt/k?versionId=null", "PUT /bkt?cors", "PUT /bkt?encryption", "POST /bkt/k?restore", "POST /bkt/k", "PUT /bkt/k?append", "PATCH /bkt/k", "POST /", "GET /bkt?delimiter=x"} {
 		m, target, _ := strings.Cut(x, " ")
 		a.fails(501, "NotImplemented", m, target, nil, nil)
 	}

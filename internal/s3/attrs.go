@@ -150,7 +150,7 @@ func objectHeaders(h http.Header, i *meta.Inode) {
 		if name, ok := strings.CutPrefix(k, ":"); ok {
 			h.Set(name, v)
 		} else {
-			h.Set(metaPrefix+k, v)
+			own(h, k, v)
 		}
 	}
 	typ, kind := i.Type, 0100000
@@ -164,18 +164,24 @@ func objectHeaders(h http.Header, i *meta.Inode) {
 	}
 	h.Set("Content-Type", typ)
 	h.Set("Etag", quote(i.Tag()))
-	h.Set("Last-Modified", time.Unix(0, i.Mtime).UTC().Format(http.TimeFormat))
+	h.Set("Last-Modified", httpTime(i.Mtime))
 	h.Set("Accept-Ranges", "bytes")
 	lockHeaders(h, i.Lock)
 	if len(i.Tags) > 0 {
 		h.Set("X-Amz-Tagging-Count", strconv.Itoa(len(i.Tags)))
 	}
-	h.Set(metaPrefix+"uid", strconv.FormatUint(uint64(i.UID), 10))
-	h.Set(metaPrefix+"gid", strconv.FormatUint(uint64(i.GID), 10))
+	own(h, "uid", strconv.FormatUint(uint64(i.UID), 10))
+	own(h, "gid", strconv.FormatUint(uint64(i.GID), 10))
 	// The leading 0 makes it octal for everybody who reads it.
-	h.Set(metaPrefix+"mode", fmt.Sprintf("0%o", uint32(kind)|i.Mode&07777))
-	h.Set(metaPrefix+"mtime", formatTime(i.Mtime))
+	own(h, "mode", fmt.Sprintf("0%o", uint32(kind)|i.Mode&07777))
+	own(h, "mtime", formatTime(i.Mtime))
 }
+
+// own sets a user's own metadata. It goes out in lower case, which h.Set would
+// change: some SDKs give programs the names as they arrive.
+func own(h http.Header, name, v string) { h[metaPrefix+name] = []string{v} }
+
+func httpTime(ns int64) string { return time.Unix(0, ns).UTC().Format(http.TimeFormat) }
 
 // checkKey refuses a key that can't be a path before anything is uploaded for it.
 func checkKey(key string) error {

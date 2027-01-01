@@ -147,7 +147,7 @@ func readRetention(e *element) (*meta.Retention, error) {
 		return nil, errMalformedXML
 	}
 	if r.Mode, err = lockMode(mode); err != nil {
-		return nil, err
+		return nil, errMalformedXML
 	}
 	r.Until, err = lockTime(until)
 	return r, err
@@ -169,6 +169,17 @@ func (rq *request) setRetention() error {
 	if err != nil {
 		return err
 	}
+	if r.Mode == meta.Compliance && !bypass {
+		// To the masters that is stronger, and so always fine. But nobody can take
+		// it back, so S3 asks for the same right as to end the lock.
+		i, err := rq.lockable()
+		if err != nil {
+			return err
+		}
+		if l := i.Lock; l != nil && l.Mode == meta.Governance && l.Until > rq.s.now().UnixNano() {
+			return errAccessDenied
+		}
+	}
 	return rq.markLock(&meta.MarkObject{Retain: r, Bypass: bypass})
 }
 
@@ -177,15 +188,12 @@ func (rq *request) legalHold() error {
 	if err != nil {
 		return err
 	}
-	if i.Lock == nil {
-		return errNoLock
-	}
 	rq.versionHeader(i)
 	return rq.xml(http.StatusOK, struct {
 		XMLName xml.Name `xml:"LegalHold"`
 		Xmlns   string   `xml:"xmlns,attr"`
 		Status  string
-	}{Xmlns: xmlns, Status: map[bool]string{true: "ON", false: "OFF"}[i.Lock.Hold]})
+	}{Xmlns: xmlns, Status: map[bool]string{true: "ON", false: "OFF"}[i.Lock != nil && i.Lock.Hold]})
 }
 
 func (rq *request) setLegalHold() error {

@@ -302,7 +302,8 @@ func TestObjectLock(t *testing.T) {
 	w.fails(403, "AccessDenied", "PUT", at, nil, ret("GOVERNANCE", time.Minute))
 	w.fails(403, "AccessDenied", "PUT", at, nil, []byte("<Retention/>"))
 	w.fails(400, "InvalidArgument", "PUT", at, nil, ret("GOVERNANCE", -time.Minute))
-	w.fails(400, "InvalidArgument", "PUT", at, nil, ret("governance", time.Hour))
+	w.fails(400, "MalformedXML", "PUT", at, nil, ret("governance", time.Hour))
+	w.fails(403, "AccessDenied", "PUT", at, nil, ret("COMPLIANCE", 2*time.Hour)) // longer, but for good
 	w.fails(400, "MalformedXML", "PUT", at, nil, []byte("<Retention><Mode>GOVERNANCE</Mode></Retention>"))
 	w.want(200, "PUT", at, nil, ret("GOVERNANCE", 2*time.Hour))
 	a.want(200, "PUT", at, []string{bypass}, ret("GOVERNANCE", time.Hour))
@@ -336,6 +337,9 @@ func TestObjectLock(t *testing.T) {
 	w.fails(404, "NoSuchObjectLockConfiguration", "GET", "/locks/h?retention", nil, nil)
 	w.fails(400, "MalformedXML", "PUT", at, nil, []byte("<LegalHold><Status>MAYBE</Status></LegalHold>"))
 	w.want(200, "PUT", at, nil, []byte("<LegalHold><Status>OFF</Status></LegalHold>"))
+	if b := string(w.want(200, "GET", at, nil, nil).body); !strings.Contains(b, "<Status>OFF<") {
+		t.Error(b)
+	}
 	w.want(204, "DELETE", "/locks/h?versionId="+id, nil, nil)
 
 	// By the bucket's rule, also for copies and what comes in parts.

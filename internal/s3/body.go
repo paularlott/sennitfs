@@ -149,6 +149,7 @@ func (rq *request) body(withChecksums bool) (*body, error) {
 				if !bytes.Equal(c.want, b.checks[0].want) {
 					return nil, c.bad
 				}
+				b.checks[0].name = c.name // for echo
 				continue
 			}
 			b.checks = append(b.checks, c)

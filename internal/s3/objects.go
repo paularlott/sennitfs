@@ -5,6 +5,7 @@ package s3
 import (
 	"bytes"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -133,7 +134,20 @@ func (rq *request) get() error {
 		}
 		off, length, status := int64(0), size, http.StatusOK
 		contentRange := ""
-		if v := rq.r.Header.Get("Range"); v != "" && rq.ifRange(i) {
+		if rq.q.Has("partNumber") {
+			// The sizes of parts aren't kept: every object is of one.
+			n, err := rq.partNumber()
+			switch {
+			case err != nil:
+				return err
+			case rq.r.Header.Get("Range") != "":
+				return &s3Error{http.StatusBadRequest, "InvalidRequest", "Cannot specify both Range header and partNumber query parameter"}
+			case n > 1:
+				return &s3Error{http.StatusRequestedRangeNotSatisfiable, "InvalidPartNumber", "The requested partnumber is not satisfiable"}
+			case size > 0:
+				status, contentRange = http.StatusPartialContent, fmt.Sprintf("bytes 0-%d/%d", size-1, size)
+			}
+		} else if v := rq.r.Header.Get("Range"); v != "" && rq.ifRange(i) {
 			var ok bool
 			if off, length, ok, err = parseRange(v, size); err != nil {
 				h.Set("Content-Range", "bytes */"+strconv.FormatInt(size, 10))
@@ -415,7 +429,10 @@ func (rq *request) deleteObjects() error {
 	var in struct {
 		XMLName xml.Name `xml:"Delete"`
 		Quiet   bool
-		Objects []struct{ Key, VersionId, ETag string } `xml:"Object"`
+		Objects []struct {
+			Key, VersionId, ETag   string
+			Size, LastModifiedTime string
+		} `xml:"Object"`
 	}
 	if err := rq.readXML(&in, true, false); err != nil {
 		return err
@@ -446,6 +463,9 @@ func (rq *request) deleteObjects() error {
 					return
 				}
 				tag, err := oneTag(o.ETag)
+				if err == nil && o.Size+o.LastModifiedTime != "" {
+					err = notImplemented("Size and LastModifiedTime as conditions") // not ignored: it would be deleted
+				}
 				if err == nil {
 					err = rq.may(write, ofVersion("DeleteObject", o.VersionId), rq.bucket, o.Key)
 				}

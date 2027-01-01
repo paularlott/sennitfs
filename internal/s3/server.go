@@ -7,10 +7,12 @@ package s3
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/xml"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -210,7 +212,7 @@ type operation struct {
 }
 
 var (
-	opListBuckets     = &operation{(*request).listBuckets, anyone, nil, ""}
+	opListBuckets     = &operation{(*request).listBuckets, anyone, []string{"max-buckets", "prefix", "continuation-token", "bucket-region"}, ""}
 	opCreateBucket    = &operation{(*request).createBucket, anyone, nil, ""} // but see there
 	opDeleteBucket    = &operation{(*request).deleteBucket, admin, nil, "DeleteBucket"}
 	opHeadBucket      = &operation{(*request).headBucket, read, nil, "ListBucket"}
@@ -234,10 +236,12 @@ var (
 		"encoding-type", "continuation-token", "start-after", "fetch-owner"}, "ListBucket"}
 	opDeleteObjects = &operation{(*request).deleteObjects, anyone, []string{"delete"}, ""}
 	opGet           = &operation{(*request).get, read, []string{"response-content-type", "response-content-disposition",
-		"response-cache-control", "response-content-encoding", "response-content-language", "response-expires", "versionId"}, "GetObject"}
+		"response-cache-control", "response-content-encoding", "response-content-language", "response-expires", "versionId", "partNumber"}, "GetObject"}
 	opPut            = &operation{(*request).put, write, nil, "PutObject"}
 	opCopy           = &operation{(*request).copy, write, nil, "PutObject"}
 	opDelete         = &operation{(*request).delete, write, []string{"versionId"}, "DeleteObject"}
+	opAttributes     = &operation{(*request).attributes, read, []string{"attributes", "versionId"}, "GetObject"}
+	opAbsent         = &operation{(*request).absent, read, slices.Collect(maps.Keys(absent)), "ListBucket"}
 	opTagging        = &operation{(*request).tagging, read, []string{"tagging", "versionId"}, "GetObjectTagging"}
 	opSetTagging     = &operation{(*request).setTagging, write, []string{"tagging", "versionId"}, "PutObjectTagging"}
 	opDeleteTagging  = &operation{(*request).deleteTagging, write, []string{"tagging", "versionId"}, "DeleteObjectTagging"}
@@ -268,6 +272,13 @@ var about = []struct {
 	{"versions", false, map[string]*operation{"GET": opVersions}},
 	{"lifecycle", false, map[string]*operation{"GET": opLifecycle, "PUT": opSetLifecycle, "DELETE": opDeleteLifecycle}},
 	{"object-lock", false, map[string]*operation{"GET": opBucketLock, "PUT": opSetBucketLock}},
+	{"attributes", true, map[string]*operation{"GET": opAttributes}},
+	{"cors", false, map[string]*operation{"GET": opAbsent}},
+	{"encryption", false, map[string]*operation{"GET": opAbsent}},
+	{"publicAccessBlock", false, map[string]*operation{"GET": opAbsent}},
+	{"replication", false, map[string]*operation{"GET": opAbsent}},
+	{"tagging", false, map[string]*operation{"GET": opAbsent}},
+	{"website", false, map[string]*operation{"GET": opAbsent}},
 	{"tagging", true, map[string]*operation{"GET": opTagging, "PUT": opSetTagging, "DELETE": opDeleteTagging}},
 	{"retention", true, map[string]*operation{"GET": opRetention, "PUT": opSetRetention}},
 	{"legal-hold", true, map[string]*operation{"GET": opLegalHold, "PUT": opSetLegalHold}},
@@ -442,21 +453,42 @@ func (rq *request) listBuckets() error {
 	if rq.user.Key == "" {
 		return errAccessDenied
 	}
+	q := rq.q
+	most, err := number(q, "max-buckets", 10000)
+	if err != nil || q.Has("max-buckets") && most == 0 {
+		return invalid("max-buckets must be from 1 to 10000")
+	}
+	after, err := base64.RawURLEncoding.DecodeString(q.Get("continuation-token"))
+	if err != nil {
+		return invalid("The continuation token provided is incorrect")
+	}
 	l, err := rq.s.c.Buckets(rq.ctx)
 	if err != nil {
 		return err
 	}
+	if r := q.Get("bucket-region"); r != "" && r != rq.s.region() {
+		l = nil // all are in the one there is
+	}
+	slices.SortFunc(l, func(a, b *meta.Bucket) int { return strings.Compare(a.Name, b.Name) })
 	type bucket struct{ Name, CreationDate string }
 	out := struct {
 		XMLName xml.Name `xml:"ListAllMyBucketsResult"`
 		Xmlns   string   `xml:"xmlns,attr"`
 		Owner   *owner
 		Buckets []bucket `xml:"Buckets>Bucket"`
-	}{Xmlns: xmlns, Owner: rq.owner()}
+
+		ContinuationToken string `xml:",omitempty"`
+		Prefix            string `xml:",omitempty"`
+	}{Xmlns: xmlns, Owner: rq.owner(), Prefix: q.Get("prefix")}
 	for _, b := range l {
-		if rq.user.May(b.Name, false) {
-			out.Buckets = append(out.Buckets, bucket{b.Name, s3Time(b.Created)})
+		if b.Name <= string(after) || !strings.HasPrefix(b.Name, q.Get("prefix")) || !rq.user.May(b.Name, false) {
+			continue
 		}
+		if len(out.Buckets) == most {
+			out.ContinuationToken = base64.RawURLEncoding.EncodeToString([]byte(out.Buckets[most-1].Name))
+			break
+		}
+		out.Buckets = append(out.Buckets, bucket{b.Name, s3Time(b.Created)})
 	}
 	return rq.xml(http.StatusOK, out)
 }
