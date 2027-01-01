@@ -60,6 +60,7 @@ button, input, select { font: inherit; color: inherit; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .push { margin-left: auto; }
 .dim { color: var(--dim); }
+.app { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; } .app > .page { width: 100%; box-sizing: border-box; flex: 1 0 auto; }
 .version { padding: 0 20px 14px; text-align: center; font-size: 12px; }
 .strong { font-weight: 600; }
 .bad-text { color: var(--bad); }
