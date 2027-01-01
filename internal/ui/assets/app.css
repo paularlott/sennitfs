@@ -152,10 +152,13 @@ details > .grid3 { margin-top: 14px; }
 .note { padding: 10px 14px; border-radius: 10px; background: var(--wash); overflow-wrap: anywhere; }
 .banner:empty, .toast:empty, .note:empty, .bad-text:empty { position: absolute; width: 1px; height: 1px; padding: 0; margin: 0; overflow: hidden; clip-path: inset(50%); }
 .note-bad { background: var(--bad-bg); color: var(--bad); }
-.toast:not(:empty) { position: fixed; z-index: 9; left: 50%; bottom: 22px; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 24px); padding: 10px 18px; border-radius: 99px; background: var(--ink); color: var(--panel); font-weight: 550; overflow-wrap: anywhere; box-shadow: 0 6px 24px rgb(0 0 0 / .25); }
+.toast:not(:empty) { width: max-content; max-width: 100%; padding: 10px 18px; border-radius: 99px; background: var(--ink); color: var(--panel); font-weight: 550; overflow-wrap: anywhere; box-shadow: 0 6px 24px rgb(0 0 0 / .25); }
+.messages { position: fixed; z-index: 9; left: 12px; right: 12px; bottom: 22px; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+.messages > * { pointer-events: auto; max-width: min(100%, 900px); } .messages .banner { border-color: currentColor; box-shadow: 0 4px 18px rgb(0 0 0 / .18); }
+.title { display: flex; align-items: baseline; gap: 14px; } .title > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---- is it well? */
-.verdict { display: flex; gap: 14px; padding: 16px; align-items: flex-start; }
+.verdict { display: flex; gap: 14px; padding: 16px; align-items: flex-start; min-height: 122px; box-sizing: border-box; } /* with room for one alert */
 .sign { flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: var(--raised); color: var(--dim); }
 .sign svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 .sign-good { background: var(--good-bg); color: var(--good); }

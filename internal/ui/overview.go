@@ -250,7 +250,7 @@ func summarise(st *meta.Status) *overview {
 		}
 	}
 	if st.Info.Maintenance {
-		say(&warns, "", "Maintenance: what is down gets no copies elsewhere, and no disks are evened out.")
+		say(&warns, "", "Maintenance: Until you end it, the cluster will not rebalance storage or repair under-replicated chunks.")
 	}
 	for _, m := range st.Members {
 		// Masters and chunk servers have lists of their own.

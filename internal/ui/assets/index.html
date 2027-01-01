@@ -54,11 +54,15 @@
 </header>
 
 <main class="page stack" id="main" tabindex="-1">
-  <div class="banner banner-bad" role="alert" x-show="stale()">
-    <strong>The cluster isn’t answering.</strong> <span x-text="staleText()"></span>
+  <!-- what comes and goes by itself lies over the page, so that it doesn't move the page -->
+  <div class="messages">
+    <div class="banner banner-bad" role="alert" x-show="stale()">
+      <strong>The cluster isn’t answering.</strong> <span x-text="staleText()"></span>
+    </div>
+    <div class="banner banner-bad" x-show="tab === 'overview' && historyError" x-text="historyError"></div>
+    <div class="banner banner-bad row" role="alert" x-show="error"><span class="any" x-text="error"></span><button class="btn push" type="button" @click="error = ''">Close</button></div>
+    <div class="toast" role="status" x-text="notice"></div>
   </div>
-  <div class="banner banner-bad" role="alert" x-text="error"></div>
-  <div class="toast" role="status" x-text="notice"></div>
 
   <!-- overview -->
   <section x-show="tab === 'overview'" aria-label="Overview">
@@ -107,7 +111,6 @@
           </div>
           <button class="btn" type="button" :aria-pressed="asTable" @click="toggleTable" x-text="asTable ? 'Show graphs' : 'Show as table'"></button>
         </div>
-        <p class="banner banner-bad" x-show="historyError" x-text="historyError"></p>
 
         <div class="charts" x-show="!asTable">
           <section class="card span"><div class="head"><h2>Throughput</h2>
@@ -143,9 +146,10 @@
             <div><dt>Lost</dt><dd :class="{ 'bad-text': status.repair.lost > 0 }" x-text="count('lost')"></dd></div>
             <div><dt>Too many copies</dt><dd x-text="count('over')"></dd></div>
             <div><dt>Unused</dt><dd x-text="count('unused')"></dd></div>
-            <div x-show="status.repair.misplaced"><dt>In the wrong place</dt><dd x-text="count('misplaced')"></dd></div>
-            <div x-show="status.repair.sharing"><dt>With copies on one machine</dt><dd x-text="count('sharing')"></dd></div>
-            <div x-show="status.repair.archived"><dt>Archived</dt><dd x-text="count('archived')"></dd></div>
+            <div><dt>In the wrong place</dt><dd x-text="count('misplaced')"></dd></div>
+            <div><dt>With copies on one machine</dt><dd x-text="count('sharing')"></dd></div>
+            <div><dt>Archived</dt><dd x-text="count('archived')"></dd></div>
+            <div><dt>Waiting for a copy</dt><dd x-text="number(status.repair.waiting)"></dd></div>
             <div><dt>Repairing now</dt><dd x-text="number(status.repair.repairing)"></dd></div>
           </dl>
           <p class="dim pad" x-text="checkedText()"></p>
@@ -164,8 +168,8 @@
     <p class="empty" x-show="!status && !stale()">Loading the servers.</p>
     <template x-if="status">
       <div class="stack" :class="{ 'is-stale': stale() }">
-        <h1>Servers</h1>
-        <p x-show="movingText()" x-text="movingText()"></p>
+        <div class="title"><h1>Servers</h1><span class="dim" role="status" x-text="balanceText()" :title="balanceText()"></span></div>
+        <p x-show="workText()" x-text="workText()"></p>
         <section class="card">
           <div class="head"><h2>Chunk servers</h2><span class="dim" x-text="serversText()"></span>
             <button class="btn push" type="button" x-show="me.write && status.servers.length" :disabled="busy || stale()" @click="askMaintenance()" x-text="status.balance.maintenance ? 'End maintenance' : 'Maintenance'"></button>
@@ -414,8 +418,8 @@
             <div><dt>Archive</dt><dd class="any" x-text="archiveFact()"></dd></div>
             <div><dt>Quota</dt><dd x-text="quotaFact(bucket)"></dd></div>
             <div><dt>Permissions over S3</dt><dd x-text="bucket.posix ? 'POSIX: owner, group and mode' : 'Bucket: all files in it'"></dd></div>
-            <div><dt>Old versions</dt><dd class="any" x-text="versionsFact()"></dd></div>
-            <div><dt>Lock objects</dt><dd class="any" x-text="lockFact()"></dd></div>
+            <div><dt>File versioning</dt><dd class="any" x-text="versionsFact()"></dd></div>
+            <div><dt>File locking</dt><dd class="any" x-text="lockFact()"></dd></div>
             <div x-show="bucket.policy"><dt>S3 bucket policy</dt><dd>set: also says who may use it</dd></div>
           </dl>
         </section>
@@ -443,7 +447,7 @@
       </template>
       <template x-if="bucket && bucket.oldVersions">
         <section class="card pad row">
-          <div class="grow"><h2>Delete old versions</h2><p class="dim">All there are now. Files stay as they are, and so do versions that are locked. This can’t be undone.</p></div>
+          <div class="grow"><h2>Delete old versions</h2><p class="dim">Deletes all old versions in this bucket. Current files and locked versions are kept. This can’t be undone.</p></div>
           <button class="btn btn-danger" type="button" @click="askDeleteVersions">Delete old versions</button>
         </section>
       </template>
@@ -557,24 +561,24 @@
     </label>
     <p class="note" role="status" x-text="permissionsNote()"></p>
     <div class="grid2">
-      <label class="field">Old versions
+      <label class="field">File versioning
         <select aria-describedby="b-vers-hint" x-model="bucketForm.versioning">
-          <option value="off" :disabled="bucketForm.hadVersioning !== 'off'">Not kept</option>
-          <option value="on">Kept</option>
-          <option value="suspended" :disabled="bucketForm.hadVersioning === 'off' || bucketForm.lockMode !== 'off'">Not kept from now on</option>
+          <option value="off" :disabled="bucketForm.hadVersioning !== 'off'">Off</option>
+          <option value="on">On</option>
+          <option value="suspended" :disabled="bucketForm.hadVersioning === 'off' || bucketForm.lockMode !== 'off'">Paused: keep existing versions, add no new ones</option>
         </select>
-        <span class="hint" id="b-vers-hint">Of files that are replaced or deleted over S3 and here. What mounts and NFS change isn’t kept.</span>
+        <span class="hint" id="b-vers-hint">Keeps the old version when a file is replaced or deleted over S3 or in this web UI, so you can get it back. Changes made through mounts and NFS are not versioned.</span>
       </label>
-      <label class="field">Lock objects
+      <label class="field">File locking
         <select aria-describedby="b-lock-hint" x-model="bucketForm.lockMode" @change="lockChanged">
-          <option value="off" :disabled="bucketForm.hadLock !== 'off'">Never</option>
-          <option value="on">When an S3 client asks</option>
-          <option value="governance">All new ones, an admin can end it</option>
-          <option value="compliance">All new ones, nobody can end it</option>
+          <option value="off" :disabled="bucketForm.hadLock !== 'off'">Off</option>
+          <option value="on">On: only files that S3 clients choose to lock</option>
+          <option value="governance">Lock all new uploads, S3 admins can unlock</option>
+          <option value="compliance">Lock all new uploads, nobody can unlock</option>
         </select>
-        <span class="hint" id="b-lock-hint">Nothing can change or delete a locked one. It needs old versions, and can’t be switched off again.</span>
+        <span class="hint" id="b-lock-hint">A locked file can’t be changed or deleted until its lock expires, which protects backups, for example. Needs versioning. Once turned on, it can’t be turned off.</span>
       </label>
-      <label class="field" x-show="locksAll()">Locked for (days)
+      <label class="field" x-show="locksAll()">Lock uploads for (days)
         <input type="number" min="1" max="36500" :required="locksAll()" x-model="bucketForm.lockDays">
       </label>
     </div>

@@ -590,15 +590,20 @@ document.addEventListener('alpine:init', () => {
       const r = this.status.repair;
       if (!r.checked) return 'No full check of the chunks has finished since this master became active.';
       return 'Last full check ' + this.ago(r.checked) + ', of ' + this.number(r.scanned) + ' chunks. Since this master became active: ' +
-        this.number(r.copiesMade) + ' copies made, ' + this.number(r.copiesCut) + ' removed.' +
-        (r.waiting ? ' ' + this.number(r.waiting) + ' chunks just written get their other copies now.' : '');
+        this.number(r.copiesMade) + ' copies made, ' + this.number(r.copiesCut) + ' removed.';
     },
 
-    // Chunks on their way between disks, and disks being emptied.
-    movingText() {
+    // It comes and goes by itself, so it has a place where it moves nothing.
+    balanceText() {
       const b = this.status.balance;
-      const t = b.maintenance ? ['Maintenance, until you end it: what is down gets no copies elsewhere, and no disks are evened out.'] : [];
-      if (b.moving) t.push('Moving chunks to even out disks, about ' + this.bytes(b.left) + ' left.');
+      if (!b.moving || !b.left && !b.asked) return '';
+      return 'Rebalancing storage' + (b.left ? ', about ' + this.bytes(b.left) + ' left' : '');
+    },
+
+    // What somebody began, and is told of until they end it.
+    workText() {
+      const b = this.status.balance;
+      const t = b.maintenance ? ['Maintenance: Until you end it, the cluster will not rebalance storage or repair under-replicated chunks.'] : [];
       for (const d of b.drains) {
         const what = d.server + (d.disk ? ' ' + d.disk : '');
         t.push('Draining ' + what + ': ' + (!d.known ? 'being counted.' : d.left ? this.number(d.left) + ' chunks left' + (d.copied ? ', all copied elsewhere, being deleted here.' : '.') : 'nothing there is needed any more, can be taken away.'));
@@ -672,8 +677,8 @@ document.addEventListener('alpine:init', () => {
       this.open({
         kind: 'maintenance', target: on, danger: false,
         title: on ? 'Begin maintenance?' : 'End maintenance?',
-        text: on ? 'Until you end it, nothing is copied for a server or disk that is down, and no disks are evened out. Files are read and written as always, and what you drain is emptied. A disk that really fails meanwhile is not made up for either.'
-          : 'What is still down gets its copies made elsewhere, and disks are evened out again where they differ much.',
+        text: on ? 'Until you end it, the cluster will not rebalance storage or repair under-replicated chunks, even if a disk fails. Files can still be read and written, and draining still works.'
+          : 'The cluster will repair under-replicated chunks and rebalance storage again.',
         ok: on ? 'Begin' : 'End',
       });
     },
@@ -684,7 +689,7 @@ document.addEventListener('alpine:init', () => {
         kind: 'balance', target: on, danger: false,
         title: on ? 'Balance the disks now?' : 'Stop balancing?',
         text: on ? 'Chunks move until all disks are equally full for their size, also when they nearly are. This moves data over the network.'
-          : 'What has moved stays where it is. Larger differences are still evened out by themselves.',
+          : 'Chunks that have already moved stay where they are. The cluster still rebalances larger differences automatically.',
         ok: on ? 'Balance now' : 'Stop',
       });
     },
@@ -788,18 +793,18 @@ document.addEventListener('alpine:init', () => {
 
     versionsFact() {
       const b = this.bucket;
-      const kept = { off: 'not kept', on: 'kept', suspended: 'not kept any more' }[b.versioning];
-      return kept + (b.oldVersions ? ', ' + b.oldVersions.toLocaleString() + ' there (' + this.bytes(b.oldBytes) + ')' : '');
+      const kept = { off: 'off', on: 'on', suspended: 'paused' }[b.versioning];
+      return kept + (b.oldVersions ? ', ' + b.oldVersions.toLocaleString() + (b.oldVersions === 1 ? ' old version (' : ' old versions (') + this.bytes(b.oldBytes) + ')' : '');
     },
 
     lockFact() {
       const l = this.bucket.lock;
-      if (!l) return 'never';
-      return l.mode ? 'new ones for ' + l.days + (l.days === 1 ? ' day, ' : ' days, ') + l.mode + ' mode' : 'when an S3 client asks';
+      if (!l) return 'off';
+      return l.mode ? 'all new uploads, for ' + l.days + (l.days === 1 ? ' day (' : ' days (') + l.mode + ' mode)' : 'on, only files that S3 clients choose to lock';
     },
 
     askDeleteVersions() {
-      this.open({ kind: 'versions', danger: true, title: 'Delete old versions of ' + this.bucketName + '?', text: 'What was replaced or deleted can’t be brought back then, but from a snapshot.', ok: 'Delete old versions' });
+      this.open({ kind: 'versions', danger: true, title: 'Delete old versions of ' + this.bucketName + '?', text: 'You will no longer be able to get back files that were replaced or deleted, unless a snapshot has them.', ok: 'Delete old versions' });
     },
 
     // A quota in the largest unit that keeps it short.

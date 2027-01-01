@@ -60,7 +60,7 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 		fmt.Fprintln(w, "OTHER VERSION, seen in the last minute, to be updated before the next one: "+strings.Join(s.Guests, ", "))
 	}
 	if s.Info.Maintenance {
-		fmt.Fprintln(w, "MAINTENANCE: what is down gets no copies elsewhere, and no disks are evened out. When you are done: sennit maintenance off")
+		fmt.Fprintln(w, "MAINTENANCE: Until you end it, the cluster will not rebalance storage or repair under-replicated chunks. To end it: sennit maintenance off")
 	}
 	for _, a := range s.Alerts {
 		if a.Raised == 0 || a.Kind == alert.Full && s.Space.Full != "" { // said below
@@ -132,13 +132,17 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 	b := s.Balance
 	switch {
 	case s.Info.Maintenance && !b.Moving:
-		fmt.Fprintln(w, "evening out disks\tstopped for maintenance")
+		fmt.Fprintln(w, "rebalancing\tstopped for maintenance")
 	case b.Off && !b.Moving:
-		fmt.Fprintln(w, "evening out disks\tswitched off")
+		fmt.Fprintln(w, "rebalancing\tswitched off")
 	case b.Moving:
-		fmt.Fprintf(w, "evening out disks\tmoving chunks, about %s left (%d moved since this master became active)\n", humanize.IBytes(b.Left), b.Moved)
+		left := ""
+		if b.Left > 0 {
+			left = ", about " + humanize.IBytes(b.Left) + " left"
+		}
+		fmt.Fprintf(w, "rebalancing\tmoving chunks%s (%d moved since this master became active)\n", left, b.Moved)
 	default:
-		fmt.Fprintf(w, "evening out disks\tnothing to move%s (%d moved since this master became active)\n", fullness(s.Servers), b.Moved)
+		fmt.Fprintf(w, "rebalancing\tnothing to move%s (%d moved since this master became active)\n", fullness(s.Servers), b.Moved)
 	}
 	for _, d := range b.Drains {
 		what, state := d.Server, "being counted"

@@ -98,8 +98,8 @@ even = all(abs(p - 100 * mean) <= 6 for p in pct.values()) and "nothing to move"
 print(" ".join(f"{k}={p:.0f}%:{want[k][2]}" for k, p in sorted(pct.items())), f"mean={100*mean:.0f}%")
 sys.exit(0 if even else 1)
 P
-moved() { s status | sed -n 's/^evening out disks.*[( ]\([0-9]*\) moved.*/\1/p'; }
-left() { s status | grep "^evening out disks" | sed 's/  */ /g'; }
+moved() { s status | sed -n 's/^rebalancing.*[( ]\([0-9]*\) moved.*/\1/p'; }
+left() { s status | grep "^rebalancing" | sed 's/  */ /g'; }
 # Waits until the disks named, with their limits in GB, are even.
 evened() { # what, limits...
 	what=$1; shift; r=waiting

@@ -100,7 +100,7 @@ var serverCommand = &cli.Command{
 }
 
 var maintenanceCommand = &cli.Command{
-	Name: "maintenance", Usage: "Copy and move nothing for servers and disks that are down, and even out no disks, while you work on the cluster: on or off",
+	Name: "maintenance", Usage: "Stop rebalancing storage and repairing under-replicated chunks while you work on the cluster: on or off",
 	Arguments: []cli.Argument{arg("state", "on or off")},
 	Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
 		switch cmd.GetStringArg("state") {
