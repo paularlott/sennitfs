@@ -2,9 +2,11 @@ package wire
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -77,7 +79,14 @@ func (r *Routes) connect(ctx context.Context, addr string, dial func(ctx context
 		if ctx.Err() != nil {
 			return nil, "", ctx.Err()
 		}
-		r.failed(addr, s, err, dial)
+		if !errors.Is(err, syscall.ECONNREFUSED) {
+			r.failed(addr, s, err, dial)
+		} else if c, e := dial(ctx, addr); e != nil {
+			return nil, "", e // it is the server that doesn't run, not the network
+		} else {
+			r.failed(addr, s, err, dial)
+			return c, addr, nil
+		}
 	}
 	c, err := dial(ctx, addr)
 	return c, addr, err

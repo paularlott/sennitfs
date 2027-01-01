@@ -64,8 +64,7 @@ func newRig(t testing.TB, copies int, disks ...int) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	call := wire.NewCaller(client)
-	m := &Master{state: r.state, cfg: Config{Caller: call, ToChunks: call, Keys: wire.Ring{r.key}}}
+	m := &Master{state: r.state, cfg: Config{Caller: wire.NewCaller(client), Keys: wire.Ring{r.key}}}
 	m.cfg.Timing.defaults()
 	ctx, cancel := context.WithCancel(context.Background())
 	x := &term{m: m, log: slog.New(slog.DiscardHandler), epoch: 1, begun: time.Now(), ctx: ctx, cancel: cancel, live: map[string]*live{},

@@ -47,9 +47,9 @@ type Config struct {
 	// they use, when that differs.
 	Listen    string `toml:"listen" usage:"address to listen on for the other parts of the cluster"`
 	Advertise string `toml:"advertise,omitempty" usage:"address the other parts use to connect, if different" default:"same as --listen"`
-	// StorageListen is an address on a network of their own for what chunk servers
-	// send each other, and what goes between them and the masters.
-	StorageListen    string `toml:"storage_listen,omitempty" usage:"address on a separate storage network, for masters and chunk servers. Chunk servers use it between each other and with the masters" default:"none, uses --listen"`
+	// StorageListen is an address on a network of their own for what masters and
+	// chunk servers send each other.
+	StorageListen    string `toml:"storage_listen,omitempty" usage:"address on a separate storage network, for masters and chunk servers. They use it between each other" default:"none, uses --listen"`
 	StorageAdvertise string `toml:"storage_advertise,omitempty" usage:"address the other masters and chunk servers use for that, if different" default:"same as --storage-listen"`
 	// Gossip is the same for gossip (UDP and TCP): the next port unless given.
 	Gossip          string `toml:"gossip,omitempty" usage:"address to listen on for gossip" default:"one port after --listen"`

@@ -19,6 +19,9 @@ type MasterList struct {
 	// Epoch and Index are where in the log it was changed last.
 	Epoch, Index uint64
 	Masters      []Peer
+	// Second has the addresses on the storage network, by those in Masters, as far
+	// as the master that is asked knows them.
+	Second map[string]string `json:"-" msgpack:",omitempty"`
 }
 
 func (l *MasterList) newer(than *MasterList) bool {
@@ -141,6 +144,11 @@ func (d *Directory) Refresh(ctx context.Context) {
 			wg.Go(func() {
 				var l MasterList
 				if d.caller.Call(ctx, p.Addr, "/master/masters", struct{}{}, &l) == nil {
+					if r := d.caller.pool.routes; r != nil {
+						for addr, second := range l.Second {
+							r.Set(addr, second)
+						}
+					}
 					d.Told(&l)
 				}
 			})

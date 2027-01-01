@@ -98,25 +98,76 @@ A process uses more memory than the sum of these, as each part also needs some f
 
 ## A separate storage network
 
-By default, everything uses `listen`. If your servers have a second network between them, give every machine with a master or chunk server an address on it as well:
+By default, everything uses `listen`. If your servers have a second network between them, give every machine with a master or chunk server an address on it as well, with `storage_listen`. In this example, `10.0.0.x` is the public network and `10.1.0.x` is the storage network.
+
+**A server with a master and a chunk server.** `node2` and `node3` are the same, with their own names and addresses:
 
 ```toml
+name = "node1"
+cluster_key_file = "/etc/sennitfs/key"
 masters = ["node1=10.0.0.1:7700", "node2=10.0.0.2:7700", "node3=10.0.0.3:7700"]   # public addresses
-listen = "10.0.0.1:7700"             # this machine on the public network, which clients can reach
-storage_listen = "10.1.0.1:7700"     # this machine on the storage network
+data = "/var/lib/sennitfs"
+listen = "10.0.0.1:7700"             # public: mounts and gateways connect here
+storage_listen = "10.1.0.1:7700"     # storage: the other masters and chunk servers connect here
+
+[master]
+
+[chunks]
+disks = ["/mnt/ssd1"]
 ```
+
+**A server with only a chunk server.** It is on both networks too, because gateways read and write chunks directly on it:
+
+```toml
+name = "node4"
+key_file = "/etc/sennitfs/node4.key"  # from: sennit key create node4 --role chunks
+masters = ["node1=10.1.0.1:7700", "node2=10.1.0.2:7700", "node3=10.1.0.3:7700"]   # storage addresses
+data = "/var/lib/sennitfs"
+listen = "10.0.0.4:7700"             # public: mounts and gateways read and write chunks here
+storage_listen = "10.1.0.4:7700"     # storage: for copies to and from other chunk servers, and for the masters
+
+[chunks]
+disks = ["/mnt/ssd1"]
+```
+
+**An NFS gateway.** It is only on the public network and has no `storage_listen`. It connects to `listen` of the masters and of all chunk servers, `node4` too. Only the masters are in its configuration, and they tell it where the chunk servers are:
+
+```toml
+name = "nfs1"
+key_file = "/etc/sennitfs/nfs1.key"  # from: sennit key create nfs1 --role nfs
+masters = ["node1=10.0.0.1:7700", "node2=10.0.0.2:7700", "node3=10.0.0.3:7700"]   # public addresses
+data = "/var/lib/sennitfs"
+listen = "127.0.0.1:7700"            # nobody needs to connect to this
+
+[nfs]
+listen = "10.0.0.50:2049"            # NFS clients connect here
+allow = ["10.0.0.0/24"]
+```
+
+When an NFS client saves a large file in a bucket with 3 copies and 2 write copies:
+
+1. The client sends the data to `nfs1` over the public network.
+2. `nfs1` gets the addresses of chunk servers from the active master, and sends each chunk to one of them, for example `node4`. Both go over the public network.
+3. While `node4` stores the chunk, it passes it on to a second chunk server over the storage network. `nfs1` only hears that the chunk is stored when both have it. This is as safe as sending it to both, but uses the public network only once.
+4. `nfs1` tells the active master about the file over the public network. The masters copy that change to each other over the storage network.
+5. A third chunk server fetches its copy over the storage network.
+
+Chunks of up to 64 KB are different in step 2: `nfs1` sends them to both chunk servers itself, over the public network.
+
+This is what uses which network:
 
 | From | To | Network |
 | --- | --- | --- |
 | Mounts, S3, NFS and web UI servers, the `sennit` command | Masters and chunk servers | public |
 | Chunk servers | Chunk servers: copies, repairs, rebalancing | storage |
 | Chunk servers | Masters, and the other way round | storage |
-| Masters | Masters, and gossip | public |
+| Masters | Masters: copying the metadata log | storage |
+| Masters, and other machines with the cluster key | Each other: gossip | public |
 
 - **Clients only need the public network.** So an NFS server on a laptop works without any access to the storage network: see [Mac](nfs.md#mac). Clients send data directly to the chunk servers, so the public network needs to be fast too.
 - **This is also true for mounts and gateways on the servers themselves:** they use the public addresses.
-- **You don't have to tell the parts each other's storage addresses.** A chunk server contacts a master over the public network first, and the active master tells it the addresses. `sennit status` shows who is on the storage network.
-- **If the storage network fails,** this traffic uses the public network until it works again. The log says so. The same happens for a machine without `storage_listen`.
+- **`masters` is only for the first contact.** After that, masters and chunk servers tell each other their storage addresses, and use those. So on a server with only a chunk server, the public addresses work there too. On a server with a master, `masters` must have the public addresses, as they are what the masters are known by in the whole cluster. `sennit status` shows who is on the storage network.
+- **If the storage network fails,** this traffic uses the public network until it works again. Programs that save files at that moment can wait up to about 10 s. The log says so. The same happens for a machine without `storage_listen`.
 - **Anyone who can reach `listen` still needs a key.** All connections are encrypted, and each side proves who it is.
 - **Firewall:** on the storage network only the TCP port of `storage_listen` is used. Clients need the TCP port of `listen` on all masters and chunk servers. Between the masters, and any other machine with the cluster key, the next port is also needed, for gossip (TCP and UDP).
 - **If the others must use another address** than the one in `storage_listen`, set `storage_advertise`.

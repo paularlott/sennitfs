@@ -22,9 +22,11 @@ type peerSeen struct {
 	at time.Time
 }
 
+// watchPeers asks the other masters how they are. Those that aren't active only
+// need to know which address the others have on the storage network.
 func (m *Master) watchPeers() {
 	for sleep(m.ctx, time.Second) {
-		if m.term.Load() == nil {
+		if m.term.Load() == nil && m.cfg.Routes == nil {
 			continue
 		}
 		var wg sync.WaitGroup
@@ -43,6 +45,9 @@ func (m *Master) watchPeers() {
 					}
 					m.peers.last[p.ID] = peerSeen{s, time.Now()}
 					m.peers.mu.Unlock()
+					if m.cfg.Routes != nil {
+						m.cfg.Routes.Set(p.Addr, s.Second)
+					}
 				}
 			})
 		}

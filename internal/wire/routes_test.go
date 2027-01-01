@@ -1,10 +1,12 @@
 package wire
 
 import (
+	"context"
 	"log/slog"
 	"net"
 	"net/http"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -87,4 +89,14 @@ func TestRoutes(t *testing.T) {
 	}
 	over.http.close()
 	ask(over, 0, 2)
+}
+
+// A server that doesn't run says nothing about the storage network.
+func TestRoutesServerDown(t *testing.T) {
+	r := NewRoutes(slog.New(slog.DiscardHandler))
+	r.Set("public", "storage")
+	_, _, err := r.connect(t.Context(), "public", func(context.Context, string) (net.Conn, error) { return nil, syscall.ECONNREFUSED })
+	if err == nil || r.via("public") != "storage" {
+		t.Error(err, r.via("public"))
+	}
 }

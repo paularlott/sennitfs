@@ -84,7 +84,25 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		return err
 	}
 	caller := wire.NewCaller(clientTLS).Idle(time.Duration(c.IdleTime))
-	dir, err := wire.NewDirectory(caller, peers, filepath.Join(c.Data, "masters.json"), log)
+	// Masters and chunk servers reach each other over the storage network, if there
+	// is one, with connections of their own.
+	storage := or(c.StorageAdvertise, c.StorageListen)
+	over := func() (*wire.Caller, *wire.Routes) {
+		if storage == "" {
+			return caller, nil
+		}
+		r := wire.NewRoutes(log)
+		return wire.NewCaller(clientTLS).Idle(time.Duration(c.IdleTime)).Over(r), r
+	}
+	ofMaster, masterRoutes := over()
+	ofChunks, chunkRoutes := over()
+	asks := caller // who the masters are
+	if c.Chunks != nil {
+		asks = ofChunks
+	} else if c.Master != nil {
+		asks = ofMaster
+	}
+	dir, err := wire.NewDirectory(asks, peers, filepath.Join(c.Data, "masters.json"), log)
 	if err != nil {
 		return err
 	}
@@ -95,17 +113,6 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		h, _, _ := net.SplitHostPort(advertise)
 		_, p, _ := net.SplitHostPort(gossip)
 		gossipAdv = net.JoinHostPort(h, p)
-	}
-
-	// Masters and chunk servers go over the storage network, if there is one, with
-	// connections of their own: masters to chunk servers, and chunk servers to both.
-	storage := or(c.StorageAdvertise, c.StorageListen)
-	over := func() (*wire.Caller, *wire.Routes) {
-		if storage == "" {
-			return caller, nil
-		}
-		r := wire.NewRoutes(log)
-		return wire.NewCaller(clientTLS).Idle(time.Duration(c.IdleTime)).Over(r), r
 	}
 
 	mux := http.NewServeMux()
@@ -139,7 +146,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 			return err
 		}
 		mcfg := master.Config{Alerts: alerts, ID: c.Name, Addr: addr, Masters: peers, Directory: dir, Dir: filepath.Join(c.Data, "master"),
-			FlushEvery: flushEvery(mc.FlushEvery), Cache: int64(mc.CacheMB) << 20, Keys: c.keys, Caller: caller, Logger: log, Recover: f.RecoverMaster, TrustData: f.TrustData,
+			FlushEvery: flushEvery(mc.FlushEvery), Cache: int64(mc.CacheMB) << 20, Keys: c.keys, Logger: log, Recover: f.RecoverMaster, TrustData: f.TrustData,
 			Init: meta.Init{ChunkSize: uint32(or(mc.ChunkSize, 1<<20)), Timing: meta.Timing{
 				Ticket: int64(or(mc.TicketTime, Duration(time.Hour))), Unused: int64(or(mc.UnusedTime, Duration(10*time.Minute))),
 				Session: int64(or(mc.SessionTime, Duration(time.Minute))), Removed: int64(or(mc.RemovedTime, Duration(time.Hour))),
@@ -149,7 +156,7 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 				RepairRate: int64(mc.RepairMBps) * 1e6, Repairs: mc.Repairs, LateCopies: mc.LateCopies,
 				NoBalance: mc.NoBalance, BalancePercent: mc.BalancePercent, BalanceRate: int64(mc.BalanceMBps) * 1e6}}
 		mcfg.Second = storage
-		mcfg.ToChunks, mcfg.Routes = over()
+		mcfg.Caller, mcfg.Routes = ofMaster, masterRoutes
 		for said := false; ; said = true {
 			// Ending would only have it started again and again, until whatever does
 			// that gives up.
@@ -180,9 +187,8 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		if err != nil {
 			return err
 		}
-		call, routes := over()
-		cs, err = chunkd.New(chunkd.Config{Name: c.Name, Machine: or(cc.Machine, c.Name), Addr: advertise, Second: storage, Routes: routes, State: filepath.Join(c.Data, "chunks"),
-			Disks: disks, Limits: limits, FlushEvery: flushEvery(cc.FlushEvery), MinFree: uint64(cc.MinFreeMB) << 20, CacheBytes: int64(cc.CacheMB) << 20, SumsBytes: int64(cc.SumsMB) << 20, Remote: wire.NewRemote(call, dir), Logger: log,
+		cs, err = chunkd.New(chunkd.Config{Name: c.Name, Machine: or(cc.Machine, c.Name), Addr: advertise, Second: storage, Routes: chunkRoutes, State: filepath.Join(c.Data, "chunks"),
+			Disks: disks, Limits: limits, FlushEvery: flushEvery(cc.FlushEvery), MinFree: uint64(cc.MinFreeMB) << 20, CacheBytes: int64(cc.CacheMB) << 20, SumsBytes: int64(cc.SumsMB) << 20, Remote: wire.NewRemote(ofChunks, dir), Logger: log,
 			Scrub: int64(cc.ScrubMBps) * 1e6, ScrubEvery: time.Duration(cc.ScrubEvery), NewDisks: f.NewDisks})
 		if err != nil {
 			return fmt.Errorf("chunk server: %w", err)

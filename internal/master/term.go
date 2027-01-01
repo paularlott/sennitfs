@@ -121,7 +121,7 @@ func (t *term) view(fn func(*meta.View) error) error { return t.m.state.View(fn)
 func (t *term) call(addr, path string, limit time.Duration, in, out any) error {
 	ctx, cancel := context.WithTimeout(t.ctx, limit)
 	defer cancel()
-	return t.m.cfg.ToChunks.Call(ctx, addr, path, in, out)
+	return t.m.cfg.Caller.Call(ctx, addr, path, in, out)
 }
 
 // setup makes a new cluster, or gives one the times that are configured now.
@@ -210,20 +210,26 @@ func (t *term) hello(ctx context.Context, h *wire.Hello) (draining []string, err
 // storage has the addresses on the storage network by the public ones, of the
 // masters and chunk servers that are on it.
 func (t *term) storage() map[string]string {
-	out := map[string]string{}
+	out := t.m.storage()
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	for _, l := range t.live {
 		if l.hello.Second != "" {
 			out[l.hello.Server.Addr] = l.hello.Second
 		}
 	}
-	t.mu.Unlock()
-	t.m.peers.mu.Lock()
-	defer t.m.peers.mu.Unlock()
-	for _, p := range t.m.masters().Masters {
-		second := t.m.peers.last[p.ID].st.Second
-		if p.ID == t.m.cfg.ID {
-			second = t.m.cfg.Second
+	return out
+}
+
+// storage has those of the masters, as far as they are known here.
+func (m *Master) storage() map[string]string {
+	out := map[string]string{}
+	m.peers.mu.Lock()
+	defer m.peers.mu.Unlock()
+	for _, p := range m.masters().Masters {
+		second := m.peers.last[p.ID].st.Second
+		if p.ID == m.cfg.ID {
+			second = m.cfg.Second
 		}
 		if second != "" {
 			out[p.Addr] = second

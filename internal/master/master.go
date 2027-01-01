@@ -41,12 +41,11 @@ type Config struct {
 	Cache      int64 // bytes, for reading the state
 	Keys       wire.Ring
 	Caller     *wire.Caller
-	// Second is its address on the storage network, if it is on one. ToChunks then
-	// is for requests to chunk servers, over Routes, and otherwise the Caller.
-	Second   string
-	ToChunks *wire.Caller
-	Routes   *wire.Routes
-	Logger   *slog.Logger
+	// Second is its address on the storage network, if it is on one. The Caller
+	// then goes over Routes, which are told who else is.
+	Second string
+	Routes *wire.Routes
+	Logger *slog.Logger
 	// Recover starts this master as one whose data may be old, whatever it
 	// looks like: for a disk restored from a copy.
 	Recover bool
@@ -163,9 +162,6 @@ const reserved = 32 << 20
 func New(cfg Config) (*Master, error) {
 	cfg.Timing.defaults()
 	cfg.Alerts.Fill()
-	if cfg.ToChunks == nil {
-		cfg.ToChunks = cfg.Caller
-	}
 	if err := os.MkdirAll(cfg.Dir, 0700); err != nil {
 		return nil, err
 	}
@@ -380,7 +376,11 @@ func (m *Master) Register(mux *http.ServeMux) {
 	outer := mux
 	mux = http.NewServeMux()
 	outer.Handle("/master/", wire.OfCluster(func() string { s, _ := m.node.Masters(); return s.Set.Cluster }, mux))
-	wire.Handle(mux, "/master/masters", func(context.Context, *struct{}) (any, error) { return m.masters(), nil })
+	wire.Handle(mux, "/master/masters", func(context.Context, *struct{}) (any, error) {
+		l := m.masters()
+		l.Second = m.storage()
+		return l, nil
+	})
 	wire.Handle(mux, "/master/change", func(ctx context.Context, c *wire.ChangeMasters) (any, error) { return m.change(ctx, c) })
 	wire.Handle(mux, "/master/command", func(ctx context.Context, c *meta.Command) (any, error) { return m.command(ctx, c) })
 	wire.Handle(mux, "/master/query", func(ctx context.Context, q *meta.Query) (any, error) { return m.query(ctx, q) })
