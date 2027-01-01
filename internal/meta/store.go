@@ -63,6 +63,7 @@ type tx struct {
 	info    Info
 	time    Timing
 	sess    uint64
+	touched int64              // when the folder changed, if not now
 	again   bool               // it was answered before
 	held    [][]byte           // keys to tell of although nothing changed
 	ended   uint64             // the session that did, and kept locks
@@ -275,7 +276,12 @@ func (t *tx) saveInode(i *Inode) {
 
 // changed notes that the inode is changed by this entry.
 func (t *tx) changed(i *Inode) {
-	i.Version, i.Ctime = t.index, t.now
+	i.Version = t.index
+	if t.info.Level < touchedLevel {
+		i.Ctime = t.now
+	} else {
+		i.Ctime = max(i.Ctime, t.now) // see touch
+	}
 	t.in(i.Bucket)
 	t.saveInode(i)
 }

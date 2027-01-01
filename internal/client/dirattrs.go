@@ -31,7 +31,7 @@ func (m *memory) over(i *meta.Inode) *meta.Inode {
 	}
 	p, t := m.holds.attrs[i.Ino], m.holds.touched[i.Ino]
 	// A time that was set doesn't count any more, even one in the future.
-	made := m.holds.waits(i.Ino) && (t > i.Mtime || i.Mtime != i.Ctime)
+	made := m.holds.waits(i.Ino) && (t > i.Mtime || i.Mtime > i.Ctime)
 	if p == nil && !made {
 		return i
 	}

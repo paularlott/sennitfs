@@ -24,6 +24,7 @@ import (
 	"github.com/paularlott/sennitfs/internal/journal"
 	"github.com/paularlott/sennitfs/internal/meta"
 	"github.com/paularlott/sennitfs/internal/mlog"
+	"github.com/paularlott/sennitfs/internal/version"
 	"github.com/paularlott/sennitfs/internal/watch"
 	"github.com/paularlott/sennitfs/internal/wire"
 )
@@ -84,7 +85,8 @@ func New(dir string, servers int, chunkSize uint32) (*Cluster, error) {
 	c.term.Store(&term{ctx, cancel})
 	c.takes.Store(c.newKeeper(ctx))
 	s.OnChange = func(l []meta.Touched) { c.hub.Load().Publish(l) }
-	cmds := []*meta.Command{meta.NewCommand("init", &meta.Init{ChunkSize: chunkSize, Timing: Timing})}
+	cmds := []*meta.Command{meta.NewCommand("init", &meta.Init{ChunkSize: chunkSize, Timing: Timing}),
+		meta.NewCommand("level", &meta.SetLevel{Level: version.Level()})}
 	for n := range servers {
 		id := fmt.Sprintf("s%d", n+1)
 		c.chunks[id] = map[meta.Hash][]byte{}

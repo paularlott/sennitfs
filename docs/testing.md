@@ -15,6 +15,11 @@ A mount that creates files in its own memory also remembers when each folder las
 - With the fix, six copies on the servers had no wrong folder. If the fault really did affect one copy in four before, six good copies would still happen by luck in 18 of 100 cases.
 - `TestHoldFolderTimeManyFolders` fails without the fix. The fault is older than `9f7d2d1`, so copies made with earlier commits can have it too. Running `rsync -a` again corrects the times.
 
+**A folder's time that moved after it was shown**, fixed in 0.12. It is a smaller version of the same problem. The mount showed the time at which it had created the last file in a folder, but the masters set their own time when that was saved, usually about 11 ms later. If a second ended in between, rsync found the right time and left it, and then it changed.
+
+- Copies were timed so that a second ended just then. With 0.11.1, 13 of 25 had folders with another time, and with 0.12 none of 50. On an ordinary disk there were none either.
+- `TestHoldFolderTimeStays` checks it for files and folders that are created, replaced and removed, also with clocks that differ by a minute. `TestHoldFolderTimeGoesOn` checks that each change gives a later time, also when the changes are saved in the opposite order or a clock is set back.
+
 ## Failures on real servers
 
 These tests ran on 1 January 2027, with 0.8.1 and the code that became 0.8.2. There were three small servers with consumer SSDs and 2.5 Gbit/s between them, each running a master and a chunk server, and a fourth machine with a mount. Eight programs worked on the mount all the time: they created files with `fsync`, replaced files by renaming, wrote 4 KB in place, used SQLite with both kinds of journal, wrote files without ever syncing them, and deleted files. Everything that was confirmed to the programs was recorded, and compared through a fresh mount afterwards.

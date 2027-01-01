@@ -169,12 +169,13 @@ func (m *memory) saveDir(ino uint64) error {
 	var x extra
 	m.mu.Lock()
 	d := m.draftDir(ino)
+	touched := m.holds.touched[d.Parent]
 	m.holds.tried[ino] = true // from here on what is set of it waits
 	if m.good() && len(m.holds.dirs) < holdMost {
 		x.hold = m.newTag()
 	}
 	m.mu.Unlock()
-	r := &meta.Make{Ino: ino, Parent: d.Parent, Name: d.Name, Kind: meta.Dir, Mode: d.Mode, UID: d.UID, GID: d.GID, Mtime: &d.Mtime}
+	r := &meta.Make{Ino: ino, Parent: d.Parent, Name: d.Name, Kind: meta.Dir, Mode: d.Mode, UID: d.UID, GID: d.GID, Mtime: &d.Mtime, Touched: touched}
 	if d.Atime != 0 {
 		r.Atime = &d.Atime
 	}

@@ -155,6 +155,7 @@ type (
 		Swaps    []Swap    `msgpack:"w,omitempty"`
 		Receipts []Receipt `msgpack:"r,omitempty"`
 		Ticket   int64     `msgpack:"tk,omitempty"`
+		Touched  int64     `msgpack:"pt,omitempty"` // see Remove
 	} // Inode
 	// Link gives a file one more name, in a folder of the same bucket.
 	Link struct {
@@ -296,6 +297,9 @@ type (
 		If     *Perm  `msgpack:"if,omitempty"` // of Parent
 		// Changed for a file that isn't of this version any more, unless 0.
 		Version uint64 `msgpack:"v,omitempty"`
+		// Touched is when the content of Parent changed, for a mount that has shown
+		// that time already. 0 is for now.
+		Touched int64 `msgpack:"pt,omitempty"`
 	}
 	// RemoveMany removes in this order, each as Remove does. One that is refused
 	// doesn't keep the others. The answer is a []Code.
@@ -364,7 +368,8 @@ type (
 		Ino   uint64 `msgpack:"i,omitempty"`
 		// Only is the one file that may be replaced: it Exists if another has the
 		// name. 0 is for any.
-		Only uint64 `msgpack:"o,omitempty"`
+		Only    uint64 `msgpack:"o,omitempty"`
+		Touched int64  `msgpack:"pt,omitempty"` // as for Remove, of both folders
 	} // Inode
 
 	// CopyFiles makes files, folders and links that are like others, in the order

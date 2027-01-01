@@ -216,6 +216,7 @@ func (m *memory) sendGone() {
 		r := &meta.RemoveMany{Items: make([]meta.Remove, len(b.left))}
 		for n, x := range b.left {
 			r.Items[n] = x.r
+			r.Items[n].Touched = m.holds.touched[x.r.Parent]
 		}
 		m.mu.Unlock()
 

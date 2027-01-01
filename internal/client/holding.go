@@ -466,8 +466,22 @@ func (h *holds) waits(dir uint64) bool { return len(h.names[dir]) > 0 || len(h.g
 // they are saved. m.mu is held.
 func (m *memory) touch(dir uint64) {
 	if m.holds.waits(dir) {
-		m.holds.touched[dir] = time.Now().UnixNano()
+		// Later than all it was shown to have, whatever the clocks say. Only a time
+		// that was set to be in the future doesn't count any more.
+		t := max(time.Now().UnixNano(), m.holds.touched[dir]+1)
+		if i := m.dir(dir); i != nil && i.Mtime <= i.Ctime {
+			t = max(t, i.Mtime+1)
+		}
+		m.holds.touched[dir] = t
 	}
+}
+
+// touchedAt is the time that a folder is shown to have been changed at here. What
+// is saved of it takes that along, as it would seem to change once more.
+func (m *memory) touchedAt(dir uint64) int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.holds.touched[dir]
 }
 
 func (m *memory) dropDraft(i *meta.Inode) {
@@ -669,6 +683,7 @@ func (c *Client) SaveDraft(ctx context.Context, ino uint64, spans []Span, mtime 
 	for {
 		err = c.commit(ctx, d.Bucket, blocks, func(s *stored) error {
 			r.Receipts, r.Ticket = s.receipts, s.ticket
+			r.Touched = m.touchedAt(d.Parent)
 			t, at, err := c.do(ctx, "make", r, i, &extra{rely: s.rely})
 			if err == nil && len(blocks) > 0 {
 				c.mem.got(t, at, func() {
@@ -689,7 +704,7 @@ func (c *Client) SaveDraft(ctx context.Context, ino uint64, spans []Span, mtime 
 		i, err = c.WriteAttrs(context.WithValue(ctx, savingKey{}, ino), ino, spans, mtime, attrs)
 	}
 	if err == nil && aside != "" && i.Name == aside {
-		n := &meta.Rename{FromParent: d.Parent, FromName: aside, ToParent: d.Parent, ToName: d.Name, Only: old}
+		n := &meta.Rename{FromParent: d.Parent, FromName: aside, ToParent: d.Parent, ToName: d.Name, Only: old, Touched: m.touchedAt(d.Parent)}
 		i = &meta.Inode{}
 		if _, _, err = c.do(ctx, "rename", n, i, nil); meta.CodeOf(err) == meta.Exists {
 			n.ToName = conflictName(d.Name, ino)

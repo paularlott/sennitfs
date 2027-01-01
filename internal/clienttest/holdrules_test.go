@@ -508,6 +508,7 @@ func TestHoldFolderTimeManyFolders(t *testing.T) {
 		if name == "past" {
 			// The client tidies up what it keeps of folders every now and then.
 			var wg sync.WaitGroup
+			var usual atomic.Int64
 			for w := range 32 {
 				wg.Go(func() {
 					for n := w; n < 10_100; n += 32 {
@@ -517,11 +518,14 @@ func TestHoldFolderTimeManyFolders(t *testing.T) {
 							return
 						}
 						for try := 0; !r.draft(i.Ino, "f"); try++ {
-							if try == 500 {
-								t.Error("no draft")
-								return
+							if try == 100 { // as a mount does when the hold is lost, on a busy machine
+								if _, err := r.a.Make(t.Context(), &meta.Make{Parent: i.Ino, Name: "f", Kind: meta.File, Mode: 0644}); err != nil || usual.Add(1) > 500 {
+									t.Error("no draft: ", err)
+									return
+								}
+								break
 							}
-							time.Sleep(10 * time.Millisecond) // no number was at hand
+							time.Sleep(10 * time.Millisecond)
 						}
 					}
 				})

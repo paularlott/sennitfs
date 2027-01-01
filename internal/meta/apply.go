@@ -476,8 +476,29 @@ func (t *tx) link(parent *Inode, name string, i *Inode) {
 	t.count(i.Bucket, 1, int64(i.Size))
 }
 
+// touchedLevel is the version since which masters know of Remove.Touched. Before,
+// all have to leave it, or they wouldn't store the same.
+const touchedLevel = 12
+
+// touch notes that a folder's content changed: now, or when a mount has shown it
+// to have. Each change gives it a later time, but for one that is saved later than
+// it was done. Only a time that was set to be in the future doesn't count any more.
+// That is one after Ctime, which therefore goes along with the time of a mount
+// whose clock is ahead.
 func (t *tx) touch(dir *Inode) {
-	dir.Mtime = t.now
+	set := dir.Mtime > dir.Ctime
+	at := t.touched
+	if t.info.Level < touchedLevel {
+		at, set = t.now, true
+	} else if at == 0 {
+		at = t.now
+		if !set {
+			at = max(at, dir.Mtime+1)
+		}
+	}
+	if set || at > dir.Mtime {
+		dir.Mtime, dir.Ctime = at, max(dir.Ctime, at)
+	}
 	t.changed(dir)
 }
 
@@ -516,6 +537,7 @@ func (t *tx) removed(i *Inode) {
 }
 
 func makeEntry(t *tx, r *Make) (any, *Error) {
+	t.touched = r.Touched
 	p, err := t.dir(r.Parent)
 	if err != nil {
 		return nil, err
@@ -677,6 +699,7 @@ func setAttr(t *tx, r *SetAttr) (any, *Error) {
 }
 
 func remove(t *tx, r *Remove) (any, *Error) {
+	t.touched = r.Touched
 	p, err := t.dir(r.Parent)
 	if err != nil {
 		return nil, err
@@ -719,6 +742,7 @@ func removeMany(t *tx, r *RemoveMany) (any, *Error) {
 }
 
 func rename(t *tx, r *Rename) (any, *Error) {
+	t.touched = r.Touched
 	from, err := t.dir(r.FromParent)
 	if err != nil {
 		return nil, err
