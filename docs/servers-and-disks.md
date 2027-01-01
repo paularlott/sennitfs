@@ -5,12 +5,12 @@ Add a chunk server or a disk, or change a disk's limit, and chunks move by thems
 ```bash
 sennit server drain node2 /mnt/ssd1   # empty one disk, or leave out the folder for the whole server
 sennit status                         # "nothing there is needed any more, can be taken away"
-sennit server balance                 # even out now, --stop to stop it
+sennit server balance                 # rebalance now, --stop to stop it
 ```
 
-By themselves chunks only move once a disk is 5 points from the average. `server balance` does it at once and more exactly, to within 0.2 points, also with `no_balance`. The web UI has a button for it.
+By themselves chunks only move once a disk is 5 points from the average. `server balance` does it at once and more exactly, to within 0.2 points, also with `no_balance`. In the web UI it is **Balance now** on the page Servers.
 
-`drain` asks first; `--yes` skips that, for scripts. In `[master]`: `balance_percent` (5) is how far from the average a disk may be before chunks move, `balance_mbps` (50) how fast they move, and `no_balance = true` switches it off.
+`drain` asks first; `--yes` skips that, for scripts. In `[master]`: `balance_percent` (5) is how far from the average a disk may be before chunks move, `balance_mbps` (50) how fast they move, and `no_balance = true` switches automatic rebalancing off.
 
 **To add, remove or replace a disk or a chunk server**, step by step, and to have no data moved while you work: [how to](change-disks-and-servers.md).
 

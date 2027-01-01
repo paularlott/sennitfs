@@ -15,7 +15,7 @@ LAN shared storage over **S3**, **NFS** and a **mount for Linux**, on several ma
 - **One set of files** through S3, NFS and the mount, with uid, gid, mode and locks. SQLite and MariaDB run on it.
 - **Snapshots** by a schedule, read-only, that are there at once and age out. **Copies of whole folders** in well under a second whatever their size, as the copy shares the content. **Sending** to another cluster, only what changed.
 - **Fast and slow disks:** say which buckets go where, and have what isn't written any more move to larger disks.
-- **Grows from one machine.** Add disks, chunk servers and masters while it is used, and data evens out.
+- **Grows from one machine.** Add disks, chunk servers and masters while it is used, and the cluster rebalances its storage.
 - **A web UI** for the day to day, **and a command line** for all of it.
 
 > **This is a proof of concept.** It is well tested for one ([how](docs/testing.md)), and runs on a few real servers, but hasn't been through months of use or a real power cut. Don't keep the only copy of anything on it.

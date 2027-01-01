@@ -142,11 +142,11 @@ The script sets the waits before deleting to 8 s, and writing worked again 26 to
 - **Killing the active master while a mount saves** made a save wait 30 s on real servers, with nothing lost. Reproduced here in 4 of 4 containers. After the fix, in 12 kills in 6 containers, the longest wait was 3.2 to 4.3 s, and there is a test that fails without it.
 - **`test/tree.sh`** compared copies of up to 400,000 files with the originals. This found one real mistake, since put right: files a little over 32 MiB lost the time that rsync had set.
 
-## Evening out disks
+## Rebalancing storage
 
 - **`go test ./internal/master`**: the planner on 1,500 random layouts of machines, servers and disks of unequal size. Each move left the copies on different machines, made the disks more even and overfilled none; moving ended, little more was moved than was above the average, and with single copies every layout came out even. The other layouts that stay uneven are those where the machines don't allow more. The master's part is tested against chunk servers that only remember which copies they have: the new copy that can't be read, the kept ones that can't, a master that fails between the two entries, a target that fails, a server restarting, moving switched off, draining a disk.
 - **Each safety rule was left out once** and a test failed: reading the new copy back, reading the kept copies, flushing before the old one goes, one copy a machine, counting what is condemned and what arrived, waiting for a restarting server, not filling a drained disk, keeping a drain when a server says hello, leaving a failed target alone, the off switch, and never moving so that the two disks only swap places.
-- **`test/balance.sh`** passed: a real cluster in a container with disks of 1 and 2 GB, files written and read all along. A server added while the active master was killed, a disk added while its server was killed, a limit shrunk, evened out when asked, a disk drained while the master was killed and then removed. No write or read failed, all content was right when read anew, and no chunk was left with too few or too many copies.
+- **`test/balance.sh`** passed: a real cluster in a container with disks of 1 and 2 GB, files written and read all along. A server added while the active master was killed, a disk added while its server was killed, a limit shrunk, rebalanced when asked, a disk drained while the master was killed and then removed. No write or read failed, all content was right when read anew, and no chunk was left with too few or too many copies.
 
 - **After a restart of a chunk server** (`-run AfterRestart`): what it lost is made again, and if it lost nothing, nothing is copied.
 - **With a million copies condemned**, a new plan took 260 ms on a laptop and 2.4 s on a small server, every 5 seconds. Since how much is condemned on each disk is kept, it takes 0.02 ms on the laptop (lower is better; `-bench PlanCondemned`). `go test ./internal/meta -run Leaving`, and the check at the end of many tests, compare what is kept with the sum.
@@ -302,7 +302,7 @@ All but the first four need Docker. They use containers of their own and remove 
 | `go run ./test/clients` | How fast changes are with up to 1,000 clients connected, and with some that hang |
 | `test/locks.sh` | Locks between two mounts, while the active master is killed, and after a mount that has one is |
 | `test/network.sh` | Three machines on two networks: what goes over which, with the second one down, and after a lost disk |
-| `test/balance.sh` | Chunks moving: a server and a disk added, a limit shrunk, a disk drained, with the active master and a chunk server killed meanwhile |
+| `test/balance.sh` | Rebalancing: a server and a disk added, a limit shrunk, a disk drained, with the active master and a chunk server killed meanwhile |
 | `test/place.sh` | Copies by tags: rules change, old chunks are archived and come back, copies share a server and part, with the active master and a chunk server killed meanwhile |
 | `test/full.sh` | Disks of chunk servers, masters and a mount's cache that are full, one after another and all together, with SQLite, kills and restarts meanwhile, and that deleting gives room back |
 | `test/cache.sh` | A disk cache that two mounts share: read with all chunk servers stopped, pruned, damaged, and its disk full |

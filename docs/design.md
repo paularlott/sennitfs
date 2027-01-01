@@ -471,11 +471,11 @@ A new master counts servers as missing only from when it took over, so a failove
 
 Repair and scrubbing have limits on bytes per second and on how many run at once, and slow down further while clients are busy.
 
-### Evening out, and draining
+### Rebalancing and draining
 
 A new disk or server is empty, and one whose limit was made smaller is too full. The active master moves chunks until every disk is about equally full for its size, which is its limit where it has one, and then stops.
 
-**When.** It begins once a disk is more than `balance_percent` (5) points from the average fill, and goes on until none is further than 2 fifths of that, 2 points. A copy moves only if the disk it goes to is not fuller after than the one it left, so every move evens out and moving ends, however old the numbers are. Where the machines don't allow more, as with 3 machines and 3 copies, it stops there.
+**When.** It begins once a disk is more than `balance_percent` (5) points from the average fill, and goes on until none is further than 2 fifths of that, 2 points. A copy moves only if the disk it goes to is not fuller after than the one it left, so every move brings the disks closer together and moving ends, however old the numbers are. Where the machines don't allow more, as with 3 machines and 3 copies, it stops there.
 
 **When asked.** `sennit server balance` has the active master begin at once, with a tenth of those limits: until all are within 0.2 points, or no chunk is left that a move would help. It works with `no_balance` too. The master only remembers it, so if it fails, ask again. `--stop` ends it.
 
@@ -489,16 +489,16 @@ A new disk or server is empty, and one whose limit was made smaller is too full.
 
 **Draining** empties a server (`sennit server drain NAME`) or one disk (`sennit server drain NAME FOLDER`), and asks first unless `--yes` is given. It gets no new chunks. A server's chunks are copied to other machines as for one that is lost. A disk's are moved, to another disk of the same machine if that is the best there is, at the repair rate, also with `no_balance`. `status` shows how many chunks are left, then that all are copied elsewhere and only being deleted here, and then that it is empty and can be taken away. The copies on a server being emptied count until there are others, so its chunks aren't reported as having too few. Once a chunk has its copies elsewhere the next round starts as soon as the one going on ends, and deletes what is left. `server undrain` takes it back. What has nowhere to go stays: with 3 machines and 3 copies a whole server can't be drained, and nor can a machine's only disk.
 
-Where a copy may go and which of several is in the worst place are decided in one file, `internal/master/where.go`, for writing, repair and evening out alike, and for buckets with rules in `internal/master/fit.go`.
+Where a copy may go and which of several is in the worst place are decided in one file, `internal/master/where.go`, for writing, repair and rebalancing alike, and for buckets with rules in `internal/master/fit.go`.
 
 ### Rules by tags
 
-**One function decides** whether copies are where they belong: `Demand.Fit` in `internal/meta/place.go`. It matches the copies a rule asks for with the disks there are, each on another machine, so that as many as possible are right (bipartite matching). For writing, repair, removing, evening out and draining it is the same one. A chunk that several buckets use has to suit each of them.
+**One function decides** whether copies are where they belong: `Demand.Fit` in `internal/meta/place.go`. It matches the copies a rule asks for with the disks there are, each on another machine, so that as many as possible are right (bipartite matching). For writing, repair, removing, rebalancing and draining it is the same one. A chunk that several buckets use has to suit each of them.
 
 - **Being safe comes before being in the right place.** The log only accepts a change, or gives a copy up, if there are enough copies on as many machines as there can be. Tags aren't part of that. So a wrong tag or rule can move data, but not lose it.
 - **How many machines there can be** follows from all disks that are registered, up or not. With 3 copies for `ssd` and SSDs in 2 machines it is 2, and the third copy goes on another SSD of one of them. A machine that is down still counts, so nothing is put together because of a restart.
-- **What is at the wrong place** the look through all chunks finds. A change of tags or rules starts one. It is moved like what evens out the disks, at `balance_mbps`, also with `no_balance`: the new copy is flushed, read back and recorded before the old one is condemned.
-- **Evening out** looks at the disks of each rule by themselves: full SSDs and empty HDDs aren't uneven if nothing may move between them. For chunks without a rule it is as before.
+- **What is at the wrong place** the look through all chunks finds. A change of tags or rules starts one. It is moved as in rebalancing, at `balance_mbps`, also with `no_balance`: the new copy is flushed, read back and recorded before the old one is condemned.
+- **Rebalancing** looks at the disks of each rule by themselves: full SSDs and empty HDDs aren't uneven if nothing may move between them. For chunks without a rule it is as before.
 - A disk being emptied is emptied within the rule. If there is no room there, a copy goes anywhere, and moves back later.
 
 ### Archiving

@@ -17,13 +17,13 @@ sennit maintenance on       # or the button on the web UI's page Servers
 sennit maintenance off      # don't forget it
 ```
 
-- **Nothing is copied for what is down**, however long that takes, and no disks are evened out. That goes for the whole cluster.
+- **Until you end it, the cluster will not rebalance storage or repair under-replicated chunks**, even if a server is down for hours. That goes for the whole cluster.
 - **Files are read and written as always.** New chunks go to the servers and disks that are up.
 - **What you ask for is still done:** a drained disk or server is emptied, and after a changed rule or tag chunks move.
-- **A disk that really fails meanwhile isn't made up for either.** So end it once you are done: `sennit status` and the web UI say that it is on.
-- **After `off`** what is still down gets its copies made elsewhere, if it has been down for more than 5 minutes. Chunks move to a new or repaired disk by themselves, if disks are more than 5 points apart. For less than that: `sennit server balance`, or **Balance now** in the web UI, which also says if nothing can be moved.
+- **A disk that really fails meanwhile isn't repaired either.** So end it once you are done: `sennit status` and the web UI say that it is on.
+- **After `off`** the cluster repairs under-replicated chunks and rebalances storage again. If a server has been down for more than 5 minutes, its chunks are copied to others. Chunks move to a new or replaced disk by themselves once it is more than 5 points from the average. For less than that: `sennit server balance`, or **Balance now** in the web UI, which also says if nothing can be moved.
 
-Without it, what is down for more than 5 minutes (`down_wait` in `[master]`) gets its copies made elsewhere, and when it is back the copies too many are removed, often those on it. So for a restart it isn't needed, and for longer work it saves copying everything twice.
+Without maintenance, the chunks of a server or disk that is down for more than 5 minutes (`down_wait` in `[master]`) are copied to others. When it is back the extra copies are removed, often those on it. So for a restart it isn't needed, and for longer work it saves copying everything twice.
 
 ## Add a disk
 
