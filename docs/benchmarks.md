@@ -1,127 +1,132 @@
 # Benchmarks
 
-First how SennitFS does beside MooseFS and CubeFS on three small servers, then what was measured on one Mac. Older figures are in the history of this file.
+How SennitFS does beside four other filesystems on the same small servers, and then what it writes, stores and needs. Older figures are in the history of this file.
 
-## Beside MooseFS and CubeFS
+## Beside MooseFS, CephFS, CubeFS and SeaweedFS
 
-On 30 December 2026 and 1 January 2027, on the same three servers with the same scripts, one system after another:
-
-- **Servers:** 30, 30 and 61 GB of memory, a SATA SSD with ext4 each, a storage network of 2.5 Gbit/s with a ping of 0.40 to 0.47 ms. They run other things too, so this is no clean laboratory.
-- **Client:** a mount on the one with 61 GB, which stores chunks as well.
-- **Versions:** SennitFS 0.8.0 (`b536b8e`), and 0.8.1 (`0d4e63a`) for reading here and there, MooseFS Community Edition 4.59.3, CubeFS 3.6.0.
-- **Copies:** two of the content with each. SennitFS and CubeFS have the metadata on three machines, MooseFS on one, with a log of it sent to the other two.
+- **Servers:** four, with 30 to 61 GB of memory, one consumer SATA SSD each, empty at the start of each system, and a storage network of 2.5 Gbit/s. They run other things too, so this is no clean laboratory. Each system had at most 8 GB of memory on each.
+- **Client:** a mount on one of the four, which stores chunks as well. So some reads need no network, for all of them.
+- **Copies:** two of the content. Three servers have the metadata, but for MooseFS, whose free edition has one master.
+- **Versions:** SennitFS 0.9.0, MooseFS Community Edition 4.59.3, CephFS 20.2.0 with the kernel's client, CubeFS 3.6.0, SeaweedFS 4.60. None was tuned beyond what is said here.
+- **SennitFS** was measured with both settings of `flush_every`. `"1s"` is the default: what is synced is on two machines, and on their disks within a second. With `"0s"` it is on their disks before the answer, so nothing synced is lost even if all machines lose power at once. CephFS does that too.
 - **Files:** a PHP project of 123,407 files in 19,428 folders, 1.98 GB.
 
-Middle of the runs, with the lowest and highest in brackets. The best is in bold.
+The middle of three runs, with the lowest and highest in brackets, or both of two. **Bold is the best, and what is within 3% of it.**
 
-| Test | Unit | Better | SennitFS | MooseFS | CubeFS |
-| --- | --- | --- | --- | --- | --- |
-| **The PHP project** | | | | | |
-| Copied in from a local SSD, `rsync` | seconds | lower | **95, 98**, two runs | 709 (696 to 712) | 1,910, one run |
-| From one folder to another, just mounted | seconds | lower | **107** (107 to 113) | 718 (711 to 725) | 1,944, one run |
-| The same, warm | seconds | lower | **109** (107 to 111) | 724, one run | stopped after 1,500 |
-| `rsync` with nothing to copy, just mounted | seconds | lower | **35.4** (34.6 to 35.7) | 46 (46 to 47) | 134 (134 to 135) |
-| The same, warm | seconds | lower | **9.3** (9.2 to 9.6) | 46 (46 to 49) | 133 (133 to 134) |
-| Clone of the folder | seconds | lower | **0.03** (0.03 to 0.04) | 0.14 | has none that can be written to |
-| `rm -rf` of a copy, one run each, just mounted and warm | seconds | lower | **29.4**, **28.1** | 46.6, 49.8 | 298, 299 |
-| **One file of 4 GB** | | | | | |
-| Written, content that doesn't compress | seconds | lower | **17.6** (17.3 to 17.6) | **17.7** (16.7 to 19.7) | 18.0 (16.7 to 18.2) |
-| Read, nothing cached | seconds | lower | **7.3** (6.9 to 7.3) | 11.9 (11.8 to 12.2) | 18.5 (17.7 to 18.6) |
-| **20,000 files of 0.3 to 16 KB, 1 process** | | | | | |
-| Made | seconds | lower | **9.2** (8.9 to 9.5) | 47.7 (47.3 to 47.8) | 114.8 (114.3 to 118.9) |
-| Read, nothing cached | seconds | lower | **18.8** (18.2 to 18.9) | 25.0 (24.9 to 25.6) | 37.6 (37.1 to 37.8) |
-| Deleted | seconds | lower | **6.7** (6.6 to 6.7) | 13.5 (13.4 to 13.7) | 59.6 (57.5 to 59.9) |
-| **The same, 8 processes** | | | | | |
-| Made | seconds | lower | **6.4** (6.3 to 6.5) | 9.2 (8.8 to 9.6) | 36.6 (36.5 to 37.5) |
-| Read, nothing cached | seconds | lower | **4.2** (4.2 to 4.3) | 4.6 (4.2 to 4.7) | 9.5 (9.4 to 9.5) |
-| Deleted | seconds | lower | **2.2** (2.1 to 2.2) | **2.3** (2.2 to 2.4) | 17.2 (17.1 to 17.2) |
-| **Small changes and databases**, two runs unless it says otherwise | | | | | |
-| 4 KB written, each synced | writes a second | higher | **2,224, 2,044** | 995, 1,001 | 520, 1,144 |
-| The same, 8 at once in one file | writes a second | higher | **1,703, 1,632** | 1,337, 1,286 | 624, 1,021 |
-| 4 KB read here and there, 4 at once | reads a second | higher | **22,840** (22,060 to 23,144), four runs | 14,379, 12,429 | 13,337, 6,808 |
-| SQLite in WAL mode | inserts a second | higher | **1,211, 1,140** | 411, 416 | 450, 390 |
-| SQLite with a journal file, its default | inserts a second | higher | **169, 163** | 110, 108 | 77, 71 |
-| SQLite in WAL mode, alone | inserts a second | higher | **1,525, 1,489** | 884, 904 | 501, 417 |
-| MariaDB, 1 client | inserts a second | higher | **1,576, 1,961** | 966, 894 | 923, 1,056 |
-| MariaDB, 16 clients | inserts a second | higher | **6,532, 7,042** | 4,402, 4,058 | 3,344, 3,462 |
+| Test | Unit | Better | SennitFS, `"1s"` | SennitFS, `"0s"` | MooseFS | CephFS | CubeFS | SeaweedFS |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **The PHP project** | | | | | | | | |
+| Copied in from a local SSD, `rsync` | seconds | lower | **93.0, 95.8** | 97.3 (95.2 to 97.5) | 748 | 277, 284 | 1,687 | stopped after 2,700, a third done |
+| From one folder to another | seconds | lower | **106, 107** | 106, 114 | 756 | 340, 345 | 1,659 | stopped after 2,700 |
+| `rsync` with nothing to copy, just mounted | seconds | lower | **35.4, 36.1** | **35.2, 35.4** | 48.9 | 62.2, 62.4 | 108 | – |
+| The same, warm | seconds | lower | 2.96, 3.01 | 2.90, 3.05 | 47.6 | **1.73, 1.74** | 74.0 | – |
+| Clone of the folder | seconds | lower | 0.10 (0.03 to 0.22) | **0.09 (0.04 to 0.11)** | 0.18 (0.17 to 0.22) | not tried | has none | has none |
+| `rm -rf` of a copy | seconds | lower | **29.9** | 57.2 | 49.0 | 367 | 252 | – |
+| **One file of 4 GB** | | | | | | | | |
+| Written | seconds | lower | 19.0 (18.4 to 19.2) | 18.5 (18.4 to 18.7) | 18.4 (17.0 to 18.4) | 19.5 (19.2 to 19.6) | **17.6 (17.5 to 17.8)** | 19.3 (18.4 to 19.8) |
+| Read, nothing cached | seconds | lower | 11.9 (11.8 to 12.6) | **11.2 (11.1 to 12.0)** | 13.7 (13.1 to 14.6) | 13.9 (13.6 to 15.7) | 18.7 (18.6 to 19.1) | 16.0 (14.3 to 16.8) |
+| **20,000 files of 0.3 to 16 KB, 1 process** | | | | | | | | |
+| Made | seconds | lower | **9.6 (8.9 to 9.8)** | 10.1 (10.0 to 10.4) | 57.5 (54.8 to 61.7) | 13.4 (13.0 to 13.4) | 93.0 (92.9 to 95.2) | 217 (216 to 218) |
+| Read, nothing cached | seconds | lower | 25.6 (23.9 to 26.7) | **20.6 (19.9 to 21.8)** | 29.3 (28.6 to 32.0) | 40.1 (38.6 to 41.0) | 33.6 (33.2 to 34.1) | 49.2 (45.1 to 49.4) |
+| Deleted | seconds | lower | **6.9 (6.9 to 7.2)** | 10.1 (10.1 to 10.5) | 13.9 (13.3 to 14.2) | 21.1 (20.9 to 21.1) | 47.1 (46.9 to 47.3) | 51.0 (44.2 to 51.5) |
+| **The same, 8 processes** | | | | | | | | |
+| Made | seconds | lower | 6.4 (6.4 to 6.5) | 4.44 (4.38 to 5.3) | 8.9 (8.6 to 9.1) | **3.99 (3.95 to 4.28)** | 38.2 (38.1 to 39.0) | 36.3 (29.9 to 37.2) |
+| Read, nothing cached | seconds | lower | 4.38 (4.35 to 4.51) | 4.34 (4.28 to 4.38) | 5.2 (4.99 to 5.4) | **3.98 (3.93 to 4.96)** | 10.0 (10.0 to 10.2) | 10.2 (9.3 to 12.0) |
+| Deleted | seconds | lower | **2.44 (2.36 to 2.72)** | 3.73 (3.68 to 4.12) | 3.19 (2.83 to 3.20) | 7.4 (7.3 to 7.6) | 17.7 (17.5 to 17.8) | 15.3 (12.3 to 18.7) |
+| **Small changes and databases** | | | | | | | | |
+| 4 KB written, each synced | writes a second | higher | **1,878, 2,081** | 434, 702 | 878, 894 | 85, 135 | 1,243, 1,350 | 38, 41 |
+| The same, 8 at once in one file | writes a second | higher | **1,482, 1,801** | 547, 829 | 1,153, 1,185 | 542, 623 | 1,228, 1,313 | 43, 49 |
+| 4 KB read here and there, 4 at once | reads a second | higher | 17,329, 18,150 | **18,431, 19,638** | 11,794, 11,816 | 7,241, 7,391 | 9,866, 10,709 | 4,258, 4,406 |
+| SQLite in WAL mode | inserts a second | higher | **1,164, 1,336** | 412, 431 | 376, 388 | 87, 88 | 495, 517 | 51, 124 |
+| SQLite with a journal file, its default | inserts a second | higher | **138, 140** | 53, 56 | 104, 108 | 17, 24 | 81, 82 | 18, 30 |
+| SQLite in WAL mode, alone | inserts a second | higher | **1,372, 1,524** | 362, 460 | 1,068, 1,073 | 61, 97 | 495, 512 | 47, 47 |
+| MariaDB, 1 client | inserts a second | higher | **1,410, 1,520** | 463, 522 | 665, 951 | 102, 113 | 932, 1,028 | 22, 22 |
+| MariaDB, 16 clients | inserts a second | higher | **5,806, 6,036** | 2,954, 3,085 | 3,703, 4,172 | 938, 999 | 4,162, 4,263 | 78, 79 |
+| **As a virtual machine does it**, past the caches of the system, 70% reads | | | | | | | | |
+| 4 KB, one at a time | reads and writes a second | higher | **2,958 (2,905 to 3,105)** | 2,792 (2,731 to 2,853) | 1,833 (1,811 to 1,834) | 328 (268 to 346) | 2,210 (2,184 to 2,235) | 695 (691 to 712) |
+| 4 KB, 16 at once | reads and writes a second | higher | **8,375 (8,251 to 8,514)** | 5,651 (5,601 to 5,663) | 5,888 (5,845 to 5,945) | 4,230 (4,070 to 5,781) | 2,205 (2,188 to 2,218) | 702 (693 to 805) |
 
-SennitFS was measured again with 0.8.0 on 1 January, in one run of 50 minutes on a new, empty cluster with nothing being moved between disks. The other two are from 30 December. All nine copies of the project were compared at the end and had no differences.
+Copies of the project were compared with the source, file by file, and had no differences. SeaweedFS's were cut off after 45 minutes, so they weren't.
 
-**Against 0.6.0** (`b1316ca`), which was in this table before: the same within what runs differ by, with a large file and the project copied a little faster. Reading here and there did 22,453 to 24,736 then. From 0.7.1 to 0.8.0 it was some 10% slower (20,162 to 21,778), as each read got ready to ask a second server. With 0.8.1 it only does when the first takes long or fails. Mounts of 0.8.0 and 0.8.1 in turn, on a cluster with 1.3 million files and folders in it, gave 18,432 to 21,181 and 22,060 to 23,144.
+**Where SennitFS is ahead:** copying many small files in and around, small synced changes, and so databases and virtual machines. **Where it isn't:**
 
-**A pause that isn't explained:** with 0.7.4 one of three times reading the 20,000 files took 27.7 s, not 19. Nothing happened on any of the machines for some 8 s, and nothing was logged. It didn't come back with 0.8.0 and 0.8.1, nor in attempts to provoke it.
-
-**Where SennitFS is ahead:** many small files, copies within the storage, clones, reading, and small synced changes, so databases. **Where it is even:** writing a large file, for which the network sets the time, and deleting small files with 8 processes.
-
-**As a virtual machine does it**, 4 KB past all caches of the system, 70% reads, a sync after every 32 writes, on a file of 1 GB. Only SennitFS was tried:
-
-| Chunks of | One at a time, 3 runs | 16 at once, 8 runs |
-| --- | --- | --- |
-| 1 MiB, the default | 2,453 to 2,535 reads and 1,050 to 1,085 writes a second | 5,990 to 6,356 and 2,553 to 2,706 |
-| 64 KiB | 2,385 to 2,475 and 1,020 to 1,060 | 6,005 to 6,340 and 2,559 to 2,700 |
-
-That is 0.8.0. One at a time, 0.6.0 did 2,657 to 2,715 reads a second with 1 MiB. 0.8.1 was faster than 0.8.0 in each of four rounds in turn, by some 5%, so it isn't quite back there.
+- **`rsync` with nothing to copy, warm:** CephFS is faster. Its client in the kernel answers nearly everything from memory. SennitFS's mount is a program, which the kernel still asks for the names of folders.
+- **Small files with 8 processes:** CephFS makes them faster, and reads them as fast. By its design it may still have some of the content in memory when the test ends, as nothing is synced there. That wasn't measured.
+- **Small synced changes with `"0s"`:** MooseFS and CubeFS are faster then, which don't flush.
+- **One large file:** all are about even in writing. The network sets the time.
 
 **What to know about these:**
 
-- **A file closed through SennitFS's mount is still on its way** for some 10 ms, unless a program syncs it or the mount has `--sync`. MooseFS and CubeFS wait at each close. That is a large part of the lead with small files, and a mount that dies loses what was on its way. Without that wait MooseFS took 6.0 ms a file instead of 6.9, and CubeFS 15.4 instead of 17.3. SennitFS with `--sync` took 6.2 ms a file on these servers with an earlier version.
-- **A 4 GB file that compresses to half** SennitFS writes in 10.6 s and reads in 6.1 s. With compression off that is 17.5 and 7.5 s. For content that doesn't compress, turning it off gains next to nothing (17.6, 17.7 and 18.7 s to write, and 17.8, 18.0 and 18.0 s with it on). The other two weren't tried with such a file.
-- **SennitFS stores the same content once.** So its files had new content for each run, but where a copy within the storage is measured, as that is known content by nature. Copying the project in when its content is there already took 92 and 95 s with `eddbe0c`, which was in the table before by mistake. With known content 4 GB are written in 6 s.
-- **The first copy from folder to folder after loading is slower**, 113 s and not 107. Why isn't known: nothing was read from a disk then, as was seen with 0.6.0.
+- **Synced means different things.** SennitFS has it on two machines then, and on their disks within about a second. MooseFS and CubeFS don't flush at once either. CephFS flushes to the disks before it answers, which consumer SSDs are slow at. So for small synced changes the column `"0s"` is the fair one to compare it with. What SeaweedFS does wasn't looked into.
+- **A file closed through SennitFS's mount is still on its way** for some 10 ms, unless a program syncs it or the mount has `--sync`. MooseFS and CubeFS wait at each close. That is a large part of the lead with small files, and a mount that dies loses what was on its way.
+- **CephFS** had no disks of its own but a file of 70 GB on each, with a loop device that goes past the system's memory. Its metadata has 3 copies. Its client is in the kernel and wasn't limited in memory; the others had 3 GB.
+- **SeaweedFS** had its defaults: three filers, each with its own LevelDB. Most of its time with small files goes into closing them and setting owner and times, at 13 to 15 ms each.
 - **MooseFS moves deleted files to a trash**, for 24 hours by default.
-- **Reading here and there** is mostly a question of how much of the 256 MB file fits in the memory of the mount, which is 128 MB for content unless set (`--content-cache-mb`). The other two weren't given more memory than they take by themselves.
-- **The client stores chunks as well**, with all three systems. With 2 copies on 3 machines two of three reads find one on their own machine, which needs no network. **With many servers, or a client that stores nothing, that is rare or never so.** For SennitFS that was measured with `a3eef21`, by emptying the client's own disk first. The other two weren't tried like that:
-
-  | Test | Unit | Better | Stores chunks | Stores nothing |
-  | --- | --- | --- | --- | --- |
-  | 4 KB written, each synced, two runs | writes a second | higher | 2,403, 2,481 | 2,159, 2,148 |
-  | The same, 8 at once in one file, two runs | writes a second | higher | 1,937, 2,427 | 1,574, 1,618 |
-  | 4 KB read here and there, 4 at once, two runs | reads a second | higher | 11,196, 13,373 | 14,142, 12,426 |
-  | SQLite in WAL mode, two runs | inserts a second | higher | 1,301, 1,305 | 1,173, 1,215 |
-  | MariaDB, 1 client, two runs | inserts a second | higher | 1,632, 1,814 | 1,680, 1,670 |
-  | MariaDB, 16 clients, two runs | inserts a second | higher | 7,273, 7,304 | 7,335, 7,273 |
-  | 4 GB written, three runs | seconds | lower | 18.0 to 18.4 ⁵ | 20.2 to 20.5 |
-  | 4 GB read, nothing cached, three runs | seconds | lower | 7.4 to 7.6 ⁵ | 15.3 to 15.6 |
-
-  ⁵ With `e3a66e5`, the version before. Reading 4 GB takes 14 s at best over this network, so there it is the network that sets the time. While the client stored nothing its disk was still busy deleting what it had, which may have cost a little. Small files were read as fast as in the table with 8 processes (4.0 to 4.2 s) and slower with one (25.7 to 29.5 s).
-- **Letting a client read the chunk server's files itself** was tried and taken out again. It gave 15,114 to 15,501 reads a second in the row "new file" of a client that is one of the three, and nothing at all to others, so it mostly made this benchmark look better.
-
-- **Synced means on two machines, for SennitFS, but not on their disks at that moment.** How long that takes, and what it means if all lose power at once, is in [journals.md](journals.md).
-- **The network** carried 295 MB/s from the client to the other two in a bare test, so 4 GB can't be written there in under 14.6 s.
-- **With chunks of 64 KiB**, before files had journals, SennitFS read 13,224 times a second here and there, and did 558 and 3,403 inserts in MariaDB, one run.
-- **A clone can be used at once.** The masters make the records of its files in the background, which took 7 s, and do those that are asked for first.
-- CubeFS's two runs of small changes differ a lot, and why wasn't looked into. Neither it nor MooseFS was tuned beyond what is said here.
+- **SennitFS stores the same content once.** So files had new content for each run, but where a copy within the storage is measured, as that is known content by nature.
+- **Runs differ.** The same version of SennitFS copied the project in within 93 and 103 s on the same morning. Take differences under some 15% for even.
+- **A client that stores nothing** has to get all over the network, which allows some 14 s at best for reading 4 GB. In an earlier version that made no difference to databases, and little to small synced changes.
+- **`"0s"` is slower mostly because of consumer SSDs.** A UPS that shuts the machines down closes the same gap at no cost: see [production.md](production.md).
 
 ### How safe the data is
 
-**Only from settings, source and documentation. For MooseFS and CubeFS none of it was tried**: no machine, disk or master was made to fail. What was tried with SennitFS is in [testing.md](testing.md).
+**From settings, source and documentation. Only SennitFS was tried**: no machine, disk or master of the others was made to fail. What was tried is in [testing.md](testing.md).
 
-| | SennitFS | MooseFS Community | CubeFS |
-| --- | --- | --- | --- |
-| Metadata | a change counts once 2 of 3 masters have it | one master, a log of changes sent to others | a majority of 3 |
-| The active master fails | another takes over by itself | one is set up by hand, from another machine's log | another takes over by itself |
-| Content | 2 copies before a synced write is answered | 2 copies, passed from one server to the next | 2 copies, as set here |
-| Flushed to the disk before a sync is answered, as set here | no, within about a second (`flush_every = "1s"`) | no | no |
-| Power lost on all machines at once | about the last second of changes can be lost | the last changes can be lost | the last changes can be lost |
-| SQLite and MariaDB killed while writing | sound, nothing lost that was said to be saved | the same | the same |
-
-The last row was tried, with all three. It says something about the program that was killed, not about the storage failing.
-
-### Beside 0.2.1
-
-The same scripts on the same servers. The files were known content here for making and reading small files with 0.2.1.
-
-| Test | Unit | Better | 0.2.1 | 0.4.0 |
+| | SennitFS | MooseFS Community | CephFS | CubeFS |
 | --- | --- | --- | --- | --- |
-| Clone of the PHP project | seconds | lower | 13.1 | **0.04** |
-| From one folder to another, just mounted | seconds | lower | 131 | **107** |
-| Nothing to copy, just mounted | seconds | lower | **25 to 29** | 37 to 38 |
-| 4 KB written, each synced | writes a second | higher | 411 | **590 to 603** |
-| 4 KB read here and there | reads a second | higher | 1,194 | **7,895 to 9,257** |
-| SQLite in WAL mode | inserts a second | higher | 64 | **384** |
-| MariaDB, 1 client and 16 | inserts a second | higher | 332, 2,240 | **483 to 492, 3,067 to 3,140** |
+| Metadata | a change counts once 2 of 3 masters have it | one master, a log of changes sent to others | in the storage itself, 3 copies as set here | a majority of 3 |
+| The active master fails | another takes over by itself | one is set up by hand, from another machine's log | another takes over by itself | another takes over by itself |
+| Flushed to the disk before a sync is answered, as set here | no, within about a second | no | yes | no |
+| Power lost on all machines at once | about the last second of changes can be lost, nothing with `"0s"` | the last changes can be lost | nothing that was synced | the last changes can be lost |
 
-The last four of 0.2.x are from an earlier run. Why nothing to copy took longer just after mounting isn't known.
+SQLite and MariaDB were killed while writing, on all five. Each time the database was sound and had all that was said to be saved. That says something about the program that was killed, not about the storage failing.
+
+### With many clients
+
+Masters wait for no client. How many changes a second they do with up to 1,000 clients connected is in [design.md](design.md#keeping-metadata-in-memory).
+
+## What it writes to the disk
+
+`test/wear.sh`, on an ext4 filesystem of 512 GB, counted by the block device.
+
+**Chunks**
+
+| Chunk | `flush_every` | Stored per second | Bytes written per byte | Flushes per 1,000 |
+| --- | --- | --- | --- | --- |
+| 4 KiB | **"1s"** | 133,285 | 1.06 | 0.4 |
+| | "0s" | 23,989 | 1.24 | 65 |
+| 64 KiB | **"1s"** | 22,173 | 1.00 | 1.8 |
+| | "0s" | 8,850 | 1.02 | 73 |
+| 1 MiB | **"1s"** | 2,941 | 1.00 | 30 |
+| | "0s" | 1,058 | 1.01 | 452 |
+
+Compacting comes on top, when files are deleted: a pack is rewritten once half of it is unused, or less when the disk is getting full.
+
+**Metadata**, on one master, without a network, 10 million files made one after another:
+
+| Files | Files per second | Bytes written per file | Flushes per 1,000 files | On the disk per file | Memory |
+| --- | --- | --- | --- | --- | --- |
+| 2 million | 16,734 | 2,536 | 2.4 | 262 bytes | 603 MiB |
+| 4 million | 15,528 | 5,258 | 4.3 | 244 | 604 MiB |
+| 6 million | 12,134 | 5,034 | 4.2 | 239 | 604 MiB |
+| 8 million | 15,563 | 6,058 | 5.0 | 229 | 604 MiB |
+| 10 million | 15,291 | 6,335 | 5.4 | 231 | 604 MiB |
+
+At 10 million, finding a file by its path takes 0.16 ms, going through all chunks 8.5 s, and opening after a proper stop 0.03 s.
+
+**For 100 million files** that means about 23 GB on each master, with the same memory. That is worked out from the above and wasn't tried. The bytes written per file go on rising slowly, and random look-ups will need the disk more often.
+
+## Memory of a mount
+
+Empty files made through a mount, 10 in each folder, on the Mac in one container. All of the process's memory:
+
+| | Memory |
+| --- | --- |
+| 400,000 files, the defaults | 590 MB |
+| 900,000 files, the defaults: more than the 512 MB it may keep | 775 MB |
+| 200,000 files, with 16 MB kept, 64 MB at most and an age of 15 s | 390 MB |
+| The same after 25 s in which one folder was used | 101 MB |
+
+The metadata alone takes some 400 bytes for each file and folder, and 600 once it is known where the content is. The rest is what Go needs besides, and what is on its way to the masters.
 
 ## Room on the disks
 
@@ -142,59 +147,11 @@ A PHP project with its uploads, without `.git`: 162,687 files in 23,655 folders.
 - **So two copies take less than the one they were made from.** 28% of the content is there more than once and is stored once: 2,660 MB are left. Compression halves that, to 1,303 MB for each copy.
 - **Other content differs.** Photos, films and archives hardly get smaller, and without the same content twice, 2 copies take twice the room.
 - **Metadata** takes 67 MB on each master, some 360 bytes for each file and folder: 39 for the state and 28 for the log, of which the older part goes in time. This was just after the copy.
-- **Smaller parts.** Each 16 KiB are compressed by themselves, for reading a little at a time. With 64 KiB, as it was before, the chunks took 2,502 MB, 4% less.
 - Deleted files keep their room for an hour and a while more, until half of a pack is unused.
 
-## On one Mac
+## Waiting for some of the copies
 
-18 cores and NVMe, with Linux in a container and **every server and the client on this one machine**. So there is no real network, the disk is faster than a SATA SSD, and the same run can differ by 40%. Take these for comparing one way with another only.
-
-### With a delay on the network
-
-`test/sync.sh`: a whole cluster in one container on the Mac, two copies, 1 MiB chunks, one mount, and 0.2 ms added each way, so a round trip takes 0.43 ms. Means of three runs of 3 s each, in turn with the build before (`9bda679`).
-
-| A second | Before | Locks kept by the mount, small changes in the log | Round trips each, before and now |
-| --- | --- | --- | --- |
-| 4 KB, each synced | 624 | **902** | 3, 2 |
-| The same by 8 at once in one file | 888 | 1,217 | |
-| SQLite in WAL mode, inserts | 93 | **736** | about 21, 2 |
-| SQLite with a journal, inserts | 71 | 188 | about 29, not counted since |
-| SQLite in WAL mode, alone (`locking_mode=exclusive`) | 566 | 825 | 3, 2 |
-| MariaDB, inserts, 1 client | 591 | 878 | |
-| MariaDB, inserts, 16 clients | 4,484 | 6,245 | |
-
-- A lock and an unlock were two round trips each: one to the active master, and one from there to another. SQLite in WAL mode asks for six for each insert.
-- Two round trips are the least for a change that a majority of the masters has to have, as long as clients talk to the active one.
-- Disks of real servers aren't in this. It has to be measured there.
-
-### Compression
-
-The project's folder without `.git` and some large parts, 110,937 files with 815 MB, on the Mac in one container with 2 copies, the mount behind a link of 2.5 Gbit/s. Two runs each:
-
-| | without | with S2 |
-| --- | --- | --- |
-| Copy the folder in | 18.4 and 18.3 s | 17.7 and 18.2 s |
-| Read it all, nothing cached | 15.5 and 15.7 s | 14.9 and 16.4 s |
-| Write 300 MB of code in one file | 2.2 and 2.2 s | **1.4 and 1.4 s** |
-| Read that | 1.0 and 1.0 s | **0.7 and 0.7 s** |
-| Write 300 MB of noise | 2.1 and 2.1 s | 2.1 and 2.1 s |
-| Read that | 1.0 and 1.0 s | 1.0 and 1.0 s |
-| On the disks for the folder, both copies | 1,490 MB | **652 MB** |
-
-Small files take as long as before, as it isn't the network that holds them up. Large ones that get smaller gain about a third.
-
-Before choosing, all 162,687 files of the project, 3.7 GB, in chunks as SennitFS makes them, on one core of the Mac:
-
-| | zstd, fastest | S2 |
-| --- | --- | --- |
-| Chunks up to 64 KB, 591 MB | to 36%, 406 MB/s | to 45%, 1,185 MB/s |
-| Larger ones, 3,104 MB | to 57%, 1,039 MB/s | to 61%, 2,353 MB/s |
-
-zstd would save about 0.2 GB more of the 3.7, at less than half the speed.
-
-### Waiting for some of the copies
-
-A bucket with 3 copies can let a write wait for 2, with the third made by the chunk servers after it. **On the three servers** with `6b3cfd2`, 2 GB in 2 files through a mount with `--sync`, two runs each:
+A bucket with 3 copies can let a write wait for 2, with the third made by the chunk servers after it. On three of the servers above, with an earlier version, 2 GB in 2 files through a mount with `--sync`, two runs each:
 
 | | 3 copies, all waited for | 3 copies, 2 waited for | 2 copies |
 | --- | --- | --- | --- |
@@ -202,74 +159,9 @@ A bucket with 3 copies can let a write wait for 2, with the third made by the ch
 
 Small files gain nothing by it: some 125 s for 20,000 of 15 KB with any of the three.
 
-### Memory of a mount
+## Moving chunks between servers
 
-Empty files made through a mount, 10 in each folder, on the Mac in one container. All of the process's memory:
+On three of the servers above, with an earlier version and 163,100 chunks in 2 copies, some 10 GiB on each disk:
 
-| | Memory |
-| --- | --- |
-| 400,000 files, the defaults | 590 MB |
-| 900,000 files, the defaults: more than the 512 MB it may keep | 1,049 MB |
-| **The same with Go cleaning up more often, as a mount does now** | **775 MB** |
-| 200,000 files, with 16 MB kept, 64 MB at most and an age of 15 s | 390 MB |
-| The same after 25 s in which one folder was used | 101 MB |
-
-The metadata alone takes some 400 bytes for each file and folder, and 600 once it is known where the content is. The rest is what Go needs besides, and what is on its way to the masters. Making the 900,000 took 67 s, and 69 s with Go cleaning up more often.
-
-### What it writes to the disk
-
-`test/wear.sh`, on an ext4 filesystem of 512 GB, counted by the block device.
-
-**Chunks**
-
-| Chunk | `flush_every` | Stored per second | Bytes written per byte | Flushes per 1,000 |
-| --- | --- | --- | --- | --- |
-| 4 KiB | **"1s"** | 133,285 | 1.06 | 0.4 |
-| | "0s" | 23,989 | 1.24 | 65 |
-| 64 KiB | **"1s"** | 22,173 | 1.00 | 1.8 |
-| | "0s" | 8,850 | 1.02 | 73 |
-| 1 MiB | **"1s"** | 2,941 | 1.00 | 30 |
-| | "0s" | 1,058 | 1.01 | 452 |
-
-What was there before, flushing before each answer, 4 KiB: Badger 1,838 a second, 34 bytes per byte and 1,143 flushes per 1,000; plain files 1,348, 36 and 1,915.
-
-Compacting comes on top, when files are deleted: a pack is rewritten once half of it is unused, or less when the disk is getting full.
-
-**Metadata**, on one master, without a network, 10 million files made one after another:
-
-| Files | Files per second | Bytes written per file | Flushes per 1,000 files | On the disk per file | Memory |
-| --- | --- | --- | --- | --- | --- |
-| 2 million | 16,734 | 2,536 | 2.4 | 262 bytes | 603 MiB |
-| 4 million | 15,528 | 5,258 | 4.3 | 244 | 604 MiB |
-| 6 million | 12,134 | 5,034 | 4.2 | 239 | 604 MiB |
-| 8 million | 15,563 | 6,058 | 5.0 | 229 | 604 MiB |
-| 10 million | 15,291 | 6,335 | 5.4 | 231 | 604 MiB |
-
-At 10 million, finding a file by its path takes 0.16 ms, going through all chunks 8.5 s, and opening after a proper stop 0.03 s.
-
-**For 100 million files** that means about 23 GB on each master, with the same memory. That is worked out from the above and wasn't tried. The bytes written per file go on rising slowly, and random look-ups will need the disk more often.
-
-Badger, as it was before, flushing before each answer, at 500,000 files: 10,500 files per second, 6,650 bytes written, 72 flushes per 1,000 files and 1,145 bytes kept for each.
-
-### Moving chunks
-
-In one container on the Mac, 3 chunk servers of which one is new, `balance_mbps = 500`, and each flush of a disk made 5 ms longer, as a consumer SSD may take. One run each, except for the last row, with 2:
-
-| Chunks of | A flush for each chunk | One for up to 256 |
-| --- | --- | --- |
-| 16 KB, 30,000 files | 551 a second, 8.8 MB/s | **5,299 a second, 84.8 MB/s** |
-| 1 MB, 1,200 files | 188 and 190 MB/s | 95 and 286 MB/s |
-
-The time has up to 3 s in it until a round begins, and with 95 MB/s it took two rounds. On the three servers, with a flush for each, a balancing took 16 minutes at some 21 MB/s, at times 5 MB/s.
-
-On the three servers since then, with 163,100 chunks in 2 copies, some 10 GiB on each disk, one run each:
-
-| | Chunks | Took | A second |
-| --- | --- | --- | --- |
-| Draining a server: copying to the others | 162,827 | up to 202 s | 800 or more, some 50 MB/s |
-| Then taking its own copies off the list | 162,827 | some 285 s | some 600 |
-| Evening out, asked for right after it came back | 163,100 | up to 402 s | 400 or more |
-
-No chunk had too few copies at any time, a site served by these machines answered within 0.08 s throughout, and all files were the same afterwards.
-
-**Evening out wrote next to nothing here**, so its speed says nothing about disks. A copy taken off the list stays on its disk for 10 more minutes (`delete_wait`). The server came back within that time, so its disk still had the chunks: they were sent and compared, but only a short note was written for each. That is also why `sennit status` showed that disk with all its chunks a minute after the start, and the disk they went off with all of its until after the end.
+- **Draining a server** copied 162,827 chunks to the others in 202 s at most: 800 a second, some 50 MB/s.
+- No chunk had too few copies at any time. A site served by these machines answered within 0.08 s throughout, and all files were the same afterwards.
