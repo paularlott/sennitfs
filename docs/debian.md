@@ -56,4 +56,4 @@ Go on with the next when `sennit status` shows it up again, and no chunks with t
 
 ## From another way of installing
 
-If SennitFS ran on the machine before, started by hand or by [Ansible](ansible.md): stop it, delete `/etc/systemd/system/sennitfs.service` and `/usr/local/bin/sennit`, which would go before those of the package, install it, and do steps 3 and 4.
+The [Ansible role](ansible.md) uses this package by itself. If SennitFS ran on the machine before from another file: stop it, delete `/etc/systemd/system/sennitfs.service` and `/usr/local/bin/sennit`, which would go before those of the package, install it, and do steps 3 and 4.

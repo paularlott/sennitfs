@@ -365,7 +365,7 @@ All but the first four need Docker. They use containers of their own and remove 
 
 `task deb`, then `sh test/deb.sh`: both packages are installed and purged on Debian 12 in a container, without systemd. They refuse to go back or to leave out a version, and leave what runs as it was.
 
-By hand on 1 January 2027, on Ubuntu 26.04 (arm64) in a virtual machine with one server: a new cluster with the example's settings, a mount as a service, both killed with `kill -9` and back by themselves, two upgrades to trial builds of 0.10 and 0.11 during which the server and the mount went on, a reboot, and removing and installing again with the files still there. Not tried: amd64 with systemd, and three machines.
+By hand on 1 January 2027, on Ubuntu 26.04 (arm64) in a virtual machine with one server: a new cluster with the example's settings, a mount as a service, both killed with `kill -9` and back by themselves, two upgrades to trial builds of 0.10 and 0.11 during which the server and the mount went on, a reboot, and removing and installing again with the files still there. Three machines were set up and upgraded [with Ansible](ansible.md). Not tried: amd64 with systemd.
 
 - **Ubuntu restarts services by itself** after an upgrade (`needrestart`), which would have hit all machines at once, and mounts in use. The package now forbids that for its own.
 - **`sync FILE` of Ubuntu 26.04 doesn't sync that file**, and reports success: [mount](mount.md#linux).

@@ -12,12 +12,28 @@
   until: sennitfs_release is succeeded
   no_log: "{{ sennitfs_token | length > 0 }}"
 
-- name: Choose the file for this machine
+- name: See which version that is
   ansible.builtin.set_fact:
     sennitfs_wanted: "{{ sennitfs_release.json.tag_name | regex_replace('^v', '') }}"
-    sennitfs_asset: "{{ sennitfs_release.json.assets | selectattr('name', 'equalto', sennitfs_zip) | first | default({}) }}"
+    sennitfs_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts['architecture']] | default('none') }}"
+
+# The package on Debian and Ubuntu, if the release has one. A machine stays with
+# the one of the two that it has.
+- name: See whether it gets the package
+  ansible.builtin.set_fact:
+    sennitfs_debs: "{{ sennitfs_release.json.assets | selectattr('name', 'match', sennitfs_name) | sort(attribute='name') }}"
   vars:
-    sennitfs_zip: "sennit_linux_{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts['architecture']] | default('none') }}.zip"
+    sennitfs_name: "sennitfs_{{ sennitfs_wanted | regex_escape }}-[0-9]+_{{ sennitfs_arch }}[.]deb$"
+
+- name: Choose the file for this machine
+  ansible.builtin.set_fact:
+    sennitfs_deb: "{{ sennitfs_package }}"
+    sennitfs_asset: "{{ (sennitfs_debs if sennitfs_package else sennitfs_zips) | last | default({}) }}"
+  vars:
+    sennitfs_package: >-
+      {{ sennitfs_program == '/usr/bin/sennit' if sennitfs_has
+         else ansible_facts['os_family'] == 'Debian' and sennitfs_debs | length > 0 }}
+    sennitfs_zips: "{{ sennitfs_release.json.assets | selectattr('name', 'equalto', 'sennit_linux_' ~ sennitfs_arch ~ '.zip') }}"
 
 - name: Refuse what SennitFS can't do
   ansible.builtin.assert:
@@ -35,7 +51,7 @@
 
 - name: Say what would be installed
   ansible.builtin.debug:
-    msg: "{{ sennitfs_has or 'nothing' }} becomes {{ sennitfs_wanted }}"
+    msg: "{{ sennitfs_has or 'nothing' }} becomes {{ sennitfs_wanted }}, from {{ sennitfs_asset.name }}"
   when: ansible_check_mode and sennitfs_wanted != sennitfs_has
 
 - name: Put the new version in place
@@ -56,6 +72,7 @@
       ansible.builtin.package:
         name: unzip
         state: present
+      when: not sennitfs_deb
 
     - name: Make a folder for the download
       ansible.builtin.tempfile:
@@ -66,20 +83,26 @@
     - name: Download it
       ansible.builtin.get_url:
         url: "{{ sennitfs_asset.url if sennitfs_token else sennitfs_asset.browser_download_url }}"
-        dest: "{{ sennitfs_tmp.path }}/sennit.zip"
+        dest: "{{ sennitfs_tmp.path }}/{{ sennitfs_asset.name }}"
         checksum: "{{ sennitfs_asset.digest }}"
         mode: "0600"
         headers: "{{ {'Accept': 'application/octet-stream', 'Authorization': 'Bearer ' ~ sennitfs_token} if sennitfs_token else {} }}"
         unredirected_headers: [Authorization]
       no_log: "{{ sennitfs_token | length > 0 }}"
 
-    - name: Unpack it
+    - name: Install the package
+      ansible.builtin.apt:
+        deb: "{{ sennitfs_tmp.path }}/{{ sennitfs_asset.name }}"
+      when: sennitfs_deb
+
+    - name: Unpack the program
       ansible.builtin.unarchive:
-        src: "{{ sennitfs_tmp.path }}/sennit.zip"
+        src: "{{ sennitfs_tmp.path }}/{{ sennitfs_asset.name }}"
         dest: "{{ sennitfs_tmp.path }}"
         remote_src: true
+      when: not sennitfs_deb
 
-    - name: Install it
+    - name: Install the program
       ansible.builtin.copy:
         src: "{{ sennitfs_tmp.path }}/sennit"
         dest: /usr/local/bin/sennit
@@ -87,6 +110,11 @@
         owner: root
         group: root
         mode: "0755"
+      when: not sennitfs_deb
+
+    - name: Remember where it is now
+      ansible.builtin.set_fact:
+        sennitfs_program: "{{ '/usr/bin/sennit' if sennitfs_deb else '/usr/local/bin/sennit' }}"
   always:
     - name: Remove the download
       ansible.builtin.file:

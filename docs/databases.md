@@ -16,7 +16,7 @@ sennit bucket create --chunk-size 64KiB vms
 | SQLite in WAL mode, for each insert | KB | lower | 26.1 | 26.0 |
 | **Speed as a virtual disk** | | | | |
 | 4 KB, one at a time | reads + writes a second | higher | **2,702 + 1,156** | 2,640 + 1,128 |
-| The same, 16 at once | reads + writes a second | higher | 5,937 + 2,525 | **6,096 + 2,596** |
+| 4 KB, 16 at once | reads + writes a second | higher | 5,937 + 2,525 | **6,096 + 2,596** |
 | One large file written | MB/s | higher | **245** | 120 |
 
 - **Why:** a small change is stored by itself. Once 8 or more have come together in one chunk's piece of the file and it is left alone for some seconds, that whole piece is written again. With 1 MiB that is 16 times as much. A small database whose file fits in a few chunks gains nothing by it.

@@ -1,6 +1,15 @@
 # With Ansible
 
-The role in [`ansible/roles/sennitfs`](../ansible/roles/sennitfs) installs SennitFS on Linux with systemd, and brings a running cluster to a new version, one machine after another. Copy it into your `roles` folder. Use this or the [Debian package](debian.md) on a machine, not both: each has the program and the service at another place.
+The role in [`ansible/roles/sennitfs`](../ansible/roles/sennitfs) installs SennitFS on Linux with systemd, and brings a running cluster to a new version, one machine after another. Copy it into your `roles` folder. On Debian and Ubuntu it installs the [package](debian.md), if the release has one, and elsewhere the program from the zip.
+
+| | Debian and Ubuntu | Others |
+| --- | --- | --- |
+| Program | `/usr/bin/sennit` | `/usr/local/bin/sennit` |
+| Service | of the package | written by the role |
+| Runs as | `sennit`, which gets the folders in `disks` and `disk_cache` | root |
+| Mounts as a service | [`sennitfs-mount@`](mount.md#linux) | your own |
+
+A machine stays with the one of the two that it has. Other files that the configuration names, such as a certificate, have to be readable for that user.
 
 ```yaml
 # site.yml
@@ -71,4 +80,4 @@ On each machine the role waits until `sennit status --check` finds no problem, r
 | `sennitfs_repo`, `sennitfs_api` | `paularlott/sennitfs`, `https://api.github.com` | Where releases are |
 | `sennitfs_token` | empty | A GitHub token, for a private repository |
 
-**Tried** on Ubuntu 26.04 in virtual machines, with three machines and with one: a new cluster, upgrades, versions it has to refuse, a server that is down, a wrong setting, and a change that was interrupted. The releases came from a server that answers as GitHub does, as [none is published yet](next.md). `sennitfs_token` hasn't been tried.
+**Tried** on Ubuntu 26.04 in virtual machines, with three machines and with one: a new cluster, upgrades, versions it has to refuse, a server that is down, a wrong setting, and a change that was interrupted. On 1 January 2027 the package was tried in the same way, on three machines: a new cluster, running it again without a change, 0.9 to a trial build of 0.10 together with a changed setting, and refusals. Only Ubuntu was tried, with the zip too. The releases came from a server that answers as GitHub does, as [none is published yet](next.md). `sennitfs_token` hasn't been tried.

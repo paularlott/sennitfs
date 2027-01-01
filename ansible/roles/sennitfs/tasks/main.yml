@@ -1,6 +1,11 @@
 ---
+# The package has the program in /usr/bin and runs it as the user sennit. Else
+# it is in /usr/local/bin, and runs as root.
 - name: See which version is there
-  ansible.builtin.command: /usr/local/bin/sennit --version
+  ansible.builtin.shell: |
+    for p in /usr/bin/sennit /usr/local/bin/sennit; do
+      if [ -x $p ]; then echo $p; $p --version; exit; fi
+    done
   register: sennitfs_there
   changed_when: false
   failed_when: false
@@ -9,6 +14,7 @@
 - name: Remember it
   ansible.builtin.set_fact:
     sennitfs_has: "{{ (sennitfs_there.stdout | default('', true)) | regex_search('version ([0-9]+\\.[0-9]+\\.[0-9]+)', '\\1') | default([''], true) | first }}"
+    sennitfs_program: "{{ (sennitfs_there.stdout_lines | default([], true) | first) | default('/usr/local/bin/sennit', true) }}"
 
 - name: Install the program
   ansible.builtin.include_tasks: install.yml

@@ -18,8 +18,8 @@ The middle of three runs, with the lowest and highest in brackets, or both of tw
 | **The PHP project** | | | | | | | | |
 | Copied in from a local SSD, `rsync` | seconds | lower | **96.7, 96.9** | **95.9, 97.2** | 748 | 277, 284 | 1,687 | stopped after 2,700, a third done |
 | From one folder to another | seconds | lower | **106, 112** | **107, 114** | 756 | 340, 345 | 1,659 | stopped after 2,700 |
-| `rsync` with nothing to copy, just mounted | seconds | lower | **35.8, 36.2** | **35.8, 36.6** | 48.9 | 62.2, 62.4 | 108 | – |
-| The same, warm | seconds | lower | 2.87, 2.99 | 2.80, 2.95 | 47.6 | **1.73, 1.74** | 74.0 | – |
+| `rsync` with nothing to copy, just mounted, so nothing cached | seconds | lower | **35.8, 36.2** | **35.8, 36.6** | 48.9 | 62.2, 62.4 | 108 | – |
+| `rsync` with nothing to copy, once more right after, names and attributes cached | seconds | lower | 2.87, 2.99 | 2.80, 2.95 | 47.6 | **1.73, 1.74** | 74.0 | – |
 | Clone of the folder | seconds | lower | 0.10 (0.03 to 0.22) | **0.09 (0.04 to 0.11)** | 0.18 (0.17 to 0.22) | not tried | has none | has none |
 | `rm -rf` of a copy | seconds | lower | **29.9** | 57.2 | 49.0 | 367 | 252 | – |
 | **One file of 4 GB** | | | | | | | | |
@@ -29,13 +29,13 @@ The middle of three runs, with the lowest and highest in brackets, or both of tw
 | Made, until all are stored | seconds | lower | **7.8 (7.5 to 8.0)** | 9.6 (9.4 to 9.9) | 57.5 (54.8 to 61.7) | 15.3 (15.1 to 18.2) | 93.0 (92.9 to 95.2) | 217 (216 to 218) |
 | Read, nothing cached | seconds | lower | **20.7 (19.9 to 22.7)** | **21.2 (20.5 to 21.6)** | 29.3 (28.6 to 32.0) | 40.1 (38.6 to 41.0) | 33.6 (33.2 to 34.1) | 49.2 (45.1 to 49.4) |
 | Deleted | seconds | lower | **6.9 (6.5 to 7.1)** | 10.9 (10.2 to 11.1) | 13.9 (13.3 to 14.2) | 21.1 (20.9 to 21.1) | 47.1 (46.9 to 47.3) | 51.0 (44.2 to 51.5) |
-| **The same, 8 processes** | | | | | | | | |
+| **20,000 files of 0.3 to 16 KB, 8 processes** | | | | | | | | |
 | Made, until all are stored | seconds | lower | 6.2 (6.1 to 6.2) | 9.5 (9.3 to 9.6) | 8.9 (8.6 to 9.1) | **5.9 (5.8 to 6.1)** | 38.2 (38.1 to 39.0) | 36.3 (29.9 to 37.2) |
 | Read, nothing cached | seconds | lower | 4.56 (4.33 to 4.62) | 4.56 (4.32 to 4.73) | 5.2 (4.99 to 5.4) | **3.98 (3.93 to 4.96)** | 10.0 (10.0 to 10.2) | 10.2 (9.3 to 12.0) |
 | Deleted | seconds | lower | **2.79 (2.72 to 2.80)** | 4.18 (4.16 to 4.22) | 3.19 (2.83 to 3.20) | 7.4 (7.3 to 7.6) | 17.7 (17.5 to 17.8) | 15.3 (12.3 to 18.7) |
 | **Small changes and databases** | | | | | | | | |
-| 4 KB written, each synced | writes a second | higher | **1,878, 2,081** | 434, 702 | 878, 894 | 85, 135 | 1,243, 1,350 | 38, 41 |
-| The same, 8 at once in one file | writes a second | higher | **1,482, 1,801** | 547, 829 | 1,153, 1,185 | 542, 623 | 1,228, 1,313 | 43, 49 |
+| 4 KB written, each synced, 1 at a time | writes a second | higher | **1,878, 2,081** | 434, 702 | 878, 894 | 85, 135 | 1,243, 1,350 | 38, 41 |
+| 4 KB written, each synced, 8 at once in one file | writes a second | higher | **1,482, 1,801** | 547, 829 | 1,153, 1,185 | 542, 623 | 1,228, 1,313 | 43, 49 |
 | 4 KB read here and there, 4 at once | reads a second | higher | 17,329, 18,150 | **18,431, 19,638** | 11,794, 11,816 | 7,241, 7,391 | 9,866, 10,709 | 4,258, 4,406 |
 | SQLite in WAL mode | inserts a second | higher | **1,164, 1,336** | 412, 431 | 376, 388 | 87, 88 | 495, 517 | 51, 124 |
 | SQLite with a journal file, its default | inserts a second | higher | **138, 140** | 53, 56 | 104, 108 | 17, 24 | 81, 82 | 18, 30 |
@@ -50,7 +50,7 @@ Copies of the project were compared with the source, file by file, and had no di
 
 **Where SennitFS is ahead:** copying many small files in and around, small synced changes, and so databases and virtual machines. **Where it isn't:**
 
-- **`rsync` with nothing to copy, warm:** CephFS is faster. Its client in the kernel answers nearly everything from memory. SennitFS's mount is a program, which the kernel still asks for the names of folders.
+- **`rsync` with nothing to copy, once more right after:** CephFS is faster. Its client in the kernel answers nearly everything from memory. SennitFS's mount is a program, which the kernel still asks for the names of folders.
 - **Small files with 8 processes:** with `"1s"` it is even with CephFS, and with `"0s"` slower at making them. With one process it is ahead.
 - **Small synced changes with `"0s"`:** MooseFS and CubeFS are mostly faster then, which don't flush.
 - **One large file:** all are about even in writing. The network sets the time.
@@ -125,7 +125,7 @@ Empty files made through a mount, 10 in each folder, on the Mac in one container
 | 400,000 files, the defaults | 590 MB |
 | 900,000 files, the defaults: more than the 512 MB it may keep | 775 MB |
 | 200,000 files, with 16 MB kept, 64 MB at most and an age of 15 s | 390 MB |
-| The same after 25 s in which one folder was used | 101 MB |
+| 200,000 files with those settings, after 25 s in which one folder was used | 101 MB |
 
 The metadata alone takes some 400 bytes for each file and folder, and 600 once it is known where the content is. The rest is what Go needs besides, and what is on its way to the masters.
 
@@ -137,7 +137,7 @@ A PHP project with its uploads, without `.git`: 162,687 files in 23,655 folders.
 | --- | --- | --- |
 | **The source** | | |
 | Bytes in the files | 3,694 | 100% |
-| The same with folders on ext4, one copy | 4,200 | 114% |
+| The files and folders on ext4, one copy | 4,200 | 114% |
 | **In SennitFS, 2 copies, all three servers together** | | |
 | Chunks | 2,606 | 71% |
 | The lists of which chunks a disk has | 25 | 0.7% |

@@ -1,10 +1,15 @@
 ---
+- name: See who it runs as
+  ansible.builtin.set_fact:
+    sennitfs_user: "{{ 'sennit' if sennitfs_program == '/usr/bin/sennit' else 'root' }}"
+    sennitfs_unit: "{{ '/usr/lib' if sennitfs_program == '/usr/bin/sennit' else '/etc' }}/systemd/system/sennitfs.service"
+
 - name: Make the folder for its settings
   ansible.builtin.file:
     path: /etc/sennitfs
     state: directory
-    owner: root
-    group: root
+    owner: "{{ sennitfs_user }}"
+    group: "{{ sennitfs_user }}"
     mode: "0700"
 
 - name: Put the cluster key there, if there is none
@@ -12,8 +17,8 @@
     content: "{{ sennitfs_cluster_key }}\n"
     dest: /etc/sennitfs/key
     force: false
-    owner: root
-    group: root
+    owner: "{{ sennitfs_user }}"
+    group: "{{ sennitfs_user }}"
     mode: "0600"
   when: sennitfs_cluster_key | length > 0
   no_log: true
@@ -22,30 +27,50 @@
   ansible.builtin.copy:
     content: "{{ sennitfs_config }}"
     dest: /etc/sennitfs/sennit.toml
-    owner: root
-    group: root
+    owner: "{{ sennitfs_user }}"
+    group: "{{ sennitfs_user }}"
     mode: "0600"
 
-- name: Write the service
+- name: Write the service, which the package has in it
   ansible.builtin.template:
     src: sennitfs.service.j2
-    dest: /etc/systemd/system/sennitfs.service
+    dest: "{{ sennitfs_unit }}"
     owner: root
     group: root
     mode: "0644"
+  when: sennitfs_user == 'root'
 
 - name: See whether what runs is what is on the disk
   ansible.builtin.shell: |
     set -e
     systemctl is-active --quiet sennitfs || { echo stopped; exit 0; }
-    cmp -s "/proc/$(systemctl show -p MainPID --value sennitfs)/exe" /usr/local/bin/sennit || { echo old; exit 0; }
+    cmp -s "/proc/$(systemctl show -p MainPID --value sennitfs)/exe" {{ sennitfs_program }} || { echo old; exit 0; }
     since=$(date -d "$(systemctl show -p ActiveEnterTimestamp --value sennitfs)" +%s)
-    for f in /etc/sennitfs/sennit.toml /etc/systemd/system/sennitfs.service; do
+    for f in /etc/sennitfs/sennit.toml {{ sennitfs_unit }}; do
       [ "$(stat -c %Y $f)" -le "$since" ] || { echo old; exit 0; }
     done
     echo same
   register: sennitfs_runs
   changed_when: false
+
+- name: Give the package's user the folders for chunks and caches
+  ansible.builtin.shell: |
+    set -e
+    mkdir -p "$FOLDER"
+    [ -n "$(find "$FOLDER" ! -user sennit -print -quit)" ] || exit 0
+    chown -hR sennit:sennit "$FOLDER"
+    echo changed
+  environment:
+    FOLDER: "{{ item }}"
+  loop: "{{ (sennitfs_disks + sennitfs_caches) | unique }}"
+  vars:
+    sennitfs_plain: "{{ sennitfs_config | regex_replace('(?m)#.*$', '') }}"
+    sennitfs_lists: "{{ sennitfs_plain | regex_findall('(?s)\\bdisks\\s*=\\s*\\[(.*?)\\]') | join(',') }}"
+    sennitfs_disks: "{{ sennitfs_lists | regex_findall('\"(/[^\"=]+)') }}"
+    sennitfs_caches: "{{ sennitfs_plain | regex_findall('\\bdisk_cache\\s*=\\s*\"(/[^\"=]+)') }}"
+  register: sennitfs_given
+  changed_when: sennitfs_given.stdout == 'changed'
+  when: not ansible_check_mode and sennitfs_user != 'root' and sennitfs_runs.stdout != 'same'
 
 - name: Restart it
   when: not ansible_check_mode and sennitfs_runs.stdout == 'old'
