@@ -33,11 +33,14 @@ func Remove(ctx context.Context, c *client.Client, p string) (folder bool, err e
 	}
 	last := names[len(names)-1]
 	if i.Kind != meta.Dir {
-		err = c.Remove(ctx, parent, last, false)
+		// Only the one that was found, and not what may have replaced it since.
+		err = c.Do(ctx, "remove", &meta.Remove{Parent: parent, Name: last, Ino: i.Ino}, nil)
 	} else {
 		folder, err = true, c.RemoveTree(ctx, parent, i.Ino, last)
 	}
-	if err != nil {
+	if meta.CodeOf(err) == meta.Changed {
+		return folder, fmt.Errorf("%s was replaced by another one just now, and nothing was deleted", shown(p))
+	} else if err != nil {
 		return folder, fmt.Errorf("%s: %w", shown(p), err)
 	}
 	return folder, nil

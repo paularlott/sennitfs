@@ -20,6 +20,36 @@ func (r *rig) read(p string) string {
 	return string(b)
 }
 
+// What takes the name between looking and removing stays.
+func TestRemoveReplaced(t *testing.T) {
+	r := setup(t, 1, 1)
+	for _, x := range []struct {
+		op   string
+		kind meta.Kind
+	}{{"remove", meta.File}, {"remove-tree", meta.Dir}} {
+		r.make("demo/x", x.kind, "")
+		was := r.at("demo/x").Ino
+		replaced := false
+		r.fail(func(what string) error {
+			if what == "command:"+x.op {
+				r.fail(nil)
+				replaced = true
+				r.must(r.s.Remove(r.Context(), r.at("demo").Ino, "x", x.kind == meta.Dir))
+				r.make("demo/x", x.kind, "")
+			}
+			return nil
+		})
+		if _, err := tree.Remove(r.Context(), r.s, "demo/x"); err == nil || !strings.Contains(err.Error(), "replaced") {
+			t.Errorf("%s: %v", x.op, err)
+		}
+		if now := r.at("demo/x").Ino; !replaced || now == was {
+			t.Errorf("%s: it wasn't replaced", x.op)
+		}
+		_, err := tree.Remove(r.Context(), r.s, "demo/x")
+		r.must(err)
+	}
+}
+
 func TestRemove(t *testing.T) {
 	r := setup(t, 2, 2)
 	ctx := t.Context()

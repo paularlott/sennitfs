@@ -37,12 +37,14 @@ type store struct {
 
 	draftKick chan struct{}
 
-	mu    sync.Mutex
-	files map[uint64]*file
-	total int64
-	room  chan struct{} // closed when there is more
-	verf  [8]byte
-	epoch uint64 // goes up when data is dropped
+	mu     sync.Mutex
+	files  map[uint64]*file
+	total  int64
+	room   chan struct{} // closed when there is more
+	verf   [8]byte
+	epoch  uint64  // goes up when data is dropped
+	todo   []*file // to save in the background, by this many at once
+	savers int
 
 	quotas quotas // see quota.go
 
@@ -762,10 +764,33 @@ func (s *store) run(ctx context.Context) {
 			}
 			f.queued = true
 			f.users++
-			go s.background(f)
+			s.todo = append(s.todo, f)
+			if s.savers < cap(s.slots) {
+				s.savers++
+				go s.saver()
+			}
 		}
 		took = time.Since(now)
 		s.mu.Unlock()
+	}
+}
+
+// saver saves what run found, until there is no more. There are only a few, however
+// many files wait.
+func (s *store) saver() {
+	for {
+		s.lock()
+		if len(s.todo) == 0 {
+			s.todo = nil
+			s.savers--
+			s.mu.Unlock()
+			return
+		}
+		f := s.todo[0]
+		s.todo[0] = nil
+		s.todo = s.todo[1:]
+		s.mu.Unlock()
+		s.background(f)
 	}
 }
 
@@ -797,8 +822,8 @@ func (s *store) flushAll() error {
 	errs := make([]error, len(todo))
 	var wg sync.WaitGroup
 	for n, f := range todo {
+		s.slots <- struct{}{}
 		wg.Go(func() {
-			s.slots <- struct{}{}
 			defer func() { <-s.slots }()
 			if err := s.save(s.ctx, f); err != nil {
 				errs[n] = fmt.Errorf("file %d wasn't saved: %w", f.ino, err)

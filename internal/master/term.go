@@ -38,7 +38,8 @@ type term struct {
 
 	mu      sync.Mutex
 	live    map[string]*live
-	scanned bool // a full round was done
+	hellos  sync.Map // by server, a chan struct{} that is full while one is taken in
+	scanned bool     // a full round was done
 
 	scan    chan struct{} // asks for a round now
 	bad     chan wire.Bad
@@ -159,6 +160,25 @@ func (t *term) hello(ctx context.Context, h *wire.Hello) (draining []string, err
 	if h.Server.ID == "" || h.Server.Machine == "" {
 		return nil, &meta.Error{Code: meta.Invalid, Text: "a chunk server needs a name and a machine"}
 	}
+	// One at a time of each server, or one that began before a newer one could end
+	// after it.
+	turn, _ := t.hellos.LoadOrStore(h.Server.ID, make(chan struct{}, 1))
+	select {
+	case turn.(chan struct{}) <- struct{}{}:
+		defer func() { <-turn.(chan struct{}) }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	// What an earlier run of it sent can arrive late, as when the network didn't
+	// work meanwhile. It would be taken for the disks that it has now. Its clock may
+	// have been set back, so this only counts while the newer run is heard.
+	t.mu.Lock()
+	l := t.live[h.Server.ID]
+	late := l != nil && l.hello.Instance != h.Instance && h.Clock != 0 && h.Clock < l.hello.Clock && time.Since(l.seen) < t.m.cfg.Timing.Up
+	t.mu.Unlock()
+	if late {
+		return nil, &meta.Error{Code: meta.Denied, Text: "there is a newer run of " + h.Server.ID}
+	}
 	var known *meta.Server
 	near := []*meta.Server{&h.Server} // those with the same address
 	if err := t.view(func(v *meta.View) error {
@@ -181,13 +201,13 @@ func (t *term) hello(ctx context.Context, h *wire.Hello) (draining []string, err
 		rec.Tags, rec.DiskTags = known.Tags, known.DiskTags
 	}
 	if known == nil || !reflect.DeepEqual(&rec, known) {
-		if err := t.m.own(ctx, "server-put", &meta.PutServer{Server: rec}, nil); err != nil {
+		if err := t.own(ctx, "server-put", &meta.PutServer{Server: rec}, nil); err != nil {
 			return nil, err
 		}
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	l := t.live[h.Server.ID]
+	l = t.live[h.Server.ID]
 	if l == nil || l.hello.Instance != h.Instance {
 		l = &live{checked: rec.Instance == h.Instance}
 		t.live[h.Server.ID] = l

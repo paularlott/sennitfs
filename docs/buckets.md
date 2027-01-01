@@ -64,7 +64,7 @@ sennit remove site:releases/2026-11
 
 - **It doesn't ask first.** Only a [snapshot](snapshots.md) can bring the folder back.
 - **You need a [key](keys.md)** for `admin` or `mount`, the cluster key, or a [user's token](users.md) that can write to the bucket. File permissions aren't checked.
-- **In a mount on Linux,** you can also give the path there: `sennit remove /mnt/site/releases/2026-11`. Other mounts can still show the folder for a moment.
+- **It only takes `BUCKET:PATH`,** not a path in a mount. A mount can belong to another cluster than your configuration, and a symbolic link in a path can lead somewhere else. Of a symbolic link in the bucket, only the link is deleted. Mounts can still show the folder for a moment.
 - **Quota and space:** the files stop counting towards the quota as they are deleted, within seconds for some ten thousand files. Their space on the disks is free after about an hour and a half, as with `rm`.
 - **In buckets with [object lock](versions.md)** it is refused. Use `rm -rf` on a mount there.
 - **It can't delete a whole bucket,** only a folder or file in it.

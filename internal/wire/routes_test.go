@@ -2,9 +2,11 @@ package wire
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -37,36 +39,43 @@ func TestRoutes(t *testing.T) {
 	over, plain := NewCaller(cc).Over(routes), NewCaller(cc)
 	defer over.Close()
 	defer plain.Close()
-	ask := func(c *Caller, p, s int32) {
+	ask := func(c *Caller, p, s int32) (reused bool) { // the connection of Do
 		t.Helper()
 		onPublic.Store(0)
 		onStorage.Store(0)
 		if b, err := c.Bytes(t.Context(), http.MethodGet, public, "/", nil); err != nil || string(b) != "yes" {
 			t.Fatal(string(b), err)
 		}
-		r, err := c.Do(t.Context(), http.MethodGet, public, "/", nil)
+		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { reused = i.Reused }})
+		r, err := c.Do(ctx, http.MethodGet, public, "/", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
+		b, err := io.ReadAll(r.Body) // or the connection may not be kept
 		r.Body.Close()
+		if err != nil || string(b) != "yes" {
+			t.Fatal(string(b), err)
+		}
 		if onPublic.Load() != p || onStorage.Load() != s {
 			t.Errorf("%d requests on the public network and %d on the storage network, not %d and %d", onPublic.Load(), onStorage.Load(), p, s)
 		}
+		return reused
 	}
 	ask(over, 2, 0) // nothing is known yet
-	over.http.close()
 	routes.Set(public, storage)
 	ask(over, 0, 2) // the connection there was isn't used any more
+	routes.Set(public, storage)
+	routes.Replace(map[string]string{public: storage})
+	if !ask(over, 0, 2) {
+		t.Error("a new connection, although nothing changed")
+	}
 	ask(plain, 2, 0)
 	routes.Replace(nil)
-	over.http.close()
 	ask(over, 2, 0)
-	over.http.close()
 	routes.Replace(map[string]string{public: storage})
 	ask(over, 0, 2)
 
 	stopStorage()
-	over.http.close()
 	until := time.Now().Add(5 * time.Second)
 	for { // what was under way is lost, and what comes next isn't
 		if _, err := over.Bytes(t.Context(), http.MethodGet, public, "/", nil); err == nil {
@@ -87,7 +96,6 @@ func TestRoutes(t *testing.T) {
 			t.Fatal("it isn't used again")
 		}
 	}
-	over.http.close()
 	ask(over, 0, 2)
 }
 

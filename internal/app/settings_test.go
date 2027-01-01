@@ -132,6 +132,18 @@ func TestSettingsRefused(t *testing.T) {
 			t.Error("taken:", a)
 		}
 	}
+	for _, x := range []struct {
+		listen, advertise string
+		ok                bool
+	}{
+		{"10.1.0.1:7700", "", true}, {"10.1.0.1:7700", "stor1:7701", true}, {"0.0.0.0:7700", "10.1.0.1:7700", true}, {":7700", "10.1.0.1:7700", true},
+		{"10.1.0.1:0", "", false}, {"10.1.0.1:", "", false}, {"10.1.0.1:70000", "", false}, {"10.1.0.1", "", false}, {"0.0.0.0:7700", "", false}, {":7700", "", false},
+		{"10.1.0.1:0", "10.1.0.1:7700", false}, {"10.1.0.1:7700", "10.1.0.1:0", false}, {"10.1.0.1:7700", "0.0.0.0:7700", false}, {"", "10.1.0.1:7700", false},
+	} {
+		if _, err := load(t, f, "--storage-listen="+x.listen, "--storage-advertise="+x.advertise); (err == nil) != x.ok {
+			t.Errorf("storage_listen %q and storage_advertise %q: %v", x.listen, x.advertise, err)
+		}
+	}
 	f = write(t, "[s3]\nlisten = \":1\"\n")
 	for v, ok := range map[string]bool{"s2": true, "off": true, "zip": false} {
 		if _, err := load(t, f, "--s3-compression="+v); (err == nil) != ok {

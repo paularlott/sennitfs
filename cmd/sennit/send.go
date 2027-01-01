@@ -39,11 +39,8 @@ var sendCommand = &cli.Command{
 		var path [2]string
 		for n, name := range []string{"from", "to"} {
 			s := cmd.GetStringArg(name)
-			if _, _, ok := inBucket(s); !ok {
-				return fmt.Errorf("%s must be BUCKET:PATH", s)
-			}
 			var err error
-			if path[n], err = stored(s); err != nil {
+			if path[n], err = explicit(s); err != nil {
 				return err
 			}
 		}

@@ -169,9 +169,16 @@ func (c *Config) storage() error {
 	if c.Master == nil && c.Chunks == nil {
 		return errors.New("storage_listen is only for masters and chunk servers")
 	}
-	h, _, err := net.SplitHostPort(or(c.StorageAdvertise, c.StorageListen))
-	if err != nil {
-		return fmt.Errorf("storage_listen and storage_advertise are host:port: %w", err)
+	h := ""
+	for _, a := range []string{c.StorageListen, or(c.StorageAdvertise, c.StorageListen)} {
+		host, port, err := net.SplitHostPort(a)
+		if err != nil {
+			return fmt.Errorf("storage_listen and storage_advertise are host:port: %w", err)
+		}
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return errors.New("storage_listen and storage_advertise need a port from 1 to 65535, like 10.1.0.1:7700")
+		}
+		h = host // that the others use
 	}
 	if ip, err := netip.ParseAddr(h); h == "" || err == nil && ip.IsUnspecified() {
 		return errors.New("storage_listen is for all addresses: say which one others use with storage_advertise")

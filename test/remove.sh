@@ -74,7 +74,7 @@ ok "only that is left" "$(ls /mnt/b)" one
 admin() { /t/sennit "$@" --config /data/dev/admin.toml; }
 files() { admin bucket list | awk 'NR == 1 {at = index($0, "ITEMS")} $1 == "demo" {print substr($0, at) + 0}'; }
 at_once() { # what, folder, files that are left
-	s=$(date +%s.%N); admin remove $2; echo "$1: $(echo "$(date +%s.%N) - $s" | bc) s with the command"
+	s=$(date +%s.%N); admin remove demo:${2##*/}; echo "$1: $(echo "$(date +%s.%N) - $s" | bc) s with the command"
 	t=$(date +%s.%N); for i in $(seq 50); do [ -n "$(ls -d $2 /mnt/b/${2##*/} 2>/dev/null || true)" ] || break; sleep 0.01; done
 	ok "no mount shows it $(echo "$(date +%s.%N) - $t" | bc) s later" "$(ls -d $2 /mnt/b/${2##*/} 2>/dev/null || true)" ""
 	[ -z "${4:-}" ] || $4

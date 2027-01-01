@@ -34,6 +34,14 @@ func TestStored(t *testing.T) {
 	}
 }
 
+func TestExplicit(t *testing.T) {
+	for p, want := range map[string]string{"demo:a/b": "demo/a/b", "demo:": "demo", "/mnt/demo/a": "", "a": "", "./demo:a": "", ".": "", "": "", "demo:a/../b": ""} {
+		if got, err := explicit(p); got != want || (err == nil) != (want != "") {
+			t.Errorf("%q is %q, not %q: %v", p, got, want, err)
+		}
+	}
+}
+
 func TestChown(t *testing.T) {
 	n := func(p *uint32) int64 {
 		if p == nil {

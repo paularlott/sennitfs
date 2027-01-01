@@ -26,7 +26,7 @@ var cloneCommand = &cli.Command{
 	Usage: "Copy a folder within the cluster without copying the data",
 	Description: "Copies everything in FROM to TO. TO is created if it doesn't exist. The new files share the stored chunks of the originals, but changing one doesn't change the other. Owner, group, mode and time are kept, unless you set another owner or group with --chown.\n\n" +
 		"On Linux, you can give two folders in the same SennitFS mount. This needs no key, and works with the same permissions as cp and rm: files you can't read are skipped, and the copies belong to you.\n\n" +
-		"You can also give BUCKET:PATH. demo:code is the folder code in the bucket demo, and demo: is the whole bucket. This needs a key for the cluster, and file permissions are not checked. Anything else is a path on this machine. If such a path has a colon in its first name, put ./ in front of it.\n\n" +
+		"You can also give both as BUCKET:PATH. demo:code is the folder code in the bucket demo, and demo: is the whole bucket. This needs a key for the cluster, and file permissions are not checked. Anything else is a path on this machine. If such a path has a colon in its first name, put ./ in front of it.\n\n" +
 		"Files with the same size and time are skipped, so you can run an interrupted copy again.",
 	Arguments: []cli.Argument{arg("from", "the folder to copy"), arg("to", "the folder to copy its content to")},
 	Flags: []cli.Flag{
@@ -78,6 +78,11 @@ func clone(ctx context.Context, cmd *cli.Command) error {
 	began := time.Now()
 	var r *tree.Result
 	from, to := cmd.GetStringArg("from"), cmd.GetStringArg("to")
+	_, _, a := inBucket(from)
+	_, _, b := inBucket(to)
+	if a != b && from != "" && to != "" {
+		return errors.New("give both as BUCKET:PATH, or both as folders in one mount")
+	}
 	src, err := stored(from)
 	if err != nil {
 		return err
@@ -86,9 +91,7 @@ func clone(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	_, _, a := inBucket(from)
-	_, _, b := inBucket(to)
-	if !a && !b {
+	if !a {
 		r, err = nfs.Clone(ctx, from, to, o)
 	} else {
 		err = ask(func(ctx context.Context, _ *cli.Command, c *client.Client, _ *tabwriter.Writer) (err error) {
@@ -175,6 +178,16 @@ func inBucket(p string) (bucket, path string, ok bool) {
 		return "", "", false
 	}
 	return bucket, strings.Trim(strings.TrimPrefix(path, ":"), "/"), true
+}
+
+// explicit is stored for commands that go to the cluster of the configuration. They
+// don't take a path in a mount: the mount can be of another cluster, and a link on
+// the way could lead to something else than what was meant.
+func explicit(p string) (string, error) {
+	if _, _, ok := inBucket(p); !ok {
+		return "", fmt.Errorf("%q isn't BUCKET:PATH, like demo:code. This command doesn't take paths on this machine", p)
+	}
+	return stored(p)
 }
 
 // stored returns the bucket and path, with a / between, for what was given to

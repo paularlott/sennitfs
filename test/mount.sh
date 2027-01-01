@@ -173,7 +173,11 @@ echo more >/a/cp1/x/more; echo other >/a/cp1/x/big
 is "again with --delete" "$(rsync -acni --delete /a/cp2/ /a/cp1/ 2>&1)" ""
 is "both mounts see it" "$(cat /a/cp1/x/big | md5sum)$(ls /a/cp1/x)" "$(cat /b/cp/x/big | md5sum)$(ls /b/cp2/x)"
 is "a path elsewhere is refused" "$(/t/sennit clone /data /a/cp3 2>&1 | grep -c "isn't under")" 1
-is "without a colon it is a path here" "$(cd /a && /t/sennit clone cp1 demo:cp5 >/dev/null && rsync -acni --delete cp1/ cp5/ 2>&1)" ""
+is "without a colon it is a path here" "$(cd /a && /t/sennit clone cp1 cp5 >/dev/null && rsync -acni --delete cp1/ cp5/ 2>&1)" ""
+is "a path here and one in a bucket are refused" "$(/t/sennit clone --delete /a/cp1 demo:cp5 2>&1 | grep -c "give both as")$(/t/sennit clone --delete demo:cp1 /a/cp5 2>&1 | grep -c "give both as")" 11
+ln -s cp5 /a/lnk; for c in remove promote; do is "$c takes no path here" "$(/t/sennit $c --config /data/dev/admin.toml /a/lnk 2>&1 | grep -c "isn't BUCKET:PATH")" 1; done
+/t/sennit remove --config /data/dev/admin.toml demo:lnk >/dev/null
+is "a link is removed, and not what it leads to" "$(ls -d /a/lnk 2>/dev/null)$(rsync -acni --delete /a/cp1/ /a/cp5/ 2>&1)" ""
 unset SENNIT_CONFIG
 
 # Stopped while programs use it: what was closed is saved before it ends.

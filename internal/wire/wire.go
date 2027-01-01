@@ -91,13 +91,13 @@ type clients struct {
 	routes  *Routes
 	changes func() int64
 	mu      sync.Mutex
-	of      int64
+	of      [2]int64                 // the changes of the key and of the routes
 	m       map[service]*http.Client // by who has to answer
 }
 
 // to returns the client for what one of these answers.
 func (c *clients) to(by service) *http.Client {
-	of := c.changes()
+	of := [2]int64{c.changes(), c.routes.changed()}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.m == nil || c.of != of {

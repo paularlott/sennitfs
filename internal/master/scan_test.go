@@ -1,6 +1,7 @@
 package master
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/wire"
 )
 
 // A new active master must not count the copies of a server as missing that only
@@ -38,6 +40,98 @@ func TestWaitForAllServers(t *testing.T) {
 	if !x.allHere() {
 		t.Fatal("nobody waits for ever for one that is down")
 	}
+}
+
+// A server was started again with another disk, and then something arrives that it
+// sent before. Its new disk stays known, or all on it would be copied again.
+func TestHelloLate(t *testing.T) {
+	r := newRig(t, 2, 1, 1, 1)
+	x := r.term
+	now := time.Now().UnixNano()
+	hello := func(run, disk string, clock int64) error {
+		x.mu.Lock()
+		rec := x.live["s2"].hello.Server
+		x.mu.Unlock()
+		rec.Disks = []meta.Disk{{ID: disk}}
+		_, err := x.hello(t.Context(), &wire.Hello{Instance: run, Server: rec, Clock: clock})
+		return err
+	}
+	is := func(run, disk string) {
+		t.Helper()
+		x.mu.Lock()
+		l := x.live["s2"].hello
+		x.mu.Unlock()
+		var rec *meta.Server
+		r.state.View(func(v *meta.View) error {
+			for _, s := range v.Servers() {
+				if s.ID == "s2" {
+					rec = s
+				}
+			}
+			return nil
+		})
+		if l.Instance != run || l.Server.Disks[0].ID != disk || rec.Disks[0].ID != disk {
+			t.Errorf("it is run %s with disk %s, and %s in the state, not %s with %s", l.Instance, l.Server.Disks[0].ID, rec.Disks[0].ID, run, disk)
+		}
+	}
+	for _, h := range []struct {
+		run, disk string
+		clock     int64
+		ok        bool
+		then      string
+	}{{"one", "old", now, true, "one old"}, {"two", "new", now + 5, true, "two new"}, {"one", "old", now + 3, false, "two new"}, {"two", "new", now + 9, true, "two new"}} {
+		if err := hello(h.run, h.disk, h.clock); (err == nil) != h.ok {
+			t.Errorf("%s at %d: %v", h.run, h.clock-now, err)
+		}
+		run, disk, _ := strings.Cut(h.then, " ")
+		is(run, disk)
+	}
+	// The older one is being taken in already when the newer one comes.
+	own, began, goOn := x.own, make(chan struct{}), make(chan struct{})
+	x.own = func(ctx context.Context, op string, body, out any) error {
+		if p, ok := body.(*meta.PutServer); ok && len(p.Server.Disks) > 0 && p.Server.Disks[0].ID == "older" {
+			close(began)
+			<-goOn
+		}
+		return own(ctx, op, body, out)
+	}
+	done := make(chan error, 2)
+	go func() { done <- hello("two", "older", now+10) }()
+	<-began
+	newer := make(chan error, 1)
+	go func() { newer <- hello("three", "newer", now+20) }()
+	select {
+	case err := <-newer:
+		t.Error("it didn't wait for the older one: ", err)
+		newer <- err
+	case <-time.After(200 * time.Millisecond):
+	}
+	// Another server doesn't wait for this one.
+	x.mu.Lock()
+	other := x.live["s1"].hello
+	x.mu.Unlock()
+	if _, err := x.hello(t.Context(), &other); err != nil {
+		t.Error(err)
+	}
+	// Nor does one wait for ever whose sender has given up.
+	short, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := x.hello(short, &wire.Hello{Instance: "four", Server: meta.Server{ID: "s2", Machine: "x"}}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Error(err)
+	}
+	close(goOn)
+	if err := errors.Join(<-done, <-newer); err != nil {
+		t.Error(err)
+	}
+	is("three", "newer")
+	// Started again with its clock set back: it waits until the run before is over.
+	x.mu.Lock()
+	x.live["s2"].seen = time.Now().Add(-x.m.cfg.Timing.Up)
+	x.mu.Unlock()
+	if err := hello("five", "new", now-int64(time.Hour)); err != nil {
+		t.Error(err)
+	}
+	is("five", "new")
 }
 
 // While a server is emptied its chunks have enough copies until there are others,

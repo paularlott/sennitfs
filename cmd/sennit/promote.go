@@ -19,7 +19,7 @@ var promoteCommand = &cli.Command{
 		"demo:site is the file or folder site in the bucket demo, and demo: is the whole bucket. The chunks are moved in the background, no faster than balance_mbps.",
 	Arguments: []cli.Argument{arg("path", "the file or folder, as BUCKET:PATH")},
 	Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
-		p, err := stored(cmd.GetStringArg("path"))
+		p, err := explicit(cmd.GetStringArg("path"))
 		if err != nil {
 			return err
 		}

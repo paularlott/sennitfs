@@ -20,7 +20,7 @@ var examples = map[string][]string{
 	"snapshot schedule":      {"sennit snapshot schedule photos hourly=2d daily=30d weekly=12w", "sennit snapshot schedule photos none"},
 	"clone":                  {"sennit clone site: site-test:", "sennit clone site:app site:app-new --exclude cache --dry-run"},
 	"send":                   {"sennit send photos: photos-copy: --to-config /etc/sennitfs/other.toml", "sennit send photos:2026 archive:2026 --to-config other.toml --keep 90d", "sennit send site: site: --to-config other.toml --chown 33:33"},
-	"remove":                 {"sennit remove site:releases/2026-11", "sennit remove /mnt/site/releases/2026-11"},
+	"remove":                 {"sennit remove site:releases/2026-11"},
 	"promote":                {"sennit promote photos:2019/holiday"},
 	"user create":            {"sennit user create anna --s3 photos,music:ro --mount photos", "sennit user create admin --admin --ui write --control"},
 	"user access":            {"sennit user access anna --s3 photos,music --ui read"},
