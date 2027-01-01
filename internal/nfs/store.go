@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -395,9 +394,12 @@ func (s *store) save(ctx context.Context, f *file) error {
 // stop it.
 func (s *store) saveHeld(f *file) error {
 	s.lock()
-	// Anything in saving is there because the last time ended in a panic.
-	f.saving, f.saveN = append(f.saving, f.spans...), f.saveN+f.bytes
-	f.spans, f.bytes = nil, 0
+	if len(f.saving) == 0 {
+		f.saving = f.spans
+	} else { // the last time ended in a panic
+		f.saving = append(f.saving, f.spans...)
+	}
+	f.saveN, f.spans, f.bytes = f.saveN+f.bytes, nil, 0
 	f.savingAttrs, f.attrs = over(f.savingAttrs, f.attrs), nil
 	attrs := f.savingAttrs
 	draft := f.draft
@@ -616,19 +618,6 @@ func (s *store) held(ino, off, n uint64) (l []client.Span, end uint64, ok bool) 
 		}
 	})
 	return l, f.end(), true
-}
-
-// covers says whether spans have all of the first n bytes.
-func covers(l []client.Span, n int) bool {
-	l = slices.SortedFunc(slices.Values(l), func(a, b client.Span) int { return cmp.Compare(a.Off, b.Off) })
-	to := int64(0)
-	for _, x := range l {
-		if x.Off > to {
-			return false
-		}
-		to = max(to, x.Off+int64(len(x.Data)))
-	}
-	return to >= int64(n)
 }
 
 // changeStep is how far apart the change attributes of two versions are. In

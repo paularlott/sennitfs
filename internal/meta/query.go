@@ -27,9 +27,10 @@ func (s *State) View(fn func(*View) error) (err error) {
 			}
 		}
 	}()
+	addrs := s.addrs.Load() // before the snapshot
 	b := s.db.NewSnapshot()
 	defer b.Close()
-	t := &tx{b: b}
+	t := &tx{b: b, addrs: addrs}
 	if i, ok := load[Info](t, key(kInfo)); ok {
 		t.info = *i
 	}

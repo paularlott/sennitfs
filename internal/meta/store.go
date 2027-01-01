@@ -76,6 +76,7 @@ type tx struct {
 	snaps   bool               // it may change snapshots
 	filled  map[uint64]bool    // folders, by this entry
 	recent  *recent            // of the state, nil to have all read from b
+	addrs   *addresses         // of the state, nil to read them from b
 	before  map[string][]byte  // with recent: what entries before this one in b changed
 	asker   *asker             // set for queries: see shows
 	taking  bool               // this is of a journal that is taken in

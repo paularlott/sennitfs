@@ -130,11 +130,12 @@ func (s *store) trim(f *file, upto uint64) {
 	for ; f.jn.base < upto && len(f.saving) > 0; f.jn.base++ {
 		n += int64(len(f.saving[0].Data))
 		f.saveN -= int64(len(f.saving[0].Data))
-		f.saving = f.saving[1:]
+		f.saving = f.saving[1:] // a save may still be reading the one taken out
 	}
 	for ; f.jn.base < upto && len(f.spans) > 0; f.jn.base++ {
 		n += int64(len(f.spans[0].Data))
 		f.bytes -= int64(len(f.spans[0].Data))
+		f.spans[0] = client.Span{} // or its data stays in memory
 		f.spans = f.spans[1:]
 	}
 	f.removed()

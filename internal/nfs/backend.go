@@ -463,8 +463,18 @@ func (b *backend) Rename(ctx context.Context, c *gonfs.Cred, fromDir uint64, fro
 }
 
 func (b *backend) Read(ctx context.Context, c *gonfs.Cred, ino uint64, p []byte, off uint64) (int, bool, *gonfs.Attr, error) {
+	n, i, err := b.read(ctx, c, ino, p, off)
+	if err != nil {
+		return 0, false, nil, err
+	}
+	a := b.data.attr(i, false)
+	return n, off+uint64(n) >= a.Size, a, nil
+}
+
+// read says how much it read, and of which file.
+func (b *backend) read(ctx context.Context, c *gonfs.Cred, ino uint64, p []byte, off uint64) (int, *meta.Inode, error) {
 	if ino == rootIno {
-		return 0, false, nil, fail(gonfs.NFSStatusIsDir, nil)
+		return 0, nil, fail(gonfs.NFSStatusIsDir, nil)
 	}
 	if off > 1<<62 {
 		p, off = nil, 1<<62
@@ -474,25 +484,25 @@ func (b *backend) Read(ctx context.Context, c *gonfs.Cred, ino uint64, p []byte,
 	l, end, ok := b.data.held(ino, off, uint64(len(p)))
 	if !ok {
 		if err := b.data.flushFile(ino); err != nil {
-			return 0, false, nil, err
+			return 0, nil, err
 		}
 	}
 	var n int
 	var i *meta.Inode
 	var err error
-	if len(p) > 0 && covers(l, len(p)) {
+	if len(p) > 0 && client.Covers(l, int64(len(p))) {
 		i, err = b.c.Inode(ctx, ino)
 	} else {
 		n, i, err = b.c.ReadAt(ctx, ino, p, int64(off))
 	}
 	if err != nil && !errors.Is(err, io.EOF) {
-		return 0, false, nil, status(err, true)
+		return 0, nil, status(err, true)
 	}
 	if i.Unlinked != 0 && !b.mount {
-		return 0, false, nil, fail(gonfs.NFSStatusStale, nil)
+		return 0, nil, fail(gonfs.NFSStatusStale, nil)
 	}
 	if !permsOf(i).MayIO(c, gonfs.MayRead) {
-		return 0, false, nil, errAccess
+		return 0, nil, errAccess
 	}
 	if to := int(min(max(end, off)-off, uint64(len(p)))); to > n {
 		clear(p[n:to]) // nobody wrote there but for what follows
@@ -501,8 +511,7 @@ func (b *backend) Read(ctx context.Context, c *gonfs.Cred, ino uint64, p []byte,
 	for _, x := range l {
 		copy(p[x.Off:], x.Data)
 	}
-	a := b.data.attr(i, false)
-	return n, off+uint64(n) >= a.Size, a, nil
+	return n, i, nil
 }
 
 func (b *backend) Epoch() uint64 { return b.data.currentEpoch() }

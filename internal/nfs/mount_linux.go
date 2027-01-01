@@ -1010,7 +1010,7 @@ func (m *Mount) Read(cancel <-chan struct{}, in *fuse.ReadIn, buf []byte) (fuse.
 	defer tRead.Since(time.Now())
 	var n int
 	st := m.do(cancel, func() (err error) {
-		n, _, _, err = m.b.Read(m.ctx, local, m.ino(in.NodeId), buf[:min(len(buf), int(in.Size))], in.Offset)
+		n, _, err = m.b.read(m.ctx, local, m.ino(in.NodeId), buf[:min(len(buf), int(in.Size))], in.Offset)
 		return
 	})
 	return fuse.ReadResultData(buf[:n]), st
@@ -1030,7 +1030,7 @@ func (m *Mount) Write(cancel <-chan struct{}, in *fuse.WriteIn, data []byte) (ui
 		if in.WriteFlags&fuse.WRITE_CACHE != 0 {
 			ctx = context.WithValue(ctx, mappedKey{}, true)
 		}
-		_, _, err := m.b.Write(ctx, r)
+		_, _, err := m.b.data.write(ctx, r)
 		return err
 	})
 	if st != fuse.OK {

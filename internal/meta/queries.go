@@ -435,12 +435,7 @@ var queries = map[string]func(v *View, body []byte) (any, error){
 		if err != nil {
 			return nil, err
 		}
-		r := &PiecesReply{Inode: i, ChunkSize: v.t.chunkSize(i), Places: places, Servers: map[string]string{}}
-		v.t.scan(key(kServer), nil, true, func(_, val []byte) bool {
-			s := serverOf(val)
-			r.Servers[s.ID] = s.Addr
-			return true
-		})
+		r := &PiecesReply{Inode: i, ChunkSize: v.t.chunkSize(i), Places: places, Servers: v.t.addressesOf()}
 		for _, ino := range q.Also[:min(len(q.Also), MaxAlso)] {
 			if _, ok := v.t.journal(ino); ok {
 				continue

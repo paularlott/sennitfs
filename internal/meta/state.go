@@ -52,7 +52,8 @@ type State struct {
 	ahead  *worked // by WorkAhead, nil if nothing
 	recent recent
 
-	keys atomic.Pointer[Keys]
+	keys  atomic.Pointer[Keys]
+	addrs atomic.Pointer[addresses]
 
 	// OnChange, if set, is told what is about to change of what gateways may
 	// have in memory.
@@ -109,6 +110,7 @@ func OpenWith(dir string, cache int64, reserve *room.Reserve, log *slog.Logger) 
 	if s.db, s.files, err = s.openDB(filepath.Join(dir, string(cur))); err != nil {
 		return nil, err
 	}
+	s.addrs.Store(&addresses{})
 	if s.at, err = readApplied(s.db); err == nil {
 		err = s.readKeys(s.db)
 	}
@@ -289,7 +291,9 @@ func (s *State) Apply(entries []mlog.Entry) ([]any, error) {
 	if err := s.db.Apply(w.b, pebble.NoSync); err != nil {
 		return nil, err
 	}
-	s.recent.applied(w.changed)
+	if s.recent.applied(w.changed) {
+		s.addrs.Store(&addresses{})
+	}
 	last := entries[len(entries)-1]
 	s.at = mlog.Position{Epoch: last.Epoch, Index: last.Index}
 	if w.newKeys {
@@ -589,6 +593,7 @@ func (s *State) Restore(r io.Reader) error {
 	s.ahead, s.recent = nil, recent{}
 	old := s.db
 	s.db, s.files, s.at, ok = db, files, at, true
+	s.addrs.Store(&addresses{})
 	if err := s.readKeys(db); err != nil {
 		return err
 	}

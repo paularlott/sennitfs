@@ -17,8 +17,11 @@ import (
 )
 
 const (
-	journalStep = 1 << 20   // the most that one change can have
-	journalKept = time.Hour // before the masters are asked whether they know it
+	journalStep = 1 << 20 // the most that one change can have
+	// journalKept is how old one is before the masters are asked whether they know
+	// it. Should they still come to know it after that, it is one that nobody was
+	// told of, so there is nothing in it.
+	journalKept = time.Minute
 )
 
 func journalsIn(disk string) string { return filepath.Join(disk, "journals") }

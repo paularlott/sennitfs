@@ -285,7 +285,7 @@ In NFSv4 a client can also open a file and deny others to read or write it (shar
 
 Asking the master for every name and attribute made small files slow. So gateways keep names and attributes in memory, for as long as they are in contact with the active master. **No master ever waits for a gateway to hear of a change:** with a thousand gateways, each change would take as long as the slowest.
 
-- A gateway has a one-second **lease** from the active master, which is renewed continuously.
+- A gateway has a one-second **lease** from the active master, which is renewed continuously. The master answers a renewal immediately when there is something to report, and otherwise after half a second. So an idle gateway costs two small requests a second: in a container on a laptop, 800 of them took the three masters 16% of a processor core together.
 - The master tells the gateway of every change that others make, and continues without waiting. A change is acknowledged once a majority of masters has it. So **for a moment another gateway can still show the state from before the change**: on a quiet cluster, for as long as a message takes. The gateway that made the change sees it immediately.
 - With many gateways, each is told of several changes together, at most every 0.1 ms for each gateway there is, and never less often than every 0.1 s: with 100 gateways, every 10 ms. So telling up to a thousand gateways takes the master 10,000 answers a second at most.
 - **Each gateway must make sure that it is still being told of changes.** Without a lease it uses nothing from memory. The lease ends a second after the last answer the gateway got, so this also works when a cable was pulled and nothing reports it.

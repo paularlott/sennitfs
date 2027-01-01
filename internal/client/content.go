@@ -988,7 +988,7 @@ func (c *Client) writePieces(ctx context.Context, now *meta.Inode, cs int, idxs 
 			data := uncopied(spans[idx], end)
 			if data == nil {
 				data = make([]byte, end)
-				if ok && !covers(spans[idx], int64(old.Piece.End())) {
+				if ok && !Covers(spans[idx], int64(old.Piece.End())) {
 					if err := c.part(ctx, old, servers, data, 0); err != nil {
 						if remembered {
 							err = errRemembered
@@ -1141,12 +1141,14 @@ func uncopied(spans []Span, size int64) []byte {
 	return spans[0].Data
 }
 
-// covers says whether spans leave nothing of the first size bytes.
-func covers(spans []Span, size int64) bool {
-	s := slices.Clone(spans)
-	slices.SortFunc(s, func(a, b Span) int { return int(a.Off - b.Off) })
+// Covers says whether spans leave nothing of the first size bytes.
+func Covers(spans []Span, size int64) bool {
+	byOff := func(a, b Span) int { return cmp.Compare(a.Off, b.Off) }
+	if !slices.IsSortedFunc(spans, byOff) {
+		spans = slices.SortedFunc(slices.Values(spans), byOff) // theirs is in the order of writing
+	}
 	at := int64(0)
-	for _, x := range s {
+	for _, x := range spans {
 		if x.Off > at {
 			break
 		}

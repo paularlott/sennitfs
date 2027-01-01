@@ -13,7 +13,7 @@ if [ "${1:-}" != inside ]; then
 		CGO_ENABLED=0 GOOS=linux GOARCH=$(docker version -f '{{.Server.Arch}}') go build -o "$tmp/sennit" ./cmd/sennit
 	fi
 	cp test/journal.sh test/apart.sh "$tmp/"
-	timeout 900 docker run --rm --privileged --memory 6g --name $name -v "$tmp:/t:ro" -v /data alpine:latest sh /t/journal.sh inside
+	timeout 1200 docker run --rm --privileged --memory 6g --name $name -v "$tmp:/t:ro" -v /data alpine:latest sh /t/journal.sh inside
 	exit
 fi
 
@@ -67,7 +67,7 @@ tc qdisc del dev lo root
 on b
 is "synced files that came back after they were removed" "$(find /m/b/gone -name journal | wc -l)" 0
 is "folders they were in" "$(ls /m/b/gone | wc -l)" 10
-round=0; missed=0
+round=0
 for with in ${WITH-nothing chunks master nothing chunks}; do
 	round=$((round + 1)); on a
 	for mode in wal delete; do
@@ -76,7 +76,7 @@ for with in ${WITH-nothing chunks master nothing chunks}; do
 	sleep $((2 + round % 3))
 	victim=
 	case $with in
-	chunks) victim=c$((1 + round % 3)); missed=$((missed + 1)) ;;
+	chunks) victim=c$((1 + round % 3)) ;;
 	master) victim=$(s status | awk '/active/{print $1; exit}') ;;
 	esac
 	is "$round: both have a journal" "$([ $(journals) -ge 3 ] && echo yes)" yes # for WAL, the log and now and then more
@@ -116,9 +116,10 @@ for round in 1 2 3; do
 	on a; up /m/a/my
 done
 mariadb-admin -S /run/mysqld/s shutdown; wait $my || true
-# A chunk server that was away when one was deleted asks the masters after an hour.
-for i in $(seq 60); do [ $(journals) -le $missed ] && break; sleep 0.5; done
-is "no journals left, but for $missed deleted while a chunk server was away" "$([ $(journals) -le $missed ] && echo yes || journals)" yes
+# A chunk server that was away when one was deleted asks the masters about it after
+# a minute or two.
+for i in $(seq 300); do [ $(journals) = 0 ] && break; sleep 0.5; done
+is "journals left" "$(journals)" 0
 is "files that can't be used" "$(s status | grep -c "CAN'T BE USED" || true)" 0
 grep -h "level=ERROR\|panic" mount-?.log /data/dev/*.log | head -10
 pkill sennit || true; wait || true

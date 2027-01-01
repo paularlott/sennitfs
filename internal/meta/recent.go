@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"slices"
+	"sync/atomic"
 )
 
 // recent has records that entries read or changed last, as they are in the
@@ -61,16 +62,44 @@ func (r *recent) put(k string, v []byte) {
 	r.young[k] = v
 }
 
-// applied takes in what a batch changed.
-func (r *recent) applied(changed map[string][]byte) {
+// applied takes in what a batch changed, and says whether servers were.
+func (r *recent) applied(changed map[string][]byte) (servers bool) {
 	for k, v := range changed {
 		if k[0] == kServer {
-			r.servers = nil
+			r.servers, servers = nil, true
 		}
 		if keeps(k[0]) {
 			r.put(k, v)
 		}
 	}
+	return servers
+}
+
+// addresses are those of all chunk servers, by name, for whoever asks where a file
+// is. They are found out when first asked for, and after each change of a server
+// there is a new, empty one of these. So who gets this before reading the state
+// can keep here what was read.
+type addresses struct {
+	m atomic.Pointer[map[string]string]
+}
+
+// addressesOf must stay as they are: others have them too.
+func (t *tx) addressesOf() map[string]string {
+	if t.addrs != nil {
+		if m := t.addrs.m.Load(); m != nil {
+			return *m
+		}
+	}
+	m := map[string]string{}
+	t.scan(key(kServer), nil, true, func(_, v []byte) bool {
+		s := serverOf(v)
+		m[s.ID] = s.Addr
+		return true
+	})
+	if t.addrs != nil {
+		t.addrs.m.Store(&m)
+	}
+	return m
 }
 
 // getRecent is what get finds in b: the state with the entries before this one

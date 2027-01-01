@@ -109,7 +109,7 @@ func (c *Client) partOf(ctx context.Context, pl *meta.Place, servers map[string]
 			want(l.Hash, copies, at+from, at+to, max(layerChunk, int(l.At)+int(l.Len)))
 		}
 	}
-	base := int(piece.Size) > off && !covers(over, int64(min(int(piece.Size)-off, len(p))))
+	base := int(piece.Size) > off && !Covers(over, int64(min(int(piece.Size)-off, len(p))))
 	if base {
 		want(piece.Hash, pl.Copies, off, min(off+len(p), int(piece.Size)), int(piece.Size))
 	}
