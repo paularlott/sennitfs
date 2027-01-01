@@ -247,7 +247,7 @@
                   <td data-label="Name"><strong x-text="m.id"></strong></td>
                   <td data-label="Role" x-text="m.role"></td>
                   <td data-label="Address" class="dim" x-text="m.addr"></td>
-                  <td data-label="State"><span class="pill" :class="m.state === 'alive' ? 'pill-good' : 'pill-warn'" x-text="m.state"></span></td>
+                  <td data-label="State"><span class="pill" :class="m.state === 'Alive' ? 'pill-good' : 'pill-warn'" x-text="m.state.toLowerCase()"></span></td>
                 </tr>
               </template>
             </tbody>

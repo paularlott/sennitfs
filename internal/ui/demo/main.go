@@ -120,9 +120,9 @@ func (c *cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 		}
 	}
 	st.Members = []meta.MemberStatus{
-		{ID: "gw1-s3", Role: "s3", Addr: "10.0.0.31:9000", State: "alive"},
-		{ID: "gw1-nfs", Role: "nfs", Addr: "10.0.0.31:2049", State: "alive"},
-		{ID: "s1", Role: "chunks", Addr: "10.0.0.21:7000", State: "alive"}, // has its place above
+		{ID: "gw1-s3", Role: "s3", Addr: "10.0.0.31:9000", State: "Alive"},
+		{ID: "gw1-nfs", Role: "nfs", Addr: "10.0.0.31:2049", State: "Alive"},
+		{ID: "s1", Role: "chunks", Addr: "10.0.0.21:7000", State: "Alive"}, // has its place above
 	}
 	if c.trouble {
 		st.Masters[2] = meta.MasterStatus{ID: "m3", Addr: "10.0.0.13:7000", Mode: "following", Epoch: 130, LastIndex: 40100, Applied: 40100, SecondsSinceSeen: 734}
@@ -130,7 +130,7 @@ func (c *cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 		st.Servers[0].DiskStats[0].Error, st.Servers[0].DiskStats[0].Up = "input/output error", false
 		st.Repair.Under, st.Repair.Lost, st.Repair.Repairing, st.Repair.Over = 1841, 2, 4, 3
 		st.Repair.LostExamples = []string{strings.Repeat("9f86d081884c7d65", 4), strings.Repeat("60303ae22b998861", 4)}
-		st.Members[1].State = "suspect"
+		st.Members[1].State = "Suspect"
 		ago := func(d time.Duration) int64 { return time.Now().Add(-d).UnixNano() }
 		st.AlertsAt = ago(0)
 		st.Alerts = []meta.Alert{
