@@ -48,6 +48,7 @@ func (h hanging) Watch(ctx context.Context, w *meta.Watch) (*meta.Watched, error
 func run() error {
 	config, bucket := flag.String("config", "", "configuration of a mount"), flag.String("bucket", "demo", "bucket to make a folder in")
 	n, hang := flag.Int("clients", 100, "clients besides the one that changes files"), flag.Int("hang", 0, "how many of them hang")
+	idle := flag.Duration("idle", 0, "do nothing for so long first, to see what that costs the masters")
 	each := flag.Duration("for", 5*time.Second, "how long to measure each thing")
 	flag.Parse()
 	c, err := app.Load(*config)
@@ -129,6 +130,11 @@ func run() error {
 	}()
 	if failed.Load() > 0 {
 		return fmt.Errorf("%d clients didn't get ready", failed.Load())
+	}
+	if *idle > 0 {
+		fmt.Println("idle now")
+		time.Sleep(*idle)
+		fmt.Println("idle no more")
 	}
 	change := func(f int, v uint32) error {
 		m := v & 0777
