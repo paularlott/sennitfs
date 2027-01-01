@@ -15,10 +15,12 @@ sennit user access anna --s3 photos              # replaces all access that anna
 | Buckets through [mounts](mount.md) and [NFS servers](nfs.md) | `--mount` | A token, which is a file from `sennit user token` or the button Mount token in the web UI |
 | All buckets in both ways, and creating and deleting buckets over S3 | `--admin` | Both |
 | Web UI | `--ui read` or `--ui write` | Name and password |
+| The [API](api.md), for programs | `--api`, with `--ui` | An API token. To create a new one: `sennit user api-token`, or the button API token in the web UI |
 | Managing the cluster with `sennit` | `--control` | The token |
 
 - **Buckets** are separated by commas. Add `:ro` for read-only access, and use `"*"` for all buckets. By default, a user has access to none.
 - **The web UI:** `read` shows the state of the cluster and all buckets, but only opens files in the user's own buckets, and can't change anything. `write` allows everything in the web UI, including giving rights to users.
+- **`--api`** allows a program to do through the API what the user can do in the web UI. Removing this right ends the API token.
 - **`--control`** gives the same rights as `--ui write`, on the command line. Only a token that was created after you gave this right has it. The token is revoked when you remove the right.
 - **A token only exists while the user has a right that needs it.** When you remove the last such right, the token is revoked.
 - **You can do all of this in the web UI too**, under Users.
@@ -63,6 +65,7 @@ sennit user list
 sennit user password anna        # a new password for the web UI
 sennit user secret anna          # a new S3 secret key
 sennit user token anna           # a new token
+sennit user api-token anna       # a new API token
 sennit user delete anna
 ```
 

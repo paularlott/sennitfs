@@ -29,9 +29,9 @@ var userCommand = &cli.Command{
 				if err != nil {
 					return err
 				}
-				fmt.Fprintln(w, "NAME\tACCESS KEY\tUID:GIDS\tWEB UI\tTOKEN\tS3\tMOUNTS AND NFS")
+				fmt.Fprintln(w, "NAME\tACCESS KEY\tUID:GIDS\tWEB UI\tAPI\tTOKEN\tS3\tMOUNTS AND NFS")
 				for _, u := range l {
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", u.Name, u.Key, ids(u), cmp.Or(u.UI, "-"), cmp.Or(u.Token, "-"), can(u, u.Grants), can(u, u.Mounts))
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", u.Name, u.Key, ids(u), cmp.Or(u.UI, "-"), api(u), cmp.Or(u.Token, "-"), can(u, u.Grants), can(u, u.Mounts))
 				}
 				return nil
 			}),
@@ -170,7 +170,26 @@ var userCommand = &cli.Command{
 			}),
 		},
 		{
-			Name: "delete", Usage: "Delete a user and their token",
+			Name: "api-token", Usage: "Create a token for the API. It is only shown once",
+			Description: "A user with --api signs in to the API with it. A user has one API token: creating a new one replaces the old one.",
+			Arguments:   []cli.Argument{arg("user", "the user")},
+			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, w *tabwriter.Writer) error {
+				u, err := findUser(ctx, c, cmd)
+				if err != nil {
+					return err
+				}
+				if !u.API {
+					return fmt.Errorf("%s can't use the API: see \"sennit user access --help\"", u.Name)
+				}
+				token, err := c.NewAPIToken(ctx, *u)
+				if err == nil {
+					fmt.Fprintf(w, "API token\t%s\nThis can't be shown again.\n", token)
+				}
+				return err
+			}),
+		},
+		{
+			Name: "delete", Usage: "Delete a user and their tokens",
 			Arguments: []cli.Argument{arg("user", "the user")},
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
 				u, err := findUser(ctx, c, cmd)
@@ -190,6 +209,7 @@ func access() []cli.Flag {
 		&cli.StringSliceFlag{Name: "mount", Usage: "buckets the user can access through mounts and NFS servers, separated by commas. NAME:ro is read only, \"*\" is all buckets. Needs a token"},
 		&cli.BoolFlag{Name: "control", Usage: "can manage the cluster with this command and their token, with the same rights as --ui write. This needs a new token, and removing it revokes the token"},
 		&cli.StringFlag{Name: "ui", Usage: "web UI access: read (read only) or write (full access) (default: none)"},
+		&cli.BoolFlag{Name: "api", Usage: "can use the API of the web UI servers, for what --ui allows. Needs an API token, which ends when you remove this"},
 		&cli.StringFlag{Name: "uid", Usage: "user id for buckets with POSIX permissions. It sets which files the user can access over S3 and in the web UI, and owns the files they create. 0 for none"},
 		&cli.StringFlag{Name: "gid", Usage: "group ids of the user, separated by commas, at most 16. New files get the first one (default: the same as --uid)"},
 	}
@@ -226,6 +246,17 @@ func setIDs(cmd *cli.Command, u *meta.User) error {
 	return nil
 }
 
+// api says whether a user may use the API, and has a token to do so.
+func api(u *meta.User) string {
+	switch {
+	case !u.API:
+		return "-"
+	case len(u.APIToken) == 0:
+		return "no token"
+	}
+	return "yes"
+}
+
 func ids(u *meta.User) string {
 	if u.UID == 0 {
 		return "-"
@@ -252,6 +283,9 @@ func setAccess(cmd *cli.Command, u *meta.User) error {
 	case "", meta.UIRead, meta.UIWrite:
 	default:
 		return fmt.Errorf("--ui %q: must be read, write or none", u.UI)
+	}
+	if u.API = cmd.GetBool("api"); u.API && u.UI == "" {
+		return errors.New("--api needs --ui read or --ui write, as it allows the same")
 	}
 	return setIDs(cmd, u)
 }

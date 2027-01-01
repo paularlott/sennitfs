@@ -242,10 +242,12 @@ func (c *Cluster) command(ctx context.Context, cmd *meta.Command) (*meta.Reply, 
 		}
 		c.secrets[n.User.Key] = n.Secret
 		c.mu.Unlock()
-		n.User.Secret, n.User.Password = []byte("encrypted"), nil
+		n.User.Secret, n.User.Password, n.User.APIToken = []byte("encrypted"), nil, n.APIToken
 		if err := c.State.View(func(v *meta.View) error {
 			if u, ok := v.User(n.User.Key); ok {
-				n.User.Password = u.Password
+				if n.User.Password = u.Password; n.APIToken == nil {
+					n.User.APIToken = u.APIToken
+				}
 			}
 			return nil
 		}); err != nil {

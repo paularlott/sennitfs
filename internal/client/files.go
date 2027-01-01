@@ -324,6 +324,16 @@ func (c *Client) PutAccount(ctx context.Context, u meta.User, secret, password s
 	return r, nil
 }
 
+// NewAPIToken makes the token that a user signs in to the API with, and returns it.
+// The masters only keep its hash. One that the user had stops working.
+func (c *Client) NewAPIToken(ctx context.Context, u meta.User) (string, error) {
+	if !u.API {
+		return "", &meta.Error{Code: meta.Invalid, Text: u.Name + " may not use the API"}
+	}
+	token := meta.NewAPIToken()
+	return token, c.Do(ctx, "user-new", &meta.NewUser{User: u, APIToken: meta.HashAPIToken(token)}, nil)
+}
+
 // ChangePassword gives a user of the web UI a new password, if was is the one they
 // have. Otherwise the error is Denied. All else of the user stays as it is.
 func (c *Client) ChangePassword(ctx context.Context, key, was, password string) error {

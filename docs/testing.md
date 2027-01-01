@@ -394,6 +394,12 @@ All but the first four need Docker. They use their own containers and remove the
 - **From 0.6.0 to 0.7.0**, the first two versions that work together and really differ (0.7 has new entries in the log): `test/upgrade.sh` with the 0.6.0 binary. Nothing failed, all of 1,405 files, 4,003 changed places and 3,391 database rows were right afterwards, and the longest wait was 0.56 s. The mount stayed on 0.6 and kept working. 0.6 then refused to start on the data of 0.7.
 - **The same on three real servers**, one after another, while a mount with 0.6 wrote with syncs, read the data back and compared old files: in 30,605 rounds none failed or differed, and the longest took 0.17 s.
 
+## The API
+
+- **`test/api.sh`** passed on 1 January 2027: three machines in one container, each with a web UI server with HTTPS. What one server was told, the others had. Tokens, read-only users, replaced tokens and removed rights worked as described in [API](api.md), also after all three were restarted. Given the 0.9.2 binary, it upgrades a cluster from that version first, and that passed too: nobody can get access to the API until all machines have the new version.
+- **`go test ./internal/ui -run Description`** compares the reference with the server: every path and method, and every field of the answers and of users. It doesn't compare the explanations.
+- **The reference in a browser:** it was looked at in light and dark and at the size of a phone. It loaded nothing from another server.
+
 ## SSDs and hard drives together
 
 This was tested on 1 January 2027, on three real servers with an SSD each, two of them with a USB hard drive as well. [The four kinds of bucket](tags-and-archiving.md#four-kinds-of-bucket-with-ssds-and-hard-drives) were used side by side, with 400 to 600 MB in each. Copies meant for SSDs were stored only on SSDs, and copies meant for hard drives only on hard drives. Data that wasn't written for a minute moved to the hard drives after the next scan of all chunks, and back with `sennit promote`. All content was right, by checksum. A server that was started without its hard drive reported that disk, wrote nothing to the empty folder, and used the disk again once it was mounted. `test/place.sh` does most of this in a container, with masters and servers killed meanwhile.

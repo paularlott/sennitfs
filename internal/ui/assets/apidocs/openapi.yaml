@@ -1,0 +1,1458 @@
+openapi: 3.0.3
+info:
+  title: SennitFS API
+  version: "2027-01-01"
+  license:
+    name: Apache 2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+  description: |
+    With this API a program can see and change what a person can in the web UI: the state of the
+    cluster, servers and disks, buckets, files, snapshots and users. Every web UI server has it,
+    at the same address as the web UI, and any of them works for the whole cluster.
+
+    # Sign in
+
+    1. Create a user for the program, with web UI access and **Can use the API** ticked. On the
+       command line: `sennit user create monitor --ui read --api`.
+    2. Create its API token, with the button **API token** under Users, or with
+       `sennit user api-token monitor`. The token is only shown once.
+    3. Send the token with every request:
+
+    ```bash
+    curl -H "Authorization: Bearer $TOKEN" https://storage.example.com:8080/api/overview
+    ```
+
+    - **Rights:** the same as the user has in the web UI. With `read`, only requests that change
+      nothing are allowed, and the users can't be seen. With `write`, everything here is allowed,
+      including giving rights to users. So treat such a token like an admin password.
+    - **One token for each user:** a new one replaces the old one. Taking API access away ends the
+      token. Other web UI servers take up to 2 seconds to know of a new token or the end of one.
+    - **Use HTTPS** (`tls = true` in `[ui]`) unless the network is trusted, as the token is sent
+      with each request.
+
+    # Versions
+
+    The version of the API is a date. Send the one that your program was written for:
+
+    ```
+    X-SennitFS-Api-Version: 2027-01-01
+    ```
+
+    - **Without the header** you get the oldest version that the server still has.
+    - **Every answer** has the same header, with the version it is in.
+    - **A version that the server doesn't have** is refused, with status 400 and the code
+      `api-version`. `GET /api/session` lists those it has.
+    - **New fields** can be added to answers without a new version, so ignore what you don't know.
+      Anything that could break a program gets a new version.
+
+    # Requests and answers
+
+    - Bodies are JSON, with `Content-Type: application/json`, up to 64 KB. Only files are sent and
+      received as they are. A field that the API doesn't know is refused.
+    - Sizes are in bytes. Times are in milliseconds since 1970 (UTC), and 0 means never. Durations
+      are in seconds.
+    - Where there is nothing to tell, the answer is `{}`.
+
+    # Errors
+
+    An error has a status from 400 up, a text for people and a code for programs:
+
+    ```json
+    {"error": "no-bucket: photos", "code": "no-bucket"}
+    ```
+
+    | Status | Codes | What it means |
+    | --- | --- | --- |
+    | 400 | `invalid`, `api-version`, `not-dir`, `is-dir` | The request is wrong. Sending it again won't help |
+    | 401 | `unauthorized` | There is no token, or it isn't valid (any more) |
+    | 403 | `denied`, `read-only`, `retained` | The user may not do this, or nobody may: the file is in a snapshot or locked |
+    | 404 | `not-found`, `no-entry`, `no-bucket`, `stale` | It isn't there |
+    | 405 | `not-allowed` | The path doesn't take this method. The header `Allow` lists those it takes |
+    | 409 | `conflict`, `exists`, `not-empty`, `changed`, `locked` | It can't be done the way things are now |
+    | 413 | `too-big` | The request is too large |
+    | 500 | `internal` | Something else went wrong. The log of the web UI server says what |
+    | 503 | `unavailable`, `no-session` | The cluster can't do it now. Try again later |
+    | 503 | `unconfirmed` | The cluster didn't confirm it in time. **It may have been done:** check before trying again |
+    | 507 | `quota`, `full` | The bucket's quota is used up, or the disks are full |
+
+    # What isn't here
+
+    Some things can only be done with the `sennit` command: keys of servers and mounts, adding and
+    removing masters, the cluster key, and backups of the metadata. A web UI server may not do these
+    with its own key either, so a stolen API token can't be used for them directly. For metrics, see
+    Prometheus in the documentation on monitoring.
+servers:
+  - url: /
+    description: This web UI server
+security:
+  - ApiToken: []
+tags:
+  - name: Session
+    description: Who you are signed in as, and the versions of the server and the API.
+  - name: Cluster
+    description: The state of the whole cluster, maintenance, and rebalancing storage.
+  - name: Chunk servers
+    description: |
+      Chunk servers and their disks. They are listed in `GET /api/overview`.
+  - name: Buckets
+    description: Buckets and their settings.
+  - name: Files
+    description: |
+      Files and folders in a bucket. For large amounts of files use S3 or a mount, which are faster.
+
+      A `path` is the names of the folders and the file, joined by `/` and escaped like any query
+      parameter: `holiday photos/a.jpg` is `path=holiday%20photos/a.jpg`. Lists of files give you the
+      names as `key`, already escaped, because a name can have characters that aren't text. Don't escape
+      those again.
+  - name: Snapshots
+    description: Read-only snapshots of a bucket, and the schedule by which they are created.
+  - name: Users
+    description: |
+      Users with their rights, S3 keys and tokens. Needs web UI access `write`, also for reading.
+paths:
+  /api/session:
+    get:
+      tags: [Session]
+      operationId: getSession
+      summary: "Show who is signed in"
+      description: |
+        Without a valid token the answer also has status 200, with `authenticated` false.
+      responses:
+        "200":
+          description: "Who is signed in"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/overview:
+    get:
+      tags: [Cluster]
+      operationId: getOverview
+      summary: "Show the state of the cluster"
+      description: |
+        Everything the Overview and Servers pages show: what is wrong, masters, chunk servers with their disks, other servers, missing copies, and what is being moved.
+
+        **Is all well?** Yes, if `alerts` is empty. An alert with level `bad` needs somebody to look, `warn` can wait.
+      responses:
+        "200":
+          description: "The state now"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Overview' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/history:
+    get:
+      tags: [Cluster]
+      operationId: getHistory
+      summary: "Show throughput and health over time"
+      description: |
+        Each list has a value for each time in `at`, at most 240. The web UI server collects this itself, so it starts again when that server restarts, and differs slightly between servers.
+      parameters:
+        - name: last
+          in: query
+          required: true
+          description: "How far back"
+          schema: { type: string, enum: [15m, 1h, 24h] }
+      responses:
+        "200":
+          description: "The values"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/History' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/balance:
+    post:
+      tags: [Cluster]
+      operationId: setBalance
+      summary: "Start or stop rebalancing storage"
+      description: |
+        Starts moving chunks until all disks are equally full for their size, or stops a rebalance that was started this way. `GET /api/overview` shows the progress under `balance`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OnOff' }
+      responses:
+        "200":
+          description: "Done"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Done' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/maintenance:
+    post:
+      tags: [Cluster]
+      operationId: setMaintenance
+      summary: "Turn maintenance on or off"
+      description: |
+        During maintenance the cluster doesn't rebalance storage or repair under-replicated chunks, until you turn it off. Files can be read and written as usual.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OnOff' }
+      responses:
+        "200":
+          description: "Done"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Done' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/servers/{id}:
+    delete:
+      tags: [Chunk servers]
+      operationId: forgetServer
+      summary: "Remove a chunk server that won't come back"
+      description: |
+        The server must be down, and every chunk must have enough copies elsewhere. Otherwise it is refused.
+      parameters:
+        - $ref: '#/components/parameters/ServerID'
+      responses:
+        "200":
+          description: "Done"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Done' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "409": { $ref: '#/components/responses/Conflict' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/servers/{id}/drain:
+    post:
+      tags: [Chunk servers]
+      operationId: drainServer
+      summary: "Drain a chunk server or disk, or use it again"
+      description: |
+        Moves all chunks off the server, or off one of its disks, so that you can remove it. `GET /api/overview` shows what is left under `balance.drains`. With `drain` false it is used again.
+      parameters:
+        - $ref: '#/components/parameters/ServerID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Drain' }
+      responses:
+        "200":
+          description: "Done"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Done' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/servers/{id}/tags:
+    post:
+      tags: [Chunk servers]
+      operationId: setTags
+      summary: "Set the tags of a chunk server or disk"
+      description: |
+        Replaces all its tags. Buckets use tags to choose disks. An empty list removes them all.
+      parameters:
+        - $ref: '#/components/parameters/ServerID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Tags' }
+      responses:
+        "200":
+          description: "Done"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Done' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "409": { $ref: '#/components/responses/Conflict' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/buckets:
+    get:
+      tags: [Buckets]
+      operationId: listBuckets
+      summary: "List buckets"
+      responses:
+        "200":
+          description: "All buckets"
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Bucket' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+    post:
+      tags: [Buckets]
+      operationId: createBucket
+      summary: "Create a bucket"
+      description: |
+        Only `name` is needed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NewBucket' }
+            example: { name: photos, rule: 2 ssd, quota: 100000000000 }
+      responses:
+        "201":
+          description: "The new bucket"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Bucket' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "409": { $ref: '#/components/responses/Conflict' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/buckets/{bucket}:
+    get:
+      tags: [Buckets]
+      operationId: getBucket
+      summary: "Show a bucket"
+      parameters:
+        - $ref: '#/components/parameters/Bucket'
+      responses:
+        "200":
+          description: "The bucket"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Bucket' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+    patch:
+      tags: [Buckets]
+      operationId: updateBucket
+      summary: "Change a bucket"
+      description: |
+        Only what you give is changed. Changing the copies moves existing data.
+      parameters:
+        - $ref: '#/components/parameters/Bucket'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BucketChange' }
+            example: { quota: 200000000000 }
+      responses:
+        "200":
+          description: "The bucket as it is now"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Bucket' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "409": { $ref: '#/components/responses/Conflict' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [Buckets]
+      operationId: deleteBucket
+      summary: "Delete an empty bucket"
+      description: |
+        Its files, old versions and snapshots must be deleted first.
+      parameters:
+        - $ref: '#/components/parameters/Bucket'
+      responses:
+        "200":
+          description: "Done"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Done' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "409": { $ref: '#/components/responses/Conflict' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/buckets/{bucket}/versions:
+    delete:
+      tags: [Buckets]
+      operationId: deleteVersions
+      summary: "Delete all old versions"
+      description: |
+        Deletes the old versions and delete markers of all objects in the bucket. Current files and locked versions are kept. **This can't be undone.** With many versions it takes a while, and the answer comes when it is done.
+      parameters:
+        - $ref: '#/components/parameters/Bucket'
+      responses:
+        "200":
+          description: "How many were deleted"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeletedVersions' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/buckets/{bucket}/lifecycle:
+    get:
+      tags: [Buckets]
+      operationId: getLifecycle
+      summary: "Show the rules for deleting old files"
+      parameters:
+        - $ref: '#/components/parameters/Bucket'
+      responses:
+        "200":
+          description: "The rules"
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/LifecycleRule' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+    put:
+      tags: [Buckets]
+      operationId: setLifecycle
+      summary: "Set the rules for deleting old files"
+      description: |
+        Replaces all rules. An empty list removes them.
+      parameters:
+        - $ref: '#/components/parameters/Bucket'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items: { $ref: '#/components/schemas/LifecycleRule' }
+            example: [{ name: old logs, prefix: logs/, days: 90 }]
+      responses:
+        "200":
+          description: "The rules as they are now"
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/LifecycleRule' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/buckets/{bucket}/policy:
+    get:
+      tags: [Buckets]
+      operationId: getPolicy
+      summary: "Show the S3 bucket policy"
+      description: |
+        The answer has status 404 if the bucket has none.
+      parameters:
+        - $ref: '#/components/parameters/Bucket'
+      responses:
+        "200":
+          description: "The policy"
+          content:
+            application/json:
+              schema: { type: object, description: An S3 bucket policy }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+    put:
+      tags: [Buckets]
+      operationId: setPolicy
+      summary: "Set the S3 bucket policy"
+      description: |
+        A policy gives others access to the bucket over S3, or denies it. It has no effect on the web UI, this API, mounts and NFS.
+      parameters:
+        - $ref: '#/components/parameters/Bucket'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, description: An S3 bucket policy }
+            example:
+              Version: "2012-10-17"
+              Statement:
+                - { Effect: Allow, Principal: "*", Action: "s3:GetObject", Resource: "arn:aws:s3:::photos/public/*" }
+      responses:
+        "200":
+          description: "Done"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Done' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "413": { $ref: '#/components/responses/TooBig' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [Buckets]
+      operationId: deletePolicy
+      summary: "Remove the S3 bucket policy"
+      parameters:
+        - $ref: '#/components/parameters/Bucket'
+      responses:
+        "200":
+          description: "Done"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Done' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/buckets/{bucket}/files:
+    get:
+      tags: [Files]
+      operationId: listFiles
+      summary: "List a folder"
+      description: |
+        Gives up to 500 entries. If `next` isn't empty there are more: ask again with it as `after`.
+      parameters:
+        - $ref: '#/components/parameters/Bucket'
+        - name: path
+          in: query
+          required: false
+          description: "The folder, as described above. Leave it out for the top of the bucket"
+          schema: { type: string }
+        - name: after
+          in: query
+          required: false
+          description: "`next` of the answer before. It is already escaped, so don't escape it again"
+          schema: { type: string }
+      responses:
+        "200":
+          description: "What is in the folder"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Folder' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+    put:
+      tags: [Files]
+      operationId: uploadFile
+      summary: "Upload a file"
+      description: |
+        The body is the content, of any size.
+      parameters:
+        - $ref: '#/components/parameters/Bucket'
+        - name: path
+          in: query
+          required: false
+          description: "The folder, as described above. Leave it out for the top of the bucket"
+          schema: { type: string }
+        - name: name
+          in: query
+          required: true
+          description: "The name of the new file or folder, escaped once as usual"
+          schema: { type: string, maxLength: 255 }
+        - name: replace
+          in: query
+          required: false
+          description: "Replace a file that has this name. Without it that is refused"
+          schema: { type: string, enum: ["1"] }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "201":
+          description: "Done"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Done' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "409": { $ref: '#/components/responses/Conflict' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+        "507": { $ref: '#/components/responses/Full' }
+    delete:
+      tags: [Files]
+      operationId: deleteFile
+      summary: "Delete a file or an empty folder"
+      description: |
+        Like over S3, folders that are empty after that and were only created for this file are deleted too. In a bucket with versions, the file is kept as an old version.
+      parameters:
+        - $ref: '#/components/parameters/Bucket'
+        - name: path
+          in: query
+          required: true
+          description: "The file or folder, as described above"
+          schema: { type: string }
+      responses:
+        "200":
+          description: "Done"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Done' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "409": { $ref: '#/components/responses/Conflict' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/buckets/{bucket}/download:
+    get:
+      tags: [Files]
+      operationId: downloadFile
+      summary: "Download a file"
+      parameters:
+        - $ref: '#/components/parameters/Bucket'
+        - name: path
+          in: query
+          required: true
+          description: "The file or folder, as described above"
+          schema: { type: string }
+      responses:
+        "200":
+          description: "The content"
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/buckets/{bucket}/folders:
+    post:
+      tags: [Files]
+      operationId: createFolder
+      summary: "Create a folder"
+      parameters:
+        - $ref: '#/components/parameters/Bucket'
+        - name: path
+          in: query
+          required: false
+          description: "The folder, as described above. Leave it out for the top of the bucket"
+          schema: { type: string }
+        - name: name
+          in: query
+          required: true
+          description: "The name of the new file or folder, escaped once as usual"
+          schema: { type: string, maxLength: 255 }
+      responses:
+        "201":
+          description: "Done"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Done' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "409": { $ref: '#/components/responses/Conflict' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/buckets/{bucket}/restore:
+    post:
+      tags: [Files]
+      operationId: copyFiles
+      summary: "Copy a file or folder in the bucket"
+      description: |
+        Copies a file or folder, for example from a snapshot, to a new name in the same bucket. No data is copied, so it takes no extra space until one of them is changed.
+      parameters:
+        - $ref: '#/components/parameters/Bucket'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Copy' }
+            example: { from: .snapshots/2027-01-01_120000/site, to: site-restored }
+      responses:
+        "200":
+          description: "Done"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Done' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "409": { $ref: '#/components/responses/Conflict' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/buckets/{bucket}/snapshots:
+    get:
+      tags: [Snapshots]
+      operationId: listSnapshots
+      summary: "List the snapshots and the schedule"
+      parameters:
+        - $ref: '#/components/parameters/Bucket'
+      responses:
+        "200":
+          description: "The newest snapshot first"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Snapshots' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+    post:
+      tags: [Snapshots]
+      operationId: createSnapshot
+      summary: "Create a snapshot now"
+      parameters:
+        - $ref: '#/components/parameters/Bucket'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NewSnapshot' }
+            example: { name: before-upgrade, keep: 604800 }
+      responses:
+        "201":
+          description: "The new snapshot"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Snapshot' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "409": { $ref: '#/components/responses/Conflict' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+    put:
+      tags: [Snapshots]
+      operationId: setSchedule
+      summary: "Set the schedule"
+      description: |
+        Replaces all rules. An empty list stops the schedule, and snapshots that are there stay until their time is over.
+      parameters:
+        - $ref: '#/components/parameters/Bucket'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Schedule' }
+            example: { folder: .snapshots, rules: [{ every: 3600, keep: 86400 }, { every: 86400, keep: 2592000 }] }
+      responses:
+        "200":
+          description: "The schedule as it is now"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Schedule' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/buckets/{bucket}/snapshots/{name}:
+    delete:
+      tags: [Snapshots]
+      operationId: deleteSnapshot
+      summary: "Delete a snapshot"
+      description: |
+        Also deletes the files that only this snapshot still has. A locked snapshot can't be deleted before its time is over.
+      parameters:
+        - $ref: '#/components/parameters/Bucket'
+        - $ref: '#/components/parameters/SnapshotName'
+      responses:
+        "200":
+          description: "Done"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Done' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/users:
+    get:
+      tags: [Users]
+      operationId: listUsers
+      summary: "List users"
+      responses:
+        "200":
+          description: "All users"
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/User' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+    post:
+      tags: [Users]
+      operationId: createUser
+      summary: "Create a user"
+      description: |
+        Only `name` is needed. The answer has the secret key if the user has access over S3, and the password if one was generated. **They can't be shown again.**
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NewUser' }
+            example: { name: anna, grants: [{ bucket: photos, write: true }] }
+      responses:
+        "201":
+          description: "The access key and the new secrets"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreatedUser' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "409": { $ref: '#/components/responses/Conflict' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/users/{key}:
+    get:
+      tags: [Users]
+      operationId: getUser
+      summary: "Show a user"
+      parameters:
+        - $ref: '#/components/parameters/UserKey'
+      responses:
+        "200":
+          description: "The user"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+    patch:
+      tags: [Users]
+      operationId: updateUser
+      summary: "Change a user"
+      description: |
+        Only what you give is changed. A list replaces the whole list, so give all buckets in `grants` or `mounts`. Changed rights take up to 30 seconds to apply over S3, and up to 2 seconds elsewhere.
+
+        The only user with full access to the web UI can't lose it.
+      parameters:
+        - $ref: '#/components/parameters/UserKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UserChange' }
+            example: { ui: read, api: true }
+      responses:
+        "200":
+          description: "The user as it is now, with any new secrets"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChangedUser' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "409": { $ref: '#/components/responses/Conflict' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [Users]
+      operationId: deleteUser
+      summary: "Delete a user"
+      description: |
+        The user's S3 keys stop working within 30 seconds, and tokens immediately or within 2 seconds.
+      parameters:
+        - $ref: '#/components/parameters/UserKey'
+      responses:
+        "200":
+          description: "Done"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Done' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "409": { $ref: '#/components/responses/Conflict' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/users/{key}/secret:
+    post:
+      tags: [Users]
+      operationId: createSecret
+      summary: "Create a new S3 secret key"
+      description: |
+        The old one stops working within 30 seconds. The access key stays the same.
+      parameters:
+        - $ref: '#/components/parameters/UserKey'
+      responses:
+        "201":
+          description: "The secret key, which can't be shown again"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NewSecret' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/users/{key}/token:
+    post:
+      tags: [Users]
+      operationId: createToken
+      summary: "Create a token for mounts and NFS servers"
+      description: |
+        This is the content of a key file, not a token for this API. It replaces the one that the user has.
+      parameters:
+        - $ref: '#/components/parameters/UserKey'
+      responses:
+        "201":
+          description: "The token, which can't be shown again"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NewToken' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [Users]
+      operationId: deleteToken
+      summary: "Revoke the token for mounts and NFS servers"
+      parameters:
+        - $ref: '#/components/parameters/UserKey'
+      responses:
+        "200":
+          description: "Done"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Done' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+  /api/users/{key}/api-token:
+    post:
+      tags: [Users]
+      operationId: createAPIToken
+      summary: "Create a token for this API"
+      description: |
+        The user needs `api`. It replaces the API token that the user has. A program can replace its own token this way.
+      parameters:
+        - $ref: '#/components/parameters/UserKey'
+      responses:
+        "201":
+          description: "The API token, which can't be shown again"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NewAPIToken' }
+        "400": { $ref: '#/components/responses/Invalid' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Denied' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "503": { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    ApiToken:
+      type: http
+      scheme: bearer
+      description: A user's API token, which starts with `sennit_`.
+  parameters:
+    Bucket: { name: bucket, in: path, required: true, description: The name of the bucket, schema: { type: string } }
+    UserKey: { name: key, in: path, required: true, description: The access key of the user, schema: { type: string } }
+    ServerID: { name: id, in: path, required: true, description: The name of the chunk server, schema: { type: string } }
+    SnapshotName: { name: name, in: path, required: true, description: The name of the snapshot, schema: { type: string } }
+  responses:
+    Invalid:
+      description: "The request is wrong"
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Unauthorized:
+      description: "There is no token, or it isn't valid"
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Denied:
+      description: "The user may not do this, or nobody may"
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    NotFound:
+      description: "It isn't there"
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Conflict:
+      description: "It can't be done the way things are now"
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    TooBig:
+      description: "The request is too large"
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Unavailable:
+      description: "The cluster can't do it now, or didn't confirm it"
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Full:
+      description: "The quota is used up, or the disks are full"
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  schemas:
+    Done:
+      type: object
+      description: "Nothing to tell"
+    Error:
+      type: object
+      properties:
+        error: { type: string, description: "What went wrong, for people" }
+        code: { type: string, description: "What went wrong, for programs" }
+    OnOff:
+      type: object
+      required: ["on"]
+      properties:
+        "on": { type: boolean, description: "true to start or turn on, false to stop or turn off" }
+    Session:
+      type: object
+      properties:
+        authenticated: { type: boolean, description: "A valid token or login was sent" }
+        name: { type: string, description: "Name of the user" }
+        write: { type: boolean, description: "May change things, and not only read" }
+        version: { type: string, description: "Version of the server, such as 0.10.0. Only when signed in" }
+        apiVersions: { type: array, items: { type: string }, description: "Versions of the API that this server has, the oldest first. Only when signed in" }
+        empty: { type: boolean, description: "There is no user yet who can sign in" }
+    Overview:
+      type: object
+      properties:
+        alerts:
+          type: array
+          description: "What is wrong now, the worst first. Empty if all is well"
+          items: { $ref: '#/components/schemas/Alert' }
+        single: { type: array, items: { type: string }, description: "What there is only one of, in words. Not a fault, but good to know" }
+        oneHost: { type: array, items: { type: string }, description: "Parts that share one machine, in words" }
+        newKey: { type: array, items: { type: string }, description: "What is left to do before the old cluster key can be removed, while it is being changed" }
+        masters:
+          type: array
+          description: "The masters"
+          items: { $ref: '#/components/schemas/Master' }
+        servers:
+          type: array
+          description: "The chunk servers"
+          items: { $ref: '#/components/schemas/ChunkServer' }
+        repair:
+          description: "Copies that are missing or not where they belong"
+          allOf: [{ $ref: '#/components/schemas/Repair' }]
+        balance:
+          description: "Rebalancing and draining"
+          allOf: [{ $ref: '#/components/schemas/Balance' }]
+        members:
+          type: array
+          description: "S3, NFS and web UI servers"
+          items: { $ref: '#/components/schemas/Member' }
+        locked: { type: integer, description: "How many files have locks" }
+    Alert:
+      type: object
+      properties:
+        level: { type: string, enum: ["bad", "warn"], description: "How bad it is" }
+        text: { type: string, description: "What is wrong, in words" }
+        since: { type: integer, format: int64, description: "When the active master found it, 0 if it has not yet" }
+    Master:
+      type: object
+      properties:
+        id: { type: string, description: "Name" }
+        addr: { type: string, description: "Address" }
+        mode: { type: string, description: "What it does now: active, standby, recovering, or stopped with a reason" }
+        epoch: { type: integer, format: int64, description: "How many times a master became active, as far as it knows" }
+        lastIndex: { type: integer, format: int64, description: "Last change in its log" }
+        applied: { type: integer, format: int64, description: "Last change that it has carried out" }
+        behind: { type: integer, format: int64, description: "How many changes it is behind the furthest master" }
+        reachable: { type: boolean, description: "It answers" }
+        seenAgo: { type: number, description: "Seconds since it last answered" }
+    ChunkServer:
+      type: object
+      description: "Rates are null while they are not known yet."
+      properties:
+        id: { type: string, description: "Name" }
+        machine: { type: string, description: "The machine it runs on. No two copies of a chunk are on one machine" }
+        addr: { type: string, description: "Address" }
+        up: { type: boolean, description: "It answers" }
+        downFor: { type: number, description: "Seconds that it has been down" }
+        draining: { type: boolean, description: "All its chunks are being moved to others" }
+        disks:
+          type: array
+          description: "Its disks"
+          items: { $ref: '#/components/schemas/Disk' }
+        tags: { type: array, items: { type: string }, description: "Tags of the server, which apply to all its disks" }
+        read: { type: number, nullable: true, description: "Bytes read by clients, a second" }
+        written: { type: number, nullable: true, description: "Bytes written by clients, a second" }
+        copied: { type: number, nullable: true, description: "Bytes copied between servers, a second" }
+        reads: { type: number, nullable: true, description: "Reads by clients, a second" }
+        writes: { type: number, nullable: true, description: "Writes by clients, a second" }
+        copies: { type: number, nullable: true, description: "Copies made, a second" }
+    Disk:
+      type: object
+      properties:
+        id: { type: string, description: "Id of the disk, for draining and tags" }
+        path: { type: string, description: "The folder it is mounted on" }
+        error: { type: string, description: "What is wrong with it, empty if nothing is" }
+        total: { type: integer, format: int64, description: "Size" }
+        free: { type: integer, format: int64, description: "Free space" }
+        used: { type: integer, format: int64, description: "What SennitFS has on it" }
+        chunks: { type: integer, format: int64, description: "How many chunks it has" }
+        up: { type: boolean, description: "It is used" }
+        reads: { type: number, description: "Reads a second, for whatever reason" }
+        writes: { type: number, description: "Writes a second, for whatever reason" }
+        draining: { type: boolean, description: "Only this disk is being emptied" }
+        tags: { type: array, items: { type: string }, description: "Tags of this disk, without those of the server" }
+    Repair:
+      type: object
+      description: "Counts of chunks, from the last full check and changes since."
+      properties:
+        checked: { type: integer, format: int64, description: "When the last full check of all chunks ended, 0 if none has yet" }
+        scanned: { type: integer, format: int64, description: "Chunks looked at" }
+        under: { type: integer, format: int64, description: "With too few copies" }
+        over: { type: integer, format: int64, description: "With too many copies" }
+        lost: { type: integer, format: int64, description: "In use, but without any copy" }
+        unused: { type: integer, format: int64, description: "Not in use any more, to be deleted" }
+        misplaced: { type: integer, format: int64, description: "Not on the disks that the bucket asks for" }
+        sharing: { type: integer, format: int64, description: "With two copies on one machine" }
+        archived: { type: integer, format: int64, description: "On the disks for archived files" }
+        waiting: { type: integer, format: int64, description: "Just written, and getting their other copies" }
+        repairing: { type: integer, description: "Being copied now" }
+        copiesMade: { type: integer, format: int64, description: "Copies made since this master became active" }
+        copiesCut: { type: integer, format: int64, description: "Copies deleted since then" }
+        lostExamples: { type: array, items: { type: string }, description: "Some of the lost chunks" }
+    Balance:
+      type: object
+      properties:
+        "off": { type: boolean, description: "Automatic rebalancing is turned off in the configuration" }
+        asked: { type: boolean, description: "Somebody started a rebalance, which is still running" }
+        maintenance: { type: boolean, description: "Maintenance is on" }
+        moving: { type: boolean, description: "Chunks are being moved now" }
+        left: { type: integer, format: int64, description: "Bytes still to be moved, 0 if not known" }
+        ended: { type: integer, format: int64, description: "When the last rebalance that somebody started ended by itself" }
+        ends: { type: integer, format: int64, description: "How many chunks it moved" }
+        stuck: { type: boolean, description: "It ended because nothing more could be moved, although the disks still differ" }
+        drains:
+          type: array
+          description: "What is being emptied"
+          items: { $ref: '#/components/schemas/DrainState' }
+    DrainState:
+      type: object
+      properties:
+        server: { type: string, description: "Name of the chunk server" }
+        disk: { type: string, description: "Id of the disk, empty for the whole server" }
+        left: { type: integer, format: int64, description: "Chunks still on it" }
+        known: { type: boolean, description: "`left` is known" }
+        copied: { type: boolean, description: "Everything is elsewhere, and is only to be deleted here" }
+    Member:
+      type: object
+      properties:
+        id: { type: string, description: "Name" }
+        role: { type: string, description: "What it runs, separated by commas: s3, nfs, ui, and perhaps master and chunks" }
+        addr: { type: string, description: "Address" }
+        state: { type: string, description: "Whether the others hear from it, such as Alive" }
+    History:
+      type: object
+      description: "Lists of the same length. null is not known."
+      properties:
+        seconds: { type: integer, description: "How far back was asked for" }
+        at: { type: array, items: { type: integer }, description: "Times" }
+        health: { type: array, items: { type: integer }, description: "0 all well, 1 a warning, 2 a problem, 3 the cluster did not answer" }
+        read: { type: array, items: { type: number, nullable: true }, description: "Bytes read by clients, a second" }
+        written: { type: array, items: { type: number, nullable: true }, description: "Bytes written by clients, a second" }
+        copied: { type: array, items: { type: number, nullable: true }, description: "Bytes copied between servers, a second" }
+        reads: { type: array, items: { type: number, nullable: true }, description: "Reads by clients, a second" }
+        writes: { type: array, items: { type: number, nullable: true }, description: "Writes by clients, a second" }
+        queries: { type: array, items: { type: number, nullable: true }, description: "Questions to the active master, a second" }
+        changes: { type: array, items: { type: number, nullable: true }, description: "Changes made by the active master, a second" }
+        used: { type: array, items: { type: number, nullable: true }, description: "Bytes used on all disks" }
+        under: { type: array, items: { type: number, nullable: true }, description: "Chunks with too few copies" }
+    Drain:
+      type: object
+      required: [drain]
+      properties:
+        drain: { type: boolean, description: "true to empty it, false to use it again" }
+        disk: { type: string, description: "Id of the disk. Leave it out for the whole server" }
+    Tags:
+      type: object
+      required: [tags]
+      properties:
+        tags: { type: array, items: { type: string }, description: "All its tags from now on" }
+        disk: { type: string, description: "Id of the disk. Leave it out for the whole server" }
+    Bucket:
+      type: object
+      properties:
+        name: { type: string, description: "Name" }
+        copies: { type: integer, description: "Copies of each chunk, each on another machine" }
+        rule: { type: string, description: "How many copies and on which disks, such as `2 ssd` or `1 ssd, 1 hdd`" }
+        writeCopies: { type: integer, description: "How many copies a write waits for" }
+        archive:
+          description: "Where old files move to. null if they stay"
+          allOf: [{ $ref: '#/components/schemas/Archive' }]
+          nullable: true
+        items: { type: integer, format: int64, description: "Files, folders and links" }
+        bytes: { type: integer, format: int64, description: "Size of all files, each counted once however many copies there are" }
+        quota: { type: integer, format: int64, description: "How many bytes the files may have, 0 for no limit" }
+        posix: { type: boolean, description: "S3 and the web UI check owner, group and mode of files" }
+        uid: { type: integer, description: "Owner of the top folder" }
+        gid: { type: integer, description: "Group of the top folder" }
+        fileMode: { type: string, description: "Mode of files created over S3, such as 0644" }
+        dirMode: { type: string, description: "Mode of folders created over S3, such as 0755" }
+        created: { type: integer, format: int64, description: "When it was created" }
+        chunkSize: { type: integer, description: "Size of its chunks, 0 for the default of the cluster" }
+        open: { type: boolean, description: "You can read the files in it" }
+        schedule:
+          description: "When snapshots are created"
+          allOf: [{ $ref: '#/components/schemas/Schedule' }]
+        versioning: { type: string, enum: ["off", "on", "suspended"], description: "Whether old versions of files are kept" }
+        lock:
+          description: "Lock for new objects. null if objects in this bucket can't be locked"
+          allOf: [{ $ref: '#/components/schemas/ObjectLock' }]
+          nullable: true
+        oldVersions: { type: integer, format: int64, description: "How many old versions and delete markers there are" }
+        oldBytes: { type: integer, format: int64, description: "Their size" }
+        policy: { type: boolean, description: "It has an S3 bucket policy" }
+    Archive:
+      type: object
+      properties:
+        rule: { type: string, description: "Copies and disks for old files, like `rule` of the bucket. Empty to stop archiving" }
+        after: { type: integer, format: int64, description: "Seconds after which a file is archived" }
+    ObjectLock:
+      type: object
+      properties:
+        mode: { type: string, enum: ["", "governance", "compliance"], description: "Empty for no automatic lock. Nobody can shorten a compliance lock" }
+        days: { type: integer, description: "For how many days new objects are locked" }
+    NewBucket:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, description: "Name: 3 to 63 lower case letters, digits, dots and hyphens" }
+        copies: { type: integer, description: "Copies of each chunk, 1 to 9. The default is 2, or 1 if there is only one machine" }
+        rule: { type: string, description: "How many copies and on which disks, such as `2 ssd`. Instead of `copies`" }
+        writeCopies: { type: integer, description: "How many copies a write waits for. The default is 2, or all if there are fewer" }
+        archive:
+          description: "Move old files to other disks"
+          allOf: [{ $ref: '#/components/schemas/Archive' }]
+        uid: { type: integer, description: "Owner of the top folder" }
+        gid: { type: integer, description: "Group of the top folder" }
+        fileMode: { type: string, description: "Mode of files created over S3. The default is 0644" }
+        dirMode: { type: string, description: "Mode of folders created over S3. The default is 0755" }
+        chunkSize: { type: integer, description: "A power of 2 from 4096 to 4194304. Use 65536 for databases and disks of virtual machines. It can't be changed later" }
+        quota: { type: integer, format: int64, description: "How many bytes the files may have, 0 for no limit" }
+        posix: { type: boolean, description: "S3 and the web UI check owner, group and mode of files" }
+        versioning: { type: string, enum: ["on", "suspended"], description: "Keep old versions of files. Leave it out to change nothing" }
+        lock:
+          description: "Lock for new objects. Needs versions, and allowing locks can't be undone"
+          allOf: [{ $ref: '#/components/schemas/ObjectLock' }]
+    BucketChange:
+      type: object
+      properties:
+        copies: { type: integer, description: "Copies of each chunk, on any disks" }
+        rule: { type: string, description: "How many copies and on which disks. Instead of `copies`" }
+        writeCopies: { type: integer, description: "How many copies a write waits for" }
+        archive:
+          description: "Move old files to other disks"
+          allOf: [{ $ref: '#/components/schemas/Archive' }]
+        quota: { type: integer, format: int64, description: "How many bytes the files may have, 0 for no limit" }
+        posix: { type: boolean, description: "S3 and the web UI check owner, group and mode of files" }
+        versioning: { type: string, enum: ["on", "suspended"], description: "Keep old versions of files. Leave it out to change nothing" }
+        lock:
+          description: "Lock for new objects. Needs versions, and allowing locks can't be undone"
+          allOf: [{ $ref: '#/components/schemas/ObjectLock' }]
+    DeletedVersions:
+      type: object
+      properties:
+        deleted: { type: integer, description: "How many were deleted" }
+        locked: { type: integer, description: "How many are locked and still there" }
+    LifecycleRule:
+      type: object
+      description: "A rule applies to files that meet all of prefix, tags, min and max. 0 or empty is for no condition, and no effect."
+      required: [name]
+      properties:
+        name: { type: string, description: "Name, which no other rule of the bucket has" }
+        "off": { type: boolean, description: "The rule does nothing" }
+        prefix: { type: string, description: "Files whose path starts with this" }
+        tags: { type: object, additionalProperties: { type: string }, description: "Files with these object tags" }
+        min: { type: integer, format: int64, description: "Files larger than this" }
+        max: { type: integer, format: int64, description: "Files smaller than this" }
+        days: { type: integer, description: "Delete files this many days after they were last changed" }
+        from: { type: string, description: "Delete files from this day on, such as 2027-12-31" }
+        markers: { type: boolean, description: "Remove delete markers without old versions" }
+        oldDays: { type: integer, description: "Delete old versions this many days after they were replaced" }
+        oldKeep: { type: integer, description: "But always keep this many old versions" }
+        uploads: { type: integer, description: "End unfinished S3 uploads after this many days" }
+        what: { type: string, description: "What it does, in words. Only in answers" }
+        which: { type: string, description: "Which files it is for, in words. Only in answers" }
+    Folder:
+      type: object
+      properties:
+        snapshot: { type: string, description: "Name of the snapshot that the folder is in, `all` for the folder of snapshots, empty if it isn't in one" }
+        crumbs:
+          type: array
+          description: "The folders on the way to it"
+          items: { $ref: '#/components/schemas/Crumb' }
+        entries:
+          type: array
+          description: "What is in it"
+          items: { $ref: '#/components/schemas/Entry' }
+        next: { type: string, description: "If not empty there are more: give this as `after`" }
+    Crumb:
+      type: object
+      properties:
+        name: { type: string, description: "Name, to show" }
+        path: { type: string, description: "Path, as needed for `path`" }
+    Entry:
+      type: object
+      properties:
+        key: { type: string, description: "Escaped name, to build paths with" }
+        name: { type: string, description: "Name, to show. Invisible characters are written out" }
+        kind: { type: string, enum: ["file", "dir", "link", "special"], description: "What it is" }
+        size: { type: integer, format: int64, description: "Size" }
+        mtime: { type: integer, format: int64, description: "When it was last changed" }
+        mode: { type: string, description: "Permissions, such as rwxr-xr-x" }
+        uid: { type: integer, description: "Owner" }
+        gid: { type: integer, description: "Group" }
+        target: { type: string, description: "What a link points to" }
+    Copy:
+      type: object
+      required: [from, to]
+      properties:
+        from: { type: string, description: "The file or folder to copy, each name escaped" }
+        to: { type: string, description: "New path in the same bucket, as it is, not escaped. Nothing may have this name yet" }
+    Schedule:
+      type: object
+      properties:
+        folder: { type: string, description: "Folder in the bucket that shows the snapshots. It isn't in lists. Leave it empty to keep it as it is" }
+        rules:
+          type: array
+          description: "How often to create one, and how long to keep it"
+          items: { $ref: '#/components/schemas/SnapshotRule' }
+    SnapshotRule:
+      type: object
+      required: [every, keep]
+      properties:
+        every: { type: integer, format: int64, description: "Seconds between snapshots" }
+        keep: { type: integer, format: int64, description: "Seconds to keep each" }
+        lock: { type: boolean, description: "Nobody can delete one before that time is over" }
+    Snapshots:
+      type: object
+      properties:
+        schedule:
+          description: "When snapshots are created"
+          allOf: [{ $ref: '#/components/schemas/Schedule' }]
+        snapshots:
+          type: array
+          description: "The newest first"
+          items: { $ref: '#/components/schemas/Snapshot' }
+    Snapshot:
+      type: object
+      properties:
+        name: { type: string, description: "Name" }
+        path: { type: string, description: "Path of its files, for listing and copying them" }
+        at: { type: integer, format: int64, description: "When it was created" }
+        until: { type: integer, format: int64, description: "When it is deleted automatically, 0 for never" }
+        locked: { type: integer, format: int64, description: "Nobody can delete it before this time, 0 if it isn't locked" }
+        send: { type: boolean, description: "It is kept for the next `sennit send`" }
+        items: { type: integer, format: int64, description: "Files, folders and links in it" }
+        bytes: { type: integer, format: int64, description: "Size of its files" }
+    NewSnapshot:
+      type: object
+      properties:
+        name: { type: string, description: "Name. The default is the date and time" }
+        keep: { type: integer, format: int64, description: "Seconds to keep it. 0, the default, is until somebody deletes it" }
+        lock: { type: boolean, description: "Nobody can delete it before that time is over, not even an admin. This can't be undone" }
+    Grant:
+      type: object
+      required: [bucket]
+      properties:
+        bucket: { type: string, description: "Name of a bucket, or `*` for all" }
+        write: { type: boolean, description: "May write, and not only read" }
+    User:
+      type: object
+      properties:
+        name: { type: string, description: "Name" }
+        admin: { type: boolean, description: "Access to all buckets over S3, mounts and NFS, and can create and delete buckets over S3" }
+        grants:
+          type: array
+          description: "Buckets over S3"
+          items: { $ref: '#/components/schemas/Grant' }
+        mounts:
+          type: array
+          description: "Buckets through mounts and NFS servers, with a token"
+          items: { $ref: '#/components/schemas/Grant' }
+        uid: { type: integer, description: "User id for files in buckets with permissions by file, 0 for none" }
+        gids: { type: array, items: { type: integer }, description: "Group ids, at most 16. New files get the first" }
+        ui: { type: string, enum: ["", "read", "write"], description: "Access to the web UI, and through it to this API" }
+        control: { type: boolean, description: "Their token can manage the cluster on the command line" }
+        api: { type: boolean, description: "May use this API. Needs `ui`" }
+        key: { type: string, description: "Access key" }
+        token: { type: string, enum: ["", "mount", "control"], description: "What their token for mounts is for, empty if there is none" }
+        apiToken: { type: boolean, description: "There is an API token" }
+    NewUser:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, description: "Name" }
+        admin: { type: boolean, description: "Access to all buckets over S3, mounts and NFS, and can create and delete buckets over S3" }
+        grants:
+          type: array
+          description: "Buckets over S3"
+          items: { $ref: '#/components/schemas/Grant' }
+        mounts:
+          type: array
+          description: "Buckets through mounts and NFS servers, with a token"
+          items: { $ref: '#/components/schemas/Grant' }
+        uid: { type: integer, description: "User id for files in buckets with permissions by file, 0 for none" }
+        gids: { type: array, items: { type: integer }, description: "Group ids, at most 16. New files get the first" }
+        ui: { type: string, enum: ["", "read", "write"], description: "Access to the web UI, and through it to this API" }
+        control: { type: boolean, description: "Their token can manage the cluster on the command line" }
+        api: { type: boolean, description: "May use this API. Needs `ui`" }
+        password: { type: string, description: "Password for the web UI. Without it one is generated when the user gets access to the web UI" }
+    UserChange:
+      type: object
+      properties:
+        name: { type: string, description: "Name" }
+        admin: { type: boolean, description: "Access to all buckets over S3, mounts and NFS, and can create and delete buckets over S3" }
+        grants:
+          type: array
+          description: "Buckets over S3"
+          items: { $ref: '#/components/schemas/Grant' }
+        mounts:
+          type: array
+          description: "Buckets through mounts and NFS servers, with a token"
+          items: { $ref: '#/components/schemas/Grant' }
+        uid: { type: integer, description: "User id for files in buckets with permissions by file, 0 for none" }
+        gids: { type: array, items: { type: integer }, description: "Group ids, at most 16. New files get the first" }
+        ui: { type: string, enum: ["", "read", "write"], description: "Access to the web UI, and through it to this API" }
+        control: { type: boolean, description: "Their token can manage the cluster on the command line" }
+        api: { type: boolean, description: "May use this API. Needs `ui`" }
+        password: { type: string, description: "New password for the web UI, which signs the user out everywhere" }
+    CreatedUser:
+      type: object
+      properties:
+        key: { type: string, description: "Access key" }
+        password: { type: string, description: "Generated password, empty if none was" }
+        secret: { type: string, description: "S3 secret key, if the user has access over S3" }
+    ChangedUser:
+      type: object
+      properties:
+        name: { type: string, description: "Name" }
+        admin: { type: boolean, description: "Access to all buckets over S3, mounts and NFS, and can create and delete buckets over S3" }
+        grants:
+          type: array
+          description: "Buckets over S3"
+          items: { $ref: '#/components/schemas/Grant' }
+        mounts:
+          type: array
+          description: "Buckets through mounts and NFS servers, with a token"
+          items: { $ref: '#/components/schemas/Grant' }
+        uid: { type: integer, description: "User id for files in buckets with permissions by file, 0 for none" }
+        gids: { type: array, items: { type: integer }, description: "Group ids, at most 16. New files get the first" }
+        ui: { type: string, enum: ["", "read", "write"], description: "Access to the web UI, and through it to this API" }
+        control: { type: boolean, description: "Their token can manage the cluster on the command line" }
+        api: { type: boolean, description: "May use this API. Needs `ui`" }
+        key: { type: string, description: "Access key" }
+        token: { type: string, enum: ["", "mount", "control"], description: "What their token for mounts is for, empty if there is none" }
+        apiToken: { type: boolean, description: "There is an API token" }
+        password: { type: string, description: "Generated password, empty if none was" }
+        secret: { type: string, description: "New S3 secret key, if the user had no access over S3 before" }
+    NewSecret:
+      type: object
+      properties:
+        key: { type: string, description: "Access key" }
+        secret: { type: string, description: "S3 secret key" }
+    NewToken:
+      type: object
+      properties:
+        token: { type: string, description: "The content of the key file" }
+    NewAPIToken:
+      type: object
+      properties:
+        apiToken: { type: string, description: "The API token" }

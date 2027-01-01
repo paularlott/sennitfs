@@ -22,6 +22,7 @@ const own = "github.com/paularlott/sennitfs"
 // What isn't a Go module, or is a copy in this repository.
 var others = []struct{ name, file string }{
 	{"Alpine.js 3.17.6, in the web UI", "web/ALPINE-LICENSE"},
+	{"Redoc 3.4.1, in the web UI's API reference", "web/REDOC-LICENSE"},
 }
 
 type module struct {

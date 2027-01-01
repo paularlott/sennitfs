@@ -251,6 +251,9 @@ func putUser(t *tx, r *PutUser) (any, *Error) {
 		return nil, err
 	}
 	old, had := load[User](t, k)
+	if u.API = u.API && u.UI != ""; !u.API {
+		u.APIToken = nil
+	}
 	switch u.UI {
 	case "":
 		u.Password, u.Since = nil, 0

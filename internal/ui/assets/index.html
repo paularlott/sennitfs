@@ -487,6 +487,7 @@
                 <td class="actions">
                   <button class="btn" type="button" @click="editUser(u)" :aria-label="'Edit ' + u.name">Edit</button>
                   <button class="btn" type="button" x-show="usesS3(u)" @click="askSecret(u)" :aria-label="'S3 key of ' + u.name">S3 key</button>
+                  <button class="btn" type="button" x-show="u.api" @click="askAPIToken(u)" :aria-label="'API token of ' + u.name">API token</button>
                   <button class="btn" type="button" x-show="usesToken(u)" @click="askToken(u)" :aria-label="tokenName(u) + ' of ' + u.name" x-text="tokenName(u)"></button>
                   <button class="btn btn-danger" type="button" @click="askDeleteUser(u)" :aria-label="'Delete ' + u.name">Delete</button>
                 </td>
@@ -498,7 +499,7 @@
     </div>
   </section>
 </main>
-<footer class="version dim"><span x-text="'SennitFS ' + me.version"></span> · © 2026–2027 Paul Arlott</footer>
+<footer class="version dim"><span x-text="'SennitFS ' + me.version"></span> · © 2026–2027 Paul Arlott · <a href="apidocs/" target="_blank" rel="noopener">API documentation</a></footer>
 </div>
 
 <dialog id="bucket-dialog" class="form" aria-labelledby="bucket-title" @close="formClosed">
@@ -633,6 +634,10 @@
       <label class="field" x-show="userForm.ui">Web UI password
         <input type="password" maxlength="1000" autocomplete="new-password" :placeholder="passwordHint()" x-model="userForm.password">
       </label>
+    </div>
+    <div class="stack tight" x-show="userForm.ui">
+      <label class="row"><input type="checkbox" aria-describedby="u-api" x-model="userForm.api"> Can use the API</label>
+      <p class="hint" id="u-api" x-text="apiHint()"></p>
     </div>
     <label class="row"><input type="checkbox" x-model="userForm.admin"> Access to all buckets over S3, mounts and NFS, and can create and delete buckets over S3</label>
     <fieldset x-show="!userForm.admin">
@@ -823,6 +828,7 @@
       </div>
     </template>
     <p class="dim any" x-show="secretIsToken()">Save it in a file that only its user can read. Use the file with <span class="mono">sennit mount --key-file FILE --masters …</span>, or set it as key_file in the configuration of an NFS server.</p>
+    <p class="dim any" x-show="secretIsAPIToken()">Programs send it with each request, in the header <span class="mono">Authorization: Bearer TOKEN</span>. See the <a href="apidocs/" target="_blank" rel="noopener">API documentation</a>.</p>
     <div class="row end">
       <button class="btn" type="button" @click="closeSecret">Done</button>
     </div>

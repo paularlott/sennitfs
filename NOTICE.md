@@ -20,6 +20,7 @@ Knot Pro itself has a commercial licence. Its owner has decided to release the c
 ## In the web pages
 
 - `internal/ui/assets/alpine.min.js`: [Alpine.js](https://github.com/alpinejs/alpine), CSP build 3.17.6, MIT. See `web/ALPINE-LICENSE`.
+- `internal/ui/assets/apidocs/redoc.js.gz`: [Redoc](https://github.com/Redocly/redoc) 3.4.1, MIT, without the addresses that it would load images and icons from or send usage reports to. See `web/REDOC-LICENSE`.
 
 ## Go modules in the binary
 

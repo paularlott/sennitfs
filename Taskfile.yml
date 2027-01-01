@@ -95,6 +95,13 @@ tasks:
             -revision {{.REVISION | default "1"}} -date "$(git log -1 --format=%ct)" -out {{.OUTPUT_DIR}}
           rm {{.OUTPUT_DIR}}/stage/sennit-{{.ITEM}}
 
+  redoc:
+    desc: Build the web UI's copy of Redoc again, for a new version. Give FILE=redoc.standalone.js, from "npm pack redoc"
+    requires:
+      vars: [FILE]
+    cmds:
+      - go run ./scripts/redoc -in "{{.FILE}}"
+
   licenses:
     desc: Collect the licence texts of all that is in the binaries
     cmds:

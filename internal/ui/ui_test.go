@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -203,7 +204,7 @@ func TestReadOnly(t *testing.T) {
 	u := r.user(meta.User{Name: "eve", UI: meta.UIRead, Grants: []meta.Grant{{Bucket: "mine", Write: true}}}, "EVE")
 	r.as("eve")
 	var sess session
-	if r.ok("GET", "/api/session", "", &sess); sess != (session{Authenticated: true, Name: "eve", Version: version.Version}) {
+	if r.ok("GET", "/api/session", "", &sess); !reflect.DeepEqual(sess, session{Authenticated: true, Name: "eve", Version: version.Version, APIVersions: apiVersions}) {
 		t.Errorf("%+v", sess)
 	}
 	for _, c := range apiCalls {
@@ -516,6 +517,7 @@ var apiCalls = []struct{ method, target string }{
 	{"POST", "/api/buckets/abc/snapshots"}, {"PUT", "/api/buckets/abc/snapshots"}, {"DELETE", "/api/buckets/abc/snapshots/x"},
 	{"DELETE", "/api/buckets/abc/versions"}, {"GET", "/api/buckets/abc/lifecycle"}, {"PUT", "/api/buckets/abc/lifecycle"},
 	{"POST", "/api/users/K/secret"}, {"POST", "/api/users/K/token"}, {"DELETE", "/api/users/K/token"}, {"PATCH", "/api/users/K"}, {"DELETE", "/api/users/K"}, {"POST", "/api/servers/s1/drain"}, {"POST", "/api/servers/s1/tags"}, {"POST", "/api/balance"}, {"POST", "/api/maintenance"},
+	{"GET", "/api/buckets/abc"}, {"GET", "/api/buckets/abc/policy"}, {"PUT", "/api/buckets/abc/policy"}, {"DELETE", "/api/buckets/abc/policy"}, {"GET", "/api/users/K"}, {"POST", "/api/users/K/api-token"}, {"DELETE", "/api/servers/s1"},
 }
 
 func TestAuth(t *testing.T) {
@@ -685,7 +687,7 @@ func TestBadRequests(t *testing.T) {
 	r.refused(400, "POST", "/api/servers/s1/drain", `{}`)
 	r.refused(400, "POST", "/api/balance", `{}`)
 	r.refused(400, "POST", "/api/maintenance", `{}`)
-	if w := r.send("PUT", "/api/buckets", "{}"); w.Code != 405 {
+	if w := r.send("PUT", "/api/buckets", "{}"); w.Code != 405 || w.Header().Get("Allow") != "GET, POST" {
 		t.Error("PUT:", w.Code)
 	}
 }
@@ -995,7 +997,7 @@ func TestS3AndMounts(t *testing.T) {
 	// The token goes with the last use for it.
 	for n, want := range []bool{true, false} { // the secret is shown with the first access over S3
 		var now struct{ Secret string }
-		r.ok("PATCH", "/api/users/"+mounts["key"], `{"name":"bob","grants":[{"bucket":"mine"}]}`, &now)
+		r.ok("PATCH", "/api/users/"+mounts["key"], `{"name":"bob","grants":[{"bucket":"mine"}],"mounts":[]}`, &now)
 		if (now.Secret != "") != want {
 			t.Error("the secret", n, now.Secret != "")
 		}

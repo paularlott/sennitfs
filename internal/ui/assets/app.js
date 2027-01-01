@@ -1280,7 +1280,7 @@ document.addEventListener('alpine:init', () => {
       const names = ['*'].concat((this.buckets || []).map(b => b.name));
       for (const n of [...s3.keys(), ...mount.keys()]) if (!names.includes(n)) names.push(n);
       this.userForm = {
-        key: u ? u.key : '', was: u ? u.name : '', ui: u ? u.ui : '', had: u ? u.ui !== '' : false, password: '', control: u ? u.control : false, token: u ? u.token : '', name: u ? u.name : '', admin: u ? u.admin : false,
+        key: u ? u.key : '', was: u ? u.name : '', ui: u ? u.ui : '', had: u ? u.ui !== '' : false, password: '', control: u ? u.control : false, api: u ? u.api : false, hadAPI: u ? u.apiToken : false, token: u ? u.token : '', name: u ? u.name : '', admin: u ? u.admin : false,
         hadIds: !!(u && u.uid), uid: u && u.uid ? String(u.uid) : '', gids: u ? u.gids.join(', ') : '',
         rows: names.map((n, i) => ({ bucket: n, id: 'grant-' + i, label: n === '*' ? 'All buckets' : n, s3: s3.get(n) || 'none', mount: mount.get(n) || 'none' })),
       };
@@ -1313,6 +1313,12 @@ document.addEventListener('alpine:init', () => {
       return this.userForm.had ? 'leave empty to keep it' : 'leave empty to generate one';
     },
 
+    apiHint() {
+      const f = this.userForm;
+      if (f.hadAPI && !f.api) return 'Saving this ends their current API token.';
+      return 'For programs, with an API token. It allows the same as the web UI access above.';
+    },
+
     controlHint() {
       const f = this.userForm;
       if (this.formEndsToken() || f.token === 'control' && !f.control) return 'Saving this revokes their current token.';
@@ -1325,7 +1331,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     uiText(u) {
-      return { read: 'Read only', write: 'Full access' }[u.ui] || '–';
+      return ({ read: 'Read only', write: 'Full access' }[u.ui] || '–') + (u.api ? ', API' : '');
     },
 
     tokenText(u) {
@@ -1337,7 +1343,7 @@ document.addEventListener('alpine:init', () => {
       const uid = Number(f.uid) || 0;
       const gids = f.gids.split(/[\s,]+/).filter(Boolean).map(Number);
       const body = {
-        name: f.name, admin: f.admin, ui: f.ui, password: f.ui ? f.password : '', control: f.control, uid, gids: gids.length || !uid ? gids : [uid],
+        name: f.name, admin: f.admin, ui: f.ui, password: f.ui ? f.password : '', api: !!f.ui && f.api, control: f.control, uid, gids: gids.length || !uid ? gids : [uid],
         grants: f.rows.filter(r => r.s3 !== 'none').map(r => ({ bucket: r.bucket, write: r.s3 === 'write' })),
         mounts: f.rows.filter(r => r.mount !== 'none').map(r => ({ bucket: r.bucket, write: r.mount === 'write' })),
       };
@@ -1367,6 +1373,12 @@ document.addEventListener('alpine:init', () => {
         text: had ? u.name + ' has a token. If you replace or revoke it, everything that uses it stops working until it gets a new one.'
           : (u.admin || u.mounts.length ? 'With a token, a mount or an NFS server can use the buckets as ' + u.name + '. ' : '')
             + (u.control ? 'With a token, the sennit command can manage the cluster as ' + u.name + '. ' : '') + 'There is no token yet.' });
+    },
+
+    askAPIToken(u) {
+      this.open({ kind: 'api-token', target: u.key, title: 'API token of ' + u.name, ok: u.apiToken ? 'Replace' : 'Create',
+        text: u.apiToken ? u.name + ' has an API token. If you replace it, every program that uses it stops working until it gets the new one.'
+          : 'With an API token, a program can do what ' + u.name + ' can do in the web UI. There is no API token yet.' });
     },
 
     asksToken() {
@@ -1401,12 +1413,16 @@ document.addEventListener('alpine:init', () => {
 
     secretRows() {
       const s = this.secret || {};
-      return [['key', 'Access key'], ['secret', 'Secret key'], ['password', 'Web UI password'], ['token', 'Token']]
+      return [['key', 'Access key'], ['secret', 'Secret key'], ['password', 'Web UI password'], ['token', 'Token'], ['apiToken', 'API token']]
         .filter(x => s[x[0]]).map(x => ({ id: 'secret-' + x[0], label: x[1], value: s[x[0]] }));
     },
 
     secretIsToken() {
       return !!(this.secret && this.secret.token);
+    },
+
+    secretIsAPIToken() {
+      return !!(this.secret && this.secret.apiToken);
     },
 
     async copySecret(s) {
@@ -1528,13 +1544,16 @@ document.addEventListener('alpine:init', () => {
         } else if (kind === 'token') {
           const made = await this.api('POST', 'api/users/' + encodeURIComponent(target) + '/token');
           this.showSecret({ title: 'New token', token: made.token });
+        } else if (kind === 'api-token') {
+          const made = await this.api('POST', 'api/users/' + encodeURIComponent(target) + '/api-token');
+          this.showSecret({ title: 'New API token', apiToken: made.apiToken });
         }
       });
       if (kind === 'drain' || kind === 'maintenance' || kind === 'balance' || kind === 'tags') this.poll();
       else if (kind === 'file' || kind === 'folder') this.loadFiles();
       else if (kind === 'snapshot' || kind === 'unsnapshot') this.loadSnapshots();
       else if (kind === 'versions') this.loadSettings();
-      else if (kind === 'user' || kind === 'token') this.loadUsers();
+      else if (kind === 'user' || kind === 'token' || kind === 'api-token') this.loadUsers();
     },
 
     async change(fn) {

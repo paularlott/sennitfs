@@ -190,45 +190,55 @@ func (s *server) createBucket(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// updateBucket changes what is given, and leaves the rest as it is.
 func (s *server) updateBucket(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
-		Copies  int      `json:"copies"`
+		Copies  *int     `json:"copies"`
 		Rule    string   `json:"rule"` // instead of copies
-		Writes  int      `json:"writeCopies"`
-		Archive *archive `json:"archive"` // as it is if it isn't given
-		Quota   *uint64  `json:"quota"`   // so is this
-		Posix   *bool    `json:"posix"`   // and this
+		Writes  *int     `json:"writeCopies"`
+		Archive *archive `json:"archive"`
+		Quota   *uint64  `json:"quota"`
+		Posix   *bool    `json:"posix"`
 		askedObjects
 	}
 	if err := input(r, &in); err != nil {
 		return err
 	}
-	var groups []meta.Group
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
+	was, err := s.c.Bucket(ctx, r.PathValue("bucket"))
+	if err != nil {
+		return err
+	}
+	n, groups, writes := was.Copies, was.Groups, 0 // which leaves it as it is
+	if in.Copies != nil {
+		n, groups = *in.Copies, nil
+	}
 	if in.Rule != "" {
-		var err error
-		if in.Copies, groups, err = meta.ParseCopies(in.Rule); err != nil {
+		if n, groups, err = meta.ParseCopies(in.Rule); err != nil {
 			return bad("Copies: " + err.Error())
 		}
+	}
+	if in.Writes != nil {
+		writes = *in.Writes
 	}
 	archiving, err := in.Archive.asked()
 	if err != nil {
 		return err
 	}
-	if err := copies(in.Copies, in.Writes); err != nil {
+	if err := copies(n, writes); err != nil {
 		return err
 	}
-	set, err := in.askedObjects.read(r.PathValue("bucket"))
+	set, err := in.askedObjects.read(was.Name)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), wait)
-	defer cancel()
 	if set.Versioning != nil || set.Lock != nil { // first, as it may be refused
 		if _, err := s.c.SetObjects(ctx, set); err != nil {
 			return err
 		}
 	}
-	b, err := s.c.UpdateBucket(ctx, &meta.UpdateBucket{Name: r.PathValue("bucket"), Copies: in.Copies, Groups: groups, Archive: archiving, WriteCopies: in.Writes, Quota: in.Quota, Posix: in.Posix})
+	b, err := s.c.UpdateBucket(ctx, &meta.UpdateBucket{Name: was.Name, Copies: n, Groups: groups, Archive: archiving, WriteCopies: writes, Quota: in.Quota, Posix: in.Posix})
 	if err != nil {
 		return err
 	}

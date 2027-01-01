@@ -1,0 +1,36 @@
+/* Redoc in the web UI's colours. Redoc adds rules for :root itself, later, so these say html:root to win. */
+body { margin: 0; }
+.plain { font: 1rem/1.5 system-ui, sans-serif; padding: 2rem; }
+
+html:root {
+  --font-family-base: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --color-brand-1: #f0f5fc; --color-brand-2: #e8f0fb; --color-brand-3: #c3d9f5; --color-brand-4: #8fb8ea; --color-brand-5: #3a7fd5;
+  --color-brand-6: #1b64be; --color-brand-7: #16539e; --color-brand-8: #16539e; --color-brand-9: #0f3b71;
+  --link-color-primary: #1b64be; --link-color-primary-hover: #16539e; --link-color-primary-pressed: #0f3b71; --link-color-visited: #1b64be;
+  --search-trigger-color: var(--text-color-secondary);
+}
+html:root:has(.redoc.dark) {
+  --color-brand-1: #14202f; --color-brand-2: #1a2a3f; --color-brand-3: #1d3350; --color-brand-4: #16539e; --color-brand-5: #5b9ee8;
+  --color-brand-6: #7db4f5; --color-brand-7: #a9cefa; --color-brand-8: #7db4f5; --color-brand-9: #dbe8f9;
+  --link-color-primary: #7db4f5; --link-color-primary-hover: #a9cefa; --link-color-primary-pressed: #dbe8f9; --link-color-visited: #7db4f5;
+  --button-bg-color-primary: #1b64be; --button-bg-color-primary-hover: #16539e; --button-bg-color-primary-pressed: #0f3b71;
+}
+
+/* Enough contrast in the light theme. */
+html:root:not(:has(.redoc.dark)) { --code-block-tokens-boolean-color: #15803d; }
+html:root:not(:has(.redoc.dark)) .tag-get { --tag-color: #166534; }
+html:root:not(:has(.redoc.dark)) .tag-post { --tag-color: #1d4ed8; }
+html:root:not(:has(.redoc.dark)) .tag-put { --tag-color: #9a3412; }
+html:root:not(:has(.redoc.dark)) .tag-patch { --tag-color: #854d0e; }
+html:root:not(:has(.redoc.dark)) .tag-delete { --tag-color: #b91c1c; }
+html:root .schema-name { color: var(--color-primary-text); }
+
+/* Large enough to hit. */
+html:root pre button[aria-label="collapse"], html:root pre button[aria-label="expand"] { width: 24px; height: 24px; margin: -3px; }
+html:root pre:has(button[aria-label="collapse"], button[aria-label="expand"]) { line-height: 24px; }
+
+/* What leads to other servers: Redoc's link, and the menu that sends a page to an AI service. Copying stays. */
+span:has(> a[href^="https://redocly.com/redoc"]), [data-testid="page-actions"] [data-testid="dropdown"] { display: none; }
+html:root [data-testid="page-actions"] [data-component-name="Button/ButtonGroup"] > .button {
+  border-radius: var(--button-border-radius); border-right: 1px solid var(--button-border-color, #d5d7de);
+}

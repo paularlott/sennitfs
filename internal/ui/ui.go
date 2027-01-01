@@ -23,7 +23,7 @@ import (
 	"github.com/paularlott/sennitfs/internal/meta"
 )
 
-//go:embed assets/index.html assets/app.js assets/theme.js assets/logo.svg assets/app.css assets/alpine.min.js
+//go:embed assets/index.html assets/app.js assets/theme.js assets/logo.svg assets/app.css assets/alpine.min.js assets/apidocs
 var assets embed.FS
 
 // Options is how the UI is set up.
@@ -124,7 +124,7 @@ func (s *server) handler() http.Handler {
 			switch {
 			case err != nil:
 			case p == nil:
-				reply(w, http.StatusUnauthorized, problem{"Sign in first."})
+				unknownPerson(w, r)
 				return
 			// Who may only look asks for nothing but to be shown something.
 			case !p.write && (r.Method != http.MethodGet || strings.HasPrefix(r.URL.Path, "/api/users")):
@@ -135,7 +135,7 @@ func (s *server) handler() http.Handler {
 			if err != nil {
 				s.fail(w, r, err)
 			} else if r.Method != http.MethodGet {
-				s.log.Info("ui change", "by", p.name, "method", r.Method, "path", r.URL.Path)
+				s.log.Info("ui change", "by", p.name, "api", p.token, "method", r.Method, "path", r.URL.Path)
 			}
 		})
 	}
@@ -143,11 +143,15 @@ func (s *server) handler() http.Handler {
 	api("GET /api/history", s.history)
 	api("GET /api/buckets", s.buckets)
 	api("POST /api/buckets", s.createBucket)
+	api("GET /api/buckets/{bucket}", s.getBucket)
 	api("PATCH /api/buckets/{bucket}", s.updateBucket)
 	api("DELETE /api/buckets/{bucket}", s.deleteBucket)
 	api("DELETE /api/buckets/{bucket}/versions", s.deleteVersions)
 	api("GET /api/buckets/{bucket}/lifecycle", s.lifecycle)
 	api("PUT /api/buckets/{bucket}/lifecycle", s.setLifecycle)
+	api("GET /api/buckets/{bucket}/policy", s.policy)
+	api("PUT /api/buckets/{bucket}/policy", s.setPolicy)
+	api("DELETE /api/buckets/{bucket}/policy", s.deletePolicy)
 	api("GET /api/buckets/{bucket}/files", s.files)
 	api("DELETE /api/buckets/{bucket}/files", s.deleteFile)
 	api("GET /api/buckets/{bucket}/download", s.download)
@@ -160,17 +164,36 @@ func (s *server) handler() http.Handler {
 	api("DELETE /api/buckets/{bucket}/snapshots/{name}", s.deleteSnapshot)
 	api("GET /api/users", s.users)
 	api("POST /api/users", s.createUser)
+	api("GET /api/users/{key}", s.getUser)
 	api("PATCH /api/users/{key}", s.updateUser)
 	api("DELETE /api/users/{key}", s.deleteUser)
 	api("POST /api/users/{key}/token", s.createToken)
 	api("POST /api/users/{key}/secret", s.createSecret)
 	api("DELETE /api/users/{key}/token", s.deleteToken)
+	api("POST /api/users/{key}/api-token", s.createAPIToken)
+	api("DELETE /api/servers/{id}", s.forget)
 	api("POST /api/servers/{id}/drain", s.drain)
 	api("POST /api/servers/{id}/tags", s.tag)
 	api("POST /api/balance", s.balance)
 	api("POST /api/maintenance", s.maintenance)
 
-	return secured(csrf(mux))
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		var allowed []string
+		for _, m := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
+			if _, p := mux.Handler(&http.Request{Method: m, URL: r.URL, Host: r.Host}); p != "/api/" && p != "" {
+				allowed = append(allowed, m)
+			}
+		}
+		if allowed != nil {
+			w.Header().Set("Allow", strings.Join(allowed, ", "))
+			refuse(w, http.StatusMethodNotAllowed, "This path doesn't take "+r.Method+". See /apidocs/.")
+			return
+		}
+		refuse(w, http.StatusNotFound, "The API has nothing at this path. See /apidocs/.")
+	})
+	apidocs(mux)
+
+	return secured(versioned(csrf(mux)))
 }
 
 func asset(name string) []byte {
@@ -214,8 +237,9 @@ func csrf(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			site := r.Header.Get("Sec-Fetch-Site")
-			if r.Header.Get(Header) != "1" || site != "" && site != "same-origin" && site != "none" {
-				reply(w, http.StatusForbidden, problem{"Request refused: it didn't come from this page."})
+			// A browser doesn't send a token by itself, and with one it is all that counts.
+			if r.Header.Get("Authorization") == "" && r.Header.Get(Header) != "1" || site != "" && site != "same-origin" && site != "none" {
+				refuse(w, http.StatusForbidden, "Request refused: it didn't come from this page. Programs need an API token.")
 				return
 			}
 		}
@@ -228,7 +252,28 @@ func csrf(next http.Handler) http.Handler {
 }
 
 type problem struct {
-	Error string `json:"error"`
+	Error string `json:"error"` // for people
+	Code  string `json:"code"`  // for programs
+}
+
+// codes are for what has no code of its own.
+var codes = map[int]string{
+	http.StatusBadRequest: "invalid", http.StatusUnauthorized: "unauthorized", http.StatusForbidden: "denied",
+	http.StatusNotFound: "not-found", http.StatusMethodNotAllowed: "not-allowed", http.StatusConflict: "conflict", http.StatusRequestEntityTooLarge: "too-big",
+	http.StatusTooManyRequests: "too-many-tries", http.StatusInternalServerError: "internal", http.StatusServiceUnavailable: "unavailable",
+}
+
+func refuse(w http.ResponseWriter, status int, text string) {
+	reply(w, status, problem{text, codes[status]})
+}
+
+func unknownPerson(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") == "" {
+		refuse(w, http.StatusUnauthorized, "Sign in first.")
+		return
+	}
+	w.Header().Set("WWW-Authenticate", "Bearer")
+	refuse(w, http.StatusUnauthorized, "The API token isn't valid, or its user may not use the API any more.")
 }
 
 func reply(w http.ResponseWriter, status int, v any) {
@@ -279,11 +324,13 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		e       *meta.Error
 	)
 	status, text := http.StatusInternalServerError, "Something went wrong. See the web UI server's log for details."
+	code := ""
 	switch {
 	case errors.As(err, &ref):
 		status, text = ref.status, ref.text
 	case errors.As(err, &unknown):
 		status, text = http.StatusServiceUnavailable, "The cluster didn't confirm this in time, so it may or may not have been done. Check before trying again."
+		code = "unconfirmed"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		status, text = http.StatusServiceUnavailable, "The cluster didn't answer in time."
 	case errors.As(err, &e):
@@ -319,11 +366,14 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 				text = "The cluster says: " + why + "."
 			}
 		case status != http.StatusInternalServerError:
-			text = e.Error()
+			text, code = e.Error(), string(e.Code)
 		}
 	}
 	if status >= 500 {
 		s.log.Warn("ui request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 	}
-	reply(w, status, problem{text})
+	if code == "" {
+		code = codes[status]
+	}
+	reply(w, status, problem{text, code})
 }

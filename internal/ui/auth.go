@@ -97,6 +97,7 @@ type person struct {
 	name  string
 	write bool
 	user  *meta.User
+	token bool // they came with an API token, not with a login
 }
 
 // opens says whether they may see what is in a bucket's files. Who may change
@@ -118,8 +119,26 @@ type personKey struct{}
 func whoAsks(r *http.Request) *person { return r.Context().Value(personKey{}).(*person) }
 
 // who returns the person that a request comes from, nil for nobody. What they may
-// do is looked up each time, as it can have changed since they signed in.
+// do is looked up each time, as it can have changed since they signed in. With an
+// Authorization header nothing but that counts.
 func (s *server) who(r *http.Request) (*person, error) {
+	if h := r.Header.Get("Authorization"); h != "" {
+		kind, token, _ := strings.Cut(h, " ")
+		if !strings.EqualFold(kind, "Bearer") || token == "" {
+			return nil, nil
+		}
+		us, err := s.known.get(r, s.c)
+		if err != nil {
+			return nil, err
+		}
+		hash := meta.HashAPIToken(strings.TrimSpace(token))
+		for _, u := range us {
+			if u.HasAPIToken(hash) {
+				return &person{u.Name, u.UI == meta.UIWrite, u, true}, nil
+			}
+		}
+		return nil, nil
+	}
 	for _, c := range r.CookiesNamed(cookie) {
 		l, ok := s.auth.valid(c.Value)
 		if !ok {
@@ -132,7 +151,7 @@ func (s *server) who(r *http.Request) (*person, error) {
 		}
 		for _, u := range us {
 			if u.Key == l.key && u.UI != "" && u.Since == l.since {
-				return &person{u.Name, u.UI == meta.UIWrite, u}, nil
+				return &person{u.Name, u.UI == meta.UIWrite, u, false}, nil
 			}
 		}
 	}
@@ -254,6 +273,8 @@ type session struct {
 	Write         bool   `json:"write"`
 	// Version is of this server, and only told to who is signed in.
 	Version string `json:"version,omitempty"`
+	// APIVersions are those of the API that it has, the oldest first.
+	APIVersions []string `json:"apiVersions,omitempty"`
 	// Empty says that nobody can sign in yet.
 	Empty bool `json:"empty"`
 }
@@ -265,7 +286,7 @@ func (s *server) getSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p != nil {
-		reply(w, http.StatusOK, session{Authenticated: true, Name: p.name, Write: p.write, Version: version.Version})
+		reply(w, http.StatusOK, session{Authenticated: true, Name: p.name, Write: p.write, Version: version.Version, APIVersions: apiVersions})
 		return
 	}
 	empty := false
@@ -293,7 +314,7 @@ func (s *server) check(r *http.Request, name, password string) (*login, *person,
 		return nil, nil, err
 	}
 	s.known.forget()
-	return &login{until, u.Key, u.Since}, &person{u.Name, u.UI == meta.UIWrite, u}, nil
+	return &login{until, u.Key, u.Since}, &person{u.Name, u.UI == meta.UIWrite, u, false}, nil
 }
 
 // first makes the first user who may do everything, with the name and password in
@@ -341,11 +362,11 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		s.tooMany(w, retry)
 	case !ok:
 		s.log.Warn("ui login failed", "from", r.RemoteAddr)
-		reply(w, http.StatusUnauthorized, problem{"Wrong user name or password."})
+		refuse(w, http.StatusUnauthorized, "Wrong user name or password.")
 	default:
 		setCookie(w, r, s.auth.token(*l), int(loginLast/time.Second))
 		s.log.Info("ui login", "user", p.name, "from", r.RemoteAddr)
-		reply(w, http.StatusOK, session{Authenticated: true, Name: p.name, Write: p.write, Version: version.Version})
+		reply(w, http.StatusOK, session{Authenticated: true, Name: p.name, Write: p.write, Version: version.Version, APIVersions: apiVersions})
 	}
 }
 
@@ -363,8 +384,10 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case p == nil:
-		reply(w, http.StatusUnauthorized, problem{"Sign in first."})
+		unknownPerson(w, r)
 		return
+	case p.token:
+		err = &refusal{http.StatusForbidden, "Passwords can't be changed with an API token."}
 	default:
 		err = input(r, &in)
 	}
@@ -410,7 +433,7 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 func (s *server) tooMany(w http.ResponseWriter, retry time.Duration) {
 	secs := strconv.Itoa(int(retry/time.Second) + 1)
 	w.Header().Set("Retry-After", secs)
-	reply(w, http.StatusTooManyRequests, problem{"Too many wrong passwords. Try again in " + secs + " seconds."})
+	refuse(w, http.StatusTooManyRequests, "Too many wrong passwords. Try again in "+secs+" seconds.")
 }
 
 func (s *server) logout(w http.ResponseWriter, r *http.Request) {

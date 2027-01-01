@@ -302,6 +302,9 @@ type (
 		Secret string
 		// Password is for the web UI, and is kept as a hash. The same goes for none.
 		Password string
+		// APIToken is the hash of a new token for the API. With none the user keeps
+		// the one they have.
+		APIToken []byte `msgpack:",omitempty"`
 		// Was is the user's password until now. With it only Password counts, and
 		// of User the key: somebody changes their own.
 		Was string `msgpack:",omitempty"`

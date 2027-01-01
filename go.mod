@@ -15,6 +15,7 @@ require (
 	github.com/shamaton/msgpack/v3 v3.3.1
 	github.com/willscott/go-nfs v0.1.1
 	github.com/willscott/go-nfs-client v0.0.1
+	go.yaml.in/yaml/v3 v3.0.5
 	golang.org/x/sys v0.51.0
 )
 

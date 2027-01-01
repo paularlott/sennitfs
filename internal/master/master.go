@@ -606,6 +606,9 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (rep *meta.Reply,
 	return r, err
 }
 
+// apiLevel is the version since which users have User.API.
+const apiLevel = 10
+
 // newUser encrypts the secret, so that neither the log nor the state has it.
 func (m *Master) newUser(ctx context.Context, c *meta.Command) (*meta.Command, error) {
 	var n meta.NewUser
@@ -622,16 +625,23 @@ func (m *Master) newUser(ctx context.Context, c *meta.Command) (*meta.Command, e
 		return &x, nil
 	}
 	// What isn't given stays as it is.
-	n.User.Secret, n.User.Password = nil, nil
+	n.User.Secret, n.User.Password, n.User.APIToken = nil, nil, nil
 	if err := m.state.View(func(v *meta.View) error {
+		// Masters of the version before would leave it out of what they store.
+		if n.User.API && v.Info().Level < apiLevel {
+			return &meta.Error{Code: meta.Unavailable, Text: "access to the API needs version 0.10 on all masters and chunk servers"}
+		}
 		if u, ok := v.User(n.User.Key); ok {
-			n.User.Secret, n.User.Password = u.Secret, u.Password
+			n.User.Secret, n.User.Password, n.User.APIToken = u.Secret, u.Password, u.APIToken
 		} else if n.Secret == "" {
 			return &meta.Error{Code: meta.Invalid, Text: "a new user needs a secret"}
 		}
 		return nil
 	}); err != nil {
 		return nil, err
+	}
+	if n.APIToken != nil {
+		n.User.APIToken = n.APIToken
 	}
 	if n.Password != "" {
 		var err error

@@ -303,6 +303,11 @@ type User struct {
 	// away.
 	Control bool `msgpack:"ct,omitempty"`
 
+	// API is whether they may use the API of the web UI servers, for what they may
+	// do in the web UI. APIToken is the hash of what they sign in with there.
+	API      bool   `msgpack:"ap,omitempty"`
+	APIToken []byte `msgpack:"ak,omitempty"` // see HashAPIToken
+
 	// Token is only in answers: what the user's token is for, TokenMount or
 	// TokenControl, or "" if there is none.
 	Token string `msgpack:"t,omitempty"`
