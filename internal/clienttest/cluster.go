@@ -140,6 +140,27 @@ func (c *Cluster) FillAll(steps int) (more bool, err error) {
 	}
 }
 
+// DropTrees removes what is in folders that were removed at once, as the active
+// master does, and says in how many steps.
+func (c *Cluster) DropTrees(ctx context.Context) (steps int, err error) {
+	for ; ; steps++ {
+		left, fill := false, []uint64(nil)
+		if err := c.State.View(func(v *meta.View) error { left, fill = v.TreesLeft(); return nil }); err != nil || !left {
+			return steps, err
+		}
+		if len(fill) > 0 {
+			if err := c.filler().Do(ctx, "fill", &meta.Fill{Inos: fill}); err != nil {
+				return steps, err
+			}
+		}
+		cmd := meta.NewCommand("trees-drop", &meta.DropTrees{})
+		r, err := c.hub.Load().Command(ctx, 0, cmd, c.State, func() (*meta.Reply, error) { return c.Apply(cmd) })
+		if err = errors.Join(err, fail(r)); err != nil {
+			return steps, err
+		}
+	}
+}
+
 func fail(r *meta.Reply) error {
 	if r == nil || r.Err == nil {
 		return nil

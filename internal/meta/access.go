@@ -149,6 +149,8 @@ var commands = map[string]access{
 		}
 		return nil
 	})},
+	"remove-tree":   {forFiles, in(func(s *scope, r *RemoveTree) *Error { return s.file(r.Parent, true) })},
+	"trees-drop":    {forMaster, nil},
 	"remove-object": {forFiles, in(func(s *scope, r *RemoveObject) *Error { return s.bucket(r.Bucket, true) })},
 	"mark-object":   {forFiles, in(func(s *scope, r *MarkObject) *Error { return s.bucket(r.Bucket, true) })},
 	"versions-drop": {forPeople, in(func(s *scope, r *DropVersions) *Error { return s.bucket(r.Bucket, true) })},

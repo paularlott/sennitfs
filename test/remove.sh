@@ -70,6 +70,30 @@ c=0; wait $rm || c=$?; ok "rm ends well with a master killed meanwhile" $c 0
 ok "and all is gone" "$(ls -d /mnt/b/five 2>/dev/null)" ""
 ok "the original is all there" "$(find /mnt/b/one | wc -l)" $n
 ok "only that is left" "$(ls /mnt/b)" one
+# The same by sennit remove: at once, and what is in it in the background.
+admin() { /t/sennit "$@" --config /data/dev/admin.toml; }
+files() { admin bucket list | awk 'NR == 1 {at = index($0, "ITEMS")} $1 == "demo" {print substr($0, at) + 0}'; }
+at_once() { # what, folder, files that are left
+	s=$(date +%s.%N); admin remove $2; echo "$1: $(echo "$(date +%s.%N) - $s" | bc) s with the command"
+	t=$(date +%s.%N); for i in $(seq 50); do [ -n "$(ls -d $2 /mnt/b/${2##*/} 2>/dev/null || true)" ] || break; sleep 0.01; done
+	ok "no mount shows it $(echo "$(date +%s.%N) - $t" | bc) s later" "$(ls -d $2 /mnt/b/${2##*/} 2>/dev/null || true)" ""
+	[ -z "${4:-}" ] || $4
+	for i in $(seq 600); do [ "$(files)" = $3 ] && break; sleep 0.1; done
+	ok "all in it is gone after $(echo "$(date +%s.%N) - $s" | bc) s" "$(files)" $3
+}
+/t/sennit clone /mnt/a/one /mnt/a/six >/dev/null; find /mnt/a/six /mnt/b/six | wc -l >/dev/null
+for i in $(seq 300); do had=$(files); sleep 1; [ "$(files)" = "$had" ] && break; done
+left=$((had - n)); echo "$had files and folders in the bucket"
+at_once "sennit remove" /mnt/a/six $left
+/t/sennit clone /mnt/a/one /mnt/a/seven >/dev/null; find /mnt/b/seven -type f -exec cat {} + >/dev/null
+admin snapshot create demo s >/dev/null
+at_once "of what is in a snapshot" /mnt/a/seven $left
+ok "the snapshot has all of it" "$(find /mnt/b/.snapshots/s/seven | wc -l)" $n
+/t/sennit clone /mnt/a/one /mnt/a/eight >/dev/null; find /mnt/b/eight -type f -exec cat {} + >/dev/null
+kill_it() { m=$(admin status 2>/dev/null | awk '$3 == "active" {print $1}'); pkill -9 -f "run --config /data/dev/$m.toml"; echo "killed $m"; }
+for x in m1 m2 m3; do pgrep -f "run --config /data/dev/$x.toml" >/dev/null || /t/sennit run --config /data/dev/$x.toml >>/data/dev/$x.log 2>&1 & done; sleep 4
+at_once "with the active master killed right after" /mnt/a/eight $left kill_it
+ok "the original is all there" "$(find /mnt/b/one | wc -l)" $n
 s=$(date +%s.%N); sync -f /mnt/a; echo "sync after that: $(echo "$(date +%s.%N) - $s" | bc) s"
 umount /mnt/a; mount /mnt/a
 ok "and after mounting again" "$(ls /mnt/a)" one

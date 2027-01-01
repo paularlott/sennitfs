@@ -285,6 +285,8 @@ func snapshotsModel(t *testing.T, seed uint64) {
 		case n < 58:
 			a, b := pick(x.b.Root, Dir), pick(x.b.Root, Dir)
 			x.do("rename", &Rename{FromParent: a.Ino, FromName: name, ToParent: b.Ino, ToName: names[r.IntN(len(names))]}, nil)
+		case n < 60:
+			x.do("remove-tree", &RemoveTree{Parent: pick(x.b.Root, Dir).Ino, Name: name}, nil)
 		case n < 66:
 			d := pick(x.b.Root, Dir)
 			x.do("remove", &Remove{Parent: d.Ino, Name: name, Dir: r.IntN(2) == 0}, nil)
@@ -329,8 +331,10 @@ func snapshotsModel(t *testing.T, seed uint64) {
 				x.must("snapshot-delete", &DeleteSnapshot{Bucket: "demo", Name: s}, nil)
 				delete(want, s)
 			}
-		default:
+		case n < 98:
 			x.must("snapshots-drop", &DropSnapshots{}, nil)
+		default:
+			x.must("trees-drop", &DropTrees{}, nil)
 		}
 		x.check()
 		l := snaps()
@@ -358,9 +362,15 @@ func snapshotsModel(t *testing.T, seed uint64) {
 	for some := true; some; x.view(func(v *View) { some = v.Dropping() }) {
 		x.must("snapshots-drop", &DropSnapshots{}, nil)
 	}
+	for some := true; some; x.view(func(v *View) { some, _ = v.TreesLeft() }) {
+		x.must("trees-drop", &DropTrees{}, nil)
+	}
 	x.check()
 	x.view(func(v *View) {
 		for _, i := range all[Inode](v, kInode) {
+			if i.Kind == Dir && i.Parent == 0 && i.Ino != x.b.Root && i.Snap == 0 {
+				t.Fatalf("removed folder %+v is left", i)
+			}
 			if i.Snap == InSnapshot {
 				t.Fatalf("%+v is left", i)
 			}

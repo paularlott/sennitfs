@@ -30,6 +30,7 @@ var sendCommand = &cli.Command{
 		&cli.StringFlag{Name: "to-key-file", Usage: "file with a key or token of the other cluster"},
 		&cli.StringFlag{Name: "to-config", Usage: "configuration file with the masters and key of the other cluster, instead of the two flags above"},
 		&cli.StringFlag{Name: "keep", Usage: "create a snapshot there afterwards, and keep it this long, like 30d"},
+		&cli.StringFlag{Name: "chown", Usage: "set this owner and group on everything there: 33:33, www-data:www-data, 33 for only the owner or :33 for only the group. Names are looked up on this machine"},
 		&cli.BoolFlag{Name: "replace", Usage: "allow sending to a folder that has other files in it. Files that aren't in FROM are deleted"},
 		&cli.BoolFlag{Name: "all", Usage: "compare all files by size and time"},
 		&cli.BoolFlag{Name: "verbose", Aliases: []string{"v"}, Usage: "show each file and folder"},
@@ -75,6 +76,9 @@ var sendCommand = &cli.Command{
 			if o.Keep, err = meta.ParseSpan(s); err != nil {
 				return fmt.Errorf("--keep: %w", err)
 			}
+		}
+		if o.UID, o.GID, err = owners(cmd.GetString("chown")); err != nil {
+			return err
 		}
 		if cmd.GetBool("verbose") {
 			var mu sync.Mutex

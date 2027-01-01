@@ -17,6 +17,7 @@ sennit send photos: photos-copy: --to-masters backup1=10.1.0.1:7700 --to-key-fil
 | Nothing in it | `sennit send photos: photos-copy:` | Everything is sent |
 | The result of the last send | Run the same command again | Only what changed since then is checked and sent |
 | Other files | Add `--replace` | `TO` becomes the same as `FROM`. Files with the same size and time stay, others are sent, and **files that aren't in `FROM` are deleted** |
+| The result of the last send, with another `--chown` | Run it with the new `--chown`, or without | All is compared, and owners are corrected. Content isn't sent again |
 | Changes that somebody made there | Add `--all` | `TO` becomes the same as `FROM` again, in the same way |
 
 To add files to a bucket and leave its other files alone, send to a folder in the bucket: `photos-copy:from-home`. Nothing outside that folder is changed.
@@ -25,10 +26,20 @@ To add files to a bucket and leave its other files alone, send to a folder in th
 
 1. It creates a snapshot and asks the masters what differs from the snapshot that was sent before. It doesn't scan any folders.
 2. It sends new and changed files as a whole. For files over 8 MB with few changes, it only reads the changed parts.
-3. **Only content that the other cluster doesn't have is sent over the network.** The command first asks the other cluster about each chunk, except for chunks up to 64 KB, which are quicker to send than to ask about. So a renamed file, or a bucket that was filled with the same files in another way, needs almost no traffic. This only works if both clusters use the same chunk size.
-4. It renames and deletes files, and sets owners, modes and times. After that, `TO` is the same as the snapshot.
+3. **Only content that the other cluster doesn't have is sent over the network.** The command first asks the other cluster about each chunk, except for chunks up to 64 KB, which are quicker to send than to ask about. So a renamed file, or a bucket that was filled with the same files in another way, needs almost no traffic. This only works if both buckets have the same [chunk size](buckets.md#chunk-size). With different sizes everything still arrives correctly, but the content of each new or changed file is sent, even if it is stored there already.
+4. It renames and deletes files, and sets owners, modes and times. After that, `TO` is the same as the snapshot, except for owners set with `--chown`.
 
 **If the command is interrupted, run it again:** it continues from what has already arrived.
+
+## Another owner
+
+Owner and group are kept as numbers. If the other cluster uses others, set them for everything that is sent:
+
+```bash
+sennit send site: site: --to-config other.toml --chown 33:33
+```
+
+Use `33` for only the owner, or `:33` for only the group. Names such as `www-data:www-data` also work, and are looked up on the machine that runs the command. Use the same `--chown` each time: without it, the next send sets the original owners again.
 
 ## Good to know
 

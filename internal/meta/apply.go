@@ -49,6 +49,8 @@ var ops = map[string]struct {
 	"put-object":        {op(putObject), false},
 	"remove":            {op(remove), false},
 	"remove-many":       {op(removeMany), false},
+	"remove-tree":       {op(removeTree), false},
+	"trees-drop":        {op(dropTrees), true},
 	"remove-object":     {op(removeObject), false},
 	"mark-object":       {op(markObject), false},
 	"versions-drop":     {op(dropVersions), false},

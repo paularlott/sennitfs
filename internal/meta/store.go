@@ -49,6 +49,7 @@ const (
 	kSnapshot  = 'z' // bucket id8 name -> Snapshot
 	kSnapDir   = 'Z' // ino8 of a bucket's root -> ino8 name: the folder with its snapshots
 	kDrop      = 'D' // ino8 -> nothing: folders of deleted snapshots
+	kTree      = 'T' // ino8 -> nothing: removed folders with what is in them: see removetree.go
 )
 
 // tx is one entry's changes. They are kept aside until it has succeeded, so an

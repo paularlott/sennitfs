@@ -33,3 +33,7 @@ sennit clone --chown 33:33 --exclude .git --exclude '*.log' /mnt/latest /mnt/3.2
 - **Root** keeps the uid and gid of every file and folder, and so does a key. `--chown USER:GROUP` sets another owner and group on the whole copy: `33:33`, `www-data:www-data`, or only one of the two with `33` or `:33`. In a container, this applies to root with the capabilities `CAP_CHOWN`, `CAP_DAC_OVERRIDE` and `CAP_FOWNER`, but not in a user namespace of its own.
 - **If something else is mounted inside one of the folders**, such as a read-only `conf` in a container, the command refuses to run, because the copy would bypass that mount. Leave that folder out with `--exclude`, and the command works.
 - Any path without a bucket and a colon is a path on this machine.
+
+## To another bucket
+
+`sennit clone site: site-test:` also works between two buckets, file by file, so it takes longer than within one. If both have the same [chunk size](buckets.md#chunk-size), the files share their content and nothing is copied. **If the chunk sizes differ, the content is read and stored again** in chunks of the new size. That takes as long as an ordinary copy, and the space is used twice.

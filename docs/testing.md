@@ -307,6 +307,19 @@ The table shows one run each. A real network has less delay than this, so the ga
 
 Tests also cover a machine that is cut off while it removes files (it doesn't remove what others wrote meanwhile), lost answers, names that are used again, and random removing by two clients while masters change. The rules were broken one at a time (`test/mutate-holds.sh`), and the tests noticed.
 
+### All at once (0.11)
+
+The same script, run on 2 January 2027, also times `sennit remove`, for 21,000 files in 3,161 folders. Times are in seconds, lower is better, from one run:
+
+| | Until the folder is gone | Until all in it is deleted |
+| --- | --- | --- |
+| `rm -rf` | 2.6 to 3.0 | the same |
+| `sennit remove` | **0.06** | 1.1, in the background |
+| The same, for a folder that is also in a snapshot | 0.11 | 2.7 |
+| The same, with the active master killed right after | 0.08 | 5.1 |
+
+Another mount no longer showed the folder 0.02 to 0.03 s later. The snapshot still had all files. Tests also cover open files, files with a second name elsewhere, clones that are still being filled, a bucket that is deleted right after, and random changes with snapshots and clones.
+
 ## The rest
 
 `go vet` is clean, and all unit tests pass with the race detector. The web UI was tried in one browser against a running cluster: sign-in, overview, buckets and users were looked at. Making changes in the web UI was tested against the cluster in memory, not by hand on a running one. The new look was checked in light and dark mode and at a phone's width with made-up figures (`go run ./internal/ui/demo`). Its counters were checked on a real cluster: for 300 MB written with 3 copies and read once, they showed 600 MB written, 300 copied and 300 read.

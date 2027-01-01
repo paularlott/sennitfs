@@ -98,7 +98,7 @@ func TestSpace(t *testing.T) {
 
 // Everything that frees something is done while the masters lack room.
 func TestGrows(t *testing.T) {
-	for _, op := range []string{"remove", "remove-many", "remove-object", "bucket-delete", "snapshot-delete", "snapshots-drop", "discard", "upload-end", "truncate",
+	for _, op := range []string{"remove", "remove-many", "remove-tree", "trees-drop", "remove-object", "bucket-delete", "snapshot-delete", "snapshots-drop", "discard", "upload-end", "truncate",
 		"purge", "condemn", "condemn-unused", "condemn-leftovers", "deleted", "copies-add", "copies-lose", "journal-seal", "journal-taken", "session-open",
 		"session-renew", "session-end", "unlock", "server-put", "init"} {
 		if meta.Grows(op) {

@@ -562,6 +562,10 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (rep *meta.Reply,
 		}
 		c = x
 		defer func() { done(rep) }()
+	case "remove-tree":
+		if t.level() < treeLevel { // masters of the version before don't know it
+			return nil, &meta.Error{Code: meta.Unavailable, Text: "removing a folder at once needs version 0.11 on all masters and chunk servers"}
+		}
 	case "server-forget":
 		var f meta.ForgetServer
 		if err := meta.Decode(c.Body, &f); err != nil {
@@ -616,6 +620,9 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (rep *meta.Reply,
 	}
 	return r, err
 }
+
+// treeLevel is the version since which there is "remove-tree".
+const treeLevel = 11
 
 // apiLevel is the version since which users have User.API.
 const apiLevel = 10

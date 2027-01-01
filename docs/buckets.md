@@ -52,7 +52,23 @@ sennit bucket set media --copies 3 --write-copies 3
 
 ## Chunk size
 
-**`--chunk-size`** sets the size of the chunks that the files of a new bucket are split into, from 4KiB to 4MiB. It can't be changed later. Over S3, use the header `x-sennitfs-chunk-size`, in bytes. The default, 1 MiB, is right for ordinary files. Use 64KiB for virtual disks and large databases: small changes in scattered places then write far less to the disks. In return, large files are written about half as fast, and need 16 times as much metadata. See [databases and virtual machines](databases.md).
+**`--chunk-size`** sets the size of the chunks that the files of a new bucket are split into, from 4KiB to 4MiB. It can't be changed later, but you can [clone](clone.md) the files to a new bucket with another size. Over S3, use the header `x-sennitfs-chunk-size`, in bytes. The default, 1 MiB, is right for ordinary files. Use 64KiB for virtual disks and large databases: small changes in scattered places then write far less to the disks. In return, large files are written about half as fast, and need 16 times as much metadata. See [databases and virtual machines](databases.md).
+
+## Deleting a large folder
+
+```bash
+sennit remove site:releases/2026-11
+```
+
+`rm -rf` tells the masters about each file. `sennit remove` only tells them about the folder, which is gone immediately, however large it is. The masters then delete what was in it in the background.
+
+- **It doesn't ask first.** Only a [snapshot](snapshots.md) can bring the folder back.
+- **You need a [key](keys.md)** for `admin` or `mount`, the cluster key, or a [user's token](users.md) that can write to the bucket. File permissions aren't checked.
+- **In a mount on Linux,** you can also give the path there: `sennit remove /mnt/site/releases/2026-11`. Other mounts can still show the folder for a moment.
+- **Quota and space:** the files stop counting towards the quota as they are deleted, within seconds for some ten thousand files. Their space on the disks is free after about an hour and a half, as with `rm`.
+- **In buckets with [object lock](versions.md)** it is refused. Use `rm -rf` on a mount there.
+- **It can't delete a whole bucket,** only a folder or file in it.
+- **All masters and chunk servers need version 0.11.**
 
 ## Quota
 

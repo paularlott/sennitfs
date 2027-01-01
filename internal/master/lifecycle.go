@@ -83,5 +83,8 @@ func (t *term) asClient(op string, body, out any) error {
 	if r.Err != nil {
 		return r.Err
 	}
+	if out == nil {
+		return nil
+	}
 	return meta.Decode(r.Body, out)
 }

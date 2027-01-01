@@ -251,6 +251,11 @@ func (c *Client) Remove(ctx context.Context, parent uint64, name string, dir boo
 	return err
 }
 
+// RemoveTree removes a folder with all in it at once. What is in it goes later.
+func (c *Client) RemoveTree(ctx context.Context, parent, ino uint64, name string) error {
+	return c.Do(ctx, "remove-tree", &meta.RemoveTree{Parent: parent, Name: name, Ino: ino}, nil)
+}
+
 func (c *Client) RemoveObject(ctx context.Context, r *meta.RemoveObject) error {
 	return c.Do(ctx, "remove-object", r, nil)
 }

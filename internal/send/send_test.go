@@ -197,6 +197,84 @@ func TestSend(t *testing.T) {
 	}
 }
 
+// With another owner all there has that one, also when it is only asked for later,
+// and when that run is cut off.
+func TestSendOwner(t *testing.T) {
+	a, b := newSide(t, 4096), newSide(t, 65536)
+	a.make("d", meta.Dir, "")
+	a.make("d/x", meta.Dir, "")
+	a.make("d/x/link", meta.Symlink, "f")
+	for n := range 60 {
+		a.write(a.make(fmt.Sprintf("d/x/f%d", n), meta.File, "").Ino, 0, []byte("hello"))
+	}
+	uid, gid := uint32(33), uint32(34)
+	with := send.Options{UID: &uid, GID: &gid}
+	run := func(o send.Options) (*send.Result, error) {
+		return send.Send(t.Context(), a.s, b.s, "demo/d", "demo/to", o)
+	}
+	owned := func(what string, u, g *uint32) {
+		t.Helper()
+		var walk func(from, to string)
+		walk = func(from, to string) {
+			x, y := a.at(from), b.at(to)
+			wu, wg := x.UID, x.GID
+			if u != nil {
+				wu = *u
+			}
+			if g != nil {
+				wg = *g
+			}
+			if y == nil || y.UID != wu || y.GID != wg || y.Mode != x.Mode {
+				t.Fatalf("%s: %s is %+v, not of %d:%d", what, to, y, wu, wg)
+			}
+			if x.Kind == meta.Dir {
+				l, err := a.s.ReadDir(t.Context(), x.Ino, "", 1000)
+				a.must(err)
+				for _, i := range l.List {
+					walk(from+"/"+i.Name, to+"/"+i.Name)
+				}
+			}
+		}
+		walk("d", "to")
+	}
+	_, err := run(send.Options{})
+	a.must(err)
+	owned("as in the source", nil, nil)
+	b.fails.Store(0)
+	n := atomic.Int64{}
+	was := b.c.Fail
+	b.c.Fail = func(what string) error {
+		if what == "command:setattr" && n.Add(1) == 20 {
+			return &meta.Error{Code: meta.Internal, Text: "made to fail"}
+		}
+		return was(what)
+	}
+	if _, err := run(with); err == nil {
+		t.Error("it wasn't cut off")
+	}
+	r, err := run(with)
+	a.must(err)
+	owned("asked for later", &uid, &gid)
+	if r.Files > 0 || r.Bytes > 0 {
+		t.Errorf("content was sent again: %+v", r)
+	}
+	a.write(a.make("d/new", meta.File, "").Ino, 0, []byte("new"))
+	a.write(a.at("d/x/f3").Ino, 0, []byte("changed"))
+	r, err = run(with)
+	a.must(err)
+	if r.Whole || r.Files != 2 {
+		t.Errorf("after a change: %+v", r)
+	}
+	owned("after a change", &uid, &gid)
+	_, err = run(send.Options{GID: &gid})
+	a.must(err)
+	owned("only the group", nil, &gid)
+	_, err = run(send.Options{})
+	a.must(err)
+	owned("as in the source again", nil, nil)
+	same(t, a.all("d"), b.all("to"))
+}
+
 // What the other side has already isn't sent to it, however it came there. Only
 // chunks of up to 64 KB are, as sending one is no slower than asking.
 func TestSendsOnlyMissingChunks(t *testing.T) {

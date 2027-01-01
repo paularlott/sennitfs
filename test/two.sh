@@ -73,6 +73,24 @@ equal site/small other/small
 has "  which stay" "mine" rc cat b:other/keep/mine.txt
 has "with --keep there is a snapshot" "send_20" sh -c "'$s' send $to site: empty: --keep 7d --config $tmp/a/admin.toml && '$s' snapshot list empty --config $tmp/b/admin.toml"
 
+b bucket create --chunk-size 64KiB fine >/dev/null
+# owners BUCKET: each uid:gid that its files have
+owners() { rc lsjson -R -M --files-only "b:$1" | grep -oE '"(uid|gid)":"[0-9]+"' | sort | uniq -c | awk '{print $2 "x" $1}' | tr -d '"' | tr '\n' ' '; }
+has "to chunks of another size, with another owner" "204 files" a send $to site: fine: --chown 33:34
+equal site fine
+has "  which all have" "gid:34x204 uid:33x204" owners fine
+has "  another owner later sends no content" "^all compared: 0 files.* 0 B read" a send $to site: fine: --chown 35
+has "  and is what all have" "uid:35x204" owners fine
+echo "-- clone and remove"
+a bucket create --chunk-size 64KiB fine >/dev/null
+has "a clone in chunks of another size" "204 files" a clone site: fine:
+if out=$(rc check a:site a:fine --download 2>&1); then ok "  all files are the same"; else fail "  all files are the same"; fi
+has "a folder removed at once" "deleted fine:small" a remove fine:small
+has "  is gone" "^0$" sh -c "rclone --config $tmp/rc lsf a:fine | grep -c small || true"
+has "  and only that" "5" sh -c "rclone --config $tmp/rc lsf a:fine/photos | grep -c jpg"
+no "a whole bucket isn't removed" "whole bucket" a remove fine:
+no "nor what isn't there" "isn't there" a remove fine:small
+
 echo "-- snapshots"
 a snapshot create site fixed >/dev/null
 rc check a:site "a:site/.snapshots/fixed" --download >/dev/null 2>&1 && ok "a snapshot has all" || { out=; fail "a snapshot has all"; }

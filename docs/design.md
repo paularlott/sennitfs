@@ -190,6 +190,8 @@ Folder entries are stored in the order S3 wants (`a-b` before `a/`), so listing 
 
 Renaming between buckets is refused on NFS (`EXDEV`), and `mv` then copies.
 
+**Removing a folder at once** (`sennit remove`) takes its name away in one entry, and notes the folder. The active master then removes what is in it, up to 500 items in each entry, in the same way as `rm` would. So open files stay readable for their hour, and files with another name elsewhere stay. If a snapshot or clone still has to copy its list of files from such a folder, that is done first. A bucket with object lock refuses this, as locked files would have to be found before the folder loses its name.
+
 ### Names
 
 Names are **case sensitive** and kept as they were given: `Photo.jpg` and `photo.jpg` are two files, through a mount, NFS and S3 alike. Names are compared byte for byte, so two ways of writing the same accented letter in Unicode are two names as well. A name has 1 to 255 bytes, without `/` and the zero byte. Any other byte is allowed, but S3 accepts only UTF-8.

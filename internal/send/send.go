@@ -32,6 +32,8 @@ type Options struct {
 	Replace bool
 	// All compares all with what is there by size and time, not only what changed.
 	All bool
+	// UID and GID are of all that is there, nil for as in the source.
+	UID, GID *uint32
 	// Keep has a snapshot made of what was sent to, for so long.
 	Keep time.Duration
 	// Say is called for each thing that is sent or deleted, by several at once.
@@ -59,6 +61,38 @@ type mark struct {
 	From string   `json:"from"` // the bucket and folder
 	Of   []string `json:"of"`   // snapshots, more than one if some weren't finished
 	Part bool     `json:"part"` // the first of all wasn't finished
+	// Owner is what all in it was given: see Options.owner.
+	Owner string `json:"owner,omitempty"`
+}
+
+// owner is for the mark: when it is another than before, all has to be looked at.
+func (o *Options) owner() string {
+	if o.UID == nil && o.GID == nil {
+		return ""
+	}
+	s := ""
+	if o.UID != nil {
+		s = fmt.Sprint(*o.UID)
+	}
+	if s += ":"; o.GID != nil {
+		s += fmt.Sprint(*o.GID)
+	}
+	return s
+}
+
+// owned is what something of the source is to be like there.
+func (s *sender) owned(i *meta.Inode) *meta.Inode {
+	if i == nil || s.o.UID == nil && s.o.GID == nil {
+		return i
+	}
+	x := *i
+	if s.o.UID != nil {
+		x.UID = *s.o.UID
+	}
+	if s.o.GID != nil {
+		x.GID = *s.o.GID
+	}
+	return &x
 }
 
 // theLock is had by who sends to a folder.
@@ -127,7 +161,8 @@ func Send(ctx context.Context, src, dst *client.Client, from, to string, o Optio
 	if err != nil {
 		return nil, err
 	}
-	s.whole = o.All || m.Part || len(was) == 0 || len(was) >= maxOf
+	other := m.Owner != o.owner()
+	s.whole = o.All || m.Part || other || len(was) == 0 || len(was) >= maxOf
 
 	snap, err := s.snapshot(ctx, m.ID)
 	if err != nil {
@@ -136,7 +171,8 @@ func Send(ctx context.Context, src, dst *client.Client, from, to string, o Optio
 	s.new = snap.Name
 	begun := *m
 	begun.Of = append(slices.Clone(was), s.new)
-	begun.Part = m.Part || len(was) == 0
+	begun.Part = m.Part || other || len(was) == 0
+	begun.Owner = o.owner()
 	if at, err = s.save(ctx, at, at.Meta, &begun); err != nil {
 		return nil, fmt.Errorf("the destination: %w", err)
 	}
@@ -170,8 +206,8 @@ func Send(ctx context.Context, src, dst *client.Client, from, to string, o Optio
 	if err != nil {
 		return r, err
 	}
-	done := mark{ID: m.ID, From: m.From, Of: []string{s.new}}
-	if _, err := s.save(ctx, at, d.Itself.Meta, &done, d.Itself); err != nil {
+	done := mark{ID: m.ID, From: m.From, Of: []string{s.new}, Owner: o.owner()}
+	if _, err := s.save(ctx, at, d.Itself.Meta, &done, s.owned(d.Itself)); err != nil {
 		return r, fmt.Errorf("the destination: %w", err)
 	}
 	if o.Keep > 0 {
@@ -357,6 +393,7 @@ func (s *sender) walk(ctx context.Context, p string, from func() (uint64, error)
 		var gone, other []meta.Difference
 		var dirs []meta.Difference
 		for _, x := range d.List {
+			x.New = s.owned(x.New)
 			switch {
 			case x.New == nil:
 				gone = append(gone, x)
@@ -579,6 +616,7 @@ func (s *sender) put(ctx context.Context, x meta.Difference, from func() (uint64
 	if err != nil {
 		return err
 	}
+	is = s.owned(is)
 	if is.Size > bigSize {
 		select {
 		case s.big <- struct{}{}:
