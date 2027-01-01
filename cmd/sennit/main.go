@@ -32,7 +32,7 @@ func newRoot() *cli.Command {
 			devCommand, runCommand, connecting(mountCommand), connecting(statusCommand),
 			connecting(bucketCommand), connecting(snapshotCommand), connecting(cloneCommand), connecting(sendCommand), connecting(promoteCommand),
 			connecting(userCommand), keyCommand,
-			connecting(serverCommand), connecting(masterCommand), connecting(repairCommand), connecting(alertCommand),
+			connecting(serverCommand), connecting(maintenanceCommand), connecting(masterCommand), connecting(repairCommand), connecting(alertCommand),
 			versionCommand, cli.GenerateCompletionCommand(),
 		},
 	}

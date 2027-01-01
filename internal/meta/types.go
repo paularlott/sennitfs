@@ -421,6 +421,9 @@ type Info struct {
 	Level int `msgpack:"lv,omitempty"`
 	// LastVersion is the last id that was given to a version of an object.
 	LastVersion uint64 `msgpack:"xv,omitempty"`
+	// Maintenance: disks aren't evened out. All else goes on, new copies for
+	// what is down too.
+	Maintenance bool `msgpack:"mt,omitempty"`
 }
 
 // Timing is how long things take to be given up. It is kept in the state, so all

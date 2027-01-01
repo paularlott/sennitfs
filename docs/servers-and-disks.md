@@ -1,6 +1,6 @@
 # Servers and disks
 
-Add a chunk server or a disk, or change a disk's limit, and chunks move by themselves until all disks are about equally full for their size. `sennit status` shows how much is left, and so does the web UI. SSDs and hard drives in one cluster need [tags](tags-and-archiving.md), or chunks go on any of them: [adding a hard drive](tags-and-archiving.md#adding-a-hard-drive).
+Add a chunk server or a disk, or change a disk's limit, and chunks move by themselves until all disks are about equally full for their size. `sennit status` shows how much is left, and so does the web UI. SSDs and hard drives in one cluster need [tags](tags-and-archiving.md), or chunks go on any of them: [how to add a disk](change-disks-and-servers.md#add-a-disk).
 
 ```bash
 sennit server drain node2 /mnt/ssd1   # empty one disk, or leave out the folder for the whole server
@@ -12,18 +12,7 @@ By themselves chunks only move once a disk is 5 points from the average. `server
 
 `drain` asks first; `--yes` skips that, for scripts. In `[master]`: `balance_percent` (5) is how far from the average a disk may be before chunks move, `balance_mbps` (50) how fast they move, and `no_balance = true` switches it off.
 
-### Taking a disk or a server away
-
-While all is used, and without losing a copy on the way:
-
-1. **Empty it:** `sennit server drain node2 /mnt/hdd1`, or without the folder for the whole server. Nothing new is put there.
-2. **Wait** until `sennit status` says `nothing there is needed any more, can be taken away`.
-3. **Disk:** take it out of `disks` in the configuration and restart SennitFS on that machine. It is gone from the list then, and can be unmounted. **Server:** stop it, and `sennit server forget NAME`.
-
-- **The others need room for it**, on as many machines as there are copies. What has nowhere to go stays, and `status` says so. A machine's only disk can't be emptied if all machines are needed.
-- **If the last disk with a tag goes**, buckets whose rule asks for that tag go on working: their chunks are on other disks, counted as "at the wrong place". Give those buckets another rule, or add such a disk later, and they move there by themselves.
-- **To change your mind**, or when the same disk comes back later: `sennit server undrain node2 /mnt/hdd1`. That it was being emptied is remembered, and so are its tags.
-- **To only use less of a disk,** give a limit, `"/mnt/ssd1=100GB"`, and restart. If more is there already, chunks move to other disks.
+**To add, remove or replace a disk or a chunk server**, step by step, and to stop evening out while you work: [how to](change-disks-and-servers.md).
 
 ## When it is full
 
@@ -45,7 +34,7 @@ A cluster is full when fewer servers have room than a chunk needs to be written 
 ## When something breaks
 
 - **A chunk server is down:** reading and writing go on. After 5 minutes (`down_wait` in `[master]`) its chunks get new copies elsewhere. If it comes back, copies too many are removed later.
-- **A disk died:** the same. Put in a new one with the same folder, and start the chunk server once with `--accept-new-disks`. Without that it refuses to start with an empty folder, which may be a disk that wasn't mounted.
+- **A disk died:** the same. [How to replace it](change-disks-and-servers.md#replace-a-disk).
 - **All machines lost power:** the cluster starts by itself once every master is back. If one never will be, start the others once with `--trust-master-data`.
 - **A master:** see [masters](masters.md). **All of them:** see [backup](backup.md).
 - **Files that can't be read** as all copies are gone: `sennit repair damaged` lists them. A file whose last changes are only on chunk servers that won't come back is named by `status`; `sennit repair give-up-journal` uses it as it was last saved.

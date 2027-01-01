@@ -219,6 +219,7 @@ var commands = map[string]access{
 	"user-delete":     {forPeople, nil},
 	"server-drain":    {forPeople, nil},
 	"server-tag":      {forPeople, nil},
+	"maintenance":     {forPeople, nil},
 	"journal-give-up": {forPeople, nil}, // which isn't put in the log as such
 	"server-forget":   {forPeople, nil}, // the master looks first whether it may be
 

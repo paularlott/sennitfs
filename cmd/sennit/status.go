@@ -128,6 +128,8 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 	}
 	b := s.Balance
 	switch {
+	case s.Info.Maintenance && !b.Moving:
+		fmt.Fprintln(w, "evening out disks\tstopped for maintenance. To go on: sennit maintenance off")
 	case b.Off && !b.Moving:
 		fmt.Fprintln(w, "evening out disks\tswitched off")
 	case b.Moving:

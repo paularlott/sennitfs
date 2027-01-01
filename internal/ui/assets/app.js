@@ -597,7 +597,8 @@ document.addEventListener('alpine:init', () => {
     // Chunks on their way between disks, and disks being emptied.
     movingText() {
       const b = this.status.balance;
-      const t = b.moving ? ['Moving chunks to even out disks, about ' + this.bytes(b.left) + ' left.'] : [];
+      const t = b.maintenance ? ['Maintenance: disks are not evened out until you end it.'] : [];
+      if (b.moving) t.push('Moving chunks to even out disks, about ' + this.bytes(b.left) + ' left.');
       for (const d of b.drains) {
         const what = d.server + (d.disk ? ' ' + d.disk : '');
         t.push('Draining ' + what + ': ' + (!d.known ? 'being counted.' : d.left ? this.number(d.left) + ' chunks left' + (d.copied ? ', all copied elsewhere, being deleted here.' : '.') : 'nothing there is needed any more, can be taken away.'));
@@ -663,6 +664,17 @@ document.addEventListener('alpine:init', () => {
         text: drain ? 'Its chunks are copied to other servers and no new ones are put on it. This moves data over the network.'
           : 'New chunks can be put on it again.',
         ok: drain ? 'Drain' : 'Stop draining',
+      });
+    },
+
+    askMaintenance() {
+      const on = !this.status.balance.maintenance;
+      this.open({
+        kind: 'maintenance', target: on, danger: false,
+        title: on ? 'Begin maintenance?' : 'End maintenance?',
+        text: on ? 'Disks are not evened out until you end it. All else goes on: what is being drained is emptied, and a disk or server that stays down gets its copies made elsewhere.'
+          : 'Disks are evened out again where they differ much.',
+        ok: on ? 'Begin' : 'End',
       });
     },
 
@@ -1415,6 +1427,9 @@ document.addEventListener('alpine:init', () => {
         if (kind === 'drain') {
           await this.api('POST', 'api/servers/' + encodeURIComponent(target.id) + '/drain', { drain: target.drain, disk: target.disk || '' });
           this.notice = (target.name || target.id) + (target.drain ? ' is being drained.' : ' is no longer draining.');
+        } else if (kind === 'maintenance') {
+          await this.api('POST', 'api/maintenance', { on: target });
+          this.notice = target ? 'The cluster is in maintenance.' : 'Maintenance is over.';
         } else if (kind === 'balance') {
           await this.api('POST', 'api/balance', { on: target });
           this.notice = target ? 'The disks are being balanced.' : 'Balancing is stopped.';
@@ -1452,7 +1467,7 @@ document.addEventListener('alpine:init', () => {
           this.showSecret({ title: 'New token', token: made.token });
         }
       });
-      if (kind === 'drain' || kind === 'balance' || kind === 'tags') this.poll();
+      if (kind === 'drain' || kind === 'maintenance' || kind === 'balance' || kind === 'tags') this.poll();
       else if (kind === 'file' || kind === 'folder') this.loadFiles();
       else if (kind === 'snapshot' || kind === 'unsnapshot') this.loadSnapshots();
       else if (kind === 'versions') this.loadSettings();

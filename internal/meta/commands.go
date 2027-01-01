@@ -509,6 +509,10 @@ type (
 		// Disk, by id or folder, to drain only that one.
 		Disk string `msgpack:"k,omitempty"`
 	}
+	// SetMaintenance stops evening out the disks, until it is over.
+	SetMaintenance struct {
+		On bool `msgpack:"o"`
+	}
 	// TagServer gives tags to a server, or to one of its disks, by id or folder.
 	TagServer struct {
 		ID     string   `msgpack:"i"`

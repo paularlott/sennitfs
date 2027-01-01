@@ -167,6 +167,7 @@ func (s *server) handler() http.Handler {
 	api("POST /api/servers/{id}/drain", s.drain)
 	api("POST /api/servers/{id}/tags", s.tag)
 	api("POST /api/balance", s.balance)
+	api("POST /api/maintenance", s.maintenance)
 
 	return secured(csrf(mux))
 }

@@ -362,6 +362,11 @@ func (c *Client) Balance(ctx context.Context, on bool) error {
 	return err
 }
 
+// Maintenance stops evening out the disks, until it is over.
+func (c *Client) Maintenance(ctx context.Context, on bool) error {
+	return c.Do(ctx, "maintenance", &meta.SetMaintenance{On: on}, nil)
+}
+
 // DrainDisk empties one disk, by its folder or id, or takes it into use again.
 func (c *Client) DrainDisk(ctx context.Context, server, disk string, drain bool) error {
 	return c.Do(ctx, "server-drain", &meta.DrainServer{ID: server, Disk: disk, Drain: drain}, nil)

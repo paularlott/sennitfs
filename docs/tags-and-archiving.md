@@ -66,27 +66,7 @@ sennit server tag node2 /mnt/hdd1 hdd
 - **A bucket without tags uses all disks, and in time mostly the emptiest**, which are often the large hard drives: with SSDs 7% full and new hard drives, all of a test bucket was on the hard drives after some minutes. So before the first hard drive is added, give the SSDs their tag and the buckets that should stay there `--copies "2 ssd"`: `sennit bucket set NAME --copies "2 ssd"`.
 - **Writing to hard drives** isn't slow for large files. Reading many small ones is, as a hard drive finds some 100 places a second.
 
-### Adding a hard drive
-
-Make one filesystem on it, and mount it by its UUID. ext4 is what SennitFS was tested on. `-m 0` keeps nothing back for root, which SennitFS can't use, and `-i 65536` makes fewer of the records for files, as it has few large ones. **This erases the disk:**
-
-```bash
-mkfs.ext4 -L sennit-hdd -m 0 -i 65536 /dev/sdX
-```
-
-```bash
-# /etc/fstab, with the UUID that "blkid /dev/sdX" shows
-UUID=... /mnt/hdd1 ext4 defaults,noatime,nofail,x-systemd.device-timeout=10s 0 2
-```
-
-```bash
-mkdir -p /mnt/hdd1 && mount /mnt/hdd1 && chown sennit: /mnt/hdd1   # the user the service runs as
-```
-
-Add it to `disks` in `[chunks]`, restart SennitFS on that machine, wait until `sennit status` is well, and give it its tag.
-
-- **`nofail` lets the machine start without the drive.** The chunk server then reports that disk as failed and goes on with the others. It writes nothing into the empty folder, as that belongs to root: do the `chown` only while the drive is mounted.
-- **USB drives work**, but a cable that comes loose is a failed disk. After 5 minutes the chunks are copied elsewhere.
+**To add a hard drive:** [how to](change-disks-and-servers.md#add-a-disk).
 
 ## Racks, rooms and sites
 

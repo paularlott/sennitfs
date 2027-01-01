@@ -423,6 +423,7 @@ func TestBalanceLeavesAlone(t *testing.T) {
 		"a server is restarting": func(r *rig) {
 			r.term.live["s2"].seen = time.Now().Add(-time.Minute)
 		},
+		"maintenance":                 func(r *rig) { r.must("maintenance", &meta.SetMaintenance{On: true}) },
 		"a server isn't compared yet": func(r *rig) { r.term.live["s2"].checked = false },
 		"not uneven enough":           func(r *rig) { r.term.m.cfg.Timing.BalancePercent = 70 },
 	} {
@@ -532,7 +533,7 @@ func TestDrainDisk(t *testing.T) {
 	r := newRig(t, 3, 2, 1, 1)
 	other := diskKey{"s1", "s1-d1"}
 	h := r.write(20, d1, d2, d3)
-	r.term.m.cfg.Timing.NoBalance = true // draining goes on
+	r.must("maintenance", &meta.SetMaintenance{On: true}) // draining goes on
 	evening := false
 	drains := func() meta.Drain {
 		var s meta.Status

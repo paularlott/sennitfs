@@ -38,7 +38,7 @@ func TestAllHaveAccess(t *testing.T) {
 		}
 	}
 	// What no gateway or mount may ever ask for, written out once more.
-	for _, name := range strings.Fields("bucket-update versions-drop user-new user-put user-delete server-drain server-forget journal-give-up key-new key-put key-revoke key-allow token-new token-revoke") {
+	for _, name := range strings.Fields("bucket-update versions-drop user-new user-put user-delete server-drain maintenance server-forget journal-give-up key-new key-put key-revoke key-allow token-new token-revoke") {
 		for _, r := range []string{"s3", "nfs", "mount", "chunks"} {
 			if slices.Contains(commands[name].may, r) {
 				t.Errorf("%s may ask for %s", r, name)
@@ -292,7 +292,7 @@ func TestLimitedKey(t *testing.T) {
 			}
 		}
 	}
-	for _, op := range strings.Fields("bucket-create bucket-delete bucket-update bucket-objects versions-drop user-new user-put user-delete server-drain server-forget server-put key-new key-put key-revoke key-allow token-new token-revoke init timing condemn deleted purge nonsense") {
+	for _, op := range strings.Fields("bucket-create bucket-delete bucket-update bucket-objects versions-drop user-new user-put user-delete server-drain maintenance server-forget server-put key-new key-put key-revoke key-allow token-new token-revoke init timing condemn deleted purge nonsense") {
 		try(op, struct{}{}, Denied)
 	}
 	try("remove-object", &RemoveObject{Bucket: "mine", Path: "a", Version: NullVersion, Bypass: true}, Denied)

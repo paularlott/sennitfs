@@ -2,6 +2,7 @@ package master
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -56,7 +57,7 @@ func (t *term) balancing() {
 	var idle string // the signature at which there was nothing to do
 	var until time.Time
 	for sleep(t.ctx, balanceTick) {
-		sig := t.signature()
+		sig := fmt.Sprint(t.signature(), t.still())
 		if sig == idle && time.Now().Before(until) && !t.askedFor() {
 			continue
 		}
@@ -92,6 +93,14 @@ func (t *term) evenNow(on bool) {
 	t.bal.mu.Lock()
 	defer t.bal.mu.Unlock()
 	t.bal.asked = on
+}
+
+// still says whether disks are left as uneven as they get: always, or for
+// maintenance.
+func (t *term) still() bool {
+	off := t.m.cfg.Timing.NoBalance
+	t.view(func(v *meta.View) error { off = off || v.Info().Maintenance; return nil })
+	return off
 }
 
 func (t *term) askedFor() bool {
@@ -233,7 +242,7 @@ func (t *term) even(evening *bool) (moved int, again, walked bool) {
 			drains[diskKey{s.ID, d}] = 0
 		}
 	}
-	asked, off := t.askedFor(), t.m.cfg.Timing.NoBalance
+	asked, off := t.askedFor(), t.still()
 	pl := t.planFrom(p)
 	switch {
 	case off && !asked || !pl.uneven(pl.stop):
@@ -276,6 +285,9 @@ func (t *term) even(evening *bool) (moved int, again, walked bool) {
 			return false
 		}
 		pl, built = t.planFrom(p), time.Now()
+		if off = t.still(); off && !asked {
+			*evening = false
+		}
 		if asked && !t.askedFor() { // stopped
 			*evening = !off && pl.uneven(pl.start)
 		}
@@ -765,7 +777,7 @@ func (t *term) balanced(s *meta.Status) {
 	t.bal.mu.Lock()
 	defer t.bal.mu.Unlock()
 	b := &s.Balance
-	b.Off, b.Asked, b.Moving, b.Left, b.Moved = t.m.cfg.Timing.NoBalance, t.bal.asked, t.bal.moving || t.bal.asked, t.bal.left, t.bal.moved
+	b.Off, b.Asked, b.Moving, b.Left, b.Moved = t.still(), t.bal.asked, t.bal.moving || t.bal.asked, t.bal.left, t.bal.moved
 	for _, x := range s.Servers {
 		add := func(disk, path string) {
 			n, known := t.bal.drains[diskKey{x.ID, disk}]

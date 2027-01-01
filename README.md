@@ -92,6 +92,7 @@ sennit mount --path photos /mnt/photos
 | [Old versions and locked objects](docs/versions.md) | [Web UI](docs/web-ui.md) | |
 | [Copying within the storage](docs/clone.md) | [Monitoring and alerts](docs/monitoring.md) | |
 | [Sending to another cluster](docs/send.md) | [Deleting what is old](docs/lifecycle.md) | |
+| | [How to add, remove and replace disks and servers](docs/change-disks-and-servers.md) | |
 | [Databases and virtual machines](docs/databases.md) | [Bucket policies](docs/policies.md) | |
 | [Command line](docs/cli.md) | [In a container](docs/docker.md) | |
 | [With Ansible](docs/ansible.md) | [Building and releasing](docs/releasing.md) | |

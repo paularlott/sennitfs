@@ -99,6 +99,20 @@ var serverCommand = &cli.Command{
 	},
 }
 
+var maintenanceCommand = &cli.Command{
+	Name: "maintenance", Usage: "Stop evening out the disks while you work on the cluster, and go on after: on or off",
+	Arguments: []cli.Argument{arg("state", "on or off")},
+	Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
+		switch cmd.GetStringArg("state") {
+		case "on":
+			return c.Maintenance(ctx, true)
+		case "off":
+			return c.Maintenance(ctx, false)
+		}
+		return errors.New("on or off?")
+	}),
+}
+
 // tagged is what follows the name of a server: a folder perhaps, and tags. No tag
 // has a slash in it.
 func tagged(cmd *cli.Command) (disk string, tags []string, err error) {

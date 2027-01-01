@@ -86,6 +86,7 @@ var ops = map[string]struct {
 	"server-put":        {op(putServer), true},
 	"server-drain":      {op(drainServer), false},
 	"server-tag":        {op(tagServer), false},
+	"maintenance":       {op(setMaintenance), false},
 	"server-forget":     {op(forgetServer), true},
 	"copies-add":        {op(addCopies), true},
 	"copies-lose":       {op(loseCopies), true},
@@ -250,6 +251,11 @@ func setLevel(t *tx, r *SetLevel) (any, *Error) {
 		panic(storeError{tooOld(r.Level)})
 	}
 	t.info.Level = max(t.info.Level, r.Level)
+	return nil, nil
+}
+
+func setMaintenance(t *tx, r *SetMaintenance) (any, *Error) {
+	t.info.Maintenance = r.On
 	return nil, nil
 }
 

@@ -95,11 +95,13 @@ type (
 		Copied bool   `json:"copied"` // elsewhere, and only to be deleted here
 	}
 	balance struct {
-		Off    bool    `json:"off"`
-		Asked  bool    `json:"asked"`
-		Moving bool    `json:"moving"`
-		Left   uint64  `json:"left"` // bytes
-		Drains []drain `json:"drains"`
+		Off   bool `json:"off"`
+		Asked bool `json:"asked"`
+		// Maintenance: it is stopped until somebody ends that.
+		Maintenance bool    `json:"maintenance"`
+		Moving      bool    `json:"moving"`
+		Left        uint64  `json:"left"` // bytes
+		Drains      []drain `json:"drains"`
 	}
 	overview struct {
 		Alerts  []alert       `json:"alerts"`
@@ -164,7 +166,7 @@ func summarise(st *meta.Status) *overview {
 		Unused: rp.Unused, Misplaced: rp.Misplaced, Sharing: rp.Sharing, Archived: rp.Archived, Waiting: rp.Waiting, Repairing: rp.Repairing, CopiesMade: rp.CopiesMade, CopiesCut: rp.CopiesCut,
 		LostExamples: append([]string{}, rp.LostExamples...)}
 	b := st.Balance
-	o.Balance = balance{Off: b.Off, Asked: b.Asked, Moving: b.Moving, Left: b.Left, Drains: []drain{}}
+	o.Balance = balance{Off: b.Off, Asked: b.Asked, Maintenance: st.Info.Maintenance, Moving: b.Moving, Left: b.Left, Drains: []drain{}}
 	for _, d := range b.Drains {
 		o.Balance.Drains = append(o.Balance.Drains, drain{d.Server, d.Disk, d.Left, d.Known, d.Copied})
 	}
@@ -248,6 +250,10 @@ func summarise(st *meta.Status) *overview {
 		}
 	}
 	for _, m := range st.Members {
+		// Masters and chunk servers have lists of their own.
+		if !slices.ContainsFunc(strings.Split(m.Role, ","), func(r string) bool { return r != "master" && r != "chunks" }) {
+			continue
+		}
 		o.Members = append(o.Members, member{m.ID, m.Role, m.Addr, m.State})
 	}
 	for _, a := range st.Alerts { // in their order
@@ -281,6 +287,27 @@ func (s *server) balance(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	s.log.Info("ui: evening out disks", "on", *in.On)
+	reply(w, http.StatusOK, struct{}{})
+	return nil
+}
+
+// maintenance stops evening out, or lets it go on.
+func (s *server) maintenance(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		On *bool `json:"on"`
+	}
+	if err := input(r, &in); err != nil {
+		return err
+	}
+	if in.On == nil {
+		return bad("on is missing.")
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
+	if err := s.c.Maintenance(ctx, *in.On); err != nil {
+		return err
+	}
+	s.log.Info("ui: maintenance", "on", *in.On)
 	reply(w, http.StatusOK, struct{}{})
 	return nil
 }

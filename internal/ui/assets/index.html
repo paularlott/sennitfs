@@ -168,7 +168,8 @@
         <p x-show="movingText()" x-text="movingText()"></p>
         <section class="card">
           <div class="head"><h2>Chunk servers</h2><span class="dim" x-text="serversText()"></span>
-            <button class="btn push" type="button" x-show="me.write && status.servers.length" :disabled="busy || stale()" @click="askBalance()" x-text="status.balance.asked ? 'Stop balancing' : 'Balance now'"></button></div>
+            <button class="btn push" type="button" x-show="me.write && status.servers.length" :disabled="busy || stale()" @click="askMaintenance()" x-text="status.balance.maintenance ? 'End maintenance' : 'Maintenance'"></button>
+            <button class="btn" type="button" x-show="me.write && status.servers.length" :disabled="busy || stale()" @click="askBalance()" x-text="status.balance.asked ? 'Stop balancing' : 'Balance now'"></button></div>
           <p class="empty" x-show="!status.servers.length">No chunk server has joined. Start one and it appears here.</p>
           <ul class="servers">
             <template x-for="s in status.servers" :key="s.id">
@@ -231,7 +232,7 @@
         </section>
 
         <section class="card" x-show="status.members.length">
-          <div class="head"><h2>Gateways and other members</h2></div>
+          <div class="head"><h2>Gateways</h2></div>
           <table class="tbl stacks">
             <thead><tr><th scope="col">Name</th><th scope="col">Role</th><th scope="col">Address</th><th scope="col">State</th></tr></thead>
             <tbody>
@@ -643,7 +644,8 @@
     </fieldset>
     <label class="row"><input type="checkbox" aria-describedby="u-control" x-model="userForm.control"> Command line: manage the cluster with their token</label>
     <p class="hint" id="u-control" x-text="controlHint()"></p>
-    <label class="row" x-show="userForm.key"><input type="checkbox" x-model="userForm.newSecret"> Make a new S3 secret key. The one before stops working</label>
+    <label class="row" x-show="userForm.key"><input type="checkbox" aria-describedby="u-secret" x-model="userForm.newSecret"> Make a new S3 secret key. The one before stops working</label>
+    <p class="hint" id="u-secret" x-show="userForm.key">S3 programs sign in with the access key and this secret key. Mounts, NFS servers and the command line use the token instead, which stays as it is.</p>
     <details :open="hasIds()" @invalid.capture="showInvalid">
       <summary>User and group ids</summary>
       <div class="stack gap-top">

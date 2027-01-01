@@ -19,7 +19,7 @@ This prints the password. There is no special account: `admin` can be renamed, g
 | Page | What is there |
 | --- | --- |
 | Overview | Is all well, or what is wrong and for how long ([alerts](monitoring.md)), throughput and IOPS now and over the last day, and how many copies are missing |
-| Servers | Chunk servers with their disks: load, how full, tags, drain, balance. Masters and gateways |
+| Servers | Chunk servers with their disks: load, how full, tags, drain, balance, [maintenance](change-disks-and-servers.md). Masters, and the S3, NFS and web UI servers |
 | Buckets | Make and edit them, with their [quota](buckets.md#quota), [versions](versions.md) and [what is deleted when old](lifecycle.md), and for each: its files (upload, download, delete) and [snapshots](snapshots.md) |
 | Users | S3 keys, buckets, web UI access and tokens |
 

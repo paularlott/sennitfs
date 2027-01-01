@@ -26,6 +26,7 @@ var examples = map[string][]string{
 	"user token":             {"sennit user token anna --out anna.token", "sennit user token anna --revoke"},
 	"key create":             {"sennit key create node4 --role chunk --out node4.key", "sennit key create web1 --role mount --bucket site --out web1.key"},
 	"key allow":              {"sennit key allow web1 --bucket site --bucket media"},
+	"maintenance":            {"sennit maintenance on", "sennit maintenance off"},
 	"server drain":           {"sennit server drain node4", "sennit server drain node4 /mnt/disk2"},
 	"server tag":             {"sennit server tag node4 dc=syd", "sennit server tag node4 /mnt/disk2 ssd"},
 	"server untag":           {"sennit server untag node4 /mnt/disk2 ssd"},

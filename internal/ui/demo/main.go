@@ -122,6 +122,7 @@ func (c *cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 	st.Members = []meta.MemberStatus{
 		{ID: "gw1-s3", Role: "s3", Addr: "10.0.0.31:9000", State: "alive"},
 		{ID: "gw1-nfs", Role: "nfs", Addr: "10.0.0.31:2049", State: "alive"},
+		{ID: "s1", Role: "chunks", Addr: "10.0.0.21:7000", State: "alive"}, // has its place above
 	}
 	if c.trouble {
 		st.Masters[2] = meta.MasterStatus{ID: "m3", Addr: "10.0.0.13:7000", Mode: "following", Epoch: 130, LastIndex: 40100, Applied: 40100, SecondsSinceSeen: 734}

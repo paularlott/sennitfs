@@ -514,7 +514,7 @@ var apiCalls = []struct{ method, target string }{
 	{"PUT", "/api/buckets/abc/files?name=x"}, {"POST", "/api/buckets/abc/folders?name=x"}, {"POST", "/api/buckets/abc/restore"}, {"GET", "/api/buckets/abc/snapshots"},
 	{"POST", "/api/buckets/abc/snapshots"}, {"PUT", "/api/buckets/abc/snapshots"}, {"DELETE", "/api/buckets/abc/snapshots/x"},
 	{"DELETE", "/api/buckets/abc/versions"}, {"GET", "/api/buckets/abc/lifecycle"}, {"PUT", "/api/buckets/abc/lifecycle"},
-	{"POST", "/api/users/K/token"}, {"DELETE", "/api/users/K/token"}, {"PATCH", "/api/users/K"}, {"DELETE", "/api/users/K"}, {"POST", "/api/servers/s1/drain"}, {"POST", "/api/servers/s1/tags"}, {"POST", "/api/balance"},
+	{"POST", "/api/users/K/token"}, {"DELETE", "/api/users/K/token"}, {"PATCH", "/api/users/K"}, {"DELETE", "/api/users/K"}, {"POST", "/api/servers/s1/drain"}, {"POST", "/api/servers/s1/tags"}, {"POST", "/api/balance"}, {"POST", "/api/maintenance"},
 }
 
 func TestAuth(t *testing.T) {
@@ -683,6 +683,7 @@ func TestBadRequests(t *testing.T) {
 	r.refused(404, "POST", "/api/servers/s9/drain", `{"drain":true}`)
 	r.refused(400, "POST", "/api/servers/s1/drain", `{}`)
 	r.refused(400, "POST", "/api/balance", `{}`)
+	r.refused(400, "POST", "/api/maintenance", `{}`)
 	if w := r.send("PUT", "/api/buckets", "{}"); w.Code != 405 {
 		t.Error("PUT:", w.Code)
 	}
