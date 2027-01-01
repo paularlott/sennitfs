@@ -6,6 +6,7 @@ With [Task](https://taskfile.dev). `task --list` shows all.
 | --- | --- | --- |
 | `task build` | `bin/sennit` for this machine | no |
 | `task all` | A zip in `bin` for Linux and macOS, amd64 and arm64 each, with the licences of all that is in it | no, but for the time stamp of a signature |
+| `task deb` | [Debian packages](debian.md) in `bin`, for amd64 and arm64. Needs no tool of Debian's. `REVISION=2` for another one of the same version | no |
 | `task notarize-macos` | Has Apple check the signed macOS binaries | to Apple |
 | `task container-local` | A container image for this machine | no |
 | `task container` | Images for amd64 and arm64 | **pushes to Docker Hub** |

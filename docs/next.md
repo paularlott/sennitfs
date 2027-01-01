@@ -8,7 +8,7 @@ Not built, unless it says so.
 2. **A full cluster on real machines.** With small disks in a container it says so at once, loses nothing, and goes on after deleting ([testing](testing.md#full-disks)). On real servers small test disks filled up, and nothing was lost, but making room again wasn't tried there. Large disks that were in use for months may still be different.
 3. **Pulling the plug**, on one machine and on all, and comparing all content after. Killed servers, lost disks and servers, hanging disks, another cluster key and a rescue from a backup were tried on real servers, power cuts only [just below the file system](testing.md#failures-on-real-servers).
 4. **A failed disk replaced**, step by step in the docs, by somebody who hasn't built this.
-5. **Packages:** a `.deb` with a systemd unit, and defaults that suit three small machines. Until then [an Ansible role](ansible.md) installs and upgrades. [Zips, an image and Homebrew](releasing.md) are ready, but nothing is published yet.
+5. **A published release.** [Debian packages](debian.md), zips, an image, Homebrew and [an Ansible role](ansible.md) are [ready](releasing.md), but nothing is published yet. An apt repository, for upgrades with `apt upgrade`, isn't built.
 6. **Samba with real Windows and Mac clients** ([mount](mount.md#windows)).
 
 ## Disks for virtual machines

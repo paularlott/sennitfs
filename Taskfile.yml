@@ -81,6 +81,20 @@ tasks:
       - zip -q -j -X "{{.ZIP}}" "{{.STAGE}}"/*
       - rm -rf "{{.STAGE}}"
 
+  deb:
+    desc: Build the Debian packages for amd64 and arm64 (REVISION=2 for another one of the same version)
+    deps: [licenses]
+    cmds:
+      - rm -f {{.OUTPUT_DIR}}/sennitfs_*.deb
+      - for: [amd64, arm64]
+        cmd: |
+          set -e
+          mkdir -p {{.OUTPUT_DIR}}/stage
+          GOOS=linux GOARCH={{.ITEM}} go build {{.BUILD_FLAGS}} -o {{.OUTPUT_DIR}}/stage/sennit-{{.ITEM}} ./cmd/sennit
+          go run ./scripts/deb -arch {{.ITEM}} -binary {{.OUTPUT_DIR}}/stage/sennit-{{.ITEM}} -licenses {{.OUTPUT_DIR}}/THIRD_PARTY_LICENSES.txt \
+            -revision {{.REVISION | default "1"}} -date "$(git log -1 --format=%ct)" -out {{.OUTPUT_DIR}}
+          rm {{.OUTPUT_DIR}}/stage/sennit-{{.ITEM}}
+
   licenses:
     desc: Collect the licence texts of all that is in the binaries
     cmds:
@@ -122,9 +136,9 @@ tasks:
         fi
 
   checksums:
-    desc: Show the checksums of the zips
+    desc: Show the checksums of the zips and packages
     cmds:
-      - shasum -a 256 {{.OUTPUT_DIR}}/*.zip
+      - shasum -a 256 {{.OUTPUT_DIR}}/*.zip {{.OUTPUT_DIR}}/*.deb
 
   homebrew-formula:
     desc: Write the Homebrew formula to ../homebrew-tap, to be committed there
@@ -177,7 +191,7 @@ tasks:
   clean:
     desc: Remove what the build made
     cmds:
-      - rm -rf {{.OUTPUT_DIR}}/stage {{.OUTPUT_DIR}}/{{.PROJECT_NAME}} {{.OUTPUT_DIR}}/{{.PROJECT_NAME}}_*.zip {{.OUTPUT_DIR}}/THIRD_PARTY_LICENSES.txt
+      - rm -rf {{.OUTPUT_DIR}}/stage {{.OUTPUT_DIR}}/{{.PROJECT_NAME}} {{.OUTPUT_DIR}}/{{.PROJECT_NAME}}_*.zip {{.OUTPUT_DIR}}/sennitfs_*.deb {{.OUTPUT_DIR}}/THIRD_PARTY_LICENSES.txt
 
   release-check:
     desc: Check that this can be released
@@ -198,6 +212,7 @@ tasks:
     cmds:
       - task: release-check
       - task: all
+      - task: deb
       # Before anything is pushed or published, so a rejection stops here.
       - task: notarize-macos
       - task: tag
@@ -215,4 +230,4 @@ tasks:
   create-release:
     internal: true
     cmds:
-      - gh release create v{{.VERSION}} {{.OUTPUT_DIR}}/{{.PROJECT_NAME}}_*.zip --repo {{.REPO}} --verify-tag -t "Release {{.VERSION}}" -n "SennitFS {{.VERSION}}"
+      - gh release create v{{.VERSION}} {{.OUTPUT_DIR}}/{{.PROJECT_NAME}}_*.zip {{.OUTPUT_DIR}}/sennitfs_*.deb --repo {{.REPO}} --verify-tag -t "Release {{.VERSION}}" -n "SennitFS {{.VERSION}}"

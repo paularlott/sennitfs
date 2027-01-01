@@ -1,0 +1,21 @@
+#!/bin/sh
+set -e
+# There is no way back, and no version may be left out: better said before the
+# old program is gone than by one that doesn't start. What counts is the version
+# that last ran, not the package before, which may never have been started.
+had=$(cat /var/lib/sennitfs/version 2>/dev/null || true)
+new=@VERSION@
+if [ "$1" != abort-upgrade ] && [ -n "$had" ]; then
+	major=${had%%.*} minor=${had#*.} next=${new#*.}
+	minor=${minor%%.*} next=${next%%.*}
+	if [ "$major" != "${new%%.*}" ]; then
+		: # the program itself knows
+	elif [ "$minor" -gt "$next" ]; then
+		echo "SennitFS can't go back from $had to $new." >&2
+		exit 1
+	elif [ "$next" -gt $((minor + 1)) ]; then
+		echo "SennitFS $had can't become $new: no version can be left out, so install $major.$((minor + 1)) first and restart it, on all machines." >&2
+		exit 1
+	fi
+fi
+exit 0

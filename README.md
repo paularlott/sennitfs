@@ -70,7 +70,7 @@ mkdir -p /mnt/photos
 sennit mount --path photos /mnt/photos
 ```
 
-**For three machines** it is the same file on each, with its own `name` and addresses, all three in `masters`, and the same key. Then every file is on two of them, and any one can fail. [Getting started](docs/getting-started.md) has that, S3, the web UI and starting it with systemd.
+**For three machines** it is the same file on each, with its own `name` and addresses, all three in `masters`, and the same key. Then every file is on two of them, and any one can fail. [Getting started](docs/getting-started.md) has that, S3, the web UI and starting it with systemd. For Debian and Ubuntu there is [a package](docs/debian.md).
 
 ## How it is built
 

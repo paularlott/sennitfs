@@ -45,6 +45,8 @@ To see a failover, find the active master with `status`, pause its process with 
 
 **Begin with one machine, or with three.** It can grow while it is used. Two are worse than one: nothing can be written when either is down.
 
+**On Debian and Ubuntu** there is [a package](debian.md) with the service in it, which takes the place of steps 1 to 3.
+
 1. **Make the cluster key**, once, on the first machine. It is the root of all other keys, so keep a copy somewhere safe.
 
    ```bash

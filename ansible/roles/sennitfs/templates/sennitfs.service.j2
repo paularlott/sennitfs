@@ -3,10 +3,13 @@
 Description=SennitFS
 After=network-online.target
 Wants=network-online.target
+# It tries again for as long as it takes, such as for an address that isn't there yet.
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/local/bin/sennit run --config /etc/sennitfs/sennit.toml
 Restart=always
+RestartSec=2
 LimitNOFILE=65536
 
 [Install]

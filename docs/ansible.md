@@ -1,6 +1,6 @@
 # With Ansible
 
-The role in [`ansible/roles/sennitfs`](../ansible/roles/sennitfs) installs SennitFS on Linux with systemd, and brings a running cluster to a new version, one machine after another. Copy it into your `roles` folder.
+The role in [`ansible/roles/sennitfs`](../ansible/roles/sennitfs) installs SennitFS on Linux with systemd, and brings a running cluster to a new version, one machine after another. Copy it into your `roles` folder. Use this or the [Debian package](debian.md) on a machine, not both: each has the program and the service at another place.
 
 ```yaml
 # site.yml

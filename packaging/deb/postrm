@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+[ ! -d /run/systemd/system ] || systemctl daemon-reload || true
+if [ "$1" = purge ]; then
+	deb-systemd-helper purge sennitfs.service >/dev/null 2>&1 || true
+	for d in /etc/sennitfs /var/lib/sennitfs; do
+		rmdir $d 2>/dev/null || [ ! -d $d ] || echo "Left alone: $d. It can have the only copy of a key or of files."
+	done
+fi

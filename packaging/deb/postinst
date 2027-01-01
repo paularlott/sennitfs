@@ -1,0 +1,24 @@
+#!/bin/sh
+set -e
+[ "$1" = configure ] || exit 0
+getent group sennit >/dev/null || groupadd --system sennit
+getent passwd sennit >/dev/null || useradd --system --gid sennit --home-dir /var/lib/sennitfs --no-create-home --shell /usr/sbin/nologin sennit
+for d in /etc/sennitfs /var/lib/sennitfs; do
+	[ -d $d ] || install -d -o sennit -g sennit -m 0750 $d
+done
+if deb-systemd-helper --quiet was-enabled sennitfs.service; then
+	deb-systemd-helper enable sennitfs.service >/dev/null
+else
+	deb-systemd-helper update-state sennitfs.service >/dev/null
+fi
+[ ! -d /run/systemd/system ] || systemctl daemon-reload
+for f in /etc/systemd/system/sennitfs.service /usr/local/bin/sennit; do
+	[ ! -e $f ] || echo "Note: $f is still there, from another way of installing, and goes before what is in this package."
+done
+if [ -n "$2" ] && [ -d /run/systemd/system ] && systemctl is-active --quiet sennitfs.service; then
+	# Not by itself: on several machines at once nobody could write meanwhile.
+	echo "SennitFS goes on with the old version until you restart it, one machine after another:"
+	echo "  systemctl restart sennitfs     and go on once \"sennit status\" shows it up again"
+elif [ ! -e /etc/sennitfs/sennit.toml ]; then
+	echo "SennitFS starts once it has /etc/sennitfs/sennit.toml: see /usr/share/doc/sennitfs/examples."
+fi

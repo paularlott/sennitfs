@@ -1,0 +1,30 @@
+# For /etc/sennitfs/sennit.toml. All settings: docs/configuration.md
+#
+#   sennit key cluster > /etc/sennitfs/key     once, for all machines
+#   chmod 600 /etc/sennitfs/key
+#   chown -R sennit: /mnt/ssd1                 each folder in "disks" below, before the start
+#   systemctl restart sennitfs
+#   sennit status --config /etc/sennitfs/sennit.toml
+
+name = "node1"                          # another on each machine
+cluster_key_file = "/etc/sennitfs/key"  # the same key on each with a master
+masters = ["node1=10.0.0.1:7700"]
+# With three machines, the same line on each:
+# masters = ["node1=10.0.0.1:7700", "node2=10.0.0.2:7700", "node3=10.0.0.3:7700"]
+data = "/var/lib/sennitfs"
+listen = "10.0.0.1:7700"                # this machine's address
+
+[master]
+
+[chunks]
+disks = ["/mnt/ssd1"]                   # "/mnt/ssd1=100GB" to use no more than that
+
+# [s3]
+# listen = "10.0.0.1:9000"
+
+# [nfs]
+# listen = "10.0.0.1:2049"
+# allow = ["10.0.0.0/24"]
+
+[ui]
+listen = "10.0.0.1:8080"

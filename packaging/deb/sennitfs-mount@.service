@@ -1,0 +1,23 @@
+# A mount called NAME: its settings are in /etc/default/sennitfs-mount-NAME.
+#   FOLDER=/mnt/photos
+#   OPTIONS=--config /etc/sennitfs/mount.toml --path photos
+[Unit]
+Description=SennitFS mount %i
+Documentation=https://github.com/paularlott/sennitfs
+# After a server on this machine, so that it stops before that does.
+After=network-online.target sennitfs.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+# It counts as started once the files are there, which needs a master.
+Type=notify
+TimeoutStartSec=infinity
+EnvironmentFile=/etc/default/sennitfs-mount-%i
+ExecStart=/usr/bin/sennit mount $OPTIONS ${FOLDER}
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

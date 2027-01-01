@@ -361,6 +361,15 @@ All but the first four need Docker. They use containers of their own and remove 
 - **From 0.6.0 to 0.7.0**, the first two versions that work together and really differ (0.7 has new entries in the log): `test/upgrade.sh` with the 0.6.0 binary. Nothing failed, all of 1,405 files, 4,003 changed places and 3,391 database rows were right afterwards, and the longest that anything waited was 0.56 s. The mount stayed on 0.6 and went on. 0.6 then refused to start on the data of 0.7.
 - **The same on three real servers**, one after another, while a mount of 0.6 wrote with syncs, read back and compared old files: 30,605 rounds, none failed or different, the longest 0.17 s.
 
+## The Debian package
+
+`task deb`, then `sh test/deb.sh`: both packages are installed and purged on Debian 12 in a container, without systemd. They refuse to go back or to leave out a version, and leave what runs as it was.
+
+By hand on 1 January 2027, on Ubuntu 26.04 (arm64) in a virtual machine with one server: a new cluster with the example's settings, a mount as a service, both killed with `kill -9` and back by themselves, two upgrades to trial builds of 0.10 and 0.11 during which the server and the mount went on, a reboot, and removing and installing again with the files still there. Not tried: amd64 with systemd, and three machines.
+
+- **Ubuntu restarts services by itself** after an upgrade (`needrestart`), which would have hit all machines at once, and mounts in use. The package now forbids that for its own.
+- **`sync FILE` of Ubuntu 26.04 doesn't sync that file**, and reports success: [mount](mount.md#linux).
+
 ## macOS as an NFS client
 
 On 31 December 2026, in a virtual machine with macOS 27.3.1. Three masters, three chunk servers and the NFS server ran in it as well, mounted from `127.0.0.1`. Four programs wrote 4,000 bytes at a time with `fsync`, two to new files and two to one kept open.

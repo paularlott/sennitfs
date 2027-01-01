@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -114,6 +115,12 @@ func mount(ctx context.Context, cmd *cli.Command) error {
 		}()
 	}
 	log.Info("mounted", "path", "/"+what)
+	if s := os.Getenv("NOTIFY_SOCKET"); s != "" { // of systemd, which then starts what needs the files
+		if n, err := net.Dial("unixgram", s); err == nil {
+			n.Write([]byte("READY=1"))
+			n.Close()
+		}
+	}
 	gone := make(chan struct{})
 	go func() { x.Wait(); close(gone) }()
 	select {
