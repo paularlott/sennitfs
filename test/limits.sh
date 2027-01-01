@@ -64,7 +64,7 @@ is "and back" "$(r ben cat S:demo/home/free)" hers
 
 # ---- snapshots, of a database that is being written to
 sqlite3 /m/db "pragma journal_mode=wal; create table t(n integer primary key, x)" >/dev/null
-( n=0; while [ ! -e /data/stop ]; do n=$((n + 1)); echo "insert into t values($n, hex(randomblob(500)));"; [ $((n % 50)) != 0 ] || echo ".shell echo $n >/data/done"; done | sqlite3 /m/db ) & w=$!
+( n=0; while [ ! -e /data/stop ]; do n=$((n + 1)); echo "insert into t values($n, hex(randomblob(500)));"; [ $((n % 50)) != 0 ] || echo ".shell echo $n >/data/now && mv /data/now /data/done"; done | sqlite3 /m/db ) & w=$!
 sleep 1
 for i in 1 2 3 4 5; do before=$(cat /data/done); $s snapshot create demo s$i >/dev/null; echo $before >/data/before$i; sleep 0.5; done
 touch /data/stop; wait $w
