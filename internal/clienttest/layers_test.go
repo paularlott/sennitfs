@@ -93,6 +93,7 @@ func TestLayers(t *testing.T) {
 				case k < 30:
 					p := make([]byte, rand.IntN(lcs/2)+1)
 					off := rand.IntN(len(model) + 100)
+					c.Heard() // what is written is right without
 					got, now, err := x.ReadAt(t.Context(), i.Ino, p, int64(off))
 					if err != nil && err != io.EOF {
 						t.Fatal(err)
@@ -127,6 +128,7 @@ func TestLayers(t *testing.T) {
 			if seen < 5 {
 				t.Errorf("at most %d layers seen: this tests little", seen)
 			}
+			c.Heard()
 			for n, cl := range append(cls, c.Client("fresh")) {
 				now, err := cl.Inode(t.Context(), i.Ino)
 				if err != nil {

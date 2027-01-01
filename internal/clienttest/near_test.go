@@ -38,6 +38,7 @@ func TestNear(t *testing.T) {
 		if _, err := w.WriteAt(ctx, inos[n], []client.Span{{Data: []byte(s)}}, v); err != nil {
 			t.Error(err)
 		}
+		c.Heard()
 		is[n].Store(v)
 	}
 	for n := range inos {

@@ -218,6 +218,17 @@ func TestHolding(t *testing.T) {
 		}
 		dirs = append(dirs, i.Ino)
 	}
+	// seen checks what one client sees: one that asks the masters at once, and one
+	// that goes by its memory a moment later.
+	seen := func(who *client.Client, fn func() error) {
+		err := fn()
+		for end := time.Now().Add(300 * time.Millisecond); err != nil && who != plain && time.Now().Before(end); err = fn() {
+			time.Sleep(time.Millisecond)
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}
 	var looked, both, won, replaced atomic.Int64
 	stop := time.Now().Add(6 * time.Second)
 	var wg sync.WaitGroup
@@ -255,9 +266,12 @@ func TestHolding(t *testing.T) {
 						time.Sleep(time.Duration(rand.IntN(300)) * time.Millisecond)
 					}
 					for _, who := range []*client.Client{plain, h.Client, rem} {
-						if i, err := byPath(ctx, who, k.Root, path); err != nil || i.Mode != 0775 || i.Mtime != at {
-							t.Errorf("the folder is %+v, not of %d: %v", i, at, err)
-						}
+						seen(who, func() error {
+							if i, err := byPath(ctx, who, k.Root, path); err != nil || i.Mode != 0775 || i.Mtime != at {
+								return fmt.Errorf("the folder is %+v, not of %d: %w", i, at, err)
+							}
+							return nil
+						})
 					}
 				}
 				dir, in := own, path
@@ -296,46 +310,57 @@ func TestHolding(t *testing.T) {
 						return
 					}
 					for _, who := range []*client.Client{h.Client, []*client.Client{plain, rem, a.Client, b.Client}[rand.IntN(4)]} {
-						if _, err := who.Lookup(ctx, dir, name); meta.CodeOf(err) != meta.NoEntry {
-							t.Errorf("%s was removed and is there: %v", name, err)
-						}
+						seen(who, func() error {
+							if _, err := who.Lookup(ctx, dir, name); meta.CodeOf(err) != meta.NoEntry {
+								return fmt.Errorf("%s was removed and is there: %v", name, err)
+							}
+							return nil
+						})
 					}
 					continue
 				}
 				who := []*client.Client{plain, rem, a.Client, b.Client}[rand.IntN(4)]
 				looked.Add(1)
 				// Others can't know its number before they saw the folder.
-				if i, err := byPath(ctx, who, k.Root, in); err != nil || i.Ino != dir {
-					t.Errorf("%s is %+v: %v", in, i, err)
-				}
+				seen(who, func() error {
+					if i, err := byPath(ctx, who, k.Root, in); err != nil || i.Ino != dir {
+						return fmt.Errorf("%s is %+v: %w", in, i, err)
+					}
+					return nil
+				})
 				switch rand.IntN(5) {
 				case 0, 1:
-					if got, err := contentOf(ctx, who, dir, name); err != nil || got != want {
-						t.Errorf("%s has %q: %v", name, got, err)
-					}
+					seen(who, func() error {
+						if got, err := contentOf(ctx, who, dir, name); err != nil || got != want {
+							return fmt.Errorf("%s has %q: %w", name, got, err)
+						}
+						return nil
+					})
 				case 2:
-					if i, err := who.Lookup(ctx, dir, tmp); meta.CodeOf(err) != meta.NoEntry {
-						t.Errorf("the old name is still there: %v %v", i, err)
-					}
+					seen(who, func() error {
+						if i, err := who.Lookup(ctx, dir, tmp); meta.CodeOf(err) != meta.NoEntry {
+							return fmt.Errorf("the old name is still there: %v %v", i, err)
+						}
+						return nil
+					})
 				case 3:
-					found := false
-					for after := ""; ; {
-						p, err := who.ReadDir(ctx, dir, after, 2000)
-						if err != nil {
-							t.Errorf("readdir: %v", err)
-							return
+					seen(who, func() error {
+						for after := ""; ; {
+							p, err := who.ReadDir(ctx, dir, after, 2000)
+							if err != nil {
+								return fmt.Errorf("readdir: %w", err)
+							}
+							for _, i := range p.List {
+								after = i.EntryKey()
+								if i.Name == name && i.Size == uint64(len(want)) {
+									return nil
+								}
+							}
+							if !p.More {
+								return fmt.Errorf("%s isn't listed as it is", name)
+							}
 						}
-						for _, i := range p.List {
-							after = i.EntryKey()
-							found = found || i.Name == name && i.Size == uint64(len(want))
-						}
-						if !p.More {
-							break
-						}
-					}
-					if !found {
-						t.Errorf("%s isn't listed as it is", name)
-					}
+					})
 				case 4:
 					l, err := plain.List(ctx, &meta.QList{Bucket: "demo", Prefix: in + "/" + name, Max: 10})
 					if err != nil || !strings.Contains(fmt.Sprintf("%+v", *l), name) {

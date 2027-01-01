@@ -582,13 +582,9 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (rep *meta.Reply,
 		}
 		return m.do(ctx, c)
 	})
-	if err == nil {
-		at := r.Index
-		if at == 0 {
-			at = t.hub.Last()
-		}
-		if err := t.hub.Wait(ctx, at, who); err != nil {
-			return nil, m.fails(err)
+	if err == nil && len(r.News) > 0 {
+		if r.News, err = m.state.TrimTouched(a, r.News); err != nil {
+			return nil, err
 		}
 	}
 	if err == nil && r.Err == nil && c.Op == "session-open" {
@@ -740,14 +736,8 @@ func (m *Master) query(ctx context.Context, q *meta.Query) (*meta.Answer, error)
 	if r == nil {
 		return nil, &meta.Error{Code: meta.Invalid, Text: "unknown query " + q.Name}
 	}
-	if r.Body, err = a.Trim(q.Name, r.Body); err != nil {
-		return nil, err
-	}
-	// What this shows may not be known everywhere yet.
-	if err := t.hub.Wait(ctx, t.hub.Last(), q.Watcher); err != nil {
-		return nil, m.fails(err)
-	}
-	return r, nil
+	r.Body, err = a.Trim(q.Name, r.Body)
+	return r, err
 }
 
 func (m *Master) signingKey(a *meta.Asker, q *meta.QSigningKey) ([]byte, error) {

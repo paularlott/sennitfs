@@ -273,7 +273,7 @@ Byte-range locks, of NFSv4 and mounts, are kept by the masters, in the log, by f
 
 - When another client wants a lock there, or asks who has one, the master has the mount give them back first. The mount saves what was written to the file, tells the masters which locks are taken, and asks for each again for the next 5 s.
 - **It gives out none without a lease** (the one of a second that names and attributes need, below), nor before it has asked a new master whether it still keeps them.
-- They are its session's, as locks always were. When the session ends all watchers are told before another's lock is acknowledged, so the mount knows, or has no lease any more. Writes under a lost lock are refused as before.
+- They are its session's, as locks always were. When the session ends, who wants a lock on such a file waits until that one mount knows, or has no lease any more. Writes under a lost lock are refused as before.
 - If the answer to its request is lost, it asks again before it says anything about that file's locks.
 - **What it costs:** if the mount dies, others wait until its session ends (up to a minute) for a lock on a file it kept, even if none was taken there. Nobody else knows whether one was.
 
@@ -283,12 +283,21 @@ In NFSv4 a client can also open a file and deny others to read or write it (shar
 
 ## Keeping metadata in memory
 
-Asking the master for every name and attribute made small files slow. So gateways keep them in memory, and it is still never wrong:
+Asking the master for every name and attribute made small files slow. So gateways keep them in memory, for as long as they are in contact with the active master. **No master ever waits for a gateway to hear of a change:** with a thousand of them, each change would take as long as the slowest.
 
 - A gateway has a **lease** of a second from the active master, renewed all the time.
-- The master tells it of every change to what it may have, and **acknowledges a change only once every gateway has forgotten the old state**, or that gateway's lease is over.
-- For a gateway that is more than 100,000 keys behind, the list of what it hasn't heard is replaced by one word: forget everything. Changes wait for it as before, from the oldest it hadn't heard of, until it says that it has.
-- A new active master answers nobody until all leases given before are over (1.1 s).
+- The master tells it of every change that others make, and goes on. A change is acknowledged once a majority of masters has it. So **for a moment another gateway can still show what was there before**: as long as a message takes, on a quiet cluster. Who made the change sees it at once.
+- With many gateways each is told of several changes together, at most every 0.1 ms for each gateway there is, and never less often than every 0.1 s: with 100 gateways every 10 ms. So telling up to a thousand takes the master 10,000 answers a second at most.
+- **It is for the gateway to see that it is still told.** Without a lease it uses nothing from memory. That is a second after the last answer it got, so also when a cable was pulled and nothing says so.
+- **Where that moment would do harm, the answer has the news itself**: everything the gateway hasn't said that it heard. That is so when it gets a lock, when it may hold a folder (below), and when a change was refused, as it may have gone by something old. So whoever gets a lock sees all that was written under it before.
+- **Changes are checked by the masters**, not against what a gateway remembers. Two that make the same name have one winner, and content is replaced only where it still is what the writer saw.
+- For a gateway that is more than 100,000 keys behind, the list of what it hasn't heard is replaced by one word: forget everything.
+- A new active master answers nobody until all leases given before are over (1.1 s), as a gateway may hold folders and give out locks under one. That is a fixed time, and not a wait for anybody.
+
+**Two things only one gateway has,** and whoever wants them waits for that one, for as long as its lease lasts (1.1 s) and no longer: files it made in a folder it holds and hasn't saved yet, and the locks of a file that it keeps. Nobody else waits.
+
+Some more about it:
+
 - After a new master took over, a gateway has another number there. A change that is on its way is sent again with the new one. Under the old one the master would take it for somebody else's, and ask the gateway to give up the very folder it is saving to.
 
 What is kept is by when it was used last, and by about how much memory it takes:
@@ -299,7 +308,7 @@ What is kept is by when it was used last, and by about how much memory it takes:
 
 They are in the `[nfs]` section, and `--meta-cache-min-mb` and so on for a mount.
 
-So a gateway that hangs holds up changes for about a second, and then its lease is over and it uses nothing from memory. The kernel of a machine with a mount also keeps names and attributes, for at most a second: another machine's change can take that long to be seen there.
+So a gateway that hangs holds up nobody, and after a second it uses nothing from memory. The kernel of a machine with a mount also keeps names and attributes, for at most a second: another machine's change can take that long to be seen there.
 
 **Where small files' content is** is remembered as well, and belongs to one version of a file: when that changes it isn't used any more. From the second file on that is read in a folder, the client asks about up to 16 others there in the same request.
 

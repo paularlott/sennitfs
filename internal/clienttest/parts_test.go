@@ -109,6 +109,7 @@ func TestParts(t *testing.T) {
 					t.Fatal(err)
 				}
 				copy(x.data[off:], b)
+				x.c.Heard()
 				from := max(off-rand.IntN(10_000), 0)
 				x.read(from, 1+rand.IntN(20_000))
 				x.read(off+size/2, 4096)

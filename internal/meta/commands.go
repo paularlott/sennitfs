@@ -36,6 +36,9 @@ type Reply struct {
 	Index   uint64   `msgpack:"n,omitempty"`
 	Changes []Change `msgpack:"w,omitempty"`
 	Held    bool     `msgpack:"h,omitempty"` // as asked for
+	// News is what the client hasn't heard of yet, with an answer that it mustn't
+	// go by anything older after: see package watch. Not in the log.
+	News []Touched `msgpack:"nw,omitempty"`
 }
 
 // MaxAnswers is how many requests of a session may be asked for from the first
@@ -59,6 +62,8 @@ type Touched struct {
 	Keys   [][]byte `msgpack:"k,omitempty"`
 	All    bool     `msgpack:"a,omitempty"`
 	Keyed  bool     `msgpack:"-"` // only for watchers that have a key of their own
+	By     uint64   `msgpack:"-"` // the session that made it, which its answer tells
+	Ended  uint64   `msgpack:"-"` // the session that did, which kept the locks of KeyLock
 	bucket uint32   // they are all in, 0 if it isn't one
 }
 

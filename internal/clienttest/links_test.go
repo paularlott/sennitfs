@@ -140,6 +140,7 @@ func TestLinksRemembered(t *testing.T) {
 		name string
 	}
 	is := func(what string, size uint64, names ...name) {
+		r.c.Heard()
 		t.Helper()
 		for n, c := range clients {
 			for _, x := range []name{{d, "f"}, {e, "g"}, {e, "h"}} {

@@ -16,10 +16,51 @@ import (
 // as it can't be known which of them are taken.
 //
 // The one who keeps them gives out none without a lease. A session that ended is
-// told to all watchers as other changes are: whoever takes a lock then gets the
-// answer only once the one who had them knows, or has no lease any more.
+// told to all watchers as other changes are. Whoever takes a lock then waits for
+// the one who had them, and only for that one: until it knows, or has no lease any
+// more.
 
 const lookAgain = 100 * time.Millisecond
+
+// owed is who kept a file's locks for a session that ended, and the change that
+// tells it.
+type owed struct {
+	who, index uint64
+}
+
+// end notes whose sessions ended that kept locks. h.mu is held.
+func (h *Hub) end(l []meta.Touched) {
+	for _, x := range l {
+		if x.Ended == 0 {
+			continue
+		}
+		for id, w := range h.m {
+			if w.session != x.Ended || Now() >= w.expires {
+				continue
+			}
+			for _, k := range x.Keys {
+				if kind, ino, _ := meta.ParseKey(k); kind == meta.KeyLock {
+					h.ended[ino] = owed{id, x.Index}
+				}
+			}
+		}
+	}
+}
+
+// owes says whether who kept a file's locks may still give them out, as it
+// hasn't heard that its session ended. h.mu is held.
+func (h *Hub) owes(ino uint64, now time.Duration) bool {
+	o, ok := h.ended[ino]
+	if !ok {
+		return false
+	}
+	w := h.m[o.who]
+	if w != nil && now < w.expires && w.oldest() != 0 && w.oldest() <= o.index {
+		return true
+	}
+	delete(h.ended, ino)
+	return false
+}
 
 // session notes whose watcher this is.
 func (h *Hub) session(who, id uint64) {
@@ -50,21 +91,21 @@ func (h *Hub) FreeLocks(ctx context.Context, session, ino uint64, s *meta.State)
 		if err := s.View(func(v *meta.View) error { by = v.KeptBy(ino); return nil }); err != nil {
 			return err
 		}
-		if by == 0 || by == session {
-			return nil
-		}
 		h.mu.Lock()
 		now := Now()
-		if w := h.keeper(by, now); w != nil {
+		if by == session || by == 0 && !h.owes(ino, now) {
+			h.mu.Unlock()
+			return nil
+		}
+		if by == 0 {
+			h.m[h.ended[ino].who].hurry()
+		} else if w := h.keeper(by, now); w != nil {
 			if w.wanted == nil {
 				w.wanted = map[uint64]bool{}
 			}
 			if !w.wanted[ino] {
 				w.wanted[ino] = true
-				select {
-				case w.wake <- struct{}{}:
-				default:
-				}
+				w.hurry()
 			}
 		} else if now > h.began+2*Over { // before, it may not have found this master
 			h.mu.Unlock()

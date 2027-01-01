@@ -18,7 +18,7 @@ sennit mount --key-file anna.token --masters node1=10.0.0.1:7700 --masters node2
 
 It runs until it is stopped or `/mnt` is unmounted.
 
-- **Any number of machines** can mount the same bucket. What one closed or synced, the others see. Locks count between them.
+- **Any number of machines** can mount the same bucket. What one closed or synced, the others see a moment later: no change waits until they have heard of it. Who takes a lock sees all that was done before. Locks count between machines.
 - **`fsync` means it:** the content is on the write copies of the bucket, each on another machine. If the machine with the mount dies, new files closed in the last 10 ms or so without one may be missing; `--sync` prevents that, and is slower.
 - **Snapshots** are in `.snapshots` of each bucket, which isn't listed: `ls /mnt/.snapshots`.
 

@@ -322,9 +322,6 @@ func (c *Cluster) command(ctx context.Context, cmd *meta.Command) (*meta.Reply, 
 	if err != nil {
 		return nil, err
 	}
-	if err := c.hub.Load().Wait(ctx, c.hub.Load().Last(), who); err != nil {
-		return nil, err
-	}
 	if err := c.check("after:command:" + cmd.Op); err != nil {
 		return nil, err
 	}
@@ -407,9 +404,6 @@ func (c *Cluster) query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 	if a == nil {
 		return nil, &meta.Error{Code: meta.Invalid, Text: "unknown query " + name}
 	}
-	if err := c.hub.Load().Wait(ctx, c.hub.Load().Last(), q.Watcher); err != nil {
-		return nil, err
-	}
 	return a, c.check("after:query:" + name)
 }
 
@@ -418,6 +412,14 @@ func (c *Cluster) Watch(ctx context.Context, w *meta.Watch) (*meta.Watched, erro
 		return nil, err
 	}
 	return c.hub.Load().Poll(ctx, w, func(context.Context) error { return nil })
+}
+
+// Heard returns once all clients know of all changes, as they do a moment after
+// those were made.
+func (c *Cluster) Heard() {
+	for end := time.Now().Add(5 * time.Second); c.hub.Load().Behind() > 0 && time.Now().Before(end); {
+		time.Sleep(20 * time.Microsecond)
+	}
 }
 
 // Close ends the cluster once no request is being answered. Later ones wait

@@ -158,10 +158,7 @@ func (h *Hub) recall(ctx context.Context, dirs map[uint64]bool, who uint64) (had
 			if !x.recalled {
 				x.recalled = true
 				h.step()
-				select {
-				case w.wake <- struct{}{}:
-				default:
-				}
+				w.hurry()
 			}
 		}
 		moved := h.moved
@@ -199,6 +196,10 @@ func (h *Hub) Command(ctx context.Context, who uint64, c *meta.Command, s *meta.
 			way = r.Err
 		}
 		if !inTheWay(way) {
+			if err == nil && (r.Err != nil || r.Held || c.Op == "lock") {
+				x := *r
+				x.News, r = h.News(who), &x
+			}
 			return r, err
 		}
 		if err := h.clear(ctx, way); err != nil {
@@ -262,12 +263,7 @@ func (h *Hub) clear(ctx context.Context, err error) error {
 	if h.TakeIn == nil {
 		return &meta.Error{Code: meta.Unavailable, Text: err.Error()}
 	}
-	if err := h.TakeIn(ctx, e.Ino); err != nil {
-		return err
-	}
-	// Who asks isn't waited for before its own request is answered. But this was
-	// a change by the master, which it has to know of like everybody else.
-	return h.Wait(ctx, h.Last(), 0)
+	return h.TakeIn(ctx, e.Ino)
 }
 
 func (h *Hub) command(ctx context.Context, who uint64, c *meta.Command, s *meta.State, do func() (*meta.Reply, error)) (*meta.Reply, error) {

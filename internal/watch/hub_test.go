@@ -1,7 +1,6 @@
 package watch
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -22,22 +21,28 @@ func many(last uint64) []meta.Touched {
 	return l
 }
 
-func waits(t *testing.T, h *Hub, index uint64) bool {
-	t.Helper()
-	short, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-	defer cancel()
-	return h.Wait(short, index, 0) != nil
+func has(l []meta.Touched, key string) bool {
+	for _, x := range l {
+		if x.All {
+			return true
+		}
+		for _, k := range x.Keys {
+			if string(k) == key {
+				return true
+			}
+		}
+	}
+	return false
 }
 
-// Told to forget everything, because it is too far behind, a watcher is still
-// waited for until it says that it has: for the oldest change it hadn't heard
-// of as for the newest, however many more come meanwhile.
+// Nobody waits for a watcher that doesn't ask any more, and it isn't kept more
+// for than there is to be. When it asks again it is told to forget everything.
 func TestTooFarBehind(t *testing.T) {
 	h := NewHub(nil)
 	id := poll(t, h, &meta.Watch{}).ID
 	h.Publish([]meta.Touched{{Index: 5, Keys: [][]byte{[]byte("a")}}, {Index: 6, Keys: [][]byte{[]byte("b")}}})
-	if !waits(t, h, 5) || waits(t, h, 4) {
-		t.Fatal("it isn't waited for as it should be, before anything")
+	if l := h.News(id); !has(l, "a") || !has(l, "b") {
+		t.Fatalf("news is %+v", l)
 	}
 	for _, last := range []uint64{1000, 2000, 3000} {
 		h.Publish(many(last))
@@ -45,31 +50,60 @@ func TestTooFarBehind(t *testing.T) {
 			t.Fatalf("%d are kept", len(w.pending))
 		}
 		h.Publish([]meta.Touched{{Index: last + 1, Keys: [][]byte{[]byte("c")}}})
-		for _, i := range []uint64{5, 6, last - 1, last, last + 1} {
-			if !waits(t, h, i) {
-				t.Fatalf("after %d, change %d was acknowledged before the watcher forgot", last, i)
-			}
-		}
-		if waits(t, h, 4) {
-			t.Fatal("what it knew before is waited for")
-		}
 	}
 	// What it answers now is about the reports from before. It hasn't been told
 	// to forget everything, so it is to be told that yet.
 	w := poll(t, h, &meta.Watch{ID: id, Ack: 5})
-	if len(w.Touched) != 2 || !w.Touched[0].All || w.Touched[0].Index != 3000 {
+	if len(w.Touched) != 2 || !w.Touched[0].All || w.Touched[0].Index != 3000 || !has(w.Touched[1:], "c") {
 		t.Fatalf("got %+v", w.Touched)
 	}
-	if waits(t, h, 5) || !waits(t, h, 6) || !waits(t, h, 3000) {
-		t.Fatal("it is waited for as if it had said something else")
+	if w := poll(t, h, &meta.Watch{ID: id, Ack: 3000}); len(w.Touched) != 1 || w.Touched[0].All || w.Touched[0].Index != 3001 {
+		t.Fatalf("got %+v", w.Touched)
 	}
-	poll(t, h, &meta.Watch{ID: id, Ack: 3000})
-	if waits(t, h, 3000) || !waits(t, h, 3001) {
-		t.Fatal("it forgot everything up to 3000, and not what came after")
+	if w := poll(t, h, &meta.Watch{ID: id, Ack: 3001}); len(w.Touched) != 0 || len(h.News(id)) != 0 {
+		t.Fatalf("it knows of all, and got %+v", w.Touched)
 	}
-	poll(t, h, &meta.Watch{ID: id, Ack: 3001})
-	if waits(t, h, 3001) {
-		t.Fatal("it knows of all, and is waited for")
+}
+
+// With many watchers each is told at once of the first change, and then of
+// several together. What somebody waits for comes at once all the same.
+func TestGathers(t *testing.T) {
+	h := NewHub(nil)
+	id := poll(t, h, &meta.Watch{}).ID
+	for range 999 {
+		poll(t, h, &meta.Watch{})
+	}
+	ack, index := uint64(0), uint64(0)
+	next := func() time.Duration {
+		begun := Now()
+		w := poll(t, h, &meta.Watch{ID: id, Ack: ack})
+		if n := len(w.Touched); n > 0 {
+			ack = w.Touched[n-1].Index
+		}
+		return Now() - begun
+	}
+	publish := func() {
+		index++
+		h.Publish([]meta.Touched{{Index: index, Keys: [][]byte{[]byte("a")}}})
+	}
+	time.Sleep(slowest)
+	publish()
+	if d := next(); d > slowest/2 || ack != 1 {
+		t.Errorf("the first came after %v", d)
+	}
+	publish()
+	time.AfterFunc(slowest/4, publish)
+	if d := next(); d < slowest/2 || ack != 3 {
+		t.Errorf("up to %d after %v", ack, d)
+	}
+	publish()
+	time.AfterFunc(slowest/10, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.m[id].hurry()
+	})
+	if d := next(); d > slowest*3/4 {
+		t.Errorf("what was wanted came after %v", d)
 	}
 }
 
@@ -84,14 +118,12 @@ func TestPassTooFarBehind(t *testing.T) {
 		last := old.Last()
 		next.Adopt(old.Freeze(), last)
 		next.Publish([]meta.Touched{{Index: last + 1, Keys: [][]byte{[]byte("b")}}})
-		for _, i := range []uint64{5, last, last + 1} {
-			if !waits(t, next, i) {
-				t.Fatalf("%s: change %d was acknowledged before the watcher forgot", name, i)
-			}
+		w := poll(t, next, &meta.Watch{ID: id})
+		if n := len(w.Touched); n != 2 || !w.Touched[0].All || w.Touched[0].Index != last || !has(w.Touched[1:], "b") {
+			t.Fatalf("%s: got %+v", name, w.Touched)
 		}
-		poll(t, next, &meta.Watch{ID: id, Ack: last})
-		if waits(t, next, last) || !waits(t, next, last+1) {
-			t.Fatal(name, "it is waited for as if it had said something else")
+		if w := poll(t, next, &meta.Watch{ID: id, Ack: last}); len(w.Touched) != 1 || w.Touched[0].All {
+			t.Fatalf("%s: got %+v", name, w.Touched)
 		}
 	}
 }

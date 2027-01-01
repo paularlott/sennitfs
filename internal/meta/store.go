@@ -64,6 +64,7 @@ type tx struct {
 	sess    uint64
 	again   bool               // it was answered before
 	held    [][]byte           // keys to tell of although nothing changed
+	ended   uint64             // the session that did, and kept locks
 	buckets map[uint32]*Bucket // for reading only
 	wants   map[wantKey]Demand // read before
 	on      map[string]string  // the machines of servers, read before

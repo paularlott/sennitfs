@@ -61,8 +61,7 @@ type Config struct {
 	Uploads   int  // chunks uploaded at once (16)
 	Plain     bool // chunks are not to be compressed
 	// Remember is how many bytes of metadata to keep in memory at most, 0 for
-	// none. It is never out of date, but other servers' changes to files take a
-	// little longer while this one is in use.
+	// none. What others change is heard of a moment after they made it.
 	Remember int64
 	// While there is more than RememberMin, what wasn't used for RememberAge
 	// (30m) is dropped. The same goes for all content in memory.
@@ -71,14 +70,13 @@ type Config struct {
 	// OnSessionLost is called when the session ended without Close, and with it
 	// every lock.
 	OnSessionLost func()
-	// OnTouched is called for what another client changed, before the change is
-	// acknowledged, and OnForgot when anything may have changed. Only with
+	// OnTouched is called for what another client changed, a moment after, and
+	// OnForgot when anything may have changed, as when contact is lost. Only with
 	// Remember. They must not wait for anything.
 	OnTouched func(kind meta.KeyKind, ino uint64, name string)
 	OnForgot  func()
 	// OnSealed is called when the journal that a file had was taken away, by the
-	// log's entry at. That is before anybody else sees the file. As with
-	// OnTouched, nothing may be asked of the client in it.
+	// log's entry at. As with OnTouched, nothing may be asked of the client in it.
 	OnSealed func(ino, at uint64)
 	// Settle, if set, lets files be made here first in folders this client
 	// holds: see Draft. It has to save a draft, by SaveDraft.
@@ -265,6 +263,7 @@ func (c *Client) command(ctx context.Context, cmd *meta.Command, out any) (t tok
 		r, err = c.cfg.Cluster.Command(one, cmd)
 		stop()
 		if err == nil {
+			c.mem.news(who, r.News)
 			if r.Err != nil {
 				if r.Err.Code == meta.NoSession && maybe {
 					return t, r, &Unknown{r.Err}

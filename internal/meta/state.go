@@ -377,7 +377,7 @@ func (s *State) work(entries []mlog.Entry) (_ *worked, err error) {
 			if !t.again {
 				rep.Index = e.Index
 			}
-			x := Touched{Index: e.Index, bucket: t.where}
+			x := Touched{Index: e.Index, By: c.Session, Ended: t.ended, bucket: t.where}
 			if t.wide {
 				x.bucket = 0
 			}

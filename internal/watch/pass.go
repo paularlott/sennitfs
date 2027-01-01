@@ -16,6 +16,9 @@ type Passed struct {
 	By      string
 	Session uint64
 	Wanted  []uint64
+	// Ended are files whose locks its session kept, which ended, and the changes
+	// that tell it.
+	Ended map[uint64]uint64
 }
 
 // fewKeys is up to how many changes a watcher is passed on with. With more it is
@@ -48,6 +51,14 @@ func (h *Hub) Freeze() []Passed {
 		for ino := range w.wanted {
 			p.Wanted = append(p.Wanted, ino)
 		}
+		for ino, o := range h.ended {
+			if o.who == id && h.owes(ino, now) {
+				if p.Ended == nil {
+					p.Ended = map[uint64]uint64{}
+				}
+				p.Ended[ino] = o.index
+			}
+		}
 		l = append(l, p)
 	}
 	return l
@@ -55,8 +66,8 @@ func (h *Hub) Freeze() []Passed {
 
 // Adopt goes on with the watchers of a hub that was frozen when the newest
 // change was last. Their leases count from now, which is later than they did, so
-// they are waited for at least as long as they may use what they have. It is to
-// be called before anything is published here.
+// what they hold is theirs for at least as long as they think. It is to be called
+// before anything is published here.
 func (h *Hub) Adopt(l []Passed, last uint64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -64,11 +75,14 @@ func (h *Hub) Adopt(l []Passed, last uint64) {
 	// Who was a watcher before is one here, so nobody may claim what it held.
 	h.began, h.last = now-2*Over, last
 	for _, p := range l {
-		w := &watcher{expires: now + p.Left, granted: now - Over, pending: p.Pending, since: p.Since, wake: make(chan struct{}, 1), holds: map[uint64]*hold{}, by: p.By, session: p.Session}
+		w := &watcher{expires: now + p.Left, granted: now - Over, pending: p.Pending, since: p.Since, wake: make(chan struct{}, 1), urgent: make(chan struct{}, 1), holds: map[uint64]*hold{}, by: p.By, session: p.Session}
 		for _, t := range p.Pending {
 			w.keys += len(t.Keys)
 		}
 		h.m[p.ID] = w
+		for ino, index := range p.Ended {
+			h.ended[ino] = owed{p.ID, index}
+		}
 		for _, x := range p.Holds {
 			h.add(w, p.ID, x.Dir, x.Tag)
 		}

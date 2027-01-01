@@ -114,7 +114,7 @@ func TestRandomWrites(t *testing.T) {
 	c, cl, b := setup(t)
 	cl2 := c.Client("b")
 	defer cl2.Close()
-	testRandomWrites(t, b, cl, cl2, 10)
+	testRandomWrites(t, c, b, cl, cl2, 10)
 }
 
 // The same with servers that remember, and files long enough that where their
@@ -124,10 +124,10 @@ func TestRandomWritesRemembering(t *testing.T) {
 	x, y := c.remembering("x", 1000), c.remembering("y", 1000)
 	defer x.Close()
 	defer y.Close()
-	testRandomWrites(t, b, x, y, 60)
+	testRandomWrites(t, c, b, x, y, 60)
 }
 
-func testRandomWrites(t *testing.T, b *meta.Bucket, cl, cl2 *client.Client, long int) {
+func testRandomWrites(t *testing.T, c *Cluster, b *meta.Bucket, cl, cl2 *client.Client, long int) {
 	i, err := cl.Make(t.Context(), &meta.Make{Parent: b.Root, Name: "f", Kind: meta.File, Mode: 0640, UID: 5, GID: 6})
 	if err != nil {
 		t.Fatal(err)
@@ -149,6 +149,7 @@ func testRandomWrites(t *testing.T, b *meta.Bucket, cl, cl2 *client.Client, long
 		case 1:
 			p := make([]byte, rand.IntN(3*cs)+1)
 			off := rand.IntN(len(model) + 100)
+			c.Heard() // what is written is right without
 			got, now, err := x.ReadAt(t.Context(), i.Ino, p, int64(off))
 			if err != nil && err != io.EOF {
 				t.Fatal(err)
@@ -172,6 +173,7 @@ func testRandomWrites(t *testing.T, b *meta.Bucket, cl, cl2 *client.Client, long
 			}
 		}
 	}
+	c.Heard()
 	now, _ := cl.Inode(t.Context(), i.Ino)
 	if !bytes.Equal(content(t, cl, now), model) {
 		t.Fatal("content differs at the end")

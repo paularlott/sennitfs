@@ -15,7 +15,8 @@ import (
 )
 
 // memory keeps files' attributes, folders' entries and where small files'
-// content is. It is right for as long as the lease lasts: see package watch.
+// content is, for as long as the lease lasts: see package watch. What others
+// change is heard of a moment after they made it.
 //
 // What is known has the number of the log entry up to which it is known. News
 // can come in any order: by the answers to requests that were on their way at
@@ -573,6 +574,22 @@ func (m *memory) madeFolder(t token, i *meta.Inode, at uint64) {
 			m.folder(i.Ino).whole = true
 		}
 	})
+}
+
+// news deals with what came along with an answer that nothing older may be used
+// after: see watch.News. who is the watcher it was for.
+func (m *memory) news(who uint64, l []meta.Touched) {
+	if m == nil || len(l) == 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.id != who {
+		return // all was forgotten since
+	}
+	for i := range l {
+		m.heard(&l[i])
+	}
 }
 
 // heard deals with a report of changes. m.mu is held.

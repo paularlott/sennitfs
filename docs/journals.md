@@ -22,7 +22,7 @@ Chunks are still never changed in place. The journal is only added to.
 
 There is no asking the mount to give a journal back. **Whoever wants the file, and whether the mount is alive or not, the active master does the same:**
 
-1. It notes in its log that the journal is **sealed**. From then on the mount's saves by it are refused, and the mount is told before anybody else gets an answer. It then forgets what it had in the journal, as that isn't its to save any more. What wasn't in it yet it saves as any other write.
+1. It notes in its log that the journal is **sealed**. From then on the mount's saves by it are refused, and the mount is told. It then forgets what it had in the journal, as that isn't its to save any more. What wasn't in it yet it saves as any other write.
 2. It seals the journal on the chunk servers, which then refuse more.
 3. It puts what isn't in the file yet there, in order.
 4. It notes that the file has no journal, and has the chunk servers delete it.

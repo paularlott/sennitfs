@@ -49,11 +49,11 @@ func (t *tx) endSession(id uint64) {
 	t.scan(key(kSessLock, be8(id)), nil, false, func(k, _ []byte) bool { inos = append(inos, be8u(k[9:])); return true })
 	for _, ino := range inos {
 		if by, _ := t.keptBy(ino); by == id {
-			// It mustn't give out any more, and others wait until it knows.
+			// It mustn't give out any more, and who wants one waits until it knows.
 			if i, ok := t.inode(ino); ok {
 				t.in(i.Bucket)
 			}
-			t.held = append(t.held, key(kLock, be8(ino)))
+			t.held, t.ended = append(t.held, key(kLock, be8(ino))), id
 		}
 		t.setLocks(ino, id, slices.DeleteFunc(t.locks(ino), func(l Lock) bool { return l.Session == id }))
 	}
