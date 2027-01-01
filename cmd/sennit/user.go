@@ -118,6 +118,21 @@ var userCommand = &cli.Command{
 			}),
 		},
 		{
+			Name: "secret", Usage: "Make a user a new S3 secret key and show it, once",
+			Description: "The one before stops working within 30 seconds. The access key stays the same.",
+			Arguments:   []cli.Argument{arg("user", "the user")},
+			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, w *tabwriter.Writer) error {
+				u, err := findUser(ctx, c, cmd)
+				if err != nil {
+					return err
+				}
+				if !u.UsesS3() {
+					return fmt.Errorf("%s has no bucket over S3: see \"sennit user access --help\"", u.Name)
+				}
+				return putPassword(ctx, c, w, u, client.NewSecret(), "", false)
+			}),
+		},
+		{
 			Name: "token", Usage: "Make a user's token, to mount their buckets with",
 			Description: "The file is a key_file for \"sennit mount\" and for NFS servers. It gives access to the buckets of --mount, for reading only where that says so, and follows every change of them. A user has one token: a new one ends the one before.",
 			Arguments:   []cli.Argument{arg("user", "the user")},

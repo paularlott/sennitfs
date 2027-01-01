@@ -163,6 +163,7 @@ func (s *server) handler() http.Handler {
 	api("PATCH /api/users/{key}", s.updateUser)
 	api("DELETE /api/users/{key}", s.deleteUser)
 	api("POST /api/users/{key}/token", s.createToken)
+	api("POST /api/users/{key}/secret", s.createSecret)
 	api("DELETE /api/users/{key}/token", s.deleteToken)
 	api("POST /api/servers/{id}/drain", s.drain)
 	api("POST /api/servers/{id}/tags", s.tag)

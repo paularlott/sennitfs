@@ -41,8 +41,6 @@ type userInput struct {
 	// Password is a new one for the web UI. With none the user keeps their own,
 	// or gets one that is made up.
 	Password string `json:"password"`
-	// NewSecret is whether an existing user gets another S3 secret key.
-	NewSecret bool `json:"newSecret"`
 }
 
 func toUser(u *meta.User) user {
@@ -182,7 +180,7 @@ func (s *server) updateUser(w http.ResponseWriter, r *http.Request) error {
 	// With none given the user keeps the one it has, which was only shown if it was
 	// good for something.
 	secret := ""
-	if in.NewSecret || !hadS3 && u.UsesS3() {
+	if !hadS3 && u.UsesS3() {
 		secret = client.NewSecret()
 	}
 	n, err := s.c.PutAccount(ctx, *u, secret, in.Password, fresh)
@@ -212,6 +210,27 @@ func (s *server) deleteUser(w http.ResponseWriter, r *http.Request) error {
 	s.known.forget()
 	s.log.Info("ui: user deleted", "key", key)
 	reply(w, http.StatusOK, struct{}{})
+	return nil
+}
+
+// createSecret makes a user another S3 secret key and shows it, this once. The one
+// before stops working.
+func (s *server) createSecret(w http.ResponseWriter, r *http.Request) error {
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
+	u, err := s.findUser(ctx, r.PathValue("key"))
+	if err != nil {
+		return err
+	}
+	if !u.UsesS3() {
+		return bad("This user has no bucket over S3.")
+	}
+	secret := client.NewSecret()
+	if _, err := s.c.PutUser(ctx, *u, secret); err != nil {
+		return err
+	}
+	s.log.Info("ui: S3 key made", "key", u.Key)
+	reply(w, http.StatusCreated, map[string]string{"key": u.Key, "secret": secret})
 	return nil
 }
 

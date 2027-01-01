@@ -11,8 +11,8 @@ sennit user access anna --s3 photos              # from now on this and nothing 
 
 | What | How it is set | What they use for it |
 | --- | --- | --- |
-| Buckets over S3 | `--s3` | Access key and secret key |
-| Buckets with [mounts](mount.md) and [NFS servers](nfs.md) | `--mount` | A token: a file, from `sennit user token` or the button Token in the web UI |
+| Buckets over S3 | `--s3` | Access key and secret key. A new secret key: `sennit user secret`, or the button S3 key in the web UI |
+| Buckets with [mounts](mount.md) and [NFS servers](nfs.md) | `--mount` | A token: a file, from `sennit user token` or the button Mount token in the web UI |
 | All buckets, both ways, and making and deleting them over S3 | `--admin` | Both |
 | Web UI | `--ui read` or `--ui write` | Name and password |
 | Managing the cluster with `sennit` | `--control` | The token |
@@ -45,6 +45,8 @@ sennit user create anna --s3 team --uid 1000 --gid 1000,50
 ```bash
 sennit user list
 sennit user password anna        # a new one for the web UI
+sennit user secret anna          # a new S3 secret key
+sennit user token anna           # a new token
 sennit user delete anna
 ```
 

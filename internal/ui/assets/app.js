@@ -1236,9 +1236,8 @@ document.addEventListener('alpine:init', () => {
       return u.admin || u.control || u.mounts.length > 0;
     },
 
-    formUsesS3() {
-      const f = this.userForm;
-      return f.admin || f.rows.some(r => r.s3 !== 'none');
+    tokenName(u) {
+      return u.admin || u.mounts.length ? 'Mount token' : 'Token';
     },
 
     // The user has a token that this change would leave with nothing to do.
@@ -1254,7 +1253,7 @@ document.addEventListener('alpine:init', () => {
       const names = ['*'].concat((this.buckets || []).map(b => b.name));
       for (const n of [...s3.keys(), ...mount.keys()]) if (!names.includes(n)) names.push(n);
       this.userForm = {
-        key: u ? u.key : '', was: u ? u.name : '', ui: u ? u.ui : '', had: u ? u.ui !== '' : false, password: '', newSecret: false, control: u ? u.control : false, token: u ? u.token : '', name: u ? u.name : '', admin: u ? u.admin : false,
+        key: u ? u.key : '', was: u ? u.name : '', ui: u ? u.ui : '', had: u ? u.ui !== '' : false, password: '', control: u ? u.control : false, token: u ? u.token : '', name: u ? u.name : '', admin: u ? u.admin : false,
         hadIds: !!(u && u.uid), uid: u && u.uid ? String(u.uid) : '', gids: u ? u.gids.join(', ') : '',
         rows: names.map((n, i) => ({ bucket: n, id: 'grant-' + i, label: n === '*' ? 'All buckets' : n, s3: s3.get(n) || 'none', mount: mount.get(n) || 'none' })),
       };
@@ -1311,7 +1310,7 @@ document.addEventListener('alpine:init', () => {
       const uid = Number(f.uid) || 0;
       const gids = f.gids.split(/[\s,]+/).filter(Boolean).map(Number);
       const body = {
-        name: f.name, admin: f.admin, ui: f.ui, password: f.ui ? f.password : '', newSecret: f.newSecret && this.formUsesS3(), control: f.control, uid, gids: gids.length || !uid ? gids : [uid],
+        name: f.name, admin: f.admin, ui: f.ui, password: f.ui ? f.password : '', control: f.control, uid, gids: gids.length || !uid ? gids : [uid],
         grants: f.rows.filter(r => r.s3 !== 'none').map(r => ({ bucket: r.bucket, write: r.s3 === 'write' })),
         mounts: f.rows.filter(r => r.mount !== 'none').map(r => ({ bucket: r.bucket, write: r.mount === 'write' })),
       };
@@ -1330,9 +1329,14 @@ document.addEventListener('alpine:init', () => {
       this.open({ kind: 'user', target: u.key, danger: true, title: 'Delete user ' + u.name + '?', text: 'Access key ' + u.key + ' stops working within 30 s, and the token at once. This can’t be undone.', ok: 'Delete user' });
     },
 
+    askSecret(u) {
+      this.open({ kind: 'secret', target: u.key, title: 'S3 key of ' + u.name, ok: 'Replace',
+        text: u.name + ' has the access key ' + u.key + ' and a secret key. If you replace the secret key, everything that uses it stops working within 30 s, until it gets the new one. The access key stays the same.' });
+    },
+
     askToken(u) {
       const had = u.token !== '';
-      this.open({ kind: 'token', target: u.key, value: u.control, had, title: 'Token of ' + u.name, ok: had ? 'Replace' : 'Create',
+      this.open({ kind: 'token', target: u.key, value: u.control, had, title: this.tokenName(u) + ' of ' + u.name, ok: had ? 'Replace' : 'Create',
         text: had ? u.name + ' has a token. If you replace or revoke it, everything that uses it stops working until it gets a new one.'
           : (u.admin || u.mounts.length ? 'With a token, a mount or an NFS server can use the buckets as ' + u.name + '. ' : '')
             + (u.control ? 'With a token, the sennit command can manage the cluster as ' + u.name + '. ' : '') + 'No token exists.' });
@@ -1492,6 +1496,8 @@ document.addEventListener('alpine:init', () => {
         } else if (kind === 'user') {
           await this.api('DELETE', 'api/users/' + encodeURIComponent(target));
           this.notice = 'User deleted.';
+        } else if (kind === 'secret') {
+          this.showSecret({ title: 'New S3 key', ...await this.api('POST', 'api/users/' + encodeURIComponent(target) + '/secret') });
         } else if (kind === 'token') {
           const made = await this.api('POST', 'api/users/' + encodeURIComponent(target) + '/token');
           this.showSecret({ title: 'New token', token: made.token });

@@ -19,7 +19,7 @@ sennit status
 | `sennit clone` | Copy a folder within the storage | [Copying](clone.md) |
 | `sennit send` | Keep a folder of another cluster the same | [Sending](send.md) |
 | `sennit promote` | Bring archived files back | [Tags and archiving](tags-and-archiving.md) |
-| `sennit user` `create`, `list`, `access`, `password`, `token`, `delete` | Who may use it | [Users](users.md) |
+| `sennit user` `create`, `list`, `access`, `password`, `secret`, `token`, `delete` | Who may use it | [Users](users.md) |
 | `sennit key` `cluster`, `create`, `list`, `allow`, `revoke`, `rotate`, `renew` | Keys for its parts, and another cluster key | [Keys](keys.md) |
 | `sennit server` `list`, `tag`, `untag`, `drain`, `undrain`, `balance`, `forget` | Chunk servers and disks | [Servers and disks](servers-and-disks.md) |
 | `sennit master` `list`, `add`, `remove`, `backup`, `rescue` | Masters and their metadata | [Masters](masters.md), [backup](backup.md) |

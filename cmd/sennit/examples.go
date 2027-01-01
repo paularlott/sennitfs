@@ -23,6 +23,7 @@ var examples = map[string][]string{
 	"promote":                {"sennit promote photos:2019/holiday"},
 	"user create":            {"sennit user create anna --s3 photos,music:ro --mount photos", "sennit user create admin --admin --ui write --control"},
 	"user access":            {"sennit user access anna --s3 photos,music --ui read"},
+	"user secret":            {"sennit user secret anna"},
 	"user token":             {"sennit user token anna --out anna.token", "sennit user token anna --revoke"},
 	"key create":             {"sennit key create node4 --role chunk --out node4.key", "sennit key create web1 --role mount --bucket site --out web1.key"},
 	"key allow":              {"sennit key allow web1 --bucket site --bucket media"},

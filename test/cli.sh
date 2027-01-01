@@ -209,7 +209,9 @@ has "  is an admin" "^ben +SENNITCLITEST .* all +all" user list
 no "user create, empty secret" "has nothing in it" user create carl --secret-file "$tmp/empty"
 has "user access" "" user access SENNITCLITEST --s3 two:ro --mount two:ro
 has "  mounts only, no S3" "^access key" user create cat --mount two
+no "  no S3 key for that" "no bucket over S3" user secret cat
 has "  S3 later, with the secret" "^secret key" user access cat --s3 two
+has "  another secret" "^secret key" user secret cat
 has "  replaces all rights" "^ben +SENNITCLITEST +- +- +- +two:ro +two:ro$" user list
 no "user access, unknown" "no user has" user access NOBODY --admin
 echo "a password for this" >"$tmp/password"

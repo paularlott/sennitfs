@@ -480,7 +480,8 @@
                 <td data-label="Token" x-text="tokenText(u)"></td>
                 <td class="actions">
                   <button class="btn" type="button" @click="editUser(u)" :aria-label="'Edit ' + u.name">Edit</button>
-                  <button class="btn" type="button" x-show="usesToken(u)" @click="askToken(u)" :aria-label="'Token of ' + u.name">Token</button>
+                  <button class="btn" type="button" x-show="usesS3(u)" @click="askSecret(u)" :aria-label="'S3 key of ' + u.name">S3 key</button>
+                  <button class="btn" type="button" x-show="usesToken(u)" @click="askToken(u)" :aria-label="tokenName(u) + ' of ' + u.name" x-text="tokenName(u)"></button>
                   <button class="btn btn-danger" type="button" @click="askDeleteUser(u)" :aria-label="'Delete ' + u.name">Delete</button>
                 </td>
               </tr>
@@ -650,11 +651,10 @@
           </template>
         </tbody>
       </table>
-      <p class="hint">S3 programs sign in with the access key and the secret key. Mounts and NFS servers use a token, which is made with the button Token once the user is saved.</p>
+      <p class="hint">S3 programs sign in with the access key and the secret key. Mounts and NFS servers use a token. Make either with its button in the list of users.</p>
     </fieldset>
     <label class="row"><input type="checkbox" aria-describedby="u-control" x-model="userForm.control"> Command line: manage the cluster with their token</label>
     <p class="hint" id="u-control" x-text="controlHint()"></p>
-    <label class="row" x-show="userForm.key && formUsesS3()"><input type="checkbox" x-model="userForm.newSecret"> Make a new S3 secret key. The one before stops working</label>
     <details :open="hasIds()" @invalid.capture="showInvalid">
       <summary>User and group ids</summary>
       <div class="stack gap-top">

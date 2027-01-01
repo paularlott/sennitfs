@@ -375,14 +375,15 @@ func TestFirstUser(t *testing.T) {
 		t.Errorf("%+v", admin)
 	}
 	r.login() // makes no second one
-	const body = `{"name":"admin","ui":"%s","admin":true,"newSecret":%t}`
+	const body = `{"name":"admin","ui":"%s","admin":true}`
 	r.refused(409, "DELETE", "/api/users/"+admin.Key, "")
-	r.refused(409, "PATCH", "/api/users/"+admin.Key, fmt.Sprintf(body, "read", false))
+	r.refused(409, "PATCH", "/api/users/"+admin.Key, fmt.Sprintf(body, "read"))
 	var got struct{ Secret string }
-	if r.ok("PATCH", "/api/users/"+admin.Key, fmt.Sprintf(body, "write", true), &got); len(got.Secret) != 40 {
+	if r.ok("POST", "/api/users/"+admin.Key+"/secret", "", &got); len(got.Secret) != 40 {
 		t.Errorf("new secret %q", got.Secret)
 	}
-	if r.ok("PATCH", "/api/users/"+admin.Key, fmt.Sprintf(body, "write", false), &got); got.Secret != "" {
+	got.Secret = ""
+	if r.ok("PATCH", "/api/users/"+admin.Key, fmt.Sprintf(body, "write"), &got); got.Secret != "" {
 		t.Error("a new secret that nobody asked for")
 	}
 
@@ -514,7 +515,7 @@ var apiCalls = []struct{ method, target string }{
 	{"PUT", "/api/buckets/abc/files?name=x"}, {"POST", "/api/buckets/abc/folders?name=x"}, {"POST", "/api/buckets/abc/restore"}, {"GET", "/api/buckets/abc/snapshots"},
 	{"POST", "/api/buckets/abc/snapshots"}, {"PUT", "/api/buckets/abc/snapshots"}, {"DELETE", "/api/buckets/abc/snapshots/x"},
 	{"DELETE", "/api/buckets/abc/versions"}, {"GET", "/api/buckets/abc/lifecycle"}, {"PUT", "/api/buckets/abc/lifecycle"},
-	{"POST", "/api/users/K/token"}, {"DELETE", "/api/users/K/token"}, {"PATCH", "/api/users/K"}, {"DELETE", "/api/users/K"}, {"POST", "/api/servers/s1/drain"}, {"POST", "/api/servers/s1/tags"}, {"POST", "/api/balance"}, {"POST", "/api/maintenance"},
+	{"POST", "/api/users/K/secret"}, {"POST", "/api/users/K/token"}, {"DELETE", "/api/users/K/token"}, {"PATCH", "/api/users/K"}, {"DELETE", "/api/users/K"}, {"POST", "/api/servers/s1/drain"}, {"POST", "/api/servers/s1/tags"}, {"POST", "/api/balance"}, {"POST", "/api/maintenance"},
 }
 
 func TestAuth(t *testing.T) {
@@ -978,6 +979,7 @@ func TestS3AndMounts(t *testing.T) {
 		t.Error("a secret without S3")
 	}
 	r.ok("POST", "/api/users/"+mounts["key"]+"/token", "", nil)
+	r.refused(400, "POST", "/api/users/"+mounts["key"]+"/secret", "")
 	r.cluster.State.View(func(v *meta.View) error {
 		for key, want := range map[string][2]bool{s3["key"]: {true, false}, mounts["key"]: {false, true}} {
 			u, ok := v.User(key)
