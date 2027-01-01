@@ -199,12 +199,14 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 	}
 
 	if c.StorageListen != "" {
-		l, err := net.Listen("tcp", c.StorageListen)
+		stop, err := whenThere(c.StorageListen, log, func(l net.Listener) func() {
+			srv := wire.Serve(l, mux, serverTLS, door, log)
+			return func() { srv.Close() }
+		})
 		if err != nil {
 			return fmt.Errorf("storage_listen: %w", err)
 		}
-		srv := wire.Serve(l, mux, serverTLS, door, log)
-		closers = append(closers, func() { srv.Close() })
+		closers = append(closers, stop)
 	}
 	l, err := net.Listen("tcp", c.Listen)
 	if err != nil {

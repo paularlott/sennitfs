@@ -25,7 +25,7 @@ import (
 // Version is raised in its second number, or the first, when anything changes in
 // what is stored or in what the parts say to each other, and else in the third.
 // It is a variable for test/upgrade.sh, which builds a next one.
-var Version = "0.11.0"
+var Version = "0.11.1"
 
 // first is the oldest second number that works with others. What those before
 // stored can't be read.

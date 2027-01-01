@@ -117,6 +117,16 @@ is "and back when it works" "$((g2 >= 100))" 1
 stop 3; rm -rf d3; a1=$(got 1); a2=$(got 2); run 3 --accept-new-disks; sleep 3; settled
 g1=$(($(got 1) - a1)); g2=$(($(got 2) - a2)); echo "note a lost disk: $g1 MB over the public network, $g2 MB over the storage network"
 is "a lost disk is made again over the storage network" "$((g2 >= 300 && g2 < 345 && g1 < 30))" 1
+# One that starts before it has its address on the storage network, as when it boots.
+stop 3; ip -n n3 addr del 10.9.2.3/24 dev e2; was=$(wc -l <n3.log); run 3; sleep 1; settled
+new() { tail -n +$((was + 1)) n3.log | grep -c "$1"; }
+is "it starts without its storage address" "$(kill -0 $(cat n3.pid) && new "doesn't have its address on the storage network yet")" 1
+a2=$(ip netns exec n3 cat /sys/class/net/e2/statistics/rx_bytes)
+ip -n n3 addr add 10.9.2.3/24 dev e2; sleep 8
+is "and uses it once it is there" "$(new "address on the storage network is there now")" 1
+is "where the others reach it" "$(ip netns exec n1 timeout 2 nc -z 10.9.2.3 7700 && echo yes)" yes
+write late
+is "with the chunks it gets" "$((($(ip netns exec n3 cat /sys/class/net/e2/statistics/rx_bytes) - a2) / 1000000 > 20))" 1
 # One machine that isn't on the storage network.
 stop 2; conf 2 1; run 2; sleep 3; settled
 s status | grep "Not on it"
