@@ -18,7 +18,7 @@ mount -t nfs -o vers=4.0,proto=tcp 10.0.0.1:/photos /mnt
 
 For NFSv3 use `vers=3,nolock,proto=tcp,mountproto=tcp,port=2049,mountport=2049`.
 
-- **Who is in `allow` is believed** about who their users are, as always with NFS without Kerberos. The [key](keys.md) of the NFS server says which buckets it can serve at all.
+- **Who is in `allow` is believed** about who their users are, as always with NFS without Kerberos. The key of the NFS server says which buckets it can serve at all: a [user's token](users.md#production-and-development-apart) or a [key](keys.md).
 - **Run several**, on the same machines as chunk servers for instance. A client is with one of them; an address that moves (keepalived) lets it go on with another.
 - **Locks** count across all NFS servers and mounts. They are lost when the NFS server itself restarts.
 - **Snapshots** are in `.snapshots` of the bucket, which isn't listed: `ls /mnt/.snapshots`.

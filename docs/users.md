@@ -29,6 +29,22 @@ sennit user access anna --s3 photos              # from now on this and nothing 
 - **Secret key, made up password and token are shown once.** The secret key is shown when the user first gets a bucket over S3. A user has one token: a new one ends the one before. For machines that should be shut out one by one, make a user for each, or [keys](keys.md).
 - **The first user** is made with `sennit user create admin --admin --ui write --control`, or by the [web UI](web-ui.md) with a password in its configuration. It is a user like any other.
 
+## Production and development apart
+
+A user for each, with its own buckets and its own token:
+
+```bash
+sennit user create prod --mount prod,shared:ro
+sennit user create dev --mount dev,shared
+sennit user token prod             # writes prod.token
+sennit user token dev              # writes dev.token
+```
+
+- **Mount:** `sennit mount --key-file dev.token --masters ... /mnt` shows only `dev` and `shared`. Others can't be mounted or opened, even by name: the masters refuse it.
+- **NFS:** the token is the `key_file` of the [NFS server](nfs.md), and everybody in its `allow` gets the buckets of that token. So run one NFS server for production and one for development, each with its own token and `allow`.
+- **On a machine with a master** the configuration has the cluster key, which opens all buckets, also for an `[nfs]` in it. So give the mount or NFS server there a configuration of its own, with the token. Root on that machine can still read the cluster key: development machines shouldn't be masters.
+- **Changes count at once** for what is mounted, also `sennit user token dev --revoke`.
+
 ## Uid and groups
 
 ```bash
