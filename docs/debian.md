@@ -1,9 +1,9 @@
 # Debian and Ubuntu
 
-One package has the servers, the mount and all commands, with services for systemd. It isn't published yet: [`task deb`](releasing.md) builds it for amd64 and arm64.
+One package has the servers, the mount and all commands, with services for systemd. Each [release](https://github.com/paularlott/sennitfs/releases) has it for amd64 and arm64, and [`task deb`](releasing.md) builds it.
 
 ```bash
-apt install ./sennitfs_0.9.0-1_amd64.deb
+apt install ./sennitfs_0.9.0-2_amd64.deb
 ```
 
 ## A server

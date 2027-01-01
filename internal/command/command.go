@@ -51,10 +51,27 @@ func oneDash(args []string) string {
 	return ""
 }
 
-// Number is the version, with the commit this was built from.
+// Number is the version, with the commit this was built from if that is known.
 func Number() string {
-	if b, ok := debug.ReadBuildInfo(); ok && b.Main.Version != "" {
-		return version.Version + " (" + b.Main.Version + ")"
+	b, ok := debug.ReadBuildInfo()
+	if !ok {
+		return version.Version
 	}
-	return version.Version
+	return number(b.Settings)
+}
+
+func number(settings []debug.BuildSetting) string {
+	commit, changed := "", ""
+	for _, s := range settings {
+		switch {
+		case s.Key == "vcs.revision":
+			commit = s.Value[:min(7, len(s.Value))]
+		case s.Key == "vcs.modified" && s.Value == "true":
+			changed = ", with changes"
+		}
+	}
+	if commit == "" {
+		return version.Version
+	}
+	return version.Version + " (" + commit + changed + ")"
 }
