@@ -373,8 +373,10 @@ func TestAccess(t *testing.T) {
 	a.want(200, "PUT", "/other", nil, nil)
 	a.want(200, "PUT", "/bkt/k", nil, []byte("x"))
 	a.want(200, "PUT", "/other/k", nil, []byte("secret"))
-	rd := g.user(meta.User{Name: "reader", Grants: []meta.Grant{{Bucket: "bkt"}}})
-	wr := g.user(meta.User{Name: "writer", Grants: []meta.Grant{{Bucket: "bkt", Write: true}}})
+	// What they may mount counts for nothing here.
+	mounts := []meta.Grant{{Bucket: "*", Write: true}}
+	rd := g.user(meta.User{Name: "reader", Grants: []meta.Grant{{Bucket: "bkt"}}, Mounts: mounts})
+	wr := g.user(meta.User{Name: "writer", Grants: []meta.Grant{{Bucket: "bkt", Write: true}}, Mounts: mounts})
 	start := func(u *user, key string) string {
 		x := u.want(200, "POST", "/bkt/"+key+"?uploads=", nil, nil)
 		_, s, _ := strings.Cut(string(x.body), "<UploadId>")

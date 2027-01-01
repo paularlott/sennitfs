@@ -2,6 +2,15 @@
 
 For the parts of a cluster. People and programs that use it get a [user](users.md) instead.
 
+| What runs | Its key | Made with |
+| --- | --- | --- |
+| Masters | The cluster key, the same file on all | `sennit key cluster`, once |
+| A chunk server on a machine without a master | One of its own | `sennit key create node4 --role chunks` |
+| An S3 server | One of its own. Who uses it signs in with their own [S3 key](users.md), which decides the buckets | `sennit key create gate1 --role s3` |
+| An NFS server or a mount | A [user's token](users.md#production-and-development-apart), which decides the buckets | `sennit user token dev` |
+| The same without a user | One of its own, held to some buckets | `sennit key create laptop --role mount --bucket photos` |
+| The web UI, if not with a master | One of its own | `sennit key create web --role ui` |
+
 **The cluster key**, made once with `sennit key cluster`, is the root of all others, and only masters need it. Give every other part a key of its own, so that a machine which is broken into can do no more than its part, and can be shut out:
 
 ```bash

@@ -213,8 +213,9 @@ echo t >/tom/mine/tom; sync -f /tom/mine; is "  writes where the user may" "$(ca
 fails_ "  and nowhere else" sh -c 'echo x >/tom/readonly/x && sync -f /tom/readonly'
 fails_ "  nor makes a bucket" /t/sennit bucket create --copies 1 toms --config tom.toml
 s user access tom --s3 readonly --mount readonly --ui read
-is "the user's rights change, and so do the token's" "$(echo t >/tom/readonly/tom && sync -f /tom/readonly && cat /all/readonly/tom)" t
-fails_ "  also those taken away" cat /tom/mine/top
+fails_ "the user's rights are taken away, and so are the token's" cat /tom/mine/top
+given() { echo t >/tom/readonly/tom && sync -f /tom/readonly && [ "$(cat /all/readonly/tom)" = t ]; }
+soon 3 "  new ones count as soon as the mount has heard of them" given
 cat >tomnfs.toml <<-T
 name = "tomnfs"
 key_file = "/data/tom.key"
@@ -239,6 +240,27 @@ fails_ "a new token ends the one before" ls /tom/readonly/d
 is "one for control looks after the cluster" "$(/t/sennit bucket create --copies 1 toms --config tom2.toml && s bucket list | grep -c ^toms)" 1
 s user delete tom; fails_ "without the user it is good for nothing" timeout 8 /t/sennit status --config tom2.toml
 is "  nor is the password" "$(login no '{"name":"tom","password":"looking at it"}')" 401
+
+# What a user may over S3 and with mounts are two things.
+s user create --s3 mine,readonly:ro --mount other,mine:ro eve >eve.user
+s user token eve --out eve.key 2>/dev/null; with eve; up /eve eve.toml
+is "the mount shows what may be mounted" "$(ls /eve | tr '\n' ' ')" "mine other "
+is "  S3 what may be used over S3" "$(at 7790 eve lsf S: | tr '\n' ' ')" "mine/ readonly/ "
+is "one bucket is written over S3" "$(echo s3 | at 7790 eve rcat S:mine/eve && at 7790 ben cat S:mine/eve)" s3
+fails_ "  and only read in the mount" sh -c 'echo x >/eve/mine/eve2 && sync -f /eve/mine'; is "    which it is" "$(cat /eve/mine/top)" top
+is "one is only read over S3" "$(at 7790 eve cat S:readonly/top)" top
+fails_ "  not written" at 7790 eve copyto big S:readonly/eve; has "    as they may not" "$out" "AccessDenied"
+fails_ "  nor deleted from" at 7790 eve deletefile S:readonly/top; has "    as they may not" "$out" "AccessDenied"
+fails_ "  and isn't in the mount" cat /eve/readonly/top
+is "one is written in the mount" "$(echo m >/eve/other/eve && sync -f /eve/other && cat /all/other/eve)" m
+fails_ "  and not read over S3" at 7790 eve cat S:other/top; has "    as they may not" "$out" 403
+fails_ "  nor written" at 7790 eve copyto big S:other/eve2; has "    as they may not" "$out" 403
+s user access eve --s3 other:ro --mount mine
+fails_ "rights taken away count in the mount" cat /eve/other/top
+given() { echo m2 >/eve/mine/eve3 && sync -f /eve/mine && [ "$(cat /all/mine/eve3)" = m2 ]; }
+soon 3 "  new ones too" given
+s3_out() { ! at 7790 eve cat S:mine/top; }
+soon 35 "  and over S3" s3_out; is "    where the new one is read" "$(at 7790 eve cat S:other/top)" top
 
 # Revoked.
 s key revoke laptop
