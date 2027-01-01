@@ -98,6 +98,10 @@ sennit mount --path photos /mnt/photos
 
 **The name:** *sennit* is a sailors' word for cord braided by hand from several strands. No single strand is the rope, and the rope holds when one breaks. Here, the strands are your machines.
 
+## Support SennitFS
+
+SennitFS is free and open source. If it is useful to you, you can [sponsor its development](https://github.com/sponsors/paularlott). Bug reports and test results from real hardware help too.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md).
