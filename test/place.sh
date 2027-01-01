@@ -79,11 +79,11 @@ else:
 P
 python3 work.py fill f 300
 waits 20 "written to ssd only" all "600 0"
-is "and not moved there after" "$(s status | grep -c "at the wrong place")" 0
+is "and not moved there after" "$(s status | grep -c "^to be moved")" 0
 
 s bucket set bkt --copies "3 hdd"
 waits 60 "moved to hdd, with a copy more" all "0 900"
-waits 20 "status has none at the wrong place" "line 'at the wrong place' | cut -d' ' -f1" 0
+waits 20 "status has none at the wrong place" "line 'to be moved' | cut -d' ' -f1" 0
 s bucket set bkt --copies "1 dc=mel+ssd, 1 dc=syd"
 waits 60 "one in each place" "echo \$(( \$(chunks c1 | cut -d' ' -f1) + \$(chunks c2 | cut -d' ' -f1) )) \$(chunks c3 | awk '{print \$1+\$2}')" "300 300"
 

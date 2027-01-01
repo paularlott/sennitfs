@@ -27,7 +27,7 @@ grep -q "is running" /data/out || { cat /data/out; exit 1; }
 # From here on without "sennit dev", which ends all when one ends.
 pkill -f "sennit dev" || true; while pgrep -f "sennit (dev|run)" >/dev/null; do sleep 0.1; done
 for i in m1 m2 m3 c1 c2 c3 c4; do /t/sennit run --config /data/dev/$i.toml >>/data/dev/$i.log 2>&1 & done
-for i in $(seq 100); do /t/sennit status --config /data/dev/admin.toml 2>/dev/null | grep -q "looked through [0-9n]" && break; sleep 0.3; done
+for i in $(seq 100); do /t/sennit status --config /data/dev/admin.toml 2>/dev/null | grep -q "last full check [0-9n]" && break; sleep 0.3; done
 mount() { # folder
 	mkdir -p $1; SENNIT_TIMES=/data/times${1##*/} /t/sennit mount --config /data/dev/mount.toml --path demo $1 2>>/data/mount.log & mnt=$!
 	for i in $(seq 50); do grep -q " $1 fuse" /proc/mounts && return; sleep 0.1; done

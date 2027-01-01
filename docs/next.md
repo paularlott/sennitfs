@@ -33,7 +33,7 @@ Not built, unless it says so.
 - **A Mac as an NFS client** was only tried in a virtual machine. A fault in macOS itself can crash the Mac with a `soft` mount or a forced unmount ([NFS](nfs.md#mac)). Real Macs in daily use come next.
 - **A mount killed by `kill -9`** in the very moment that it tells the kernel of a changed name could leave a program hanging. `umount -f` frees it. Only seen with a fault that is gone.
 - **The first change in a very large folder after a snapshot** waits until a record for each file is written.
-- **"At the wrong place" is out of date** right after a bucket's rule changes, until the next full check has ended. 0 can look like finished.
+- **"To be moved" is out of date** right after a bucket's rule changes, until the next full check has ended. 0 can look like finished.
 
 ## Less work
 

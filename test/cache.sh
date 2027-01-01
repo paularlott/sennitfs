@@ -85,6 +85,6 @@ umount_ b
 mount_ b; drop; t=$(date +%s%N); cat /b/bkt/q1? >/dev/null; echo "note 200 MB without in $((($(date +%s%N)-t)/1000000)) ms"; umount_ b
 mount_ b --disk-cache /data/cache=1GB; cat /b/bkt/q1? >/dev/null; sleep 1; umount_ b
 mount_ b --disk-cache /data/cache=1GB; drop; t=$(date +%s%N); cat /b/bkt/q1? >/dev/null; echo "note 200 MB from it in $((($(date +%s%N)-t)/1000000)) ms"
-/t/sennit mount --config /data/dev/m1.toml --disk-cache /b/cache=1GB /b 2>&1 | grep -q "can't be in the mount" && echo "ok a cache in the mount is refused"
+/t/sennit mount --config /data/dev/m1.toml --disk-cache /b/cache=1GB /b 2>&1 | grep -q "can't be inside the mount" && echo "ok a cache in the mount is refused"
 grep -hE "level=ERROR|panic" dev/*.log a.log b.log | head -5
 exit $fails

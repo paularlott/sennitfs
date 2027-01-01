@@ -30,33 +30,33 @@ type Config struct {
 	Name string `toml:"name" usage:"name of this process, unique in the cluster"`
 	// KeyFile is this part's own key, from "sennit key create". It is all that a
 	// part without a master needs.
-	KeyFile string `toml:"key_file,omitempty" usage:"file with the key of this part. A master needs the cluster key instead" path:"yes"`
+	KeyFile string `toml:"key_file,omitempty" usage:"file with the key of this process. Masters use the cluster key instead" path:"yes"`
 	// ClusterKey is the root of all keys, from "sennit key cluster", or the file that has
 	// it. Masters need it. Another part works with it too, and may then do
 	// anything.
 	ClusterKey     string `toml:"cluster_key,omitempty"`
-	ClusterKeyFile string `toml:"cluster_key_file,omitempty" usage:"file with the cluster key, for masters. While it is being changed, the new one and below it the old" path:"yes"`
+	ClusterKeyFile string `toml:"cluster_key_file,omitempty" usage:"file with the cluster key, for masters. While the key is being changed, it has the new key with the old one below it" path:"yes"`
 	// Masters lists masters as "name=host:port". Those of a new cluster begin it
 	// with this list, which has to be the same for each. After that it is only
 	// whom to ask: the cluster itself knows who its masters are.
-	Masters []string `toml:"masters" usage:"masters to ask, as name=host:port. A new cluster begins with these, and then the list has to be the same on each"`
-	// Data is the folder for what this process keeps, except chunks.
-	Data string `toml:"data" usage:"folder for what this process keeps, except chunks" path:"yes"`
+	Masters []string `toml:"masters" usage:"masters to connect to, as name=host:port. For a new cluster these are its first masters, and the list must be the same on each of them"`
+	// Data is the folder for the data of this process, except chunks.
+	Data string `toml:"data" usage:"folder for the data of this process, except chunks" path:"yes"`
 
 	// Listen is where the other parts reach this one, and Advertise the address
 	// they use, when that differs.
-	Listen    string `toml:"listen" usage:"address where the other parts reach this one"`
-	Advertise string `toml:"advertise,omitempty" usage:"address they use, when it is another" default:"that of --listen"`
+	Listen    string `toml:"listen" usage:"address to listen on for the other parts of the cluster"`
+	Advertise string `toml:"advertise,omitempty" usage:"address the other parts use to connect, if different" default:"same as --listen"`
 	// Gossip is the same for gossip (UDP and TCP): the next port unless given.
-	Gossip          string `toml:"gossip,omitempty" usage:"address for gossip" default:"one port after --listen"`
-	GossipAdvertise string `toml:"gossip_advertise,omitempty" usage:"address the others use for gossip, when it is another"`
+	Gossip          string `toml:"gossip,omitempty" usage:"address to listen on for gossip" default:"one port after --listen"`
+	GossipAdvertise string `toml:"gossip_advertise,omitempty" usage:"address the other parts use for gossip, if different"`
 	// Join lists gossip addresses to start from: the masters' unless given.
-	Join []string `toml:"join,omitempty" usage:"gossip addresses to start from" default:"those of the masters"`
+	Join []string `toml:"join,omitempty" usage:"gossip addresses to connect to first" default:"the masters"`
 
 	// IdleTime is how long connections to other parts are kept without use.
-	IdleTime Duration `toml:"idle_time,omitempty" usage:"connections to other parts that weren't used for this long are closed" default:"5m"`
+	IdleTime Duration `toml:"idle_time,omitempty" usage:"close connections to other parts after this long without use" default:"5m"`
 
-	LogLevel string `toml:"log_level,omitempty" usage:"debug, info, warn or error" default:"info"`
+	LogLevel string `toml:"log_level,omitempty" usage:"log level: debug, info, warn or error" default:"info"`
 
 	Master *MasterConfig `toml:"master,omitempty"`
 	Chunks *ChunksConfig `toml:"chunks,omitempty"`
@@ -96,49 +96,49 @@ type MasterConfig struct {
 	// FlushEvery is how often the disk is told to store what was written (1s).
 	// "0s" is before each answer. In between, a change is in the memory of a
 	// majority of the masters.
-	FlushEvery *Duration `toml:"flush_every,omitempty" usage:"how often the log is flushed to the disk, 0s for before each answer" default:"1s"`
-	CacheMB    int       `toml:"cache_mb,omitempty" usage:"memory for what is read, in MB" default:"256"`
+	FlushEvery *Duration `toml:"flush_every,omitempty" usage:"how often the log is flushed to disk, or 0s to flush before every reply" default:"1s"`
+	CacheMB    int       `toml:"cache_mb,omitempty" usage:"MB of memory for the read cache" default:"256"`
 
 	// ChunkSize is fixed when the cluster is made, by the first active master.
-	ChunkSize int `toml:"chunk_size,omitempty" usage:"in bytes. Fixed when the cluster is made" default:"1048576"`
+	ChunkSize int `toml:"chunk_size,omitempty" usage:"default chunk size in bytes. Can't be changed after the cluster is created" default:"1048576"`
 	// The active master's count, so all should have the same.
-	TicketTime     Duration `toml:"ticket_time,omitempty" usage:"uploaded chunks have to be used within" default:"1h"`
-	UnusedTime     Duration `toml:"unused_time,omitempty" usage:"an unused chunk is kept for" default:"10m"`
-	SessionTime    Duration `toml:"session_time,omitempty" usage:"a silent gateway loses its locks after" default:"1m"`
-	RemovedTime    Duration `toml:"removed_time,omitempty" usage:"a removed file can be read by who has it open for" default:"1h"`
-	UnfinishedTime Duration `toml:"unfinished_time,omitempty" usage:"an upload left half done is kept for" default:"24h"`
+	TicketTime     Duration `toml:"ticket_time,omitempty" usage:"how long an uploaded chunk can wait to be used in a file" default:"1h"`
+	UnusedTime     Duration `toml:"unused_time,omitempty" usage:"how long to keep a chunk that is no longer used" default:"10m"`
+	SessionTime    Duration `toml:"session_time,omitempty" usage:"release the locks of a gateway after this long without contact" default:"1m"`
+	RemovedTime    Duration `toml:"removed_time,omitempty" usage:"how long a deleted file stays readable for programs that have it open" default:"1h"`
+	UnfinishedTime Duration `toml:"unfinished_time,omitempty" usage:"how long to keep an unfinished upload" default:"24h"`
 
-	DownWait     Duration `toml:"down_wait,omitempty" usage:"before repairing for a missing chunk server" default:"5m"`
-	DeleteWait   Duration `toml:"delete_wait,omitempty" usage:"before a chunk is deleted" default:"10m"`
-	LeftoverWait Duration `toml:"leftover_wait,omitempty" usage:"before a chunk that nothing knows is deleted" default:"24h"`
-	RescueWait   Duration `toml:"rescue_wait,omitempty" usage:"before a chunk that a cluster rescued from a copy doesn't know is deleted" default:"720h"`
-	ScanEvery    Duration `toml:"scan_every,omitempty" usage:"how often all chunks are gone through" default:"10m"`
-	RepairMBps   int      `toml:"repair_mbps,omitempty" usage:"megabytes a second to repair with, in the whole cluster" default:"100"`
-	Repairs      int      `toml:"repairs,omitempty" usage:"chunks repaired at once" default:"8"`
-	LateCopies   int      `toml:"late_copies,omitempty" usage:"copies beyond a bucket's write copies that are made at once" default:"32"`
+	DownWait     Duration `toml:"down_wait,omitempty" usage:"how long a chunk server must be down before its chunks are copied to others" default:"5m"`
+	DeleteWait   Duration `toml:"delete_wait,omitempty" usage:"how long to wait before deleting a chunk from disk" default:"10m"`
+	LeftoverWait Duration `toml:"leftover_wait,omitempty" usage:"how long to wait before deleting a chunk the masters don't know" default:"24h"`
+	RescueWait   Duration `toml:"rescue_wait,omitempty" usage:"how long to wait before deleting a chunk the masters don't know, after the cluster was rescued from a backup" default:"720h"`
+	ScanEvery    Duration `toml:"scan_every,omitempty" usage:"how often to check the copies of all chunks" default:"10m"`
+	RepairMBps   int      `toml:"repair_mbps,omitempty" usage:"maximum MB per second for repair, for the whole cluster" default:"100"`
+	Repairs      int      `toml:"repairs,omitempty" usage:"number of chunks to repair at the same time" default:"8"`
+	LateCopies   int      `toml:"late_copies,omitempty" usage:"number of remaining copies to make at the same time, after a write is confirmed" default:"32"`
 	// Evening out how full the disks are.
-	NoBalance      bool `toml:"no_balance,omitempty" usage:"don't move chunks to even out how full the disks are (draining still moves)"`
-	BalancePercent int  `toml:"balance_percent,omitempty" usage:"move chunks once a disk is this many percentage points from the average" default:"5"`
-	BalanceMBps    int  `toml:"balance_mbps,omitempty" usage:"megabytes a second to even out the disks with, in the whole cluster" default:"50"`
+	NoBalance      bool `toml:"no_balance,omitempty" usage:"turn off automatic rebalancing. Draining still moves chunks"`
+	BalancePercent int  `toml:"balance_percent,omitempty" usage:"rebalance when a disk is this many percentage points from the average" default:"5"`
+	BalanceMBps    int  `toml:"balance_mbps,omitempty" usage:"maximum MB per second for rebalancing, for the whole cluster" default:"50"`
 }
 
 type ChunksConfig struct {
 	// Disks are folders, each with the most to use of it if there is to be a
 	// limit: "/mnt/ssd1=100GB".
-	Disks []string `toml:"disks" usage:"folders to keep chunks in, one for each disk, with how much of it to use if not all: /mnt/ssd1=100GB" path:"yes"`
+	Disks []string `toml:"disks" usage:"folders to store chunks in, one for each disk. Add a size to limit how much is used: /mnt/ssd1=100GB" path:"yes"`
 	// Machine this runs on: copies are kept on different ones (name).
-	Machine string `toml:"machine,omitempty" usage:"the machine this is on: copies are kept on different ones" default:"--name"`
+	Machine string `toml:"machine,omitempty" usage:"name of the machine this runs on. Copies are kept on different machines" default:"--name"`
 	// ReplicationListen is an address on a second network, over which chunk
 	// servers fetch chunks from each other if both have one.
-	ReplicationListen    string `toml:"replication_listen,omitempty" usage:"address on a second network, for chunk servers to copy chunks from each other" default:"none, --listen is used"`
-	ReplicationAdvertise string `toml:"replication_advertise,omitempty" usage:"address they use for that, when it is another" default:"that of --chunks-replication-listen"`
+	ReplicationListen    string `toml:"replication_listen,omitempty" usage:"address on a second network, for copying chunks between chunk servers" default:"none, uses --listen"`
+	ReplicationAdvertise string `toml:"replication_advertise,omitempty" usage:"address the other chunk servers use for that, if different" default:"same as --chunks-replication-listen"`
 	// FlushEvery is as for masters.
-	FlushEvery *Duration `toml:"flush_every,omitempty" usage:"how often chunks are flushed to the disks, 0s for before each answer" default:"1s"`
-	MinFreeMB  int       `toml:"min_free_mb,omitempty" usage:"MB to leave free on each disk" default:"2% of it, from 256 to 1024, but at most a tenth of a small disk"`
-	CacheMB    int       `toml:"cache_mb,omitempty" usage:"MB of memory for each disk to keep what is read of the list of chunks in" default:"128"`
-	SumsMB     int       `toml:"sums_mb,omitempty" usage:"MB of memory for each disk to keep checksums of parts of chunks in, 1 for about 800 MB that are read here and there" default:"64"`
-	ScrubMBps  int       `toml:"scrub_mbps,omitempty" usage:"megabytes a second to check chunks with, -1 for none" default:"20"`
-	ScrubEvery Duration  `toml:"scrub_every,omitempty" usage:"how often all chunks are checked" default:"168h"`
+	FlushEvery *Duration `toml:"flush_every,omitempty" usage:"how often chunks are flushed to disk, or 0s to flush before every reply" default:"1s"`
+	MinFreeMB  int       `toml:"min_free_mb,omitempty" usage:"MB to keep free on each disk" default:"2% of it, from 256 to 1024, but at most a tenth of a small disk"`
+	CacheMB    int       `toml:"cache_mb,omitempty" usage:"MB of memory per disk to cache the list of chunks" default:"128"`
+	SumsMB     int       `toml:"sums_mb,omitempty" usage:"MB of memory per disk to cache checksums. 1 MB covers about 800 MB of randomly read data" default:"64"`
+	ScrubMBps  int       `toml:"scrub_mbps,omitempty" usage:"maximum MB per second for checking stored chunks, -1 to turn this off" default:"20"`
+	ScrubEvery Duration  `toml:"scrub_every,omitempty" usage:"how often to check all stored chunks" default:"168h"`
 }
 
 // disks returns the folders, and the most to use of each, 0 for no limit.
@@ -177,55 +177,55 @@ func (c *ChunksConfig) second() error {
 }
 
 type S3Config struct {
-	Listen   string   `toml:"listen" usage:"address for S3"`
+	Listen   string   `toml:"listen" usage:"address to listen on for S3"`
 	Region   string   `toml:"region,omitempty" usage:"S3 region"`
-	TLS      bool     `toml:"tls,omitempty" usage:"HTTPS with a certificate that is made here. Clients have to trust https-authority.pem of the data folder, which is the same on all machines with the cluster key"`
-	TLSNames []string `toml:"tls_names,omitempty" usage:"more names and addresses that clients reach it by, for that certificate"`
+	TLS      bool     `toml:"tls,omitempty" usage:"use HTTPS with a generated certificate. Clients must trust https-authority.pem from the data folder, which is the same on all machines with the cluster key"`
+	TLSNames []string `toml:"tls_names,omitempty" usage:"more host names and addresses to put in the generated certificate"`
 	TLSCert  string   `toml:"tls_cert,omitempty" usage:"certificate file for S3" path:"yes"`
-	TLSKey   string   `toml:"tls_key,omitempty" usage:"its key file" path:"yes"`
+	TLSKey   string   `toml:"tls_key,omitempty" usage:"key file of that certificate" path:"yes"`
 	// ContentCacheMB is the memory for files' content.
-	ContentCacheMB int `toml:"content_cache_mb,omitempty" usage:"MB of files' content to keep in memory" default:"128, or 32 with a disk cache"`
+	ContentCacheMB int `toml:"content_cache_mb,omitempty" usage:"MB of file content to cache in memory" default:"128, or 32 with a disk cache"`
 	// DiskCache is a folder on this machine that keeps more of it, and how much.
-	DiskCache string `toml:"disk_cache,omitempty" usage:"folder on this machine to keep more of files' content in, and how much: /var/cache/sennitfs=10GB. Others can share it" default:"none" path:"yes"`
+	DiskCache string `toml:"disk_cache,omitempty" usage:"folder on this machine to cache more file content in, with a maximum size: /var/cache/sennitfs=10GB. Other processes can share it" default:"none" path:"yes"`
 	// Compression is "s2" or "off". What is stored can be read either way.
-	Compression string `toml:"compression,omitempty" usage:"compress what is stored, where that helps: s2 or off" default:"s2"`
+	Compression string `toml:"compression,omitempty" usage:"compress stored data where that saves space: s2 or off" default:"s2"`
 }
 
 // In MB, unless configured.
 const metaCacheMin, metaCacheMax = 256, 512
 
 type NFSConfig struct {
-	Listen string `toml:"listen" usage:"address for NFS"`
+	Listen string `toml:"listen" usage:"address to listen on for NFS"`
 	// Allow lists who may connect, as addresses or networks (this machine only).
-	Allow []string `toml:"allow,omitempty" usage:"addresses or networks that may connect" default:"this machine"`
+	Allow []string `toml:"allow,omitempty" usage:"addresses or networks that are allowed to connect" default:"this machine"`
 	// RootSquash treats a client's root as nobody.
-	RootSquash bool `toml:"root_squash,omitempty" usage:"treat a client's root as nobody"`
+	RootSquash bool `toml:"root_squash,omitempty" usage:"treat root on clients as nobody"`
 	// V4Lease is how long an NFSv4 client may be silent (30s). Its locks are
 	// free again after a third more than that.
-	V4Lease Duration `toml:"v4_lease,omitempty" usage:"how often NFSv4 clients have to say they are there. The locks of one that is silent for a third longer are freed" default:"30s"`
+	V4Lease Duration `toml:"v4_lease,omitempty" usage:"how often NFSv4 clients must renew their lease. If a client takes a third longer than this, its locks are released" default:"30s"`
 	// Metadata of files and folders is kept in memory, never more than
 	// MetaCacheMaxMB (512; negative for none). While it is more than
 	// MetaCacheMinMB (256), what wasn't used for MetaCacheAge (30m) is dropped.
-	MetaCacheMinMB int      `toml:"meta_cache_min_mb,omitempty" usage:"MB of files' and folders' metadata to keep in memory however old" default:"256"`
-	MetaCacheMaxMB int      `toml:"meta_cache_max_mb,omitempty" usage:"MB of it at most, -1 for none" default:"512"`
-	MetaCacheAge   Duration `toml:"meta_cache_age,omitempty" usage:"between the two, what wasn't used for this long is dropped" default:"30m"`
+	MetaCacheMinMB int      `toml:"meta_cache_min_mb,omitempty" usage:"MB of metadata that always stays in the memory cache, even if it isn't used" default:"256"`
+	MetaCacheMaxMB int      `toml:"meta_cache_max_mb,omitempty" usage:"maximum MB of metadata to cache in memory, -1 to turn this off" default:"512"`
+	MetaCacheAge   Duration `toml:"meta_cache_age,omitempty" usage:"drop metadata above the minimum from memory when not used for this long" default:"30m"`
 	// ContentCacheMB is the memory for files' content.
-	ContentCacheMB int `toml:"content_cache_mb,omitempty" usage:"MB of files' content to keep in memory" default:"128, or 32 with a disk cache"`
+	ContentCacheMB int `toml:"content_cache_mb,omitempty" usage:"MB of file content to cache in memory" default:"128, or 32 with a disk cache"`
 	// DiskCache is a folder on this machine that keeps more of it, and how much.
-	DiskCache string `toml:"disk_cache,omitempty" usage:"folder on this machine to keep more of files' content in, and how much: /var/cache/sennitfs=10GB. Others can share it" default:"none" path:"yes"`
+	DiskCache string `toml:"disk_cache,omitempty" usage:"folder on this machine to cache more file content in, with a maximum size: /var/cache/sennitfs=10GB. Other processes can share it" default:"none" path:"yes"`
 	// Compression is "s2" or "off". What is stored can be read either way.
-	Compression string `toml:"compression,omitempty" usage:"compress what is stored, where that helps: s2 or off" default:"s2"`
+	Compression string `toml:"compression,omitempty" usage:"compress stored data where that saves space: s2 or off" default:"s2"`
 }
 
 type UIConfig struct {
-	Listen       string   `toml:"listen" usage:"address for the web UI"`
-	User         string   `toml:"user,omitempty" usage:"name of the first user, who may do everything (default: admin)"`
+	Listen       string   `toml:"listen" usage:"address to listen on for the web UI"`
+	User         string   `toml:"user,omitempty" usage:"name of the first user, who has full access (default: admin)"`
 	Password     string   `toml:"password,omitempty"`
-	PasswordFile string   `toml:"password_file,omitempty" usage:"file with the password of the first user, of at least 8 characters. That user is made when somebody signs in with it while nobody may do everything yet. After that it can be removed" path:"yes"`
-	TLS          bool     `toml:"tls,omitempty" usage:"HTTPS with a certificate that is made here. Clients have to trust https-authority.pem of the data folder, which is the same on all machines with the cluster key"`
-	TLSNames     []string `toml:"tls_names,omitempty" usage:"more names and addresses that clients reach it by, for that certificate"`
+	PasswordFile string   `toml:"password_file,omitempty" usage:"file with the password of the first user, at least 8 characters. The user is created at the first sign in, if no other user has full access yet. After that you can remove the file" path:"yes"`
+	TLS          bool     `toml:"tls,omitempty" usage:"use HTTPS with a generated certificate. Clients must trust https-authority.pem from the data folder, which is the same on all machines with the cluster key"`
+	TLSNames     []string `toml:"tls_names,omitempty" usage:"more host names and addresses to put in the generated certificate"`
 	TLSCert      string   `toml:"tls_cert,omitempty" usage:"certificate file for the web UI" path:"yes"`
-	TLSKey       string   `toml:"tls_key,omitempty" usage:"its key file" path:"yes"`
+	TLSKey       string   `toml:"tls_key,omitempty" usage:"key file of that certificate" path:"yes"`
 }
 
 func (c *S3Config) cache() int {

@@ -17,7 +17,7 @@ import (
 
 var bucketCommand = &cli.Command{
 	Name:  "bucket",
-	Usage: "Make, change and delete buckets",
+	Usage: "Create, change and delete buckets",
 	Commands: []*cli.Command{
 		{
 			Name: "list", Usage: "List buckets",
@@ -38,12 +38,12 @@ var bucketCommand = &cli.Command{
 			}),
 		},
 		{
-			Name: "create", Usage: "Make a bucket",
+			Name: "create", Usage: "Create a bucket",
 			Arguments: []cli.Argument{arg("name", "the new bucket")},
 			Flags: append(append(append(owner(), archiveFlags()...), objectFlags("off")...),
-				&cli.StringFlag{Name: "copies", Usage: "how many copies of each chunk, and on disks with which tags: 3, \"3 ssd\", \"2 dc=mel+ssd, 1 dc=syd/dc=per\" (default: 2, or 1 if there is only one machine with chunk servers)"},
+				&cli.StringFlag{Name: "copies", Usage: "how many copies to keep of each chunk, with tags to choose the disks: 3, \"3 ssd\", \"2 dc=mel+ssd, 1 dc=syd/dc=per\" (default: 2, or 1 if there is only one machine with chunk servers)"},
 				writeCopies("2, or all if there are fewer"),
-				&cli.StringFlag{Name: "chunk-size", Usage: "what its files are cut in, a power of 2 from 4KiB to 4MiB, fixed from then on. 64KiB suits large databases and virtual disks: less is written to the disks (default: the cluster's)"},
+				&cli.StringFlag{Name: "chunk-size", Usage: "size of the chunks that files are split into, a power of 2 from 4KiB to 4MiB. It can't be changed later. 64KiB is best for large databases and virtual disks, as less is written to the disks (default: the cluster's chunk size)"},
 				quotaFlag("none"), permissionsFlag("bucket"),
 				mode("file-mode", "0644", "of files made over S3"),
 				mode("dir-mode", "0755", "of folders made over S3")),
@@ -78,10 +78,10 @@ var bucketCommand = &cli.Command{
 			}),
 		},
 		{
-			Name: "set", Usage: "Change a bucket's copies, archiving, quota, permissions, versions and locks. With other copies what is there moves",
+			Name: "set", Usage: "Change the settings of a bucket. Changing the copies moves existing data",
 			Arguments: []cli.Argument{arg("name", "the bucket")},
 			Flags: append(append(archiveFlags(), objectFlags("as it was")...),
-				&cli.StringFlag{Name: "copies", Usage: "how many copies of each chunk, and on disks with which tags, as with create (default: as it was)"},
+				&cli.StringFlag{Name: "copies", Usage: "how many copies to keep of each chunk, with tags to choose the disks, as in \"bucket create\" (default: no change)"},
 				writeCopies("as it was"), quotaFlag("as it was"), permissionsFlag("as it was")),
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
 				copies, groups, err := rule(cmd.GetString("copies"))
@@ -102,7 +102,7 @@ var bucketCommand = &cli.Command{
 				}
 				others := copies != 0 || w != 0 || archive != nil || most != nil || posix != nil
 				if !others && objects == nil {
-					return errors.New("nothing to change was given")
+					return errors.New("nothing to change: give at least one setting")
 				}
 				if objects != nil {
 					objects.Bucket = b.Name
@@ -128,11 +128,11 @@ var bucketCommand = &cli.Command{
 }
 
 func quotaFlag(otherwise string) cli.Flag {
-	return &cli.StringFlag{Name: "quota", Usage: "how large its files may get together, like 500GB, or \"none\". Each counts once, however many copies there are (default: " + otherwise + ")"}
+	return &cli.StringFlag{Name: "quota", Usage: "maximum total size of its files, like 500GB, or \"none\". Extra copies don't count (default: " + otherwise + ")"}
 }
 
 func permissionsFlag(otherwise string) cli.Flag {
-	return &cli.StringFlag{Name: "permissions", Usage: "what S3 and the web UI go by: \"bucket\", a user's right to the bucket is all they need, or \"posix\", owner, group and mode of files count as well, for the user's uid and groups. Mounts and NFS always go by those (default: " + otherwise + ")"}
+	return &cli.StringFlag{Name: "permissions", Usage: "permissions for S3 and the web UI: with \"bucket\", access to the bucket gives access to all its files. With \"posix\", the owner, group and mode of each file also apply. Mounts and NFS always use owner, group and mode (default: " + otherwise + ")"}
 }
 
 func permissions(b *meta.Bucket) string {
@@ -152,7 +152,7 @@ func givenPermissions(cmd *cli.Command) (*bool, error) {
 	case "posix":
 		posix = true
 	default:
-		return nil, fmt.Errorf("--permissions %q: it is bucket or posix", s)
+		return nil, fmt.Errorf("--permissions %q: must be bucket or posix", s)
 	}
 	return &posix, nil
 }
@@ -166,7 +166,7 @@ func givenQuota(cmd *cli.Command) (*uint64, error) {
 	default:
 		n, err := humanize.ParseBytes(s)
 		if err != nil || n == 0 {
-			return nil, fmt.Errorf("--quota %q: it is a size like 500GB, or none", s)
+			return nil, fmt.Errorf("--quota %q: must be a size like 500GB, or none", s)
 		}
 		return &n, nil
 	}
@@ -188,8 +188,8 @@ func rule(s string) (int, []meta.Group, error) {
 
 func archiveFlags() []cli.Flag {
 	return []cli.Flag{
-		&cli.StringFlag{Name: "archive-copies", Usage: "where the copies of what wasn't written for a while go, like \"3 hdd\", \"none\" to leave them where they are. Reading makes no difference, see also sennit promote"},
-		&cli.StringFlag{Name: "archive-after", Usage: "how long that is, like 12h or 7d (default: 7d)"},
+		&cli.StringFlag{Name: "archive-copies", Usage: "where to move files that haven't been written to for a while, like \"3 hdd\", or \"none\" to not archive. Reading a file doesn't stop it from being archived. To bring files back, see \"sennit promote\""},
+		&cli.StringFlag{Name: "archive-after", Usage: "archive files after this long without writes, like 12h or 7d (default: 7d)"},
 	}
 }
 
@@ -208,7 +208,7 @@ func givenArchive(cmd *cli.Command, was *meta.Archiving) (*meta.Archiving, error
 		return &meta.Archiving{}, nil
 	case "":
 		if len(x.Groups) == 0 {
-			return nil, errors.New("--archive-copies is missing: it says where old chunks go")
+			return nil, errors.New("--archive-copies is missing: it sets where archived files go")
 		}
 	default:
 		var err error
@@ -234,7 +234,7 @@ func archiveText(x *meta.Archiving) string {
 }
 
 func writeCopies(otherwise string) cli.Flag {
-	return &cli.IntFlag{Name: "write-copies", Usage: "how many of the copies a write waits for, the chunk servers make the others right after (default: " + otherwise + ")"}
+	return &cli.IntFlag{Name: "write-copies", Usage: "how many copies must be stored before a write is confirmed. The chunk servers make the others right after (default: " + otherwise + ")"}
 }
 
 // givenWrites is what --write-copies says, 0 if it isn't there.
@@ -247,7 +247,7 @@ func givenWrites(cmd *cli.Command, copies int) (int, error) {
 		copies = 9 // not given
 	}
 	if n < 1 || n > copies {
-		return 0, fmt.Errorf("--write-copies has to be from 1 to the number of copies, %d", copies)
+		return 0, fmt.Errorf("--write-copies must be from 1 to the number of copies, %d", copies)
 	}
 	return n, nil
 }
@@ -258,7 +258,7 @@ func chunkSize(s string) (uint32, error) {
 	}
 	n, err := humanize.ParseBytes(s)
 	if err != nil || !meta.ValidChunkSize(n) {
-		return 0, errors.New("--chunk-size has to be a power of 2 from 4KiB to 4MiB, like 64KiB")
+		return 0, errors.New("--chunk-size must be a power of 2 from 4KiB to 4MiB, like 64KiB")
 	}
 	return uint32(n), nil
 }

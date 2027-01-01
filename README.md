@@ -8,17 +8,17 @@
 
 </div>
 
-LAN shared storage over **S3**, **NFS** and a **mount for Linux**, on several machines that each have a disk or more to spare. One Go binary, nothing else to run.
+SennitFS is a distributed filesystem for local networks, providing shared storage over **S3**, **NFS** and a **native Linux mount**. Combine the available disk space across multiple machines into a single storage cluster. A single Go binary with no external service dependencies.
 
-- **It goes on when a machine doesn't.** Everything is on as many machines as you say. If the active master goes, another takes over in about 5 seconds. Missing copies are made anew by themselves.
-- **What was acknowledged survives the loss of any one machine.** A write counts once its content is on two machines (or as many as you choose) and a majority of the masters knows of it.
-- **One set of files** through S3, NFS and the mount, with uid, gid, mode and locks. SQLite and MariaDB run on it.
-- **Snapshots** by a schedule, read-only, that are there at once and age out. **Copies of whole folders** in well under a second whatever their size, as the copy shares the content. **Sending** to another cluster, only what changed.
-- **Fast and slow disks:** say which buckets go where, and have what isn't written any more move to larger disks.
-- **Grows from one machine.** Add disks, chunk servers and masters while it is used, and the cluster rebalances its storage.
-- **A web UI** for the day to day, **and a command line** for all of it.
+- **High availability.** If the active master fails, another takes over in about five seconds. Lost replicas are automatically rebuilt to restore the configured replication level.
+- **Replicated writes.** With the default replication settings and three masters, acknowledged writes survive the loss of any single machine. Writes are acknowledged once the data is replicated and a majority of masters have recorded the change.
+- **Multiple access protocols.** Access the same files through S3, NFS and the Linux mount, with support for Unix ownership, permissions and file locking. Tested with SQLite and MariaDB.
+- **Snapshots and instant copies.** Schedule read-only snapshots with automatic expiry, copy entire directories in under a second by sharing existing data, and replicate changes incrementally to another cluster.
+- **Storage tiering.** Combine SSDs and hard drives in the same cluster. Control where each bucket stores its data and automatically move inactive data to lower-cost storage.
+- **Online expansion.** Start with a single machine and add disks, chunk servers and masters as your storage needs grow. The cluster automatically rebalances its data without downtime.
+- **Simple management.** A web interface for everyday administration and a comprehensive command-line interface for management and automation.
 
-> **This is a proof of concept.** It is well tested for one ([how](docs/testing.md)), and runs on a few real servers, but hasn't been through months of use or a real power cut. Don't keep the only copy of anything on it.
+> **SennitFS is alpha software.** It has been [extensively tested](docs/testing.md) in containers and on real hardware, including server failures, network interruptions and rolling upgrades. Long-term operation and recovery from real power failures still need further testing. Keep an independent backup of important data.
 
 ## Try it
 

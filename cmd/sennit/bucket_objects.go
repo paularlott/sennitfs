@@ -17,8 +17,8 @@ import (
 
 func objectFlags(otherwise string) []cli.Flag {
 	return []cli.Flag{
-		&cli.StringFlag{Name: "versioning", Usage: "\"on\" keeps what S3 replaces and deletes, \"suspended\" stops that and leaves the old versions there. What a mount or NFS changes isn't kept (default: " + otherwise + ")"},
-		&cli.StringFlag{Name: "object-lock", Usage: "\"on\" has S3 clients lock objects until a time, \"governance 30d\" or \"compliance 7y\" does so with all that are put over S3. The bucket keeps versions then, and neither can be switched off again (default: " + otherwise + ")"},
+		&cli.StringFlag{Name: "versioning", Usage: "\"on\" keeps the old version when a file is replaced or deleted over S3 or in the web UI. \"suspended\" keeps existing versions but adds no new ones. Changes made through mounts and NFS are not versioned (default: " + otherwise + ")"},
+		&cli.StringFlag{Name: "object-lock", Usage: "\"on\" lets S3 clients lock files for a time. \"governance 30d\" locks all new uploads, and S3 admins can unlock them. \"compliance 7y\" locks all new uploads, and nobody can unlock them. This turns versioning on, and neither can be turned off again (default: " + otherwise + ")"},
 	}
 }
 
@@ -52,11 +52,11 @@ func forNew(r *meta.SetObjects, b *meta.CreateBucket) (*meta.SetObjects, error) 
 		return nil, nil
 	}
 	if v := r.Versioning; v != nil && *v == meta.Suspended {
-		return nil, errors.New("--versioning: a new bucket has no versions, so there is nothing to suspend")
+		return nil, errors.New("--versioning: a new bucket has no versions yet, so use on or off")
 	}
 	b.Lock = r.Lock != nil
 	if b.Lock && r.Versioning != nil && *r.Versioning == meta.Unversioned {
-		return nil, errors.New("--object-lock needs versions, so --versioning can't be off")
+		return nil, errors.New("--object-lock needs versioning, so --versioning can't be off")
 	}
 	b.Versioned = r.Versioning != nil && *r.Versioning == meta.Versioned
 	if b.Lock && r.Lock.Mode != 0 {
@@ -80,14 +80,14 @@ func versionsText(b *meta.Bucket) string {
 }
 
 var deleteVersions = &cli.Command{
-	Name: "delete-versions", Usage: "Delete the old versions and delete markers of a bucket. Files stay, and so does what is locked",
+	Name: "delete-versions", Usage: "Delete all old versions and delete markers in a bucket. Current files and locked versions are kept",
 	Arguments: []cli.Argument{arg("name", "the bucket")},
-	Flags:     []cli.Flag{&cli.StringFlag{Name: "prefix", Usage: "only those of paths that begin with this (default: all)"}},
+	Flags:     []cli.Flag{&cli.StringFlag{Name: "prefix", Usage: "only for files whose path starts with this (default: all)"}},
 	Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
 		deleted, locked, err := c.DropVersions(ctx, cmd.GetStringArg("name"), cmd.GetString("prefix"))
 		fmt.Printf("%d deleted", deleted)
 		if locked > 0 {
-			fmt.Printf(", %d are locked and stay", locked)
+			fmt.Printf(", %d locked ones were kept", locked)
 		}
 		fmt.Println()
 		return err

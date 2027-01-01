@@ -19,22 +19,22 @@ import (
 )
 
 var lifecycleCommand = &cli.Command{
-	Name: "lifecycle", Usage: "Rules by which a bucket's files and old versions are deleted when they are old. Without a flag it shows them",
+	Name: "lifecycle", Usage: "Show or change the rules that automatically delete old files and old versions in a bucket",
 	Arguments: []cli.Argument{arg("name", "the bucket")},
 	Flags: []cli.Flag{
-		&cli.StringFlag{Name: "rule", Usage: "the name of the rule to add or replace (default: its prefix, or \"all\")"},
-		&cli.StringFlag{Name: "prefix", Usage: "only what is under this, like logs/"},
-		&cli.StringSliceFlag{Name: "tag", Usage: "only objects with this tag of S3, like keep=no. Can be given several times"},
-		&cli.StringFlag{Name: "min-size", Usage: "only files of this size or more, like 1MB"},
-		&cli.StringFlag{Name: "max-size", Usage: "only smaller files than this"},
-		&cli.StringFlag{Name: "expire", Usage: "delete files after so long, like 30d. In a bucket that keeps versions they become old ones"},
-		&cli.StringFlag{Name: "expire-from", Usage: "or delete all of them from a day on, like 2027-12-31"},
-		&cli.StringFlag{Name: "old-versions", Usage: "delete old versions for good after so long"},
-		&cli.IntFlag{Name: "keep", Usage: "but not the newest so many of each file"},
-		&cli.BoolFlag{Name: "markers", Usage: "delete the markers of deleted files that no version is left of"},
-		&cli.StringFlag{Name: "uploads", Usage: "give up uploads in parts that aren't finished after so long"},
-		&cli.StringFlag{Name: "remove", Usage: "take the rule with this name away"},
-		&cli.BoolFlag{Name: "clear", Usage: "take all away"},
+		&cli.StringFlag{Name: "rule", Usage: "name of the rule to add or replace (default: its prefix, or \"all\")"},
+		&cli.StringFlag{Name: "prefix", Usage: "only files whose path starts with this, like logs/"},
+		&cli.StringSliceFlag{Name: "tag", Usage: "only objects with this S3 tag, like keep=no. Can be given several times"},
+		&cli.StringFlag{Name: "min-size", Usage: "only files of at least this size, like 1MB"},
+		&cli.StringFlag{Name: "max-size", Usage: "only files smaller than this"},
+		&cli.StringFlag{Name: "expire", Usage: "delete files after this long, like 30d. With versioning on, they are kept as old versions"},
+		&cli.StringFlag{Name: "expire-from", Usage: "delete files from this day on, like 2027-12-31, instead of --expire"},
+		&cli.StringFlag{Name: "old-versions", Usage: "permanently delete old versions after this long"},
+		&cli.IntFlag{Name: "keep", Usage: "with --old-versions: always keep this many of the newest old versions of each file"},
+		&cli.BoolFlag{Name: "markers", Usage: "remove delete markers that have no versions left"},
+		&cli.StringFlag{Name: "uploads", Usage: "delete unfinished multipart uploads after this long"},
+		&cli.StringFlag{Name: "remove", Usage: "remove the rule with this name"},
+		&cli.BoolFlag{Name: "clear", Usage: "remove all rules"},
 	},
 	Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, w *tabwriter.Writer) error {
 		name := cmd.GetStringArg("name")
@@ -48,7 +48,7 @@ var lifecycleCommand = &cli.Command{
 		}
 		remove, all := cmd.GetString("remove"), cmd.GetBool("clear")
 		if (r != nil) && (remove != "" || all) || remove != "" && all {
-			return errors.New("either a new rule, --remove or --clear, one at a time")
+			return errors.New("give a new rule, --remove or --clear, but only one of them")
 		}
 		rules := was.Rules
 		at := func(id string) int { return slices.IndexFunc(rules, func(x meta.LifeRule) bool { return x.ID == id }) }
@@ -74,7 +74,7 @@ var lifecycleCommand = &cli.Command{
 			}
 		}
 		if len(rules) == 0 {
-			fmt.Fprintln(os.Stdout, "no rules: nothing is deleted by itself")
+			fmt.Fprintln(os.Stdout, "no rules: nothing is deleted automatically")
 			return nil
 		}
 		fmt.Fprintln(w, "RULE\tWHICH\tWHAT")
@@ -101,7 +101,7 @@ func givenRule(cmd *cli.Command) (*meta.LifeRule, error) {
 		}
 		d, err := meta.ParseSpan(s)
 		if day := 24 * time.Hour; err != nil || d%day != 0 {
-			errs = append(errs, fmt.Errorf("--%s %q: it is a number of whole days, like 30d or 4w", flag, s))
+			errs = append(errs, fmt.Errorf("--%s %q: must be a number of whole days, like 30d or 4w", flag, s))
 			return 0
 		}
 		return uint32(d / (24 * time.Hour))
@@ -113,7 +113,7 @@ func givenRule(cmd *cli.Command) (*meta.LifeRule, error) {
 		}
 		n, err := humanize.ParseBytes(s)
 		if err != nil || n == 0 {
-			errs = append(errs, fmt.Errorf("--%s %q: it is a size like 1MB", flag, s))
+			errs = append(errs, fmt.Errorf("--%s %q: must be a size like 1MB", flag, s))
 		}
 		return n
 	}
@@ -122,19 +122,19 @@ func givenRule(cmd *cli.Command) (*meta.LifeRule, error) {
 	if s := cmd.GetString("expire-from"); s != "" {
 		t, err := time.Parse(time.DateOnly, s)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("--expire-from %q: it is a day like 2027-12-31", s))
+			errs = append(errs, fmt.Errorf("--expire-from %q: must be a day like 2027-12-31", s))
 		}
 		r.Date = t.UnixNano()
 	}
 	if n := cmd.GetInt("keep"); n < 0 || n > meta.MaxLifeKeep {
-		errs = append(errs, fmt.Errorf("--keep has to be from 1 to %d", meta.MaxLifeKeep))
+		errs = append(errs, fmt.Errorf("--keep must be from 1 to %d", meta.MaxLifeKeep))
 	} else {
 		r.OldKeep = uint32(n)
 	}
 	for _, s := range cmd.GetStringSlice("tag") {
 		k, v, ok := strings.Cut(s, "=")
 		if !ok || k == "" {
-			errs = append(errs, fmt.Errorf("--tag %q: it is a name and a value, like keep=no", s))
+			errs = append(errs, fmt.Errorf("--tag %q: must be a name and a value, like keep=no", s))
 			continue
 		}
 		if r.Tags == nil {

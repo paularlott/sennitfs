@@ -23,19 +23,19 @@ import (
 
 var cloneCommand = &cli.Command{
 	Name:  "clone",
-	Usage: "Copy a folder within the storage, without its content being read or sent",
-	Description: "What is in FROM is then in TO, which is made if it isn't there. The new files share the stored chunks of the old ones, and changing one doesn't change the other. They keep their uid, gid, mode and time. --chown forces another owner or group on all of the copy.\n\n" +
-		"On Linux, for two folders under one SennitFS mount, the mount does it, and nothing else is needed. Everybody can do with it what they could with cp and rm: files they may not read are left out, and the copies belong to them.\n\n" +
-		"demo:code is the folder code in the bucket demo, and demo: all of it, written as for knot file copy. That asks the cluster and needs its key, so it may do everything. Anything without a bucket and a colon is a path on this machine. One with a colon in its first name is written with ./ before it.\n\n" +
-		"Files with the same size and time are left as they are, so an interrupted copy can be run again. Each file is replaced as a whole.",
-	Arguments: []cli.Argument{arg("from", "the folder to copy"), arg("to", "the folder its content goes to")},
+	Usage: "Copy a folder within the cluster without copying the data",
+	Description: "Copies everything in FROM to TO. TO is created if it doesn't exist. The new files share the stored chunks of the originals, but changing one doesn't change the other. Owner, group, mode and time are kept, unless you set another owner or group with --chown.\n\n" +
+		"On Linux, you can give two folders in the same SennitFS mount. This needs no key, and works with the same permissions as cp and rm: files you can't read are skipped, and the copies belong to you.\n\n" +
+		"You can also give BUCKET:PATH. demo:code is the folder code in the bucket demo, and demo: is the whole bucket. This needs a key for the cluster, and file permissions are not checked. Anything else is a path on this machine. If such a path has a colon in its first name, put ./ in front of it.\n\n" +
+		"Files with the same size and time are skipped, so you can run an interrupted copy again.",
+	Arguments: []cli.Argument{arg("from", "the folder to copy"), arg("to", "the folder to copy its content to")},
 	Flags: []cli.Flag{
-		&cli.StringSliceFlag{Name: "exclude", Usage: "leave out what this matches, as with rsync: a name, *.log, cache/ for folders only, /top for one directly in FROM. Can be given several times"},
-		&cli.StringSliceFlag{Name: "exclude-from", Usage: "a file with one such pattern on each line"},
-		&cli.StringFlag{Name: "chown", Usage: "force this owner and group on all of the copy instead of keeping them: 33:33, www-data:www-data, 33 for only the owner or :33 for only the group. On a mount only root can give files to others"},
-		&cli.BoolFlag{Name: "delete", Usage: "delete from TO what isn't in FROM, but for what is excluded"},
-		&cli.BoolFlag{Name: "all", Usage: "also copy files that have the same size and time"},
-		&cli.BoolFlag{Name: "dry-run", Aliases: []string{"n"}, Usage: "only show what would be done"},
+		&cli.StringSliceFlag{Name: "exclude", Usage: "skip files and folders that match this pattern, as in rsync: a name, *.log, cache/ for folders only, or /top for one directly in FROM. Can be given several times"},
+		&cli.StringSliceFlag{Name: "exclude-from", Usage: "file with one --exclude pattern per line"},
+		&cli.StringFlag{Name: "chown", Usage: "set this owner and group on all copied files: 33:33, www-data:www-data, 33 for only the owner or :33 for only the group. On a mount, only root can give files to other users"},
+		&cli.BoolFlag{Name: "delete", Usage: "delete files in TO that aren't in FROM, except excluded ones"},
+		&cli.BoolFlag{Name: "all", Usage: "also copy files with the same size and time"},
+		&cli.BoolFlag{Name: "dry-run", Aliases: []string{"n"}, Usage: "show what would be done, without doing it"},
 		&cli.BoolFlag{Name: "verbose", Aliases: []string{"v"}, Usage: "show each file and folder"},
 	},
 	Run: clone,
@@ -104,7 +104,7 @@ func clone(ctx context.Context, cmd *cli.Command) error {
 		would = "would have "
 	}
 	if r.Whole && err == nil && r.Failed == 0 {
-		fmt.Printf("copied the folder as a whole in %.2f s\n", time.Since(began).Seconds())
+		fmt.Printf("copied the whole folder in %.2f s\n", time.Since(began).Seconds())
 		return nil
 	}
 	fmt.Printf("%scopied %s files (%s), %s folders and %s links in %.1f s\n", would, humanize.Comma(int64(r.Files)),
@@ -112,13 +112,13 @@ func clone(ctx context.Context, cmd *cli.Command) error {
 	for _, x := range []struct {
 		n    int
 		what string
-	}{{r.Same, "were there already"}, {r.Changed, "got only another owner, mode or time"}, {r.Deleted, "deleted"}, {r.Gone, "were deleted from the source meanwhile"}} {
+	}{{r.Same, "already up to date"}, {r.Changed, "only changed in owner, mode or time"}, {r.Deleted, "deleted"}, {r.Gone, "deleted from the source during the copy"}} {
 		if x.n > 0 {
 			fmt.Printf("%s %s\n", humanize.Comma(int64(x.n)), x.what)
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("not all is copied, run it again to go on: %w", err)
+		return fmt.Errorf("the copy is not complete, run it again to continue: %w", err)
 	}
 	if r.Failed > 0 {
 		return fmt.Errorf("%s could not be copied or deleted", humanize.Comma(int64(r.Failed)))
@@ -189,7 +189,7 @@ func stored(p string) (string, error) {
 		}
 		for name := range strings.SplitSeq(path, "/") {
 			if name == "" || name == "." || name == ".." {
-				return "", fmt.Errorf("%s: no empty, . or .. names in a bucket's path", p)
+				return "", fmt.Errorf("%s: a path in a bucket can't have empty, . or .. names", p)
 			}
 		}
 		return bucket + "/" + path, nil
@@ -209,11 +209,11 @@ func stored(p string) (string, error) {
 	}
 	info, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
-		return "", fmt.Errorf("%s: paths on this machine work on Linux only. For one in a bucket write BUCKET:PATH, such as demo:code", p)
+		return "", fmt.Errorf("%s: paths on this machine work on Linux only. For a path in a bucket, use BUCKET:PATH, like demo:code", p)
 	}
 	s, ok := mounted(string(info), abs)
 	if !ok {
-		return "", fmt.Errorf("%s isn't under a SennitFS mount. For one in a bucket write BUCKET:PATH, such as demo:code", p)
+		return "", fmt.Errorf("%s isn't under a SennitFS mount. For a path in a bucket, use BUCKET:PATH, like demo:code", p)
 	}
 	return s, nil
 }

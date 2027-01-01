@@ -37,7 +37,7 @@ func source(st map[string]mlog.Status) (id string, err error) {
 		}
 	}
 	if active == "" {
-		return "", errors.New("no master is active. --from takes a copy from one all the same")
+		return "", errors.New("no master is active. To back up from one anyway, use --from")
 	}
 	id = active
 	for i, s := range st {
@@ -52,9 +52,9 @@ func backup(ctx context.Context, cmd *cli.Command) error {
 	file, servers, keep := cmd.GetStringArg("file"), cmd.GetBool("chunk-servers"), cmd.GetInt("keep")
 	switch {
 	case file == "" && !servers:
-		return errors.New("name a file, or give --chunk-servers")
+		return errors.New("give a file name or --chunk-servers")
 	case cmd.HasFlag("keep") && keep < 1:
-		return errors.New("--keep has to be 1 or more")
+		return errors.New("--keep must be 1 or more")
 	}
 	conf, err := load(cmd)
 	if err != nil {
@@ -76,7 +76,7 @@ func backup(ctx context.Context, cmd *cli.Command) error {
 	}
 	at := slices.IndexFunc(peers, func(p wire.Peer) bool { return p.ID == from })
 	if at < 0 {
-		return fmt.Errorf("no master is called %q", from)
+		return fmt.Errorf("there is no master named %q", from)
 	}
 
 	dir, begun := filepath.Dir(file), time.Now()
@@ -98,7 +98,7 @@ func backup(ctx context.Context, cmd *cli.Command) error {
 		}
 	}
 	if err != nil { // no master is active, or it is of an older version
-		fmt.Fprintln(os.Stderr, "WARNING: the last synced changes of files that are being changed in small steps, such as databases, may be missing from the copy:", err)
+		fmt.Fprintln(os.Stderr, "WARNING: the last synced changes of files that are being changed in small steps, such as databases, may be missing from the backup:", err)
 	} else if settled.Left > 0 {
 		fmt.Fprintf(os.Stderr, "WARNING: the copy lacks the last synced changes of %d files that are being changed: see the log of the active master\n", settled.Left)
 	}
@@ -109,7 +109,7 @@ func backup(ctx context.Context, cmd *cli.Command) error {
 	size, err := io.Copy(tmp, r.Body)
 	r.Body.Close()
 	if err != nil {
-		return fmt.Errorf("the copy from master %s broke off: %w", from, err)
+		return fmt.Errorf("the backup from master %s was interrupted: %w", from, err)
 	}
 	// Only the cluster key can tell whether a copy was changed since. This one
 	// came whole from a master that showed who it is.
@@ -226,7 +226,7 @@ func toServers(ctx context.Context, remote *wire.Remote, f *os.File, size int64,
 		on = append(on, x.ID)
 	}
 	if len(on) == 0 {
-		return nil, 0, errors.Join(errors.New("no chunk server took the copy"), err)
+		return nil, 0, errors.Join(errors.New("no chunk server could store the backup"), err)
 	}
 	return on, before, nil
 }

@@ -24,7 +24,7 @@ import (
 func rescue(ctx context.Context, cmd *cli.Command) error {
 	file, servers := cmd.GetStringArg("file"), cmd.GetString("chunk-servers")
 	if (file == "") == (servers == "") {
-		return errors.New("name either a file or --chunk-servers")
+		return errors.New("give either a file or --chunk-servers")
 	}
 	conf, err := load(cmd)
 	if err != nil {
@@ -48,7 +48,7 @@ func rescue(ctx context.Context, cmd *cli.Command) error {
 	// One master's own data is better than any copy.
 	for id, s := range statuses(ctx, remote.Caller, peers) {
 		if s.Last.Index > 0 {
-			return fmt.Errorf("master %s runs and has data (it is %s). Take a copy of that with \"sennit master backup --from %s FILE\", stop it, and use that copy", id, s.Mode, id)
+			return fmt.Errorf("master %s is running and has data (it is %s). Back that up with \"sennit master backup --from %s FILE\", stop the master, and use that backup", id, s.Mode, id)
 		}
 	}
 	var f *os.File
@@ -68,22 +68,22 @@ func rescue(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	made, unused := time.Unix(0, info.At), time.Duration(info.Unused)
-	fmt.Printf("%s: made %s (%s) from master %s, with %d files of %s in all.\n", file, made.Format(time.DateTime), humanize.Time(made), info.Master, info.Files, humanize.IBytes(uint64(info.Bytes)))
-	fmt.Println("All that was done after that is lost: files made since are gone, and files deleted since are back.")
-	fmt.Println("So are keys: those made since aren't known, and those revoked since are good again. See \"sennit key list\".")
+	fmt.Printf("%s: created %s (%s) from master %s, with %d files of %s in all.\n", file, made.Format(time.DateTime), humanize.Time(made), info.Master, info.Files, humanize.IBytes(uint64(info.Bytes)))
+	fmt.Println("All changes made after that will be lost: newer files will be gone, and files deleted since will be back.")
+	fmt.Println("The same goes for keys: newer ones won't work, and keys revoked since will work again. See \"sennit key list\".")
 	if time.Since(made) > unused {
-		fmt.Printf("If the old masters went on for more than %s after it, files changed or deleted in that time can be without their content.\n", unused)
+		fmt.Printf("If the old masters kept running for more than %s after that, files changed or deleted in that time may have lost their content.\n", unused)
 	}
-	if err := confirm(ctx, cmd, "Start again from this copy? No old master can join any more."); err != nil {
+	if err := confirm(ctx, cmd, "Start again from this backup? The old masters will no longer be able to join."); err != nil {
 		return err
 	}
 	if err := app.Rescue(conf, f, logger(os.Stderr, "error")); err != nil {
 		return err
 	}
-	fmt.Printf("%s is the only master now. Start it, and the cluster works again.\n", conf.Name)
-	fmt.Println("Until there are others, its disk has the only copy of the metadata. Start two more with no data, and add each: \"sennit master add NAME=HOST:PORT\".")
-	fmt.Println("Restart S3 and NFS servers that ran meanwhile, and remount: they can go on showing changes made after the copy.")
-	fmt.Println("When all chunk servers are back, \"sennit repair damaged\" lists files whose content is gone.")
+	fmt.Printf("%s is now the only master. Start it, and the cluster will work again.\n", conf.Name)
+	fmt.Println("Its disk has the only copy of the metadata until you add more masters. Start two more without data, and add each one: \"sennit master add NAME=HOST:PORT\".")
+	fmt.Println("Restart all S3 and NFS servers, and remount all mounts. Otherwise they may keep showing changes made after the backup.")
+	fmt.Println("When all chunk servers are back, run \"sennit repair damaged\" to list files that lost their content.")
 	return nil
 }
 
@@ -99,7 +99,7 @@ func fetchCopy(ctx context.Context, call *wire.Caller, addrs []string, dir strin
 	}
 	slices.SortStableFunc(l, func(a, b at) int { return strings.Compare(b.name, a.name) })
 	if len(l) == 0 {
-		return nil, "", errors.New("these chunk servers have no copy, or don't answer")
+		return nil, "", errors.New("these chunk servers have no backup, or aren't responding")
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, "", err
@@ -124,7 +124,7 @@ func fetchCopy(ctx context.Context, call *wire.Caller, addrs []string, dir strin
 		os.Remove(f.Name())
 		fmt.Fprintf(os.Stderr, "sennit: warning: %s on %s can't be used: %v\n", c.name, c.addr, err)
 	}
-	return nil, "", errors.New("no copy on these chunk servers can be used")
+	return nil, "", errors.New("none of the backups on these chunk servers can be used")
 }
 
 func damaged(ctx context.Context, cmd *cli.Command) error {

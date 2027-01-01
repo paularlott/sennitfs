@@ -39,7 +39,7 @@ sennit bucket set media --copies "3 ssd"        # what is there moves
 ```
 
 - **Copies are always on different servers** if enough of them match. Only if fewer do than there are to be copies, others go on more disks of the same server. `status` counts those chunks as "on one server", and they part once another server matches. One that is only down is no reason to put copies together.
-- **A rule never stops a write.** With no room where a copy belongs it goes to another server, `status` counts it as "at the wrong place", and it moves later.
+- **A rule never stops a write.** With no room where a copy belongs it goes to another server, `status` counts it as "to be moved", and it moves later.
 - A tag that no disk has is refused in a rule, with a list of those there are.
 - **A rule is where copies belong, and not a promise.** So "only SSD" holds as long as the SSDs have room. `sennit status` says what is elsewhere.
 

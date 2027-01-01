@@ -78,10 +78,10 @@ func ConnectFlags() []cli.Flag {
 			case "key-file":
 				f.Usage = "file with a key for the role admin, or a user's token"
 			case "cluster-key-file":
-				f.Usage = "or the file with the cluster key"
+				f.Usage = "file with the cluster key, instead of --key-file"
 			}
 		case *cli.FlagTyped[[]string]:
-			f.Usage = "masters to ask, as name=host:port"
+			f.Usage = "masters of the cluster, as name=host:port"
 		}
 	}
 	return l

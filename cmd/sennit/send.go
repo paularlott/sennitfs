@@ -20,17 +20,17 @@ import (
 
 var sendCommand = &cli.Command{
 	Name:  "send",
-	Usage: "Make a folder of another cluster the same as one here, sending only what changed",
-	Description: "FROM and TO are written BUCKET:PATH, and BUCKET: is all of one. The bucket in TO has to be there. Run it again, by cron for example, to send what changed since.\n\n" +
-		"The other cluster is reached with --to-masters and --to-key-file, such as the token of one of its users who may write to the bucket. This machine has to reach its masters and chunk servers. Here a key for the role admin is needed, as a snapshot of the bucket is made to send from. It is kept until the next send.\n\n" +
-		"While it runs TO has old and new files. With --keep a snapshot is made there when all has arrived, for which that key has to control the cluster too. What others change in TO isn't noticed: --all compares everything by size and time.",
+	Usage: "Send a folder to another cluster, and only what changed since the last time",
+	Description: "Makes TO on the other cluster the same as FROM here. Both are given as BUCKET:PATH, and BUCKET: is the whole bucket. The bucket in TO must already exist. Run it again, for example from cron, to send what changed since.\n\n" +
+		"For the other cluster, give --to-masters and --to-key-file, such as the token of a user there who can write to the bucket. This machine must be able to reach the masters and chunk servers of the other cluster. For this cluster you need a key with the role admin, because files are sent from a snapshot of the bucket. That snapshot is kept until the next send.\n\n" +
+		"While it runs, TO has a mix of old and new files. With --keep, a snapshot is created there once everything has arrived. That needs a key that can also manage the other cluster. Changes that others make in TO are not noticed, unless you use --all to compare everything by size and time.",
 	Arguments: []cli.Argument{arg("from", "the folder to send, as BUCKET:PATH"), arg("to", "the folder there, as BUCKET:PATH")},
 	Flags: []cli.Flag{
 		&cli.StringSliceFlag{Name: "to-masters", Usage: "masters of the other cluster, as name=host:port"},
 		&cli.StringFlag{Name: "to-key-file", Usage: "file with a key or token of the other cluster"},
-		&cli.StringFlag{Name: "to-config", Usage: "a configuration with both, instead"},
-		&cli.StringFlag{Name: "keep", Usage: "then make a snapshot there and keep it this long, like 30d"},
-		&cli.BoolFlag{Name: "replace", Usage: "also if TO has something else in it: what isn't in FROM is deleted"},
+		&cli.StringFlag{Name: "to-config", Usage: "configuration file with the masters and key of the other cluster, instead of the two flags above"},
+		&cli.StringFlag{Name: "keep", Usage: "create a snapshot there afterwards, and keep it this long, like 30d"},
+		&cli.BoolFlag{Name: "replace", Usage: "allow sending to a folder that has other files in it. Files that aren't in FROM are deleted"},
 		&cli.BoolFlag{Name: "all", Usage: "compare all files by size and time"},
 		&cli.BoolFlag{Name: "verbose", Aliases: []string{"v"}, Usage: "show each file and folder"},
 	},
@@ -39,7 +39,7 @@ var sendCommand = &cli.Command{
 		for n, name := range []string{"from", "to"} {
 			s := cmd.GetStringArg(name)
 			if _, _, ok := inBucket(s); !ok {
-				return fmt.Errorf("%s isn't BUCKET:PATH", s)
+				return fmt.Errorf("%s must be BUCKET:PATH", s)
 			}
 			var err error
 			if path[n], err = stored(s); err != nil {
@@ -95,10 +95,10 @@ var sendCommand = &cli.Command{
 				humanize.Comma(int64(r.Others)), humanize.Comma(int64(r.Changed)), humanize.Comma(int64(r.Deleted)), humanize.IBytes(uint64(r.Bytes)), time.Since(began).Seconds())
 		}
 		if err != nil {
-			return fmt.Errorf("not all was sent, run it again to go on: %w", err)
+			return fmt.Errorf("not everything was sent, run it again to continue: %w", err)
 		}
 		if r.NotKept != nil {
-			return fmt.Errorf("all was sent, but no snapshot was made there: %w", r.NotKept)
+			return fmt.Errorf("everything was sent, but the snapshot there could not be created: %w", r.NotKept)
 		}
 		return nil
 	}),

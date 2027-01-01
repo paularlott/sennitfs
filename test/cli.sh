@@ -65,8 +65,8 @@ out=$("$s" status --check --config /nowhere.toml 2>&1) && code=0 || code=$?
 case "$code $out" in "3 SENNITFS UNKNOWN: "*) ok "  without a configuration" ;; *) fail "  without a configuration ($code)" ;; esac
 out=$("$s" status --check --timeout 2s --masters m1=127.0.0.1:1 --cluster-key-file "$k" 2>&1) && code=0 || code=$?
 case "$code $out" in "2 SENNITFS CRITICAL: "*) ok "  nobody there" ;; *) fail "  nobody there ($code)" ;; esac
-no "alert test, nobody to tell" "tells nobody" alert test --config "$c"
-no "  by all of them" "m3: tells nobody" alert test --all --config "$c"
+no "alert test, nobody to tell" "not configured to send alerts" alert test --config "$c"
+no "  by all of them" "m3: not configured to send alerts" alert test --all --config "$c"
 
 export SENNIT_CONFIG="$c"
 has "SENNIT_CONFIG" active status
@@ -128,7 +128,7 @@ has "  in status" "^c1 .* dc=mel rack=1 ssd$" status
 has "server untag" "" server untag c1 rack=1
 has "  no longer there" "^c1 .*[0-9] +dc=mel ssd$" server list
 no "server tag, no tag" "too few arguments|which tags" server tag c1
-no "server tag, only a disk" "which tags" server tag c1 "$disk1"
+no "server tag, only a disk" "no tags given" server tag c1 "$disk1"
 no "server tag, not a tag" "can't be a tag" server tag c1 a+b
 no "server tag, no such server" "server c9" server tag c9 ssd
 no "server tag, no such disk" "disk /nowhere on c1" server tag c1 /nowhere ssd
@@ -158,7 +158,7 @@ no "clone, no such file of patterns" "exclude-from" clone demo: cps: --exclude-f
 no "clone, no such user" "chown" clone demo: cps: --chown nobody-like-this
 no "promote, no rule" "no rule for archiving" promote demo:
 has "clone, two colons" "^copied 0 files" clone demo:: cps::new
-no "clone, no colon is a path here" "write BUCKET:PATH" clone demo cps/new
+no "clone, no colon is a path here" "use BUCKET:PATH" clone demo cps/new
 no "clone, not a mount" "path" clone /tmp cps:
 has "snapshot create" "^demo:.snapshots/20" snapshot create demo
 has "snapshot create, named and for a time" "^demo:.snapshots/before$" snapshot create demo before --keep 30d
@@ -209,22 +209,22 @@ has "  as they were" "^anna .* 1000:1000,50 +- +- +two" user list
 no "user access, groups alone" "needs a uid" user access anna --s3 two:ro --mount two:ro --uid 0 --gid 5
 has "user access, no ids" "" user access anna --s3 two:ro --mount two:ro --uid 0
 has "  are gone" "^anna +[A-Z0-9]+ +- +- +- +two" user list
-no "user access, no number" "it is a number" user access anna --uid anna
+no "user access, no number" "must be a number" user access anna --uid anna
 has "user create, own key and secret" "^access key +SENNITCLITEST" user create ben --admin --key SENNITCLITEST --secret-file "$tmp/secret"
 if echo "$out" | grep -q secret; then fail "  doesn't show the secret"; else ok "  doesn't show the secret"; fi
 has "  is an admin" "^ben +SENNITCLITEST .* all +all" user list
 : >"$tmp/empty"
-no "user create, empty secret" "has nothing in it" user create carl --secret-file "$tmp/empty"
+no "user create, empty secret" "is empty" user create carl --secret-file "$tmp/empty"
 has "user access" "" user access SENNITCLITEST --s3 two:ro --mount two:ro
 has "  mounts only, no S3" "^access key" user create cat --mount two
-no "  no S3 key for that" "no bucket over S3" user secret cat
+no "  no S3 key for that" "no access over S3" user secret cat
 has "  S3 later, with the secret" "^secret key" user access cat --s3 two
 has "  another secret" "^secret key" user secret cat
 has "  replaces all rights" "^ben +SENNITCLITEST +- +- +- +two:ro +two:ro$" user list
-no "user access, unknown" "no user has" user access NOBODY --admin
+no "user access, unknown" "there is no user" user access NOBODY --admin
 echo "a password for this" >"$tmp/password"
 has "user access, by name and with the web UI" "" user access ben --s3 two:ro --mount two:ro --ui read --password-file "$tmp/password"
-no "  nothing but read and write" "it is read, write or none" user access ben --ui all
+no "  nothing but read and write" "must be read, write or none" user access ben --ui all
 no "user password, without web UI access" "no access to the web UI" user password anna
 has "user password, made up" "^web UI password +[a-z2-7]{20}" user password ben
 has "user token" "is in $tmp/ben.token" user token ben --out "$tmp/ben.token"

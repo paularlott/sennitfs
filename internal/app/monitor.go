@@ -25,40 +25,40 @@ import (
 
 // MetricsConfig is for who watches this process from outside.
 type MetricsConfig struct {
-	Listen string `toml:"listen" usage:"address for metrics (/metrics) and health checks (/livez, /readyz). For another than this machine's own it needs a token"`
+	Listen string `toml:"listen" usage:"address to listen on for metrics (/metrics) and health checks (/livez, /readyz). Needs a token, unless only this machine can reach it"`
 	// Token is asked for by /metrics.
 	Token     string   `toml:"token,omitempty" env:"yes"`
-	TokenFile string   `toml:"token_file,omitempty" usage:"file with the token that /metrics asks for" path:"yes"`
-	Open      bool     `toml:"open,omitempty" usage:"show metrics to anybody who can reach the address, without a token"`
-	TLS       bool     `toml:"tls,omitempty" usage:"HTTPS with a certificate that is made here. Clients have to trust https-authority.pem of the data folder, which is the same on all machines with the cluster key"`
-	TLSNames  []string `toml:"tls_names,omitempty" usage:"more names and addresses that clients reach it by, for that certificate"`
+	TokenFile string   `toml:"token_file,omitempty" usage:"file with the token needed to read /metrics" path:"yes"`
+	Open      bool     `toml:"open,omitempty" usage:"allow anyone who can reach the address to read the metrics, without a token"`
+	TLS       bool     `toml:"tls,omitempty" usage:"use HTTPS with a generated certificate. Clients must trust https-authority.pem from the data folder, which is the same on all machines with the cluster key"`
+	TLSNames  []string `toml:"tls_names,omitempty" usage:"more host names and addresses to put in the generated certificate"`
 	TLSCert   string   `toml:"tls_cert,omitempty" usage:"certificate file for metrics" path:"yes"`
-	TLSKey    string   `toml:"tls_key,omitempty" usage:"its key file" path:"yes"`
+	TLSKey    string   `toml:"tls_key,omitempty" usage:"key file of that certificate" path:"yes"`
 }
 
 // AlertsConfig says when masters tell people that something is wrong, and how. The
 // active one does it, so all should have the same.
 type AlertsConfig struct {
-	EmailTo          []string `toml:"email_to,omitempty" usage:"who gets email when something is wrong"`
-	EmailFrom        string   `toml:"email_from,omitempty" usage:"who it is from"`
-	SMTPServer       string   `toml:"smtp_server,omitempty" usage:"mail server that takes it, as host:port"`
-	SMTPSecurity     string   `toml:"smtp_security,omitempty" usage:"how that connection is encrypted: starttls, tls (from the start) or off" default:"starttls, and tls for port 465"`
-	SMTPUser         string   `toml:"smtp_user,omitempty" usage:"user at the mail server" default:"none"`
+	EmailTo          []string `toml:"email_to,omitempty" usage:"email addresses to send alerts to"`
+	EmailFrom        string   `toml:"email_from,omitempty" usage:"sender address of these emails"`
+	SMTPServer       string   `toml:"smtp_server,omitempty" usage:"mail server to send them with, as host:port"`
+	SMTPSecurity     string   `toml:"smtp_security,omitempty" usage:"encryption for the mail server: starttls, tls or off" default:"starttls, and tls for port 465"`
+	SMTPUser         string   `toml:"smtp_user,omitempty" usage:"user name for the mail server" default:"none"`
 	SMTPPassword     string   `toml:"smtp_password,omitempty" env:"yes"`
-	SMTPPasswordFile string   `toml:"smtp_password_file,omitempty" usage:"file with that user's password" path:"yes"`
+	SMTPPasswordFile string   `toml:"smtp_password_file,omitempty" usage:"file with the password for the mail server" path:"yes"`
 	// WebhookURL often has a secret in it, so it is treated as one.
 	WebhookURL        string `toml:"webhook_url,omitempty" env:"yes"`
-	WebhookURLFile    string `toml:"webhook_url_file,omitempty" usage:"file with the address that alerts are posted to as JSON" path:"yes"`
+	WebhookURLFile    string `toml:"webhook_url_file,omitempty" usage:"file with the webhook URL. Alerts are posted to it as JSON" path:"yes"`
 	WebhookSecret     string `toml:"webhook_secret,omitempty" env:"yes"`
-	WebhookSecretFile string `toml:"webhook_secret_file,omitempty" usage:"file with a secret to sign them with" path:"yes"`
-	CAFile            string `toml:"ca_file,omitempty" usage:"certificates of authorities to trust for these, besides the system's" path:"yes"`
+	WebhookSecretFile string `toml:"webhook_secret_file,omitempty" usage:"file with a secret to sign the webhook messages" path:"yes"`
+	CAFile            string `toml:"ca_file,omitempty" usage:"CA certificates to trust for the mail server and webhook, in addition to the system's" path:"yes"`
 
-	DownAfter   Duration `toml:"down_after,omitempty" usage:"how long a master, chunk server or disk is down before that is an alert" default:"2m"`
-	CopiesAfter Duration `toml:"copies_after,omitempty" usage:"how long chunks have too few copies before that is one" default:"30m"`
-	RemindEvery Duration `toml:"remind_every,omitempty" usage:"how often to remind of what goes on, 24h at least" default:"24h"`
-	DiskFull    int      `toml:"disk_full,omitempty" usage:"percent of a disk in use for an alert" default:"90"`
-	ClusterFull int      `toml:"cluster_full,omitempty" usage:"percent of all disks together" default:"85"`
-	QuotaFull   int      `toml:"quota_full,omitempty" usage:"percent of a bucket's quota" default:"90"`
+	DownAfter   Duration `toml:"down_after,omitempty" usage:"alert when a master, chunk server or disk is down for this long" default:"2m"`
+	CopiesAfter Duration `toml:"copies_after,omitempty" usage:"alert when chunks have too few copies for this long" default:"30m"`
+	RemindEvery Duration `toml:"remind_every,omitempty" usage:"how often to send a reminder while a problem continues, 24h or more" default:"24h"`
+	DiskFull    int      `toml:"disk_full,omitempty" usage:"alert when a disk is this percentage full" default:"90"`
+	ClusterFull int      `toml:"cluster_full,omitempty" usage:"alert when all disks together are this percentage full" default:"85"`
+	QuotaFull   int      `toml:"quota_full,omitempty" usage:"alert when a bucket has used this percentage of its quota" default:"90"`
 }
 
 func isLocal(addr string) bool {

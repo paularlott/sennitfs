@@ -22,11 +22,11 @@ func main() {
 func newRoot() *cli.Command {
 	root := &cli.Command{
 		Name:  "sennit",
-		Usage: "SennitFS, a distributed filesystem with S3, NFS and a mount for Linux",
-		Description: "To look at one: sennit dev starts a whole cluster on this machine.\n\n" +
-			"All but dev, run, version and key cluster ask a running cluster. For them, --config is a configuration with its masters and a key for the role admin, or the cluster key. SENNIT_CONFIG names it for all commands. Without either it is sennit.toml in the current folder, or else in /etc/sennitfs. The masters and the key can be given by --masters and --key-file instead, and a user's token that may control the cluster will do as a key.",
+		Usage: "SennitFS, a distributed filesystem with S3, NFS and Linux mounts",
+		Description: "To try SennitFS, \"sennit dev\" starts a whole cluster on this machine.\n\n" +
+			"Most commands connect to a running cluster. They need a configuration file with the cluster's masters, and either a key with the role admin or the cluster key. Give the file with --config or SENNIT_CONFIG. Otherwise sennit.toml in the current folder is used, or else /etc/sennitfs/sennit.toml. You can also give --masters and --key-file instead, where the key file can be the token of a user who is allowed to manage the cluster (--control).",
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "config", Aliases: []string{"c"}, Usage: "configuration file", DefaultText: "sennit.toml here or in /etc/sennitfs", EnvVars: []string{"SENNIT_CONFIG"}, Global: true},
+			&cli.StringFlag{Name: "config", Aliases: []string{"c"}, Usage: "configuration file", DefaultText: "sennit.toml in the current folder or in /etc/sennitfs", EnvVars: []string{"SENNIT_CONFIG"}, Global: true},
 		},
 		Commands: []*cli.Command{
 			devCommand, runCommand, connecting(mountCommand), connecting(statusCommand),

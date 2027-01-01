@@ -11,7 +11,7 @@ sennit snapshot list photos                                        # shows which
 In the web UI: open the bucket, **Snapshots**, and tick **Lock it for this time**, or **Locked** in the schedule.
 
 - **Nobody can undo it,** not even with the cluster key. Try it with a short time first, like `--keep 1h`.
-- **Afterwards it is deleted by itself,** as any snapshot with a time to be kept.
+- **Afterwards it is deleted automatically,** like any snapshot with a limited time.
 - **Ending or changing the schedule** counts for new snapshots. Those made stay locked until their time.
 - **If several rules are due at once** one snapshot is made. It is kept for the longest time, and locked for the longest time of a rule with `,lock`.
 - **It takes room:** what is changed or deleted in the bucket stays on the disks until the last snapshot with it is gone. If the disks fill up, only more disks help. So begin with a few weeks, not years.

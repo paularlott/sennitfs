@@ -14,12 +14,12 @@ import (
 
 var runCommand = &cli.Command{
 	Name:        "run",
-	Usage:       "Run the roles that the configuration has",
-	Description: "Every setting but the secrets can be given in three ways. A flag goes before its environment variable, and that before the configuration file.\n\nWhich roles run is up to the file: a role runs when its section is there. An environment variable for another role does nothing, and a flag for one is an error.",
+	Usage:       "Run the server roles in the configuration",
+	Description: "You can give every setting except secrets as a flag, as an environment variable or in the configuration file. A flag overrides the environment variable, which overrides the file.\n\nThe file decides which roles run: each role that has a section is started. Environment variables for other roles are ignored, and flags for them are an error.",
 	Flags: append([]cli.Flag{
-		&cli.BoolFlag{Name: "recover-master", Usage: "this master's data was restored from a copy: catch up before taking part"},
-		&cli.BoolFlag{Name: "trust-master-data", Usage: "take part with this master's data although it is known to be old. Acknowledged writes may be LOST"},
-		&cli.BoolFlag{Name: "accept-new-disks", Usage: "a chunk server's disk was replaced by an empty one"},
+		&cli.BoolFlag{Name: "recover-master", Usage: "use this if the master's data was restored from a copy: it catches up with the others before taking part"},
+		&cli.BoolFlag{Name: "trust-master-data", Usage: "let this master take part even though its data is known to be old. Confirmed writes may be LOST"},
+		&cli.BoolFlag{Name: "accept-new-disks", Usage: "use this if a chunk server's disk was replaced with an empty one"},
 	}, app.RunFlags()...),
 	Run: func(ctx context.Context, cmd *cli.Command) error {
 		c, err := load(cmd)

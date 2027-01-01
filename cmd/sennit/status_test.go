@@ -14,8 +14,8 @@ func TestFullness(t *testing.T) {
 	c.Draining = true
 	for want, l := range map[string][]meta.ServerStatus{
 		"": {a, c},
-		": disks are 8 to 10% full, other files on them included": {a, b, c},
-		": all disks are 8% full":                                 {a, a},
+		": disks are 8 to 10% full, including other files": {a, b, c},
+		": all disks are 8% full":                          {a, a},
 	} {
 		if got := fullness(l); got != want {
 			t.Errorf("%q, want %q", got, want)

@@ -113,8 +113,8 @@ fails_ "not finished while these would be shut out" m1 key rotate --finish
 has "  which says who" "$out" "the key laptop"
 is "c1's file has both" "$(grep -c 'BEGIN CERTIFICATE' dev/c1.key)" 2; is "  and its mode" "$(stat -c %a dev/c1.key)" 600
 umount ro.key; /t/sennit key renew --config ro.toml; /t/sennit key renew --config laptop.toml
-is "a second time there is nothing to do" "$(/t/sennit key renew --config laptop.toml)" "The key file is up to date."
-soon 10 "the status says that the old key can go" sh -c 'timeout 20 /t/sennit status --config /data/dev/admin.toml | grep -q "so the old one can go"'
+is "a second time there is nothing to do" "$(/t/sennit key renew --config laptop.toml)" "The key file is already up to date."
+soon 10 "the status says that the old key can go" sh -c 'timeout 20 /t/sennit status --config /data/dev/admin.toml | grep -q "you can remove the old key"'
 s3 cat s:files/hello >got; is "S3 works with the same secret" "$(cat got)" hello
 
 m1 key rotate --finish >step2 && ok "the second step" || bad "the second step"

@@ -18,7 +18,7 @@ import (
 
 var serverCommand = &cli.Command{
 	Name:  "server",
-	Usage: "Look after chunk servers and their disks",
+	Usage: "Manage chunk servers and their disks",
 	Commands: []*cli.Command{
 		{
 			Name: "list", Usage: "List chunk servers and their disks",
@@ -32,9 +32,9 @@ var serverCommand = &cli.Command{
 			}),
 		},
 		{
-			Name: "drain", Usage: "Move everything off a chunk server, or off one of its disks: status shows how far it is",
-			Arguments: []cli.Argument{arg("name", "the chunk server"), &cli.StringArg{Name: "disk", Usage: "the folder of the one disk to empty"}},
-			Flags:     []cli.Flag{&cli.BoolFlag{Name: "yes", Usage: "don't ask"}},
+			Name: "drain", Usage: "Move all chunks off a chunk server, or off one of its disks. \"sennit status\" shows the progress",
+			Arguments: []cli.Argument{arg("name", "the chunk server"), &cli.StringArg{Name: "disk", Usage: "the folder of the disk, to drain only that one"}},
+			Flags:     []cli.Flag{&cli.BoolFlag{Name: "yes", Usage: "don't ask for confirmation"}},
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
 				name, disk := cmd.GetStringArg("name"), cmd.GetStringArg("disk")
 				s, err := c.Status(ctx)
@@ -53,13 +53,13 @@ var serverCommand = &cli.Command{
 		},
 		{
 			Name: "undrain", Usage: "Use a drained chunk server or disk again",
-			Arguments: []cli.Argument{arg("name", "the chunk server"), &cli.StringArg{Name: "disk", Usage: "the folder of the one disk"}},
+			Arguments: []cli.Argument{arg("name", "the chunk server"), &cli.StringArg{Name: "disk", Usage: "the folder of the disk, if only that one was drained"}},
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
 				return c.DrainDisk(ctx, cmd.GetStringArg("name"), cmd.GetStringArg("disk"), false)
 			}),
 		},
 		{
-			Name: "tag", Usage: "Give a chunk server tags, or one of its disks if its folder is named: rules for copies choose disks by them",
+			Name: "tag", Usage: "Add tags to a chunk server, or to one of its disks if you give its folder. Buckets use tags to choose disks",
 			Arguments: []cli.Argument{arg("name", "the chunk server")},
 			MinArgs:   1, MaxArgs: cli.UnlimitedArgs,
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
@@ -71,7 +71,7 @@ var serverCommand = &cli.Command{
 			}),
 		},
 		{
-			Name: "untag", Usage: "Take tags from a chunk server or one of its disks",
+			Name: "untag", Usage: "Remove tags from a chunk server, or from one of its disks",
 			Arguments: []cli.Argument{arg("name", "the chunk server")},
 			MinArgs:   1, MaxArgs: cli.UnlimitedArgs,
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
@@ -83,14 +83,14 @@ var serverCommand = &cli.Command{
 			}),
 		},
 		{
-			Name: "balance", Usage: "Move chunks now until all disks are equally full for their size, also when they are nearly so: status shows how far it is",
-			Flags: []cli.Flag{&cli.BoolFlag{Name: "stop", Usage: "stop what was started with this"}},
+			Name: "balance", Usage: "Rebalance storage now, until all disks are equally full for their size. \"sennit status\" shows the progress",
+			Flags: []cli.Flag{&cli.BoolFlag{Name: "stop", Usage: "stop a rebalance that was started with this command"}},
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
 				return c.Balance(ctx, !cmd.GetBool("stop"))
 			}),
 		},
 		{
-			Name: "forget", Usage: "Remove a chunk server that is gone for good",
+			Name: "forget", Usage: "Remove a chunk server that won't come back",
 			Arguments: []cli.Argument{arg("name", "the chunk server")},
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
 				return c.Do(ctx, "server-forget", &meta.ForgetServer{ID: cmd.GetStringArg("name")}, nil)
@@ -100,7 +100,7 @@ var serverCommand = &cli.Command{
 }
 
 var maintenanceCommand = &cli.Command{
-	Name: "maintenance", Usage: "Stop rebalancing storage and repairing under-replicated chunks while you work on the cluster: on or off",
+	Name: "maintenance", Usage: "Turn maintenance on or off. It pauses rebalancing and repair while you work on the cluster",
 	Arguments: []cli.Argument{arg("state", "on or off")},
 	Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
 		switch cmd.GetStringArg("state") {
@@ -109,7 +109,7 @@ var maintenanceCommand = &cli.Command{
 		case "off":
 			return c.Maintenance(ctx, false)
 		}
-		return errors.New("on or off?")
+		return errors.New("give on or off")
 	}),
 }
 
@@ -121,7 +121,7 @@ func tagged(cmd *cli.Command) (disk string, tags []string, err error) {
 		disk, tags = tags[0], tags[1:]
 	}
 	if len(tags) == 0 {
-		return "", nil, errors.New("which tags? For all disks: server tag node1 dc=mel rack=1. For one: server tag node1 /mnt/ssd1 ssd")
+		return "", nil, errors.New("no tags given. For all disks: server tag node1 dc=mel rack=1. For one disk: server tag node1 /mnt/ssd1 ssd")
 	}
 	return disk, tags, nil
 }
@@ -131,7 +131,7 @@ func tagged(cmd *cli.Command) (disk string, tags []string, err error) {
 func drainQuestion(s *meta.Status, name, disk string) (string, error) {
 	i := slices.IndexFunc(s.Servers, func(x meta.ServerStatus) bool { return x.ID == name })
 	if i < 0 {
-		return "", fmt.Errorf("no chunk server is called %q", name)
+		return "", fmt.Errorf("there is no chunk server named %q", name)
 	}
 	var all []string
 	for _, d := range s.Servers[i].DiskStats {

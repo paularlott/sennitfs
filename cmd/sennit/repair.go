@@ -13,24 +13,24 @@ import (
 
 var repairCommand = &cli.Command{
 	Name:        "repair",
-	Usage:       "Find and free files that can't be used after machines were lost",
-	Description: "Lost copies are made anew without any command, as long as one is left. This is for when none is.",
+	Usage:       "Find and recover files that can't be used after losing machines",
+	Description: "As long as one copy is left, lost copies are repaired automatically. These commands are for when no copy is left.",
 	Commands: []*cli.Command{
 		{
-			Name: "damaged", Usage: "List files that can't be read now, as no chunk server that is up has all of their content",
-			Flags: []cli.Flag{&cli.IntFlag{Name: "max", DefaultValue: 1000, Usage: "files to list at most"}},
+			Name: "damaged", Usage: "List files that can't be read because part of their content isn't on any chunk server that is up",
+			Flags: []cli.Flag{&cli.IntFlag{Name: "max", DefaultValue: 1000, Usage: "maximum number of files to list"}},
 			Run:   damaged,
 		},
 		{
-			Name: "give-up-journal", Usage: "Use a file as it was last saved, when its last changes are only on chunk servers that won't come back: status names such files",
-			Arguments: []cli.Argument{arg("file", "its number, as status shows it")},
-			Flags:     []cli.Flag{&cli.BoolFlag{Name: "yes", Usage: "don't ask"}},
+			Name: "give-up-journal", Usage: "Go back to the last saved state of a file whose latest changes are only on chunk servers that won't come back. \"sennit status\" lists such files",
+			Arguments: []cli.Argument{arg("file", "the number of the file, from \"sennit status\"")},
+			Flags:     []cli.Flag{&cli.BoolFlag{Name: "yes", Usage: "don't ask for confirmation"}},
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
 				ino, err := strconv.ParseUint(cmd.GetStringArg("file"), 10, 64)
 				if err != nil {
 					return err
 				}
-				if err := confirm(ctx, cmd, "Use the file without its last changes? They are lost for good then."); err != nil {
+				if err := confirm(ctx, cmd, "Use the file without its latest changes? They will be permanently lost."); err != nil {
 					return err
 				}
 				return c.Do(ctx, "journal-give-up", &meta.GiveUpJournal{Ino: ino}, nil)

@@ -4,7 +4,7 @@ Add a chunk server or a disk, or change a disk's limit, and chunks move by thems
 
 ```bash
 sennit server drain node2 /mnt/ssd1   # empty one disk, or leave out the folder for the whole server
-sennit status                         # "nothing there is needed any more, can be taken away"
+sennit status                         # "drained, safe to remove"
 sennit server balance                 # rebalance now, --stop to stop it
 ```
 

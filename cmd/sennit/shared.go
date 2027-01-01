@@ -92,7 +92,7 @@ func confirm(ctx context.Context, cmd *cli.Command, question string) error {
 	case <-ctx.Done(): // interrupted
 		fmt.Fprintln(os.Stderr)
 	}
-	return errors.New("nothing was changed (--yes goes on without asking)")
+	return errors.New("nothing was changed (use --yes to skip this question)")
 }
 
 func arg(name, usage string) cli.Argument {

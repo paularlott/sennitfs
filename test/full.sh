@@ -276,7 +276,7 @@ if part small "a small disk beside large ones, and draining without room"; then
 	sleep 20; s status | grep -E "^(draining|NO ROOM|FULL)" | sed 's/^/note /'
 	has "status says that draining waits for room" "$(s status | grep '^draining c1')" "*no room*"
 	delete $(ls -d /a/bkt/f/big* | head -$((n / 3)))
-	until_ok 240 "with room it is drained" sh -c "/t/sennit status --config /data/n/c1.toml | grep -q '^draining c1.*can be taken away'"
+	until_ok 240 "with room it is drained" sh -c "/t/sennit status --config /data/n/c1.toml | grep -q '^draining c1.*safe to remove'"
 	stop c1 -KILL; until_ok 30 "it can be forgotten" s server forget c1
 	# A server is lost, and there is no room for its copies.
 	disk c4 1500; chunks c4 7140; run c4; until_ok 30 "another one is added" up 3

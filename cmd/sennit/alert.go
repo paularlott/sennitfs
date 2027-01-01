@@ -13,12 +13,12 @@ import (
 
 var alertCommand = &cli.Command{
 	Name:  "alert",
-	Usage: "Email and webhook messages about problems",
+	Usage: "Test the alerts by email and webhook",
 	Commands: []*cli.Command{
 		{
-			Name: "test", Usage: "Send a test message in every way that is configured",
-			Description: "The active master sends it, as it does when something is wrong. With --all each master does: any of them may be the active one some day. What is wrong now is shown by \"sennit status\".",
-			Flags:       []cli.Flag{&cli.BoolFlag{Name: "all", Usage: "from each master, not only the active one"}},
+			Name: "test", Usage: "Send a test message by every configured way (email and webhook)",
+			Description: "The active master sends it, just as it sends real alerts. Any master can become the active one, so use --all to test them all. To see current problems, use \"sennit status\".",
+			Flags:       []cli.Flag{&cli.BoolFlag{Name: "all", Usage: "send from every master, not only the active one"}},
 			Run:         testAlerts,
 		},
 	},
@@ -47,7 +47,7 @@ func testAlerts(ctx context.Context, cmd *cli.Command) error {
 			}
 		}
 		if len(active) == 0 {
-			return errors.New("no active master answers")
+			return errors.New("no active master is responding")
 		}
 		peers = active[:1]
 	}
@@ -63,7 +63,7 @@ func testAlerts(ctx context.Context, cmd *cli.Command) error {
 			continue
 		}
 		if len(r.Ways) == 0 {
-			fmt.Printf("%s: tells nobody, its configuration has no email or webhook in [alerts]\n", p.ID)
+			fmt.Printf("%s: not configured to send alerts: there is no email or webhook in [alerts]\n", p.ID)
 			failed = true
 		}
 		for _, w := range r.Ways {
@@ -76,7 +76,7 @@ func testAlerts(ctx context.Context, cmd *cli.Command) error {
 		}
 	}
 	if failed {
-		return errors.New("not every message was sent")
+		return errors.New("some messages could not be sent")
 	}
 	return nil
 }

@@ -16,17 +16,17 @@ import (
 )
 
 var policyCommand = &cli.Command{
-	Name: "policy", Usage: "Who else may use a bucket over S3, and who may not: its S3 bucket policy. Without a flag it shows it",
+	Name: "policy", Usage: "Show or change the S3 bucket policy, which gives others access over S3 or denies it",
 	Arguments: []cli.Argument{arg("name", "the bucket")},
 	Flags: []cli.Flag{
-		&cli.StringFlag{Name: "set", Usage: "a file with the new policy, or - to read it from the input"},
-		&cli.BoolFlag{Name: "clear", Usage: "take the policy away"},
+		&cli.StringFlag{Name: "set", Usage: "file with the new policy, or - for standard input"},
+		&cli.BoolFlag{Name: "clear", Usage: "remove the policy"},
 	},
 	Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, _ *tabwriter.Writer) error {
 		name, file := cmd.GetStringArg("name"), cmd.GetString("set")
 		switch {
 		case file != "" && cmd.GetBool("clear"):
-			return errors.New("either --set or --clear")
+			return errors.New("give --set or --clear, not both")
 		case cmd.GetBool("clear"):
 			_, err := c.SetPolicy(ctx, name, "")
 			return err
@@ -45,7 +45,7 @@ var policyCommand = &cli.Command{
 				return err
 			}
 			if strings.TrimSpace(string(text)) == "" {
-				return errors.New("there is no policy in it: --clear takes the one there is away")
+				return errors.New("the file is empty. To remove the policy, use --clear")
 			}
 			_, err = c.SetPolicy(ctx, name, string(text))
 			return err

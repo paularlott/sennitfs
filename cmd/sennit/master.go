@@ -20,26 +20,26 @@ import (
 
 var masterCommand = &cli.Command{
 	Name:  "master",
-	Usage: "Look after masters, and copy the metadata",
+	Usage: "Manage the masters, and back up the metadata",
 	Commands: append(changeMasters, []*cli.Command{
 		{
-			Name: "backup", Usage: "Copy the metadata of the running cluster to a file, or to chunk servers",
-			Description: "The file has buckets, folders, files, S3 users and where chunks are, but no content of files. It is there whole or not at all, so this can be run by cron. It is taken from a master that isn't the active one, if there is one.\n\nContent that nothing uses any more is deleted after a while (unused_time in [master], 10 minutes unless set). A copy older than that has files whose content is gone: those that were changed or deleted since. Set unused_time to more than the time between copies to prevent that.",
-			Arguments:   []cli.Argument{&cli.StringArg{Name: "file", Usage: "the file to write; not needed with --chunk-servers"}},
+			Name: "backup", Usage: "Back up the metadata of the running cluster to a file, or to chunk servers",
+			Description: "The backup has all buckets, folders, file names, users and where chunks are stored, but not the content of files. The file is only written if the backup is complete, so you can run this from cron. It is taken from a master that isn't the active one, if possible.\n\nContent that is no longer used is deleted after a while (unused_time in [master], 10 minutes by default). If you restore an older backup, files that were changed or deleted after it was made will have lost their content. To prevent that, set unused_time to longer than the time between backups.",
+			Arguments:   []cli.Argument{&cli.StringArg{Name: "file", Usage: "the file to write, not needed with --chunk-servers"}},
 			Flags: []cli.Flag{
-				&cli.IntFlag{Name: "keep", Usage: "how many copies to keep, with this one: the ones before are FILE.1, FILE.2 and so on (default: 1, and 3 on chunk servers)"},
-				&cli.BoolFlag{Name: "chunk-servers", Usage: "put it on the disks of up to 3 chunk servers, on different machines"},
-				&cli.StringFlag{Name: "from", Usage: "the master to take it from, whatever state it is in"},
+				&cli.IntFlag{Name: "keep", Usage: "how many backups to keep, including this one. Older ones are named FILE.1, FILE.2 and so on (default: 1, or 3 on chunk servers)"},
+				&cli.BoolFlag{Name: "chunk-servers", Usage: "store the backup on up to 3 chunk servers, on different machines"},
+				&cli.StringFlag{Name: "from", Usage: "take the backup from this master, whatever state it is in"},
 			},
 			Run: backup,
 		},
 		{
-			Name: "rescue", Usage: "Make this machine the first master again from a copy, when ALL masters are lost",
-			Description: "Run it on one machine that is to be a master, with its configuration, while no master runs. Then start this master, which is the only one, and add others that have no data. What was done after the copy was made is lost.",
-			Arguments:   []cli.Argument{&cli.StringArg{Name: "file", Usage: "the copy; not needed with --chunk-servers"}},
+			Name: "rescue", Usage: "Start again from a metadata backup, only for when ALL masters are lost",
+			Description: "Run this on one machine that will be a master, with its configuration, while no masters are running. Then start that master, and add others that have no data yet. All changes made after the backup are lost.",
+			Arguments:   []cli.Argument{&cli.StringArg{Name: "file", Usage: "the backup file, not needed with --chunk-servers"}},
 			Flags: []cli.Flag{
-				&cli.StringFlag{Name: "chunk-servers", Usage: "take the newest copy on these chunk servers, as host:port, by comma"},
-				&cli.BoolFlag{Name: "yes", Usage: "don't ask"},
+				&cli.StringFlag{Name: "chunk-servers", Usage: "use the newest backup on these chunk servers, given as host:port and separated by commas"},
+				&cli.BoolFlag{Name: "yes", Usage: "don't ask for confirmation"},
 			},
 			Run: rescue,
 		},
@@ -62,21 +62,21 @@ var changeMasters = []*cli.Command{
 		},
 	},
 	{
-		Name: "add", Usage: "Add a master, which has to be running, or say where one is now",
-		Description: "Start the new one first: with a [master] section, a name of its own, and in its masters those there are. It then waits to be added. For a master that moved, give its name with the new address.",
-		Arguments:   []cli.Argument{arg("master", "the new one as name=host:port")},
+		Name: "add", Usage: "Add a running master, or change the address of an existing one",
+		Description: "Start the new master first. Its configuration needs a [master] section, a unique name, and the existing masters as its masters. It then waits to be added. If a master has moved, give its name with the new address.",
+		Arguments:   []cli.Argument{arg("master", "the master, as name=host:port")},
 		Run: func(ctx context.Context, cmd *cli.Command) error {
 			id, addr, ok := strings.Cut(cmd.GetStringArg("master"), "=")
 			if _, _, err := net.SplitHostPort(addr); !ok || id == "" || err != nil {
-				return fmt.Errorf("%q isn't name=host:port", cmd.GetStringArg("master"))
+				return fmt.Errorf("%q must be name=host:port", cmd.GetStringArg("master"))
 			}
 			return change(ctx, cmd, &wire.ChangeMasters{Add: wire.Peer{ID: id, Addr: addr}})
 		},
 	},
 	{
-		Name: "remove", Usage: "Remove a master, also one that is gone for good",
+		Name: "remove", Usage: "Remove a master, even if it is permanently lost",
 		Arguments: []cli.Argument{arg("name", "the master")},
-		Flags:     []cli.Flag{&cli.BoolFlag{Name: "yes", Usage: "don't ask"}},
+		Flags:     []cli.Flag{&cli.BoolFlag{Name: "yes", Usage: "don't ask for confirmation"}},
 		Run: func(ctx context.Context, cmd *cli.Command) error {
 			name := cmd.GetStringArg("name")
 			l, err := listMasters(ctx, cmd)
@@ -89,16 +89,16 @@ var changeMasters = []*cli.Command{
 					left = append(left, m.ID)
 				}
 			}
-			q := fmt.Sprintf("Remove master %s? What remains: %s.", name, strings.Join(left, ", "))
+			q := fmt.Sprintf("Remove master %s? Remaining masters: %s.", name, strings.Join(left, ", "))
 			switch len(left) {
 			case len(l):
-				return fmt.Errorf("no master is called %q", name)
+				return fmt.Errorf("there is no master named %q", name)
 			case 0:
 				return fmt.Errorf("%s is the only master", name)
 			case 1:
 				q += " Its disk will have the only copy of the metadata."
 			case 2:
-				q += " Nothing can be written while one of these is down."
+				q += " If one of these goes down, nothing can be written."
 			}
 			if err := confirm(ctx, cmd, q); err != nil {
 				return err

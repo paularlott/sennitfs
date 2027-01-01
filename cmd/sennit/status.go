@@ -18,11 +18,11 @@ import (
 
 var statusCommand = &cli.Command{
 	Name:  "status",
-	Usage: "Show masters, chunk servers and chunks",
-	Description: "With --check it says in one line whether all is well, for programs such as Nagios. The exit code is 0 if it is, 1 for a warning, " +
-		"2 for a problem or when no active master answers, and 3 when that can't be told, such as without a key.",
+	Usage: "Show the state of the masters, chunk servers and chunks",
+	Description: "With --check, it shows the health of the cluster in one line, for programs like Nagios. The exit code is 0 if everything is healthy, 1 for a warning, " +
+		"2 for a problem or if no active master is responding, and 3 if the health is unknown, for example without a key.",
 	Flags: []cli.Flag{
-		&cli.BoolFlag{Name: "check", Usage: "one line, and an exit code: 0 all is well, 1 warning, 2 critical, 3 unknown"},
+		&cli.BoolFlag{Name: "check", Usage: "show one line and set the exit code: 0 healthy, 1 warning, 2 critical, 3 unknown"},
 		&cli.DurationFlag{Name: "timeout", DefaultValue: 15 * time.Second, Usage: "how long --check waits for an answer"},
 	},
 	Run: func(ctx context.Context, cmd *cli.Command) error {
@@ -44,20 +44,20 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 		fmt.Fprintln(w, "NO REDUNDANCY: "+l)
 	}
 	for _, l := range s.OneHost() {
-		fmt.Fprintln(w, "ONE MACHINE? "+l)
+		fmt.Fprintln(w, "SAME MACHINE? "+l)
 	}
 	if s.Info.Level < s.Level && len(s.Behind) > 0 {
 		fmt.Fprintf(w, "UPGRADE TO 0.%d not complete: %s\n", s.Level, strings.Join(s.Behind, ", "))
 	}
 	if k := s.KeyChange; k != nil && k.Done() {
-		fmt.Fprintln(w, "NEW CLUSTER KEY: all have it, so the old one can go: sennit key rotate --finish")
+		fmt.Fprintln(w, "NEW CLUSTER KEY: everything has it, so you can remove the old key: sennit key rotate --finish")
 	} else if k != nil {
 		for _, l := range k.Left() {
 			fmt.Fprintln(w, "NEW CLUSTER KEY, not complete: "+l)
 		}
 	}
 	if len(s.Guests) > 0 {
-		fmt.Fprintln(w, "OTHER VERSION, seen in the last minute, to be updated before the next one: "+strings.Join(s.Guests, ", "))
+		fmt.Fprintln(w, "OTHER VERSION, seen in the last minute, update these before the next upgrade: "+strings.Join(s.Guests, ", "))
 	}
 	if s.Info.Maintenance {
 		fmt.Fprintln(w, "MAINTENANCE: Until you end it, the cluster will not rebalance storage or repair under-replicated chunks. To end it: sennit maintenance off")
@@ -76,10 +76,10 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 		fmt.Fprintf(w, "%s since %s: %s\n", word, time.Unix(0, a.Since).Format("2006-01-02 15:04"), a.Text)
 	}
 	if s.Space.Full != "" {
-		fmt.Fprintln(w, "FULL, nothing more can be written: "+s.Space.Full)
+		fmt.Fprintln(w, "FULL, no more data can be written: "+s.Space.Full)
 	}
 	if s.Space.Waits != "" {
-		fmt.Fprintln(w, "NO ROOM for copies that have to be made or moved: "+s.Space.Waits)
+		fmt.Fprintln(w, "NO ROOM to create or move copies: "+s.Space.Waits)
 	}
 	for _, l := range s.Space.Filling {
 		fmt.Fprintln(w, "NEARLY FULL: "+l)
@@ -88,7 +88,7 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 	for _, m := range s.Masters {
 		mode := m.Mode
 		if !m.Reachable {
-			mode = fmt.Sprintf("NOT ANSWERING for %.0fs", m.SecondsSinceSeen)
+			mode = fmt.Sprintf("NOT RESPONDING for %.0fs", m.SecondsSinceSeen)
 		} else if m.Disk > 1 {
 			mode += ", DISK FULL"
 		} else if m.Disk > 0 {
@@ -103,30 +103,30 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 	fmt.Fprintln(w)
 	r := s.Repair
 	if r.LastRound == 0 {
-		fmt.Fprintln(w, "chunks\tnot looked through yet by this master")
+		fmt.Fprintln(w, "chunks\tfirst full check since this master became active not finished yet")
 	} else {
-		fmt.Fprintf(w, "chunks\t%d, looked through %s\n", r.Scanned, humanize.Time(time.Unix(0, r.LastRound)))
+		fmt.Fprintf(w, "chunks\t%d, last full check %s\n", r.Scanned, humanize.Time(time.Unix(0, r.LastRound)))
 		fmt.Fprintf(w, "too few copies\t%d\n", r.Under)
 		fmt.Fprintf(w, "too many copies\t%d\n", r.Over)
 		fmt.Fprintf(w, "no copy left\t%d\n", r.Lost)
 		fmt.Fprintf(w, "unused\t%d\n", r.Unused)
 		if r.Misplaced > 0 || r.Placed > 0 {
-			fmt.Fprintf(w, "at the wrong place\t%d (%d copies moved to where they belong since this master became active)\n", r.Misplaced, r.Placed)
+			fmt.Fprintf(w, "to be moved\t%d (%d copies moved to the right place since this master became active)\n", r.Misplaced, r.Placed)
 		}
 		if r.Sharing > 0 {
-			fmt.Fprintf(w, "on one server\t%d have copies on several of its disks, as there are too few servers\n", r.Sharing)
+			fmt.Fprintf(w, "on one server\t%d have several copies on different disks of one server, as there are too few servers\n", r.Sharing)
 		}
 		if r.Archived > 0 {
 			fmt.Fprintf(w, "archived\t%d\n", r.Archived)
 		}
 	}
-	fmt.Fprintf(w, "just written\t%d get their other copies now\n", r.Waiting)
+	fmt.Fprintf(w, "just written\t%d are getting their other copies\n", r.Waiting)
 	fmt.Fprintf(w, "being repaired\t%d (%d copies made, %d removed since this master became active)\n", r.Repairing, r.CopiesMade, r.CopiesCut)
 	if n := s.Info.Unfilled - s.Info.Kept; n > 0 {
-		fmt.Fprintf(w, "clones being filled\t%d folders or more to go. All in them can be used\n", n)
+		fmt.Fprintf(w, "clones being filled\tat least %d folders left. Everything in them can already be used\n", n)
 	}
 	for _, x := range s.Stuck {
-		fmt.Fprintf(w, "CAN'T BE USED\t%s since %s: %s. When %s is back that ends by itself; \"sennit repair give-up-journal %d\" uses the file without its last changes\n",
+		fmt.Fprintf(w, "CAN'T BE USED\t%s since %s: %s. This is resolved once %s is back. To use the file without its latest changes instead: sennit repair give-up-journal %d\n",
 			x.Path, humanize.Time(time.Unix(0, x.Since)), x.Why, strings.Join(x.Servers, " or "), x.Ino)
 	}
 	b := s.Balance
@@ -134,7 +134,7 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 	case s.Info.Maintenance && !b.Moving:
 		fmt.Fprintln(w, "rebalancing\tstopped for maintenance")
 	case b.Off && !b.Moving:
-		fmt.Fprintln(w, "rebalancing\tswitched off")
+		fmt.Fprintln(w, "rebalancing\tturned off")
 	case b.Moving:
 		left := ""
 		if b.Left > 0 {
@@ -144,23 +144,23 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 	default:
 		why := fullness(s.Servers)
 		if b.Stuck {
-			why = ": the emptier servers already have a copy of what could, or other files take the space" + strings.Replace(why, ":", ";", 1)
+			why = ": the emptier servers already have a copy, or the space is taken by other files" + strings.Replace(why, ":", ";", 1)
 		}
 		fmt.Fprintf(w, "rebalancing\tnothing to move%s (%d moved since this master became active)\n", why, b.Moved)
 	}
 	for _, d := range b.Drains {
-		what, state := d.Server, "being counted"
+		what, state := d.Server, "counting chunks"
 		if d.Disk != "" {
 			what += " " + d.Disk
 		}
 		if d.Known && d.Left == 0 {
-			state = "nothing there is needed any more, can be taken away"
+			state = "drained, safe to remove"
 		} else if d.Known {
 			state = fmt.Sprintf("%d chunks left", d.Left)
 			if d.Copied {
-				state += ", all copied elsewhere, being deleted here"
+				state += ", already copied elsewhere, now being deleted here"
 			} else if s.Space.Waits != "" {
-				state += ", but there is no room for them elsewhere. It goes on once there is"
+				state += ", but there is no room for them elsewhere. It continues once there is"
 			}
 		}
 		fmt.Fprintf(w, "draining %s\t%s\n", what, state)
@@ -211,5 +211,5 @@ func fullness(l []meta.ServerStatus) string {
 	case least == most:
 		return fmt.Sprintf(": all disks are %d%% full", most)
 	}
-	return fmt.Sprintf(": disks are %d to %d%% full, other files on them included", least, most)
+	return fmt.Sprintf(": disks are %d to %d%% full, including other files", least, most)
 }

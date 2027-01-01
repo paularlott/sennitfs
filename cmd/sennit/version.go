@@ -10,7 +10,7 @@ import (
 )
 
 var versionCommand = &cli.Command{
-	Name: "version", Usage: "Show which version this is",
+	Name: "version", Usage: "Show the version",
 	Run: func(context.Context, *cli.Command) error {
 		fmt.Println("sennit version", command.Number())
 		return nil

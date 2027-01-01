@@ -56,12 +56,12 @@ Without maintenance, the chunks of a server or disk that is down for more than 5
 ## Remove a disk
 
 1. **Empty it:** `sennit server drain node2 /mnt/hdd1`. Nothing new is put there.
-2. **Wait** until `sennit status` says `nothing there is needed any more, can be taken away`.
+2. **Wait** until `sennit status` says `drained, safe to remove`.
 3. **Take it out of `disks`** in the configuration and restart SennitFS on that machine. It is gone from the list then.
 4. **Unmount it**, and delete its line in `/etc/fstab`.
 
 - **The others need room for it**, on as many machines as there are copies. What has nowhere to go stays, and `status` says so. A machine's only disk can't be emptied if all machines are needed.
-- **If the last disk with a tag goes**, buckets whose rule asks for that tag go on working: their chunks are on other disks, counted as "at the wrong place". Give them another rule, or add such a disk later, and they move there by themselves.
+- **If the last disk with a tag goes**, buckets whose rule asks for that tag go on working: their chunks are on other disks, counted as "to be moved". Give them another rule, or add such a disk later, and they move there by themselves.
 - **To change your mind**, or when the same disk comes back later: `sennit server undrain node2 /mnt/hdd1`. That it was being emptied is remembered, and so are its tags.
 - **To only use less of a disk,** give a limit, `"/mnt/ssd1=100GB"`, and restart. If more is there already, chunks move to other disks.
 
@@ -115,7 +115,7 @@ Chunks move to it by themselves once it is more than 5 points emptier than the a
 ## Remove a chunk server
 
 1. **Empty it:** `sennit server drain node2`, with no folder. It asks first.
-2. **Wait** until `sennit status` says `nothing there is needed any more, can be taken away`.
+2. **Wait** until `sennit status` says `drained, safe to remove`.
 3. **Stop it there:** `systemctl disable --now sennitfs`. If the machine has a master or a gateway too, take only `[chunks]` out of the configuration and restart.
 4. **Some 10 seconds later:** `sennit server forget node2`. Before that it still counts as up, and is refused.
 5. **Its key:** `sennit key revoke node2`, if it had one of its own.

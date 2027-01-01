@@ -24,16 +24,16 @@ import (
 
 var devCommand = &cli.Command{
 	Name:  "dev",
-	Usage: "Start a whole cluster on this machine, to try it",
+	Usage: "Start a whole cluster on this machine, to try SennitFS",
 	Flags: []cli.Flag{
-		&cli.StringFlag{Name: "dir", DefaultValue: ".dev", Usage: "folder for its data, logs and configurations"},
-		&cli.BoolFlag{Name: "single", Usage: "one process with one of each part, instead of the numbers below. Its folder is .dev-single unless given"},
-		&cli.IntFlag{Name: "masters", DefaultValue: 3, Usage: "masters"},
-		&cli.IntFlag{Name: "chunks", DefaultValue: 4, Usage: "chunk servers"},
-		&cli.IntFlag{Name: "disks", DefaultValue: 2, Usage: "disks of each chunk server (folders, here)"},
-		&cli.IntFlag{Name: "s3", DefaultValue: 2, Usage: "S3 servers"},
-		&cli.IntFlag{Name: "nfs", DefaultValue: 2, Usage: "NFS servers"},
-		&cli.IntFlag{Name: "port", DefaultValue: 7700, Usage: "first port"},
+		&cli.StringFlag{Name: "dir", DefaultValue: ".dev", Usage: "folder for its data, logs and configuration"},
+		&cli.BoolFlag{Name: "single", Usage: "run one process with one of each part, and ignore the numbers below. The default folder is then .dev-single"},
+		&cli.IntFlag{Name: "masters", DefaultValue: 3, Usage: "number of masters"},
+		&cli.IntFlag{Name: "chunks", DefaultValue: 4, Usage: "number of chunk servers"},
+		&cli.IntFlag{Name: "disks", DefaultValue: 2, Usage: "disks per chunk server (each is a folder)"},
+		&cli.IntFlag{Name: "s3", DefaultValue: 2, Usage: "number of S3 servers"},
+		&cli.IntFlag{Name: "nfs", DefaultValue: 2, Usage: "number of NFS servers"},
+		&cli.IntFlag{Name: "port", DefaultValue: 7700, Usage: "first port to use"},
 	},
 	Run: dev,
 }
@@ -225,7 +225,7 @@ func dev(ctx context.Context, cmd *cli.Command) error {
 			for i := range nfs {
 				fmt.Printf("  NFS     %s\n", at(95+i))
 			}
-			fmt.Printf("\n  An S3 admin's keys are in  %s\n  Command line:  export SENNIT_CONFIG=%s\n  Mounts have a key of their own:  sennit mount --config %s FOLDER\n\n", user, conf, filepath.Join(root, "mount.toml"))
+			fmt.Printf("\n  The S3 admin's keys are in  %s\n  Command line:  export SENNIT_CONFIG=%s\n  To mount it:    sennit mount --config %s FOLDER\n\n", user, conf, filepath.Join(root, "mount.toml"))
 		case n := <-ended:
 			ended <- n
 			return fmt.Errorf("%s ended, see %s", n, filepath.Join(root, n+".log"))

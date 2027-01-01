@@ -12,5 +12,5 @@ rm -rf /data/dev/m?/ /data/dev/c?/
 for i in m1 m2 m3 c1 c2 c3 c4; do
 	[ ! -e /data/dev/$i.toml ] || /t/sennit run --config /data/dev/$i.toml >>/data/dev/$i.log 2>&1 &
 done
-for i in $(seq 100); do /t/sennit status --config /data/dev/m1.toml 2>/dev/null | grep -q "looked through [0-9n]" && break; sleep 0.3; done
+for i in $(seq 100); do /t/sennit status --config /data/dev/m1.toml 2>/dev/null | grep -q "last full check [0-9n]" && break; sleep 0.3; done
 /t/sennit bucket create --config /data/dev/m1.toml demo >/dev/null
