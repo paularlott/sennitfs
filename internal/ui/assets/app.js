@@ -1224,7 +1224,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     grantsText(l) {
-      return l.map(g => (g.bucket === '*' ? 'all buckets' : g.bucket) + (g.write ? ' (read, write)' : ' (read)')).join(', ') || '–';
+      return l.map(g => (g.bucket === '*' ? 'all buckets' : g.bucket) + (g.write ? '' : ' (read only)')).join(', ') || '–';
     },
 
     // Without these the S3 keys, or a token, would be good for nothing.
