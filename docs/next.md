@@ -8,7 +8,7 @@ Nothing on this page is built, unless it says so.
 2. **A full cluster on real machines.** With small disks in a container, a full cluster reports it immediately, loses nothing, and continues after files are deleted ([testing](testing.md#full-disks)). On real servers small test disks filled up and nothing was lost, but freeing space again wasn't tried there. Large disks that have been in use for months may still behave differently.
 3. **Pulling the plug**, on one machine and on all, and comparing all content afterwards. Killed servers, lost disks and servers, hanging disks, another cluster key and a rescue from a backup were tried on real servers. Power cuts were only simulated [just below the file system](testing.md#failures-on-real-servers).
 4. **Replacing a failed disk**, following the steps in the docs, done by somebody who didn't build SennitFS.
-5. **A published release.** [Debian packages](debian.md), zips, an image, Homebrew and [an Ansible role](ansible.md) are [ready](releasing.md), but nothing is published yet. An apt repository, for upgrades with `apt upgrade`, isn't built.
+5. **Easier upgrades.** [Debian packages](debian.md), zips, an image, Homebrew and [an Ansible role](ansible.md) are [ready](releasing.md). The zips and the packages are published on GitHub, the image isn't yet. An apt repository, for upgrades with `apt upgrade`, isn't built.
 6. **Samba with real Windows and Mac clients** ([mount](mount.md#windows)).
 
 ## Disks for virtual machines

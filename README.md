@@ -22,14 +22,18 @@ SennitFS is a distributed filesystem for local networks, providing shared storag
 
 ## Try it
 
-With Go 1.27.5 or later:
+On macOS or Linux with [Homebrew](https://brew.sh):
 
 ```bash
-go build -o bin/sennit ./cmd/sennit
+brew install paularlott/tap/sennit
 ```
 
+Or download it from the [latest release](https://github.com/paularlott/sennitfs/releases/latest): a zip with the program for Linux and macOS, or [a package](docs/debian.md) for Debian and Ubuntu, each for amd64 and arm64. You can also [build it yourself](docs/releasing.md).
+
+Then run:
+
 ```bash
-bin/sennit dev
+sennit dev
 ```
 
 This starts a whole cluster on your machine, with a web UI at http://127.0.0.1:7780 (user `admin`, password `sennitfs`).

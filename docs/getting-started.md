@@ -1,24 +1,25 @@
 # Getting started
 
-You need Go 1.27.5 or later. Earlier versions lack security fixes.
+Install the `sennit` program in one of these ways:
 
-```bash
-go build -o bin/sennit ./cmd/sennit
-```
+- **Homebrew**, on macOS or Linux: `brew install paularlott/tap/sennit`
+- **Debian and Ubuntu:** [the package](debian.md), which also has the services for systemd
+- **Another Linux, or by hand:** unpack the zip from the [latest release](https://github.com/paularlott/sennitfs/releases/latest) and copy `sennit` to `/usr/local/bin`
+- **From source:** see [Building and releasing](releasing.md)
 
 ## Try it on this machine
 
 ```bash
-bin/sennit dev
+sennit dev
 ```
 
-This starts 3 masters, 4 chunk servers with 2 disks each, 2 S3 servers and 2 NFS servers. They all run on this machine and can only be reached from it. The command prints their addresses, and Ctrl-C stops them. The data stays in `.dev`; delete that folder to start afresh. `bin/sennit dev --single` starts a single process with one of each part instead, and keeps its data in `.dev-single`.
+This starts 3 masters, 4 chunk servers with 2 disks each, 2 S3 servers and 2 NFS servers. They all run on this machine and can only be reached from it. The command prints their addresses, and Ctrl-C stops them. The data stays in `.dev`; delete that folder to start afresh. `sennit dev --single` starts a single process with one of each part instead, and keeps its data in `.dev-single`.
 
 - **Web UI:** http://127.0.0.1:7780, user `admin`, password `sennitfs`.
 - **Command line:**
 
   ```bash
-  SENNIT_CONFIG=.dev/admin.toml bin/sennit status
+  SENNIT_CONFIG=.dev/admin.toml sennit status
   ```
 
 - **S3**, here with rclone and the bucket `demo`:
@@ -30,7 +31,7 @@ This starts 3 masters, 4 chunk servers with 2 disks each, 2 S3 servers and 2 NFS
 - **Mount**, on Linux, as root:
 
   ```bash
-  bin/sennit mount --config .dev/mount.toml --path demo /mnt
+  sennit mount --config .dev/mount.toml --path demo /mnt
   ```
 
 - **NFS**, on Linux, as root:
@@ -91,7 +92,7 @@ To see a failover, find the active master with `status`, pause its process with 
    Wants=network-online.target
 
    [Service]
-   ExecStart=/usr/local/bin/sennit run --config /etc/sennitfs/sennit.toml
+   ExecStart=/usr/local/sennit run --config /etc/sennitfs/sennit.toml
    Restart=always
    LimitNOFILE=65536
 

@@ -202,12 +202,15 @@ tasks:
 
   release-check:
     desc: Check that this can be released
+    dotenv: [".env"]
     cmds:
       - |
         bad=0
         no() { echo "not ready: $1" >&2; bad=1; }
         [ -z "$(git status --porcelain)" ] || no "there are changes that aren't committed"
         git remote get-url origin >/dev/null 2>&1 || no "there is no remote called origin"
+        [ -n "$MACOS_SIGN_IDENTITY" ] || no "MACOS_SIGN_IDENTITY isn't set, to sign for macOS: see .env.example"
+        [ -n "$NOTARY_KEY" ] && [ -n "$NOTARY_KEY_ID" ] && [ -n "$NOTARY_ISSUER" ] || no "NOTARY_KEY, NOTARY_KEY_ID and NOTARY_ISSUER aren't set, for Apple's check: see .env.example"
         [ -d "{{.TAP | default "../homebrew-tap"}}" ] || no "there is no ../homebrew-tap"
         if git rev-parse -q --verify "refs/tags/v{{.VERSION}}" >/dev/null && [ "$(git rev-parse "v{{.VERSION}}^{commit}")" != "$(git rev-parse HEAD)" ]; then
           no "v{{.VERSION}} is another commit: raise Version in internal/version"

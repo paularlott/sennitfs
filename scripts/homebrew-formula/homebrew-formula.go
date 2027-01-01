@@ -3,11 +3,17 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"text/template"
 
 	"github.com/paularlott/sennitfs/internal/version"
@@ -63,12 +69,57 @@ func main() {
 	}
 }
 
+// sameVersion runs the program in the zip for this machine, as the zips may be left
+// from another version.
+func sameVersion(b []byte) error {
+	z, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+	if err != nil {
+		return err
+	}
+	from, err := z.Open("sennit")
+	if err != nil {
+		return err
+	}
+	defer from.Close()
+	dir, err := os.MkdirTemp("", "sennit-formula")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	to, err := os.OpenFile(filepath.Join(dir, "sennit"), os.O_CREATE|os.O_WRONLY, 0755)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(to, from)
+	if e := to.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	said, err := exec.Command(to.Name(), "--version").Output()
+	if err != nil {
+		return err
+	}
+	for _, w := range strings.Fields(string(said)) {
+		if w == version.Version {
+			return nil
+		}
+	}
+	return fmt.Errorf("the zip has %q and not version %s: run task all first", strings.TrimSpace(string(said)), version.Version)
+}
+
 func run(bin, out, repo, license string) error {
 	sums := map[string]string{}
 	for _, p := range []string{"darwin_amd64", "darwin_arm64", "linux_amd64", "linux_arm64"} {
 		b, err := os.ReadFile(filepath.Join(bin, "sennit_"+p+".zip"))
 		if err != nil {
 			return err
+		}
+		if p == runtime.GOOS+"_"+runtime.GOARCH {
+			if err := sameVersion(b); err != nil {
+				return fmt.Errorf("%s: %w", p, err)
+			}
 		}
 		sums[p] = fmt.Sprintf("%x", sha256.Sum256(b))
 	}
