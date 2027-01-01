@@ -16,23 +16,23 @@ The middle of three runs, with the lowest and highest in brackets, or both of tw
 | Test | Unit | Better | SennitFS, `"1s"` | SennitFS, `"0s"` | MooseFS | CephFS | CubeFS | SeaweedFS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **The PHP project** | | | | | | | | |
-| Copied in from a local SSD, `rsync` | seconds | lower | **93.0, 95.8** | 97.3 (95.2 to 97.5) | 748 | 277, 284 | 1,687 | stopped after 2,700, a third done |
-| From one folder to another | seconds | lower | **106, 107** | 106, 114 | 756 | 340, 345 | 1,659 | stopped after 2,700 |
-| `rsync` with nothing to copy, just mounted | seconds | lower | **35.4, 36.1** | **35.2, 35.4** | 48.9 | 62.2, 62.4 | 108 | – |
-| The same, warm | seconds | lower | 2.96, 3.01 | 2.90, 3.05 | 47.6 | **1.73, 1.74** | 74.0 | – |
+| Copied in from a local SSD, `rsync` | seconds | lower | **96.7, 96.9** | **95.9, 97.2** | 748 | 277, 284 | 1,687 | stopped after 2,700, a third done |
+| From one folder to another | seconds | lower | **106, 112** | **107, 114** | 756 | 340, 345 | 1,659 | stopped after 2,700 |
+| `rsync` with nothing to copy, just mounted | seconds | lower | **35.8, 36.2** | **35.8, 36.6** | 48.9 | 62.2, 62.4 | 108 | – |
+| The same, warm | seconds | lower | 2.87, 2.99 | 2.80, 2.95 | 47.6 | **1.73, 1.74** | 74.0 | – |
 | Clone of the folder | seconds | lower | 0.10 (0.03 to 0.22) | **0.09 (0.04 to 0.11)** | 0.18 (0.17 to 0.22) | not tried | has none | has none |
 | `rm -rf` of a copy | seconds | lower | **29.9** | 57.2 | 49.0 | 367 | 252 | – |
 | **One file of 4 GB** | | | | | | | | |
 | Written | seconds | lower | 19.0 (18.4 to 19.2) | 18.5 (18.4 to 18.7) | 18.4 (17.0 to 18.4) | 19.5 (19.2 to 19.6) | **17.6 (17.5 to 17.8)** | 19.3 (18.4 to 19.8) |
 | Read, nothing cached | seconds | lower | 11.9 (11.8 to 12.6) | **11.2 (11.1 to 12.0)** | 13.7 (13.1 to 14.6) | 13.9 (13.6 to 15.7) | 18.7 (18.6 to 19.1) | 16.0 (14.3 to 16.8) |
 | **20,000 files of 0.3 to 16 KB, 1 process** | | | | | | | | |
-| Made | seconds | lower | **9.6 (8.9 to 9.8)** | 10.1 (10.0 to 10.4) | 57.5 (54.8 to 61.7) | 13.4 (13.0 to 13.4) | 93.0 (92.9 to 95.2) | 217 (216 to 218) |
-| Read, nothing cached | seconds | lower | 25.6 (23.9 to 26.7) | **20.6 (19.9 to 21.8)** | 29.3 (28.6 to 32.0) | 40.1 (38.6 to 41.0) | 33.6 (33.2 to 34.1) | 49.2 (45.1 to 49.4) |
-| Deleted | seconds | lower | **6.9 (6.9 to 7.2)** | 10.1 (10.1 to 10.5) | 13.9 (13.3 to 14.2) | 21.1 (20.9 to 21.1) | 47.1 (46.9 to 47.3) | 51.0 (44.2 to 51.5) |
+| Made, until all are stored | seconds | lower | **7.8 (7.5 to 8.0)** | 9.6 (9.4 to 9.9) | 57.5 (54.8 to 61.7) | 15.3 (15.1 to 18.2) | 93.0 (92.9 to 95.2) | 217 (216 to 218) |
+| Read, nothing cached | seconds | lower | **20.7 (19.9 to 22.7)** | **21.2 (20.5 to 21.6)** | 29.3 (28.6 to 32.0) | 40.1 (38.6 to 41.0) | 33.6 (33.2 to 34.1) | 49.2 (45.1 to 49.4) |
+| Deleted | seconds | lower | **6.9 (6.5 to 7.1)** | 10.9 (10.2 to 11.1) | 13.9 (13.3 to 14.2) | 21.1 (20.9 to 21.1) | 47.1 (46.9 to 47.3) | 51.0 (44.2 to 51.5) |
 | **The same, 8 processes** | | | | | | | | |
-| Made | seconds | lower | 6.4 (6.4 to 6.5) | 4.44 (4.38 to 5.3) | 8.9 (8.6 to 9.1) | **3.99 (3.95 to 4.28)** | 38.2 (38.1 to 39.0) | 36.3 (29.9 to 37.2) |
-| Read, nothing cached | seconds | lower | 4.38 (4.35 to 4.51) | 4.34 (4.28 to 4.38) | 5.2 (4.99 to 5.4) | **3.98 (3.93 to 4.96)** | 10.0 (10.0 to 10.2) | 10.2 (9.3 to 12.0) |
-| Deleted | seconds | lower | **2.44 (2.36 to 2.72)** | 3.73 (3.68 to 4.12) | 3.19 (2.83 to 3.20) | 7.4 (7.3 to 7.6) | 17.7 (17.5 to 17.8) | 15.3 (12.3 to 18.7) |
+| Made, until all are stored | seconds | lower | 6.2 (6.1 to 6.2) | 9.5 (9.3 to 9.6) | 8.9 (8.6 to 9.1) | **5.9 (5.8 to 6.1)** | 38.2 (38.1 to 39.0) | 36.3 (29.9 to 37.2) |
+| Read, nothing cached | seconds | lower | 4.56 (4.33 to 4.62) | 4.56 (4.32 to 4.73) | 5.2 (4.99 to 5.4) | **3.98 (3.93 to 4.96)** | 10.0 (10.0 to 10.2) | 10.2 (9.3 to 12.0) |
+| Deleted | seconds | lower | **2.79 (2.72 to 2.80)** | 4.18 (4.16 to 4.22) | 3.19 (2.83 to 3.20) | 7.4 (7.3 to 7.6) | 17.7 (17.5 to 17.8) | 15.3 (12.3 to 18.7) |
 | **Small changes and databases** | | | | | | | | |
 | 4 KB written, each synced | writes a second | higher | **1,878, 2,081** | 434, 702 | 878, 894 | 85, 135 | 1,243, 1,350 | 38, 41 |
 | The same, 8 at once in one file | writes a second | higher | **1,482, 1,801** | 547, 829 | 1,153, 1,185 | 542, 623 | 1,228, 1,313 | 43, 49 |
@@ -51,14 +51,15 @@ Copies of the project were compared with the source, file by file, and had no di
 **Where SennitFS is ahead:** copying many small files in and around, small synced changes, and so databases and virtual machines. **Where it isn't:**
 
 - **`rsync` with nothing to copy, warm:** CephFS is faster. Its client in the kernel answers nearly everything from memory. SennitFS's mount is a program, which the kernel still asks for the names of folders.
-- **Small files with 8 processes:** CephFS makes them faster, and reads them as fast. By its design it may still have some of the content in memory when the test ends, as nothing is synced there. That wasn't measured.
-- **Small synced changes with `"0s"`:** MooseFS and CubeFS are faster then, which don't flush.
+- **Small files with 8 processes:** with `"1s"` it is even with CephFS, and with `"0s"` slower at making them. With one process it is ahead.
+- **Small synced changes with `"0s"`:** MooseFS and CubeFS are mostly faster then, which don't flush.
 - **One large file:** all are about even in writing. The network sets the time.
 
 **What to know about these:**
 
 - **Synced means different things.** SennitFS has it on two machines then, and on their disks within about a second. MooseFS and CubeFS don't flush at once either. CephFS flushes to the disks before it answers, which consumer SSDs are slow at. So for small synced changes the column `"0s"` is the fair one to compare it with. What SeaweedFS does wasn't looked into.
-- **A file closed through SennitFS's mount is still on its way** for some 10 ms, unless a program syncs it or the mount has `--sync`. MooseFS and CubeFS wait at each close. That is a large part of the lead with small files, and a mount that dies loses what was on its way.
+- **Files that nobody syncs are stored a moment after they are closed**, by SennitFS some 10 ms, and up to 0.3 s while very many are made. CephFS keeps them in memory for longer: its program ended after 3.7 to 4.0 s with 8 processes, and all was stored after 5.8 to 6.1 s. So making small files is measured until all are stored, for SennitFS by unmounting and for CephFS by `sync -f`. MooseFS and CubeFS wait at each close, which is a large part of the difference to them. What was on its way is lost if the client dies. SennitFS has `--sync` for who doesn't want that.
+- **The other times end with the program.** For CephFS a few seconds of storing may come on top where files are copied. For SennitFS that is at most some 0.3 s.
 - **CephFS** had no disks of its own but a file of 70 GB on each, with a loop device that goes past the system's memory. Its metadata has 3 copies. Its client is in the kernel and wasn't limited in memory; the others had 3 GB.
 - **SeaweedFS** had its defaults: three filers, each with its own LevelDB. Most of its time with small files goes into closing them and setting owner and times, at 13 to 15 ms each.
 - **MooseFS moves deleted files to a trash**, for 24 hours by default.
