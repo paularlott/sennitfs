@@ -117,17 +117,17 @@
             <div class="legend push"><span><i class="key key-1"></i>Reads</span><span><i class="key key-2"></i>Writes</span></div></div>
             <div class="chart" id="g-iops"></div></section>
           <section class="card"><div class="head"><h2>Requests to the active master</h2>
-            <div class="legend push"><span><i class="key key-1"></i>Questions</span><span><i class="key key-2"></i>Changes</span></div></div>
+            <div class="legend push"><span><i class="key key-1"></i>Lookups</span><span><i class="key key-2"></i>Changes</span></div></div>
             <div class="chart" id="g-requests"></div></section>
           <section class="card"><div class="head"><h2>Chunks with too few copies</h2></div>
             <div class="chart" id="g-under"></div></section>
           <section class="card span"><div class="head"><h2>Health</h2>
-            <div class="legend push"><span><i class="key hk0"></i>Well</span><span><i class="key hk1"></i>Warning</span><span><i class="key hk2"></i>Problem</span><span><i class="key"></i>No answer</span></div></div>
+            <div class="legend push"><span><i class="key hk0"></i>Healthy</span><span><i class="key hk1"></i>Warning</span><span><i class="key hk2"></i>Problem</span><span><i class="key"></i>No answer</span></div></div>
             <div class="chart strip" id="g-health"></div></section>
         </div>
         <section class="card scroll" x-show="asTable" tabindex="0" aria-label="Activity as a table">
           <table class="tbl">
-            <thead><tr><th scope="col">Time</th><th scope="col">Health</th><th scope="col" class="num">Read</th><th scope="col" class="num">Write</th><th scope="col" class="num">Copied</th><th scope="col" class="num">Reads/s</th><th scope="col" class="num">Writes/s</th><th scope="col" class="num">Questions</th><th scope="col" class="num">Changes</th><th scope="col" class="num">Too few copies</th></tr></thead>
+            <thead><tr><th scope="col">Time</th><th scope="col">Health</th><th scope="col" class="num">Read</th><th scope="col" class="num">Write</th><th scope="col" class="num">Copied</th><th scope="col" class="num">Reads/s</th><th scope="col" class="num">Writes/s</th><th scope="col" class="num">Lookups</th><th scope="col" class="num">Changes</th><th scope="col" class="num">Too few copies</th></tr></thead>
             <tbody>
               <template x-for="r in rows" :key="r.at">
                 <tr><td x-text="r.time"></td><td x-text="r.health"></td><td class="num" x-text="r.read"></td><td class="num" x-text="r.written"></td><td class="num" x-text="r.copied"></td><td class="num" x-text="r.reads"></td><td class="num" x-text="r.writes"></td><td class="num" x-text="r.queries"></td><td class="num" x-text="r.changes"></td><td class="num" x-text="r.under"></td></tr>
@@ -143,7 +143,7 @@
             <div><dt>Lost</dt><dd :class="{ 'bad-text': status.repair.lost > 0 }" x-text="count('lost')"></dd></div>
             <div><dt>Too many copies</dt><dd x-text="count('over')"></dd></div>
             <div><dt>Unused</dt><dd x-text="count('unused')"></dd></div>
-            <div x-show="status.repair.misplaced"><dt>At the wrong place</dt><dd x-text="count('misplaced')"></dd></div>
+            <div x-show="status.repair.misplaced"><dt>In the wrong place</dt><dd x-text="count('misplaced')"></dd></div>
             <div x-show="status.repair.sharing"><dt>With copies on one machine</dt><dd x-text="count('sharing')"></dd></div>
             <div x-show="status.repair.archived"><dt>Archived</dt><dd x-text="count('archived')"></dd></div>
             <div><dt>Repairing now</dt><dd x-text="number(status.repair.repairing)"></dd></div>
@@ -375,7 +375,7 @@
       </section>
       <section class="card">
         <div class="head"><h2>Snapshots</h2><span class="dim" x-text="snapshotsText()"></span>
-          <button class="btn btn-main push" type="button" x-show="me.write && snapshots" @click="askSnapshot">Make one now</button></div>
+          <button class="btn btn-main push" type="button" x-show="me.write && snapshots" @click="askSnapshot">Make a snapshot</button></div>
         <p class="empty" x-show="snapshots === null && !error">Loading.</p>
         <p class="empty" x-show="snapshots && !snapshots.length">There are none yet. A snapshot keeps what the bucket has at that moment, and takes room only for what changes later.</p>
         <template x-if="snapshots && snapshots.length">
@@ -406,10 +406,10 @@
       <p class="empty" x-show="!bucket && !error">Loading.</p>
       <template x-if="bucket">
         <section class="card">
-          <div class="head"><h2>Copies, archiving, quota, permissions and versions</h2><button class="btn push" type="button" @click="editBucket(bucket)">Edit</button></div>
+          <div class="head"><h2>General</h2><button class="btn push" type="button" @click="editBucket(bucket)">Edit</button></div>
           <dl class="counts facts">
             <div><dt>Copies</dt><dd class="any" x-text="bucket.rule"></dd></div>
-            <div><dt>A write waits for</dt><dd x-text="bucket.writeCopies === 1 ? '1 copy' : bucket.writeCopies + ' copies'"></dd></div>
+            <div><dt>Copies a write waits for</dt><dd x-text="bucket.writeCopies"></dd></div>
             <div><dt>Archive</dt><dd class="any" x-text="archiveFact()"></dd></div>
             <div><dt>Quota</dt><dd x-text="quotaFact(bucket)"></dd></div>
             <div><dt>Permissions over S3</dt><dd x-text="bucket.posix ? 'POSIX: owner, group and mode' : 'Bucket: all files in it'"></dd></div>
@@ -421,7 +421,7 @@
       </template>
       <template x-if="bucket">
         <section class="card">
-          <div class="head"><h2>Set when it was made</h2></div>
+          <div class="head"><h2>Fixed at creation</h2></div>
           <dl class="counts facts">
             <div><dt>Owner</dt><dd x-text="bucket.uid + ':' + bucket.gid"></dd></div>
             <div><dt>Mode of files</dt><dd x-text="bucket.fileMode"></dd></div>
@@ -433,7 +433,7 @@
       </template>
       <template x-if="bucket && lifeRules">
         <section class="card">
-          <div class="head"><h2>Deleted when old</h2><button class="btn push" type="button" x-show="me.write" @click="editLife" x-text="lifeRules.length ? 'Change' : 'Set up'"></button></div>
+          <div class="head"><h2>Automatic deletion</h2><button class="btn push" type="button" x-show="me.write" @click="editLife" x-text="lifeRules.length ? 'Change' : 'Set up'"></button></div>
           <div class="pad low-pad">
             <p class="dim" x-show="!lifeRules.length">Nothing is deleted by itself.</p>
             <ul><template x-for="r in lifeRules" :key="r.name"><li class="any" x-text="lifeText(r)"></li></template></ul>
@@ -464,7 +464,7 @@
 
     <div class="card">
       <p class="empty" x-show="users === null">Loading.</p>
-      <p class="empty" x-show="users && !users.length">Nobody can sign S3 requests until a user is made here.</p>
+      <p class="empty" x-show="users && !users.length">There are no users yet. Make one to use S3 or a mount.</p>
       <template x-if="users && users.length">
         <table class="tbl stacks people">
           <thead><tr><th scope="col">Name</th><th scope="col">Access key</th><th scope="col">Buckets</th><th scope="col">Web UI</th><th scope="col">Token</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
@@ -505,18 +505,20 @@
         <input id="b-rule" type="text" required maxlength="500" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="b-rule-hint" x-model="bucketForm.rule">
         <span class="hint" id="b-rule-hint">How many, each on another machine. With tags to choose disks: 3 ssd, or 2 dc=mel, 1 dc=syd.</span>
       </label>
-      <label class="field">A write waits for
-        <input type="number" required min="1" max="9" aria-describedby="b-wait-hint" x-model="bucketForm.writeCopies">
-        <span class="hint" id="b-wait-hint">copies. The others are made right after.</span>
-      </label>
-      <label class="field">Archive copies
-        <input type="text" maxlength="500" placeholder="none, or 3 hdd" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="b-arch-hint" x-model="bucketForm.archiveRule">
-        <span class="hint" id="b-arch-hint">Where files go that aren’t written any more. Empty leaves them where they are.</span>
-      </label>
-      <label class="field" x-show="bucketForm.archiveRule">Archived when not written for (days)
-        <input type="number" min="0.001" step="any" x-model="bucketForm.archiveDays">
-      </label>
+      <template x-if="!bucketForm.was">
+        <label class="field">Meant for
+          <select aria-describedby="b-chunk-hint" x-model="bucketForm.chunkSize">
+            <option value="0">Files of all kinds</option>
+            <option value="65536">Databases and virtual disks (64 KiB chunks)</option>
+            <option value="262144">256 KiB chunks</option>
+            <option value="1048576">1 MiB chunks</option>
+            <option value="4194304">Large files only (4 MiB chunks)</option>
+          </select>
+          <span class="hint" id="b-chunk-hint">This can’t be changed later.</span>
+        </label>
+      </template>
     </div>
+    <p class="hint" x-show="bucketForm.was">Changing copies moves data.</p>
     <p class="hint" x-text="tagsText()"></p>
     <div class="field">
       <label for="b-quota">Quota</label>
@@ -524,8 +526,24 @@
         <input id="b-quota" type="number" min="0" step="any" placeholder="none" aria-describedby="b-quota-hint" x-model="bucketForm.quota">
         <select class="unit" aria-label="Unit of the quota" x-model="bucketForm.quotaUnit"><option value="1000000">MB</option><option value="1000000000">GB</option><option value="1000000000000">TB</option></select>
       </div>
-      <span class="hint" id="b-quota-hint">How large its files may get together. Each counts once, however many copies there are, old versions too, and snapshots don’t count.</span>
+      <span class="hint" id="b-quota-hint">The size of its files together, with old versions. Copies and snapshots don’t count.</span>
     </div>
+    <details :open="editsBucket()" @invalid.capture="showInvalid">
+      <summary>Archiving, permissions, versions and locks</summary>
+      <div class="stack gap-top">
+      <div class="grid2">
+      <label class="field">Copies a write waits for
+        <input type="number" required min="1" max="9" aria-describedby="b-wait-hint" x-model="bucketForm.writeCopies">
+        <span class="hint" id="b-wait-hint">The others are made right after.</span>
+      </label>
+      <label class="field">Archive copies
+        <input type="text" maxlength="500" placeholder="none" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="b-arch-hint" x-model="bucketForm.archiveRule">
+        <span class="hint" id="b-arch-hint">Where files go that aren’t written any more, like 3 hdd. Empty: they stay.</span>
+      </label>
+      <label class="field" x-show="bucketForm.archiveRule">Archived when not written for (days)
+        <input type="number" min="0.001" step="any" x-model="bucketForm.archiveDays">
+      </label>
+      </div>
     <label class="field">Permissions over S3 and here
       <select aria-describedby="b-posix-hint" x-model="bucketForm.permissions">
         <option value="bucket">Bucket: who may use it may use all files in it</option>
@@ -556,20 +574,10 @@
         <input type="number" min="1" max="36500" :required="locksAll()" x-model="bucketForm.lockDays">
       </label>
     </div>
-    <p class="hint" x-show="bucketForm.was">Changing copies moves data.</p>
+      </div>
+    </details>
     <template x-if="!bucketForm.was">
-      <div class="stack">
-        <label class="field">Meant for
-          <select aria-describedby="b-chunk-hint" x-model="bucketForm.chunkSize">
-            <option value="0">Files of all kinds</option>
-            <option value="65536">Databases and virtual disks (64 KiB chunks)</option>
-            <option value="262144">256 KiB chunks</option>
-            <option value="1048576">1 MiB chunks</option>
-            <option value="4194304">Large files only (4 MiB chunks)</option>
-          </select>
-          <span class="hint" id="b-chunk-hint">This can’t be changed later.</span>
-        </label>
-        <details>
+        <details @invalid.capture="showInvalid">
           <summary>Owner and modes</summary>
           <div class="grid2 gap-top">
             <label class="field">Owner uid
@@ -587,7 +595,6 @@
           </div>
           <p class="hint gap-top">Files uploaded here or over S3 belong to the owner of the folder they are put in, or with POSIX permissions to the user. These are for the top one.</p>
         </details>
-      </div>
     </template>
     <div class="row end foot">
       <button class="btn" type="button" @click="closeForm">Cancel</button>
@@ -610,7 +617,7 @@
         <select x-model="userForm.ui">
           <option value="">No access</option>
           <option value="read">Read only</option>
-          <option value="write">Everything</option>
+          <option value="write">Full access</option>
         </select>
       </label>
       <label class="field" x-show="userForm.ui">Web UI password
@@ -618,18 +625,6 @@
       </label>
     </div>
     <label class="row"><input type="checkbox" x-model="userForm.admin"> S3 admin: all buckets, and may make and delete them over S3</label>
-    <label class="row"><input type="checkbox" aria-describedby="u-control" x-model="userForm.control"> Command line: manage the cluster with their token</label>
-    <p class="hint" id="u-control" x-text="controlHint()"></p>
-    <label class="row" x-show="userForm.key"><input type="checkbox" x-model="userForm.newSecret"> Make a new S3 secret key. The one before stops working</label>
-    <div class="grid2">
-      <label class="field">User id (uid)
-        <input type="number" min="0" max="4294967294" step="1" placeholder="none" aria-describedby="u-ids" x-model="userForm.uid">
-      </label>
-      <label class="field">Group ids (gid)
-        <input type="text" inputmode="numeric" autocomplete="off" pattern="\s*[0-9]+(\s*[, ]\s*[0-9]+)*\s*" title="Numbers, by comma" placeholder="the same as the user id" aria-describedby="u-ids" x-model="userForm.gids">
-      </label>
-    </div>
-    <p class="hint" id="u-ids">Only for buckets with POSIX permissions, and needed there: S3 then goes by owner, group and mode of files, and new files are theirs. Up to 16 groups; the first is that of new files.</p>
     <fieldset x-show="!userForm.admin">
       <legend class="strong gap">Buckets, over S3 and with their token</legend>
       <div class="grid2">
@@ -645,6 +640,23 @@
         </template>
       </div>
     </fieldset>
+    <label class="row"><input type="checkbox" aria-describedby="u-control" x-model="userForm.control"> Command line: manage the cluster with their token</label>
+    <p class="hint" id="u-control" x-text="controlHint()"></p>
+    <label class="row" x-show="userForm.key"><input type="checkbox" x-model="userForm.newSecret"> Make a new S3 secret key. The one before stops working</label>
+    <details :open="hasIds()" @invalid.capture="showInvalid">
+      <summary>User and group ids</summary>
+      <div class="stack gap-top">
+    <div class="grid2">
+      <label class="field">User id (uid)
+        <input type="number" min="0" max="4294967294" step="1" placeholder="none" aria-describedby="u-ids" x-model="userForm.uid">
+      </label>
+      <label class="field">Group ids (gid)
+        <input type="text" inputmode="numeric" autocomplete="off" pattern="\s*[0-9]+(\s*[, ]\s*[0-9]+)*\s*" title="Numbers, by comma" placeholder="the same as the user id" aria-describedby="u-ids" x-model="userForm.gids">
+      </label>
+    </div>
+    <p class="hint" id="u-ids">Needed for buckets with POSIX permissions, where S3 goes by owner, group and mode. New files get the user id and the first group. Up to 16 groups.</p>
+      </div>
+    </details>
     <div class="row end foot">
       <button class="btn" type="button" @click="closeForm">Cancel</button>
       <button class="btn btn-main" type="submit" :disabled="busy">Save</button>
@@ -688,17 +700,17 @@
 <dialog id="password-dialog" class="form" aria-labelledby="password-title" @close="formClosed">
   <template x-if="passwordForm">
   <form method="post" class="stack" @submit.prevent="savePassword">
-    <h2 id="password-title" class="any" x-text="'Password of ' + me.name"></h2>
+    <h2 id="password-title" class="any" x-text="'Change password of ' + me.name"></h2>
     <p class="note note-bad any" role="alert" x-text="formError"></p>
     <input type="text" autocomplete="username" hidden readonly :value="me.name">
-    <label class="field">Password now
+    <label class="field">Current password
       <input id="p-was" type="password" required maxlength="1000" autocomplete="current-password" x-model="passwordForm.was">
     </label>
     <label class="field">New password
       <input type="password" required minlength="8" maxlength="1000" autocomplete="new-password" aria-describedby="p-hint" x-model="passwordForm.password">
       <span class="hint" id="p-hint">At least 8 characters. Wherever else you are signed in, you have to sign in again.</span>
     </label>
-    <label class="field">New password again
+    <label class="field">Repeat new password
       <input type="password" required maxlength="1000" autocomplete="new-password" x-model="passwordForm.again">
     </label>
     <div class="row end foot">
@@ -712,7 +724,7 @@
 <dialog id="life-dialog" class="form" aria-labelledby="life-title" @close="formClosed">
   <template x-if="lifeForm">
   <form method="post" class="stack" @submit.prevent="saveLife">
-    <h2 id="life-title" class="any" x-text="'Delete what is old in ' + bucketName"></h2>
+    <h2 id="life-title" class="any" x-text="'Automatic deletion in ' + bucketName"></h2>
     <p class="note note-bad any" role="alert" x-text="formError"></p>
     <p class="dim" x-show="!lifeForm.rows.length">Nothing is deleted by itself.</p>
     <template x-for="(r, n) in lifeForm.rows" :key="r.id">

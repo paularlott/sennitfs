@@ -23,4 +23,6 @@ Both can be given at once. The file has names, owners, S3 users and where chunks
 4. Restart S3 and NFS servers that went on running, and remount. They can go on showing changes from after the copy.
 5. `sennit repair damaged` lists the files that can't be read, once all chunk servers are back.
 
+**Was it the wrong copy, and you rescue again from another?** Then delete `masters.json` in the `data` folder of every chunk, S3 and NFS server, and restart them. They know the first rescued cluster by it, and refuse the second: their log says `a master is of another cluster`, and names the file.
+
 Everything done after the copy is lost. So are keys: one made after it isn't known, and has to be made again. **One revoked after it is good again**: look at `sennit key list`. An old master that turns up later is refused. Chunks stored after the copy are in no file now; they are kept for 30 days (`rescue_wait` in `[master]`) and counted by `sennit repair damaged`, but nothing puts them back into files.

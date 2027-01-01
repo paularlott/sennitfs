@@ -308,6 +308,7 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/db-one.sh` | The same in one folder, also on the mount of a real cluster |
 | `test/copies.sh` | Copies made after the write, with a chunk server down and the active master killed |
 | `test/masters.sh` | A cluster that begins as one process, grows to three machines, loses the first for good, and shrinks again, with files written all along |
+| `test/two.sh` | Two clusters on one machine, also a Mac: sending to an empty bucket, one sent to before, and one with other files in it, and how much room that takes there. Snapshots attacked over S3. All masters lost and rescued from a file, and again from chunk servers. Needs rclone |
 | `test/rescue.sh` | All masters lost for good, and the cluster started again from a copy of the metadata |
 | `test/mutate-rescue.sh` | Breaks each rule of that in turn, to see that a test notices |
 | `test/clone.sh` | Who may do what with `sennit clone` |

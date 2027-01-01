@@ -1,0 +1,10 @@
+---
+- name: Wait until the cluster has no problem
+  ansible.builtin.command: /usr/local/bin/sennit status --check --config /etc/sennitfs/sennit.toml
+  register: sennitfs_check
+  until: sennitfs_check.rc < 2
+  failed_when: sennitfs_check.rc >= 2 # 1 is only a warning, such as that versions differ
+  retries: "{{ (sennitfs_wait_seconds | int / 5) | int }}"
+  delay: 5
+  changed_when: false
+  when: sennitfs_wait | bool

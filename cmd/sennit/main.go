@@ -16,11 +16,15 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	command.Main(ctx, newRoot())
+}
+
+func newRoot() *cli.Command {
 	root := &cli.Command{
 		Name:  "sennit",
 		Usage: "SennitFS, a distributed filesystem with S3, NFS and a mount for Linux",
 		Description: "To look at one: sennit dev starts a whole cluster on this machine.\n\n" +
-			"All but dev, run and key cluster ask a running cluster. For them, --config is a configuration with its masters and a key for the role admin, or the cluster key. SENNIT_CONFIG names it for all commands. They can be given by --masters and --key-file instead, and a user's token that may control the cluster will do as a key.",
+			"All but dev, run, version and key cluster ask a running cluster. For them, --config is a configuration with its masters and a key for the role admin, or the cluster key. SENNIT_CONFIG names it for all commands. They can be given by --masters and --key-file instead, and a user's token that may control the cluster will do as a key.",
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "config", Aliases: []string{"c"}, Usage: "configuration file", EnvVars: []string{"SENNIT_CONFIG"}, Global: true},
 		},
@@ -29,8 +33,9 @@ func main() {
 			connecting(bucketCommand), connecting(snapshotCommand), connecting(cloneCommand), connecting(sendCommand), connecting(promoteCommand),
 			connecting(userCommand), keyCommand,
 			connecting(serverCommand), connecting(masterCommand), connecting(repairCommand), connecting(alertCommand),
-			cli.GenerateCompletionCommand(),
+			versionCommand, cli.GenerateCompletionCommand(),
 		},
 	}
-	command.Main(ctx, root)
+	withExamples(root, "")
+	return root
 }

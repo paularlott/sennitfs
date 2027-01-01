@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+[Unit]
+Description=SennitFS
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/sennit run --config /etc/sennitfs/sennit.toml
+Restart=always
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

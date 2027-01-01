@@ -83,7 +83,7 @@ func (d *Directory) Told(l *MasterList) {
 		}
 		if d.odd != l.Cluster {
 			d.odd = l.Cluster
-			d.log.Error("a master is of another cluster than this process has been in. If that is right, delete the file", "cluster", l.Cluster, "masters", l.Masters, "file", d.path)
+			d.log.Error("a master is of another cluster than this process has been in. If that is right, as after a second rescue, stop this process, delete the file and start it again", "cluster", l.Cluster, "masters", l.Masters, "file", d.path)
 		}
 		return
 	}

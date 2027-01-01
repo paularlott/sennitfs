@@ -69,7 +69,21 @@ func RunFlags() []cli.Flag { return flags(func(setting) bool { return true }) }
 
 // ConnectFlags has those for reaching a cluster.
 func ConnectFlags() []cli.Flag {
-	return flags(func(s setting) bool { return slices.Contains(connect, s.path) })
+	l := flags(func(s setting) bool { return slices.Contains(connect, s.path) })
+	for _, f := range l { // what they say in a server's configuration is more than is wanted here
+		switch f := f.(type) {
+		case *cli.FlagTyped[string]:
+			switch f.Name {
+			case "key-file":
+				f.Usage = "file with a key for the role admin, or a user's token"
+			case "cluster-key-file":
+				f.Usage = "or the file with the cluster key"
+			}
+		case *cli.FlagTyped[[]string]:
+			f.Usage = "masters to ask, as name=host:port"
+		}
+	}
+	return l
 }
 
 func flags(want func(setting) bool) (l []cli.Flag) {

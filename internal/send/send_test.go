@@ -197,6 +197,42 @@ func TestSend(t *testing.T) {
 	}
 }
 
+// What the other side has already isn't sent to it, however it came there. Only
+// chunks of up to 64 KB are, as sending one is no slower than asking.
+func TestSendsOnlyMissingChunks(t *testing.T) {
+	const cs, n = 128 << 10, 20
+	a, b := newSide(t, cs), newSide(t, cs)
+	content := make([]byte, n*cs)
+	rand.NewChaCha8([32]byte{1}).Read(content)
+	a.make("d", meta.Dir, "")
+	a.write(a.make("d/f", meta.File, "").Ino, 0, content)
+	var puts atomic.Int64
+	b.c.Fail = func(what string) error {
+		if strings.HasPrefix(what, "put:") {
+			puts.Add(1)
+		}
+		return nil
+	}
+	sent := func(what, to string, want int64) {
+		t.Helper()
+		puts.Store(0)
+		_, err := send.Send(t.Context(), a.s, b.s, "demo/d", "demo/"+to, send.Options{})
+		a.must(err)
+		if p := puts.Load(); p != want*2 { // two copies
+			t.Errorf("%s: %d chunks were put there, not %d", what, p, want*2)
+		}
+		same(t, a.all("d"), b.all(to))
+	}
+	sent("nothing is there", "x", n)
+	sent("nothing changed", "x", 0)
+	a.write(a.make("d/again", meta.File, "").Ino, 0, content)
+	sent("a copy of a file under another name", "x", 0)
+	a.must(a.s.Remove(t.Context(), a.at("d").Ino, "again", false))
+	a.write(a.at("d/f").Ino, 5*cs+7, []byte("changed"))
+	sent("a file of less than 8 MB changed in one place", "x", 1)
+	sent("all of it to an empty folder", "y", 0)
+}
+
 // Whatever is changed, and wherever sending is cut off, in the end all is there.
 func TestSendModel(t *testing.T) {
 	for seed := range uint64(6) {

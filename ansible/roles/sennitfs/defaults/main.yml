@@ -1,0 +1,21 @@
+---
+# The version to have: "latest" is the newest release on GitHub, each time the
+# playbook is run. "0.8.3" stays at that one.
+sennitfs_version: latest
+
+# What is in /etc/sennitfs/sennit.toml, for each machine. Empty installs only
+# the program, for a machine that has no part in the cluster.
+sennitfs_config: ""
+
+# The cluster key, from a vault. It is put where there is none, and never over
+# one that is there, as "sennit key rotate" changes that.
+sennitfs_cluster_key: ""
+
+# Go on only when the cluster is well: before a machine is restarted, and after.
+sennitfs_wait: true
+sennitfs_wait_seconds: 300
+
+# Where releases are. The token is for a private repository only.
+sennitfs_repo: paularlott/sennitfs
+sennitfs_api: https://api.github.com
+sennitfs_token: ""

@@ -1,0 +1,19 @@
+---
+- name: See which version is there
+  ansible.builtin.command: /usr/local/bin/sennit --version
+  register: sennitfs_there
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Remember it
+  ansible.builtin.set_fact:
+    sennitfs_has: "{{ (sennitfs_there.stdout | default('', true)) | regex_search('version ([0-9]+\\.[0-9]+\\.[0-9]+)', '\\1') | default([''], true) | first }}"
+
+- name: Install the program
+  ansible.builtin.include_tasks: install.yml
+  when: sennitfs_version == 'latest' or sennitfs_version != sennitfs_has
+
+- name: Set up the service
+  ansible.builtin.include_tasks: service.yml
+  when: sennitfs_config | length > 0

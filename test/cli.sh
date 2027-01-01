@@ -26,6 +26,7 @@ c=$tmp/dev/m1.toml
 has "help" "^   bucket " --help
 has "help of a command" "--copies string" bucket create --help
 has "version" "version ." --version
+has "version, as a command" "^sennit version [0-9]+\.[0-9]+\.[0-9]+" version
 has "key cluster" "^[A-Za-z0-9+/]{43}=$" key cluster
 has "completion" sennit completion bash
 no "no configuration" "give --config" status

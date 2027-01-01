@@ -22,7 +22,7 @@ func (e Exit) Error() string { return fmt.Sprintf("exit code %d", int(e)) }
 // Main runs the command that the arguments name, and ends the program if that
 // fails.
 func Main(ctx context.Context, root *cli.Command) {
-	root.Version = number()
+	root.Version = Number()
 	root.Suggestions = true
 	if err := root.Execute(ctx); err != nil {
 		if e, ok := errors.AsType[Exit](err); ok {
@@ -51,8 +51,8 @@ func oneDash(args []string) string {
 	return ""
 }
 
-// number is the version, with the commit this was built from.
-func number() string {
+// Number is the version, with the commit this was built from.
+func Number() string {
 	if b, ok := debug.ReadBuildInfo(); ok && b.Main.Version != "" {
 		return version.Version + " (" + b.Main.Version + ")"
 	}

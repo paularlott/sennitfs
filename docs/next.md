@@ -8,7 +8,7 @@ Not built, unless it says so.
 2. **A full cluster on real machines.** With small disks in a container it says so at once, loses nothing, and goes on after deleting ([testing](testing.md#full-disks)). On real servers small test disks filled up, and nothing was lost, but making room again wasn't tried there. Large disks that were in use for months may still be different.
 3. **Pulling the plug**, on one machine and on all, and comparing all content after. Killed servers, lost disks and servers, hanging disks, another cluster key and a rescue from a backup were tried on real servers, power cuts only [just below the file system](testing.md#failures-on-real-servers).
 4. **A failed disk replaced**, step by step in the docs, by somebody who hasn't built this.
-5. **Packages:** a systemd unit and a `.deb`, with defaults that suit three small machines. [Zips, an image and Homebrew](releasing.md) are ready, but nothing is published yet.
+5. **Packages:** a `.deb` with a systemd unit, and defaults that suit three small machines. Until then [an Ansible role](ansible.md) installs and upgrades. [Zips, an image and Homebrew](releasing.md) are ready, but nothing is published yet.
 6. **Samba with real Windows and Mac clients** ([mount](mount.md#windows)).
 
 ## Disks for virtual machines
@@ -21,7 +21,7 @@ Not built, unless it says so.
 
 - **Tags:** "each copy in another rack" without naming the racks, "not on disks with a tag", refusing a write whose rule can't be met, reading from the fastest copy, more than two steps for archiving, and a least size for archived files.
 - **Snapshots:** of one folder, and ones that not even an admin can delete before their time.
-- **Sending:** through a proxy or one open port (now the sender has to reach every chunk server), and asking which chunks the other side has.
+- **Sending:** through a proxy or one open port (now the sender has to reach every chunk server).
 - **Signing in with an identity provider** (OpenID Connect), for the web UI only: S3 keys and mounts have to work when it is away. A key wouldn't end by itself when somebody is locked out there.
 - **Metrics** of mounts, and of NFS requests by themselves.
 - **Extended attributes**, which macOS and some backup programs use.

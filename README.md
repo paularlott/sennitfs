@@ -94,7 +94,7 @@ sennit mount --path photos /mnt/photos
 | [Sending to another cluster](docs/send.md) | [Deleting what is old](docs/lifecycle.md) | |
 | [Databases and virtual machines](docs/databases.md) | [Bucket policies](docs/policies.md) | |
 | [Command line](docs/cli.md) | [In a container](docs/docker.md) | |
-| | [Building and releasing](docs/releasing.md) | |
+| [With Ansible](docs/ansible.md) | [Building and releasing](docs/releasing.md) | |
 
 **The name:** *sennit* is a sailors' word for cord braided by hand from several strands. None of them is the rope, and it holds when one parts. Here the strands are your machines.
 

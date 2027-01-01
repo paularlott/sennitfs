@@ -1,0 +1,76 @@
+---
+- name: Make the folder for its settings
+  ansible.builtin.file:
+    path: /etc/sennitfs
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Put the cluster key there, if there is none
+  ansible.builtin.copy:
+    content: "{{ sennitfs_cluster_key }}\n"
+    dest: /etc/sennitfs/key
+    force: false
+    owner: root
+    group: root
+    mode: "0600"
+  when: sennitfs_cluster_key | length > 0
+  no_log: true
+
+- name: Write its settings
+  ansible.builtin.copy:
+    content: "{{ sennitfs_config }}"
+    dest: /etc/sennitfs/sennit.toml
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Write the service
+  ansible.builtin.template:
+    src: sennitfs.service.j2
+    dest: /etc/systemd/system/sennitfs.service
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: See whether what runs is what is on the disk
+  ansible.builtin.shell: |
+    set -e
+    systemctl is-active --quiet sennitfs || { echo stopped; exit 0; }
+    cmp -s "/proc/$(systemctl show -p MainPID --value sennitfs)/exe" /usr/local/bin/sennit || { echo old; exit 0; }
+    since=$(date -d "$(systemctl show -p ActiveEnterTimestamp --value sennitfs)" +%s)
+    for f in /etc/sennitfs/sennit.toml /etc/systemd/system/sennitfs.service; do
+      [ "$(stat -c %Y $f)" -le "$since" ] || { echo old; exit 0; }
+    done
+    echo same
+  register: sennitfs_runs
+  changed_when: false
+
+- name: Restart it
+  when: not ansible_check_mode and sennitfs_runs.stdout == 'old'
+  block:
+    - name: Look at the cluster before
+      ansible.builtin.include_tasks: well.yml
+
+    - name: Restart
+      ansible.builtin.systemd_service:
+        name: sennitfs
+        state: restarted
+        daemon_reload: true
+
+    - name: Give the cluster the time to notice if it doesn't come back
+      ansible.builtin.pause:
+        seconds: 15
+      when: sennitfs_wait | bool
+
+    - name: Look at the cluster after
+      ansible.builtin.include_tasks: well.yml
+
+- name: Have it run, also after a reboot
+  ansible.builtin.systemd_service:
+    name: sennitfs
+    state: started
+    enabled: true
+    daemon_reload: true
+  when: not ansible_check_mode

@@ -97,6 +97,8 @@ To see a failover, find the active master with `status`, pause its process with 
    WantedBy=multi-user.target
    ```
 
+   Or have [Ansible](ansible.md) do steps 2 and 3 on all machines, and the upgrades later.
+
 4. **Make yourself a user** who may do everything. This prints a password for the web UI and keys for S3, once:
 
    ```bash

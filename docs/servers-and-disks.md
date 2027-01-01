@@ -41,7 +41,7 @@ A cluster is full when fewer servers have room than a chunk needs to be written 
 
 ## A new version
 
-A cluster with three masters gets a new version while it is used, one machine after another:
+A cluster with three masters gets a new version while it is used, one machine after another. [With Ansible](ansible.md) that is one command. By hand:
 
 1. Put the new `sennit` on one machine and restart it there. `systemctl restart` or any `SIGTERM` will do: if the active master is there, another takes over first, in well under a second.
 2. Wait until `sennit status` shows its master and chunk server up again, and no chunks with too few copies.

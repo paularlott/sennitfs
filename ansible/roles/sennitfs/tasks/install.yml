@@ -1,0 +1,96 @@
+---
+- name: Ask GitHub for the release
+  ansible.builtin.uri:
+    url: "{{ sennitfs_api }}/repos/{{ sennitfs_repo }}/releases/{{ 'latest' if sennitfs_version == 'latest' else 'tags/v' ~ sennitfs_version }}"
+    headers: "{{ {'Authorization': 'Bearer ' ~ sennitfs_token} if sennitfs_token else {} }}"
+  register: sennitfs_release
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  retries: 3
+  delay: 5
+  until: sennitfs_release is succeeded
+  no_log: "{{ sennitfs_token | length > 0 }}"
+
+- name: Choose the file for this machine
+  ansible.builtin.set_fact:
+    sennitfs_wanted: "{{ sennitfs_release.json.tag_name | regex_replace('^v', '') }}"
+    sennitfs_asset: "{{ sennitfs_release.json.assets | selectattr('name', 'equalto', sennitfs_zip) | first | default({}) }}"
+  vars:
+    sennitfs_zip: "sennit_linux_{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts['architecture']] | default('none') }}.zip"
+
+- name: Refuse what SennitFS can't do
+  ansible.builtin.assert:
+    that:
+      - sennitfs_asset.digest is defined
+      - not sennitfs_has or sennitfs_wanted is version(sennitfs_has, '>=')
+      - >-
+        not sennitfs_has or sennitfs_wanted.split('.')[0] != sennitfs_has.split('.')[0]
+        or sennitfs_wanted.split('.')[1] | int <= sennitfs_has.split('.')[1] | int + 1
+    fail_msg: >-
+      Can't go from {{ sennitfs_has or 'nothing' }} to {{ sennitfs_wanted }}: there has to be a file with a
+      checksum for this machine, there is no way back, and no version may be left out. Set sennitfs_version to
+      the next one, such as the last 0.9 after a 0.8.
+    quiet: true
+
+- name: Say what would be installed
+  ansible.builtin.debug:
+    msg: "{{ sennitfs_has or 'nothing' }} becomes {{ sennitfs_wanted }}"
+  when: ansible_check_mode and sennitfs_wanted != sennitfs_has
+
+- name: Put the new version in place
+  when: not ansible_check_mode and sennitfs_wanted != sennitfs_has
+  block:
+    - name: See whether it runs here # noqa: command-instead-of-module
+      ansible.builtin.command: systemctl is-active sennitfs
+      register: sennitfs_active
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Look at the cluster first, as a crash would start what is in place
+      ansible.builtin.include_tasks: well.yml
+      when: sennitfs_active.stdout == 'active'
+
+    - name: Have unzip
+      ansible.builtin.package:
+        name: unzip
+        state: present
+
+    - name: Make a folder for the download
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: .sennitfs
+      register: sennitfs_tmp
+
+    - name: Download it
+      ansible.builtin.get_url:
+        url: "{{ sennitfs_asset.url if sennitfs_token else sennitfs_asset.browser_download_url }}"
+        dest: "{{ sennitfs_tmp.path }}/sennit.zip"
+        checksum: "{{ sennitfs_asset.digest }}"
+        mode: "0600"
+        headers: "{{ {'Accept': 'application/octet-stream', 'Authorization': 'Bearer ' ~ sennitfs_token} if sennitfs_token else {} }}"
+        unredirected_headers: [Authorization]
+      no_log: "{{ sennitfs_token | length > 0 }}"
+
+    - name: Unpack it
+      ansible.builtin.unarchive:
+        src: "{{ sennitfs_tmp.path }}/sennit.zip"
+        dest: "{{ sennitfs_tmp.path }}"
+        remote_src: true
+
+    - name: Install it
+      ansible.builtin.copy:
+        src: "{{ sennitfs_tmp.path }}/sennit"
+        dest: /usr/local/bin/sennit
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+  always:
+    - name: Remove the download
+      ansible.builtin.file:
+        path: "{{ sennitfs_tmp.path }}"
+        state: absent
+      when: sennitfs_tmp.path is defined
+      changed_when: false

@@ -550,7 +550,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     healthName(h) {
-      return ['Well', 'Warning', 'Problem', 'No answer'][h];
+      return ['Healthy', 'Warning', 'Problem', 'No answer'][h];
     },
 
     makeRows() {
@@ -572,7 +572,7 @@ document.addEventListener('alpine:init', () => {
       const whole = x => this.number(Math.round(x));
       graph('g-traffic', p, [['Read', p.read, 1], ['Write', p.written, 2], ['Copied', p.copied, 3]], x => this.bytes(x) + '/s', 1e6, x => this.clock(x));
       graph('g-iops', p, [['Reads', p.reads, 1], ['Writes', p.writes, 2]], x => this.perSecond(x), 10, x => this.clock(x));
-      graph('g-requests', p, [['Questions', p.queries, 1], ['Changes', p.changes, 2]], x => this.perSecond(x), 10, x => this.clock(x));
+      graph('g-requests', p, [['Lookups', p.queries, 1], ['Changes', p.changes, 2]], x => this.perSecond(x), 10, x => this.clock(x));
       graph('g-under', p, [['Too few copies', p.under, 1]], whole, 10, x => this.clock(x));
       strip('g-health', p, h => this.healthName(h), x => this.clock(x));
     },
@@ -714,6 +714,19 @@ document.addEventListener('alpine:init', () => {
     editBucket(b) {
       this.bucketForm = { was: b.name, name: b.name, rule: b.rule, writeCopies: b.writeCopies, archiveRule: b.archive ? b.archive.rule : '', archiveDays: b.archive ? b.archive.after / 86400 : 7, permissions: b.posix ? 'posix' : 'bucket', had: b.posix ? 'posix' : 'bucket', ...this.inSize(b.quota), ...this.objectsOf(b) };
       this.openForm('bucket-dialog', 'b-rule');
+    },
+
+    editsBucket() {
+      return this.bucketForm.was !== '';
+    },
+
+    hasIds() {
+      return this.userForm.hadIds;
+    },
+
+    // What is wrong in a part that is folded up has to be seen.
+    showInvalid(e) {
+      e.target.closest('details').open = true;
     },
 
     bucketTitle() {
@@ -1202,7 +1215,7 @@ document.addEventListener('alpine:init', () => {
       for (const n of has.keys()) if (!names.includes(n)) names.push(n);
       this.userForm = {
         key: u ? u.key : '', was: u ? u.name : '', ui: u ? u.ui : '', had: u ? u.ui !== '' : false, password: '', newSecret: false, control: u ? u.control : false, token: u ? u.token : '', name: u ? u.name : '', admin: u ? u.admin : false,
-        uid: u && u.uid ? String(u.uid) : '', gids: u ? u.gids.join(', ') : '',
+        hadIds: !!(u && u.uid), uid: u && u.uid ? String(u.uid) : '', gids: u ? u.gids.join(', ') : '',
         rows: names.map((n, i) => ({ bucket: n, id: 'grant-' + i, label: n === '*' ? 'All buckets' : n, access: has.get(n) || 'none' })),
       };
       this.openForm('user-dialog', 'u-name');
@@ -1216,7 +1229,7 @@ document.addEventListener('alpine:init', () => {
     async savePassword() {
       const f = this.passwordForm;
       const ok = await this.submit(async () => {
-        if (f.password !== f.again) throw new Error('The two new passwords differ.');
+        if (f.password !== f.again) throw new Error('The new passwords aren’t the same.');
         await this.api('POST', 'api/password', { was: f.was, password: f.password });
       });
       if (ok) this.notice = 'Password changed.';
@@ -1238,7 +1251,7 @@ document.addEventListener('alpine:init', () => {
       const f = this.userForm;
       if (f.token === 'control' && !f.control) return 'Saving this revokes the token they have now.';
       if (f.token === 'mount' && f.control) return 'The token they have now stays as it is. Replace it to have this.';
-      return 'As much as “Everything” in the web UI, but with the sennit command.';
+      return 'The same as “Full access” in the web UI, with the sennit command.';
     },
 
     idsText(u) {
@@ -1246,7 +1259,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     uiText(u) {
-      return { read: 'Read only', write: 'Everything' }[u.ui] || '–';
+      return { read: 'Read only', write: 'Full access' }[u.ui] || '–';
     },
 
     tokenText(u) {
