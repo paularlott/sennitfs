@@ -25,6 +25,7 @@ type tank struct {
 	machine string
 	total   float64
 	used    float64 // as it will be
+	other   float64 // of that, what isn't chunks and can't be moved
 	takes   bool    // may hold copies: it counts for the average
 	shut    bool    // but is given none just now, as a copy couldn't be made on it
 }
@@ -107,13 +108,14 @@ func (p *plan) describe() string {
 	return strings.Join(l, " ")
 }
 
-// excess is the bytes on disks above the average: about what is left to move.
+// excess is the bytes of chunks on disks above the average: about what is left to
+// move.
 func (p *plan) excess() (most float64) {
 	for _, l := range p.all() {
 		n, m := 0.0, mean(l)
 		for _, k := range l {
 			if k.takes && k.full() > m {
-				n += k.used - m*k.total
+				n += max(min(k.used-m*k.total, k.used-k.other), 0)
 			}
 		}
 		most = max(most, n)

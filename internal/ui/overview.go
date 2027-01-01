@@ -98,10 +98,15 @@ type (
 		Off   bool `json:"off"`
 		Asked bool `json:"asked"`
 		// Maintenance: it is stopped until somebody ends that.
-		Maintenance bool    `json:"maintenance"`
-		Moving      bool    `json:"moving"`
-		Left        uint64  `json:"left"` // bytes
-		Drains      []drain `json:"drains"`
+		Maintenance bool   `json:"maintenance"`
+		Moving      bool   `json:"moving"`
+		Left        uint64 `json:"left"` // bytes, 0 while it isn't known if any chunk can move
+		// The last one that was asked for ended by itself, Unix ms, having moved Ends
+		// chunks. Stuck if no more could, though the disks still differ.
+		Ended  int64   `json:"ended"`
+		Ends   uint64  `json:"ends"`
+		Stuck  bool    `json:"stuck"`
+		Drains []drain `json:"drains"`
 	}
 	overview struct {
 		Alerts  []alert       `json:"alerts"`
@@ -166,7 +171,7 @@ func summarise(st *meta.Status) *overview {
 		Unused: rp.Unused, Misplaced: rp.Misplaced, Sharing: rp.Sharing, Archived: rp.Archived, Waiting: rp.Waiting, Repairing: rp.Repairing, CopiesMade: rp.CopiesMade, CopiesCut: rp.CopiesCut,
 		LostExamples: append([]string{}, rp.LostExamples...)}
 	b := st.Balance
-	o.Balance = balance{Off: b.Off, Asked: b.Asked, Maintenance: st.Info.Maintenance, Moving: b.Moving, Left: b.Left, Drains: []drain{}}
+	o.Balance = balance{Off: b.Off, Asked: b.Asked, Maintenance: st.Info.Maintenance, Moving: b.Moving, Left: b.Left, Ended: b.Ended / 1e6, Ends: b.Ends, Stuck: b.Stuck, Drains: []drain{}}
 	for _, d := range b.Drains {
 		o.Balance.Drains = append(o.Balance.Drains, drain{d.Server, d.Disk, d.Left, d.Known, d.Copied})
 	}

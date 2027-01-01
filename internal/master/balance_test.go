@@ -272,6 +272,7 @@ func (r *rig) write(n int, on ...diskKey) (hashes []meta.Hash) {
 			receipts = append(receipts, meta.Receipt{Hash: h, Copy: c})
 			d := r.disk(k)
 			d.Free -= piece
+			d.Used += piece
 		}
 		r.must("put-object", &meta.PutObject{Bucket: "files", Path: h.String(), Pieces: []meta.Piece{{Hash: h, Size: piece}}, Size: piece,
 			Receipts: receipts, Ticket: time.Now().Add(r.ahead).UnixNano()})
@@ -400,11 +401,49 @@ func TestBalanceAsked(t *testing.T) {
 	if again, _, _ := r.term.even(&evening); again != 0 || evening || status().Asked || status().Moving {
 		t.Fatalf("again %d, %+v", again, status())
 	}
+	if b := status(); b.Ended == 0 || b.Stuck || b.Ends != 2 {
+		t.Errorf("%+v", b)
+	}
 	r.write(3, d1)
 	r.term.evenNow(true)
 	r.term.evenNow(false)
 	if moved, _, _ := r.term.even(&evening); moved != 0 || status().Asked || status().Moving {
 		t.Fatalf("stopped, but moved %d, %+v", moved, status())
+	}
+}
+
+// A server that has a copy of every chunk can look empty, as the others have other
+// files. Then it ends, says so, and never promises bytes that can't move.
+func TestBalanceStuck(t *testing.T) {
+	r := newRig(t, 2, 1, 1, 1)
+	h := append(r.write(3, d1, d3), r.write(3, d2, d3)...)
+	for _, k := range []diskKey{d1, d2} {
+		d := r.disk(k)
+		d.Free -= d.Total / 4
+	}
+	status := func() meta.BalanceStatus {
+		var s meta.Status
+		r.term.balanced(&s)
+		return s.Balance
+	}
+	if b := status(); b.Ended != 0 {
+		t.Fatalf("%+v", b)
+	}
+	r.term.evenNow(true)
+	evening := false
+	if moved, _, walked := r.term.even(&evening); moved != 0 || !walked {
+		t.Fatal("moved", moved, walked)
+	}
+	if b := status(); b.Asked || b.Ended == 0 || !b.Stuck || b.Ends != 0 || b.Left != 0 {
+		t.Errorf("%+v", b)
+	}
+	if n := r.count(h); n[d3] != 6 {
+		t.Error(n)
+	}
+	// Asked for again, the last result is no longer told of.
+	r.term.evenNow(true)
+	if b := status(); !b.Asked || b.Ended != 0 || b.Left != 0 {
+		t.Errorf("%+v", b)
 	}
 }
 

@@ -596,8 +596,12 @@ document.addEventListener('alpine:init', () => {
     // It comes and goes by itself, so it has a place where it moves nothing.
     balanceText() {
       const b = this.status.balance;
-      if (!b.moving || !b.left && !b.asked) return '';
-      return 'Rebalancing storage' + (b.left ? ', about ' + this.bytes(b.left) + ' left' : '');
+      if (b.moving && b.left) return 'Rebalancing storage, about ' + this.bytes(b.left) + ' left';
+      if (b.asked) return 'Rebalancing storage, looking for chunks to move';
+      if (!b.ended || this.now - b.ended > 600000) return '';
+      const moved = b.ends ? this.number(b.ends) + (b.ends === 1 ? ' chunk' : ' chunks') + ' moved. ' : '';
+      if (!b.stuck) return 'Rebalancing finished. ' + (moved || 'The disks are already balanced.');
+      return (moved ? 'Rebalancing finished. ' + moved + 'No more' : 'No') + ' chunks can be moved: the emptier servers already have a copy, or the space is taken by other files.';
     },
 
     // What somebody began, and is told of until they end it.
@@ -647,7 +651,17 @@ document.addEventListener('alpine:init', () => {
 
     diskText(d) {
       if (!d.total) return 'size unknown';
-      return this.bytes(d.total - d.free) + ' used of ' + this.bytes(d.total);
+      const other = this.diskOther(d);
+      return this.bytes(d.used) + ' SennitFS' + (other > d.total / 200 ? ', ' + this.bytes(other) + ' other files and reserved' : '') + ', ' + this.bytes(d.free) + ' free';
+    },
+
+    // What isn't ours, with what the filesystem keeps for root.
+    diskOther(d) {
+      return Math.max(d.total - d.free - d.used, 0);
+    },
+
+    diskPart(d, n) {
+      return d.total ? Math.min(n / d.total * 100, 100) : 0;
     },
 
     // Nothing that is being drained offers to be drained again: not a server
@@ -1471,7 +1485,7 @@ document.addEventListener('alpine:init', () => {
           this.notice = target ? 'The cluster is in maintenance.' : 'Maintenance is over.';
         } else if (kind === 'balance') {
           await this.api('POST', 'api/balance', { on: target });
-          this.notice = target ? 'The disks are being balanced.' : 'Balancing is stopped.';
+          this.notice = target ? 'Rebalancing started.' : 'Rebalancing stopped.';
         } else if (kind === 'tags') {
           await this.api('POST', 'api/servers/' + encodeURIComponent(target.id) + '/tags', { disk: target.disk, tags: value.split(/\s+/).filter(Boolean) });
           this.notice = 'Tags of ' + target.name + ' set.';

@@ -142,7 +142,11 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 		}
 		fmt.Fprintf(w, "rebalancing\tmoving chunks%s (%d moved since this master became active)\n", left, b.Moved)
 	default:
-		fmt.Fprintf(w, "rebalancing\tnothing to move%s (%d moved since this master became active)\n", fullness(s.Servers), b.Moved)
+		why := fullness(s.Servers)
+		if b.Stuck {
+			why = ": the emptier servers already have a copy of what could, or other files take the space" + strings.Replace(why, ":", ";", 1)
+		}
+		fmt.Fprintf(w, "rebalancing\tnothing to move%s (%d moved since this master became active)\n", why, b.Moved)
 	}
 	for _, d := range b.Drains {
 		what, state := d.Server, "being counted"

@@ -184,9 +184,15 @@ type (
 		Off    bool // evening out is switched off
 		Asked  bool // it goes on because it was asked for
 		Moving bool
-		Left   uint64 // bytes above the average: about what is left to move
+		Left   uint64 // bytes, about; 0 while it isn't known if any chunk can move
 		Moved  uint64 // chunks, since this master became active
 		Drains []Drain
+		// Ended is when the last one that was asked for ended by itself, Unix ns; 0 if
+		// none did since this master became active. It moved Ends chunks, and with Stuck
+		// the disks still differ, but no chunk can be moved that would help.
+		Ended int64  `msgpack:",omitempty"`
+		Ends  uint64 `msgpack:",omitempty"`
+		Stuck bool   `msgpack:",omitempty"`
 	}
 	// Drain is a server, or one disk of it, being emptied. It can be taken away
 	// when Known and Left is 0.

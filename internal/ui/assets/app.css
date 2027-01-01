@@ -219,6 +219,7 @@ details > .grid3 { margin-top: 14px; }
 .flows dd { font-weight: 600; white-space: nowrap; }
 .flows .times { font-weight: 400; font-size: 12px; color: var(--dim); }
 .disk { padding-top: 10px; margin-top: 10px; border-top: 1px solid var(--line); font-size: 12.5px; }
+.parts .own { fill: var(--s1); } .parts .other { fill: var(--dim); opacity: .45; } .parts.full .own { fill: var(--bad-mark); }
 .disk .meter { margin: 6px 0 5px; }
 .disk > .dim { display: block; }
 .disk-drain { margin-top: 6px; }

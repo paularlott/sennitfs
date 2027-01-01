@@ -45,8 +45,15 @@ type balance struct {
 	refused    map[diskKey]time.Time
 	asked      bool // to even out now, however little there is to gain
 	moving     bool
-	left       uint64 // bytes above the average
+	found      bool   // a chunk could be moved since evening out began
+	left       uint64 // bytes, about, once found
 	moved      uint64 // chunks, since this master became active
+	// Of the last one that was asked for: what moved was when it began, and how it
+	// ended.
+	asking uint64
+	ended  time.Time
+	ends   uint64
+	stuck  bool
 	// drains has how many copies are on each disk and server being drained:
 	// counted before moving, and counted down. "" as disk is the whole server.
 	drains map[diskKey]uint64
@@ -75,7 +82,7 @@ func (t *term) balancing() {
 		// All chunks were looked at and none could be moved.
 		evening = false
 		t.bal.mu.Lock()
-		t.bal.moving, t.bal.left = false, 0
+		t.bal.moving, t.bal.found, t.bal.left = false, false, 0
 		t.bal.mu.Unlock()
 		wait := t.m.cfg.Timing.ScanEvery
 		if again {
@@ -92,6 +99,9 @@ func (t *term) evenNow(on bool) {
 	t.log.Info("asked to even out the disks", "on", on)
 	t.bal.mu.Lock()
 	defer t.bal.mu.Unlock()
+	if on && !t.bal.asked {
+		t.bal.asking, t.bal.ended = t.bal.moved, time.Time{}
+	}
 	t.bal.asked = on
 }
 
@@ -163,7 +173,7 @@ func (t *term) planFrom(p *place) *plan {
 				continue
 			}
 			used := float64(d.Total) - float64(min(d.Free, d.Total)) - going[k]
-			l = append(l, tank{key: k, machine: s.Machine, total: float64(d.Total), used: used,
+			l = append(l, tank{key: k, machine: s.Machine, total: float64(d.Total), used: used, other: max(used-max(float64(d.Used)-going[k], 0), 0),
 				takes: s.mayTake(id), shut: now.Before(t.bal.refused[k])})
 		}
 	}
@@ -254,7 +264,10 @@ func (t *term) even(evening *bool) (moved int, again, walked bool) {
 		// Done, or no chunk can be moved any more.
 		if asked && (!*evening || walked && moved == 0) {
 			t.bal.mu.Lock()
-			t.bal.asked = false
+			if t.bal.asked { // and not stopped meanwhile
+				t.bal.asked, t.bal.ended = false, time.Now()
+				t.bal.ends, t.bal.stuck = t.bal.moved-t.bal.asking, *evening
+			}
 			t.bal.mu.Unlock()
 			t.log.Info("evened out the disks as asked", "disks", pl.describe())
 		}
@@ -460,8 +473,8 @@ func (t *term) gone(l []*move) {
 func (t *term) note(pl *plan, evening bool) {
 	t.bal.mu.Lock()
 	defer t.bal.mu.Unlock()
-	t.bal.moving, t.bal.left = evening, 0
-	if evening {
+	t.bal.moving, t.bal.found, t.bal.left = evening, evening && t.bal.found, 0
+	if t.bal.found { // and until then there may be nothing that can move
 		t.bal.left = uint64(max(pl.excess(), 0))
 	}
 }
@@ -568,6 +581,7 @@ func (t *term) moveAll(l []*move) (moved int) {
 	}
 	t.bal.mu.Lock()
 	t.bal.moved += uint64(moved)
+	t.bal.found = t.bal.found || moved > 0
 	t.bal.mu.Unlock()
 	return moved
 }
@@ -778,6 +792,9 @@ func (t *term) balanced(s *meta.Status) {
 	defer t.bal.mu.Unlock()
 	b := &s.Balance
 	b.Off, b.Asked, b.Moving, b.Left, b.Moved = t.still(), t.bal.asked, t.bal.moving || t.bal.asked, t.bal.left, t.bal.moved
+	if !t.bal.ended.IsZero() {
+		b.Ended, b.Ends, b.Stuck = t.bal.ended.UnixNano(), t.bal.ends, t.bal.stuck
+	}
 	for _, x := range s.Servers {
 		add := func(disk, path string) {
 			n, known := t.bal.drains[diskKey{x.ID, disk}]

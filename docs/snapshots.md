@@ -10,7 +10,7 @@ sennit snapshot delete photos before-cleanup
 
 - **It is there at once**, however large the bucket is, and is one moment of all of it.
 - **It takes no room of its own.** It then keeps the content that is changed or deleted in the bucket, until it goes itself.
-- **Only an admin** makes and deletes them: on the command line, or in the web UI with full access.
+- **Only an admin** makes and deletes them: on the command line, or in the web UI with full access. To keep them safe from admins too: [snapshots that can't be changed or deleted](immutable-snapshots.md).
 
 ## Made by themselves
 
