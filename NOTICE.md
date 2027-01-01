@@ -1,7 +1,7 @@
 # Notices
 
 SennitFS
-Copyright 2026 Paul Arlott
+Copyright 2026 - 2027 Paul Arlott
 
 Licensed under the Apache License, Version 2.0. The full text is in `LICENSE.txt`.
 
