@@ -57,17 +57,18 @@ sleep 1; look >/dev/null; sleep 1.5; look >want
 # It has them, without the mount: that hangs here. But for folders' names, which it
 # asks for after a second, so this is in the folder already.
 cat >hang.py <<'P'
-import os, signal, sys, time
+import os, signal, time
 pid = int(open('/data/a.pid').read())
 os.chdir('/a/d/e'); names = [f'f{n}' for n in range(1, 201)]
 for n in names: os.stat(n)
 time.sleep(3)
 os.kill(pid, signal.SIGSTOP)
-signal.signal(signal.SIGALRM, lambda *a: os.kill(pid, signal.SIGCONT)); signal.alarm(3)
+# By another process, as nothing wakes this one while it waits for the mount.
+if os.fork() == 0: time.sleep(3); os.kill(pid, signal.SIGCONT); os._exit(0)
 t = time.time()
 for n in names: os.stat(n)
 print('kept' if time.time() - t < 1 else 'asked')
-signal.alarm(0); os.kill(pid, signal.SIGCONT)
+os.kill(pid, signal.SIGCONT)
 P
 is "after 3 s the kernel still has 200 files" "$(python3 hang.py)" kept
 

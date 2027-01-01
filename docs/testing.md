@@ -371,6 +371,7 @@ All but the first four need Docker. They use their own containers and remove the
 | `test/mutate-clone.sh` | Breaks each rule of `sennit clone` in turn, to check that a test notices |
 | `test/vm.sh` | Virtual machines with their disks on the mount: killed, failed over, snapshots, clones and live migration. Needs `/dev/kvm` |
 | `test/posix.sh` | pjdfstest and fsx with mmap on a mount. Tests that are expected to fail are listed in `test/suites/` |
+| `test/same.sh 60 8` | The same random file operations on SennitFS and on an ordinary disk (ext4), by 8 programs for 60 s, each on two mounts in turn. After each operation everything a program can see is compared: results, errors, contents, names, modes, owners, links and times |
 | `test/nfs-suites.sh 4` | The Connectathon tests, pjdfstest and pynfs on the NFS server, over NFSv4.0 (or `3`, without pynfs) |
 | `test/nfs.sh 4` | A whole cluster in a container, mounted over NFSv4.0 (or `3`) and used over S3 as well, also during a failover |
 | `internal/nfs/linuxtest/run.sh` | The NFS server and the mount in detail, with Linux's kernel |

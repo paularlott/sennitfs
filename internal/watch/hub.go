@@ -36,8 +36,10 @@ const (
 	Over = Lease + Lease/8
 	// linger is how long a request waits for something to report. It is most of
 	// what clients cost that do nothing: 800 of them took a master 28% of a core
-	// with 200 ms. What is left of Lease is for an answer that is late.
-	linger = 500 * time.Millisecond
+	// with 200 ms. It has to be well below half of Lease, which counts from the
+	// request: the next answer comes two of these after it. What is left is for
+	// an answer that is late.
+	linger = 400 * time.Millisecond
 	// each is how long a watcher waits after one report for the next, for every
 	// watcher there is: with many, each is told of more changes at once, and the
 	// master answers no more than 10,000 times a second. At most is slowest.

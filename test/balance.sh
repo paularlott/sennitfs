@@ -129,8 +129,8 @@ evened "a limit shrunk" c1/disk1=1 c1/disk2=2 c2/disk1=1 c3/disk1=1 c4/disk1=1
 
 s server drain c1 /data/dev/c1/disk1 --yes
 a=$(active); echo "note killing $a while draining"; stop $a -KILL; sleep 2; run $a
-for i in $(seq 90); do s status 2>/dev/null | grep -q "draining c1 /data/dev/c1/disk1 *nothing there is needed" && break; sleep 1; done
-is "a disk drained" "$(s status | grep -c 'draining c1 /data/dev/c1/disk1 *nothing there is needed')" 1
+for i in $(seq 90); do s status 2>/dev/null | grep -q "draining c1 /data/dev/c1/disk1 *drained, safe to remove" && break; sleep 1; done
+is "a disk drained" "$(s status | grep -c 'draining c1 /data/dev/c1/disk1 *drained, safe to remove')" 1
 sleep 8; is "nothing is on it once what was condemned is deleted" "$(s status | awk '/^c1 .*c1\/disk1/ {print $NF}')" 0
 # It is taken away.
 disks c1 '"/data/dev/c1/disk2=2GB"'; stop c1; run c1
