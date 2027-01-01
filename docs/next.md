@@ -20,7 +20,7 @@ Not built, unless it says so.
 ## Features left out
 
 - **Tags:** "each copy in another rack" without naming the racks, "not on disks with a tag", refusing a write whose rule can't be met, reading from the fastest copy, more than two steps for archiving, and a least size for archived files.
-- **Snapshots:** of one folder, and ones that not even an admin can delete before their time.
+- **Snapshots:** of one folder.
 - **Sending:** through a proxy or one open port (now the sender has to reach every chunk server).
 - **Signing in with an identity provider** (OpenID Connect), for the web UI only: S3 keys and mounts have to work when it is away. A key wouldn't end by itself when somebody is locked out there.
 - **Metrics** of mounts, and of NFS requests by themselves.

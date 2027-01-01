@@ -19,6 +19,7 @@ const slow = 35 * time.Second
 type snapRule struct {
 	Every int64 `json:"every"` // seconds
 	Keep  int64 `json:"keep"`
+	Lock  bool  `json:"lock"` // nobody can delete one before
 }
 
 type schedule struct {
@@ -29,24 +30,25 @@ type schedule struct {
 func toSchedule(b *meta.Bucket) schedule {
 	out := schedule{b.SnapshotFolder(), []snapRule{}}
 	for _, r := range b.SnapRules() {
-		out.Rules = append(out.Rules, snapRule{r.Every / 1e9, r.Keep / 1e9})
+		out.Rules = append(out.Rules, snapRule{r.Every / 1e9, r.Keep / 1e9, r.Lock})
 	}
 	slices.SortFunc(out.Rules, func(a, b snapRule) int { return int(a.Every - b.Every) })
 	return out
 }
 
 type snapshot struct {
-	Name  string `json:"name"`
-	Path  string `json:"path"`  // of its files, as in folder
-	At    int64  `json:"at"`    // Unix ms
-	Until int64  `json:"until"` // 0 if it isn't deleted by itself
-	Send  bool   `json:"send"`  // kept for the next time it is sent somewhere
-	Items int64  `json:"items"`
-	Bytes int64  `json:"bytes"`
+	Name   string `json:"name"`
+	Path   string `json:"path"`   // of its files, as in folder
+	At     int64  `json:"at"`     // Unix ms
+	Until  int64  `json:"until"`  // 0 if it isn't deleted by itself
+	Locked int64  `json:"locked"` // nobody can delete it before, 0 if it isn't
+	Send   bool   `json:"send"`   // kept for the next time it is sent somewhere
+	Items  int64  `json:"items"`
+	Bytes  int64  `json:"bytes"`
 }
 
 func toSnapshot(b *meta.Bucket, x *meta.Snapshot) snapshot {
-	return snapshot{Name: x.Name, Path: url.QueryEscape(b.SnapshotFolder()) + "/" + url.QueryEscape(x.Name), At: x.At / 1e6, Until: x.Until / 1e6,
+	return snapshot{Name: x.Name, Path: url.QueryEscape(b.SnapshotFolder()) + "/" + url.QueryEscape(x.Name), At: x.At / 1e6, Until: x.Until / 1e6, Locked: x.Locked / 1e6,
 		Send: strings.HasPrefix(x.For, "send-"), Items: x.Files, Bytes: x.Bytes}
 }
 
@@ -80,6 +82,7 @@ func (s *server) takeSnapshot(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		Name string `json:"name"` // the time if it isn't given
 		Keep int64  `json:"keep"` // seconds, 0 until it is deleted
+		Lock bool   `json:"lock"`
 	}
 	if err := input(r, &in); err != nil {
 		return err
@@ -92,7 +95,7 @@ func (s *server) takeSnapshot(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), slow)
 	defer cancel()
-	x, err := s.c.TakeSnapshot(ctx, &meta.TakeSnapshot{Bucket: r.PathValue("bucket"), Name: in.Name, Keep: in.Keep * 1e9})
+	x, err := s.c.TakeSnapshot(ctx, &meta.TakeSnapshot{Bucket: r.PathValue("bucket"), Name: in.Name, Keep: in.Keep * 1e9, Lock: in.Lock})
 	if err != nil {
 		return err
 	}
@@ -124,7 +127,7 @@ func (s *server) setSchedule(w http.ResponseWriter, r *http.Request) error {
 		if x.Every <= 0 || x.Keep <= 0 || max(x.Every, x.Keep) > 100*365*86400 {
 			return bad("How often and how long have to be more than nothing, and less than 100 years.")
 		}
-		rules = append(rules, meta.SnapRule{Every: x.Every * 1e9, Keep: x.Keep * 1e9})
+		rules = append(rules, meta.SnapRule{Every: x.Every * 1e9, Keep: x.Keep * 1e9, Lock: x.Lock})
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()

@@ -245,7 +245,7 @@ func seed(ctx context.Context, cl *client.Client) error {
 			return fmt.Errorf("%s: %w", f.path, err)
 		}
 	}
-	rules := []meta.SnapRule{{Every: int64(time.Hour), Keep: int64(48 * time.Hour)}, {Every: int64(24 * time.Hour), Keep: int64(30 * 24 * time.Hour)}}
+	rules := []meta.SnapRule{{Every: int64(time.Hour), Keep: int64(48 * time.Hour)}, {Every: int64(24 * time.Hour), Keep: int64(30 * 24 * time.Hour), Lock: true}}
 	if _, err := cl.SetSnapshots(ctx, &meta.SetSnapshots{Bucket: "media", Rules: &rules}); err != nil {
 		return err
 	}
@@ -253,7 +253,7 @@ func seed(ctx context.Context, cl *client.Client) error {
 		return err
 	}
 	for name, keep := range map[string]time.Duration{"before-cleanup": 0, time.Now().Format("2006-01-02_1504"): 48 * time.Hour} {
-		if _, err := cl.TakeSnapshot(ctx, &meta.TakeSnapshot{Bucket: "media", Name: name, Keep: int64(keep)}); err != nil {
+		if _, err := cl.TakeSnapshot(ctx, &meta.TakeSnapshot{Bucket: "media", Name: name, Keep: int64(keep), Lock: keep > 0}); err != nil {
 			return err
 		}
 	}

@@ -37,6 +37,7 @@ type SnapRule struct {
 	Every int64 `msgpack:"e"` // nanoseconds
 	Keep  int64 `msgpack:"k"`
 	Last  int64 `msgpack:"l,omitempty"` // when one was made for it
+	Lock  bool  `msgpack:"o,omitempty"` // nobody can delete one before its time is over
 }
 
 // Snapshotting is what a bucket has for its snapshots.
@@ -69,6 +70,7 @@ type Snapshot struct {
 	Name   string `msgpack:"n"`
 	At     int64  `msgpack:"t"`
 	Until  int64  `msgpack:"u,omitempty"` // it is deleted then, 0: never by itself
+	Locked int64  `msgpack:"l,omitempty"` // nobody can delete it before then
 	For    string `msgpack:"o,omitempty"` // what it was sent to, for the next time
 	Files  int64  `msgpack:"f"`           // of the bucket at that moment, and folders
 	Bytes  int64  `msgpack:"s"`
@@ -87,6 +89,7 @@ type (
 		Bucket string `msgpack:"b"`
 		Name   string `msgpack:"n"` // a number is added if it is taken, and Due
 		Keep   int64  `msgpack:"k,omitempty"`
+		Lock   bool   `msgpack:"l,omitempty"` // for as long as it is kept
 		For    string `msgpack:"o,omitempty"`
 		// Due is for the active master: only if a rule says so now, with its time to
 		// keep. Zone is how many seconds its clock is before UTC.
@@ -232,16 +235,25 @@ func takeSnapshot(t *tx, r *TakeSnapshot) (any, *Error) {
 	if r.Keep < 0 || len(r.For) > 1000 {
 		return nil, errf(Invalid, "snapshot")
 	}
+	if r.Lock && r.Keep == 0 {
+		return nil, errf(Invalid, "a snapshot can only be locked for a time")
+	}
 	up, err := t.setSnaps(b, "")
 	if err != nil {
 		return nil, err
 	}
-	keep := r.Keep
+	keep, locked := r.Keep, int64(0)
+	if r.Lock {
+		locked = keep
+	}
 	if r.Due {
-		keep = 0
+		keep, locked = 0, 0
 		for n := range b.Snaps.Rules {
 			if x := &b.Snaps.Rules[n]; x.Due(t.now, r.Zone) {
 				x.Last, keep = t.now, max(keep, x.Keep)
+				if x.Lock {
+					locked = max(locked, x.Keep)
+				}
 			}
 		}
 		if keep == 0 {
@@ -278,6 +290,9 @@ func takeSnapshot(t *tx, r *TakeSnapshot) (any, *Error) {
 	if keep > 0 {
 		s.Until = t.now + keep
 	}
+	if locked > 0 {
+		s.Locked = t.now + locked
+	}
 	if v, ok := t.get(key(kCount, be8(uint64(b.ID)))); ok && len(v) == 16 {
 		s.Files, s.Bytes = int64(be8u(v)), int64(be8u(v[8:]))
 	}
@@ -298,6 +313,9 @@ func deleteSnapshot(t *tx, r *DeleteSnapshot) (any, *Error) {
 	}
 	if r.Expired && (s.Until == 0 || s.Until > t.now) {
 		return nil, errf(Changed, "snapshot %s is to be kept", r.Name)
+	}
+	if s.Locked > t.now {
+		return nil, errf(Retained, "snapshot %s is locked until %s, and nobody can delete it before", r.Name, time.Unix(0, s.Locked).UTC().Format("2006-01-02 15:04 UTC"))
 	}
 	up, err := t.dir(b.Snaps.Dir)
 	if err != nil {

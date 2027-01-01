@@ -78,9 +78,19 @@ func TestSnapshots(t *testing.T) {
 
 	var sch schedule
 	r.ok("PUT", "/api/buckets/media/snapshots", `{"rules":[{"every":86400,"keep":2592000},{"every":3600,"keep":172800}]}`, &sch)
-	if len(sch.Rules) != 2 || sch.Rules[0] != (snapRule{3600, 172800}) || sch.Folder != ".snapshots" {
+	if len(sch.Rules) != 2 || sch.Rules[0] != (snapRule{3600, 172800, false}) || sch.Folder != ".snapshots" {
 		t.Errorf("%+v", sch)
 	}
+	r.ok("PUT", "/api/buckets/media/snapshots", `{"rules":[{"every":86400,"keep":2592000,"lock":true}]}`, &sch)
+	if len(sch.Rules) != 1 || !sch.Rules[0].Lock {
+		t.Errorf("%+v", sch)
+	}
+	r.refused(400, "POST", "/api/buckets/media/snapshots", `{"name":"locked","lock":true}`)
+	r.ok("POST", "/api/buckets/media/snapshots", `{"name":"locked","keep":3600,"lock":true}`, &one)
+	if one.Locked == 0 || one.Locked != one.Until {
+		t.Errorf("%+v", one)
+	}
+	r.refused(403, "DELETE", "/api/buckets/media/snapshots/locked", "")
 	r.refused(400, "PUT", "/api/buckets/media/snapshots", `{"rules":[{"every":0,"keep":2592000}]}`)
 	r.refused(400, "PUT", "/api/buckets/media/snapshots", `{"rules":[{"every":1,"keep":2592000}]}`)
 	r.refused(400, "PUT", "/api/buckets/media/snapshots", `{"rules":[],"folder":"plain"}`)
@@ -89,7 +99,7 @@ func TestSnapshots(t *testing.T) {
 	r.refused(404, "DELETE", "/api/buckets/media/snapshots/none", "")
 	r.ok("DELETE", "/api/buckets/media/snapshots/before", "", nil)
 	r.ok("GET", "/api/buckets/media/snapshots", "", &l)
-	if len(l.Snapshots) != 1 {
+	if len(l.Snapshots) != 2 {
 		t.Errorf("%+v", l)
 	}
 }

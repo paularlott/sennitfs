@@ -215,7 +215,7 @@ document.addEventListener('alpine:init', () => {
     rows: [],
     sizes: null,
 
-    ask: { title: '', text: '', ok: '', kind: '', danger: false, target: null, value: 0, had: false, label: '', name: '', keep: '0' },
+    ask: { title: '', text: '', ok: '', kind: '', danger: false, target: null, value: 0, had: false, label: '', name: '', keep: '0', lock: false },
     noticeAt: 0,
 
     async init() {
@@ -1000,16 +1000,16 @@ document.addEventListener('alpine:init', () => {
     },
 
     ruleText(r) {
-      return 'Every ' + this.spanText(r.every, '') + ', kept for ' + this.spanText(r.keep, '1 ');
+      return 'Every ' + this.spanText(r.every, '') + ', kept for ' + this.spanText(r.keep, '1 ') + (r.lock ? ', locked' : '');
     },
 
-    ruleRow(every, keep) {
+    ruleRow(every, keep, lock = false) {
       const e = this.inUnits(every), k = this.inUnits(keep);
-      return { id: 'rule-' + (++ids), every: e.n, everyUnit: String(e.unit), keep: k.n, keepUnit: String(k.unit) };
+      return { id: 'rule-' + (++ids), every: e.n, everyUnit: String(e.unit), keep: k.n, keepUnit: String(k.unit), lock };
     },
 
     editSchedule() {
-      this.scheduleForm = { folder: this.schedule.folder, rows: this.schedule.rules.map((r) => this.ruleRow(r.every, r.keep)) };
+      this.scheduleForm = { folder: this.schedule.folder, rows: this.schedule.rules.map((r) => this.ruleRow(r.every, r.keep, r.lock)) };
       if (!this.scheduleForm.rows.length) this.commonRules();
       this.openForm('schedule-dialog');
     },
@@ -1028,7 +1028,7 @@ document.addEventListener('alpine:init', () => {
 
     async saveSchedule() {
       const f = this.scheduleForm;
-      const rules = f.rows.map((r) => ({ every: Math.round(r.every * r.everyUnit), keep: Math.round(r.keep * r.keepUnit) }));
+      const rules = f.rows.map((r) => ({ every: Math.round(r.every * r.everyUnit), keep: Math.round(r.keep * r.keepUnit), lock: r.lock }));
       if (!await this.submit(() => this.api('PUT', this.bucketURL('/snapshots'), { folder: f.folder, rules }))) return;
       this.notice = rules.length ? 'Schedule saved.' : 'No more snapshots are made by themselves. Those there are stay until their time is over.';
       this.loadSnapshots();
@@ -1041,11 +1041,16 @@ document.addEventListener('alpine:init', () => {
 
     untilText(x) {
       if (x.send) return 'the next send';
-      return x.until ? this.date(x.until) : 'it is deleted';
+      if (!x.until) return 'it is deleted';
+      return this.date(x.until) + (!this.isLocked(x) ? '' : x.locked === x.until ? ', locked' : ', locked until ' + this.date(x.locked));
+    },
+
+    isLocked(x) {
+      return x.locked > this.now;
     },
 
     askSnapshot() {
-      this.open({ kind: 'snapshot', title: 'Make a snapshot of ' + this.bucketName, text: 'It is there at once, and can’t be changed.', label: 'Name, or empty for the time', name: '', keep: '2592000', ok: 'Make snapshot' });
+      this.open({ kind: 'snapshot', title: 'Make a snapshot of ' + this.bucketName, text: 'It is there at once, and can’t be changed.', label: 'Name, or empty for the time', name: '', keep: '2592000', lock: false, ok: 'Make snapshot' });
       this.focus('ask-text');
     },
 
@@ -1460,7 +1465,7 @@ document.addEventListener('alpine:init', () => {
 
     open(ask) {
       this.error = this.notice = '';
-      this.ask = Object.assign({ title: '', text: '', ok: 'OK', kind: '', danger: false, target: null, value: 0, had: false, label: '', name: '', keep: '0' }, ask);
+      this.ask = Object.assign({ title: '', text: '', ok: 'OK', kind: '', danger: false, target: null, value: 0, had: false, label: '', name: '', keep: '0', lock: false }, ask);
       document.getElementById('ask-dialog').showModal();
     },
 
@@ -1474,7 +1479,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     async confirm() {
-      const { kind, target, value, name, keep } = this.ask;
+      const { kind, target, value, name, keep, lock } = this.ask;
       this.closeAsk();
       await this.change(async () => {
         if (kind === 'drain') {
@@ -1490,7 +1495,7 @@ document.addEventListener('alpine:init', () => {
           await this.api('POST', 'api/servers/' + encodeURIComponent(target.id) + '/tags', { disk: target.disk, tags: value.split(/\s+/).filter(Boolean) });
           this.notice = 'Tags of ' + target.name + ' set.';
         } else if (kind === 'snapshot') {
-          const x = await this.api('POST', this.bucketURL('/snapshots'), { name, keep: Number(keep) });
+          const x = await this.api('POST', this.bucketURL('/snapshots'), { name, keep: Number(keep), lock: lock && keep !== '0' });
           this.notice = 'Snapshot ' + x.name + ' made.';
         } else if (kind === 'unsnapshot') {
           await this.api('DELETE', this.bucketURL('/snapshots/' + encodeURIComponent(target)));

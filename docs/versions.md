@@ -52,7 +52,7 @@ sennit bucket set records --object-lock "governance 30d"      # for new ones, th
 - **Putting another object in its place** and deleting without a version id go on working. The locked version is kept below.
 - **The bucket keeps versions then**, and neither that nor the locks can be switched off again. `--versioning suspended` is refused.
 - **On a mount,** a locked file can't be renamed, get a second name or be written to, and a folder with something in it can't be renamed in such a bucket. **Files made there aren't locked by themselves:** the bucket's rule is for what is put over S3 or in the web UI.
-- **Snapshots** aren't locked, and can be deleted. What is locked in the bucket stays there.
+- **Snapshots** have [a lock of their own](immutable-snapshots.md). Without it they can be deleted, and what is locked in the bucket stays there.
 
 ### What it can't stop
 

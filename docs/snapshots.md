@@ -4,13 +4,14 @@ A snapshot keeps what a bucket has at one moment. Nobody can change what is in i
 
 ```bash
 sennit snapshot create photos before-cleanup        # --keep 30d to have it go by itself
+sennit snapshot create photos 2026-accounts --keep 1y --lock   # nobody can delete it before
 sennit snapshot list photos
 sennit snapshot delete photos before-cleanup
 ```
 
 - **It is there at once**, however large the bucket is, and is one moment of all of it.
 - **It takes no room of its own.** It then keeps the content that is changed or deleted in the bucket, until it goes itself.
-- **Only an admin** makes and deletes them: on the command line, or in the web UI with full access. To keep them safe from admins too: [snapshots that can't be changed or deleted](immutable-snapshots.md).
+- **Only an admin** makes and deletes them: on the command line, or in the web UI with full access. With `--lock` not even an admin can delete one before its time: [snapshots that can't be changed or deleted](immutable-snapshots.md).
 
 ## Made by themselves
 
@@ -20,7 +21,7 @@ sennit snapshot schedule photos                     # shows it
 sennit snapshot schedule photos none                # ends it, those there are stay until their time
 ```
 
-Each rule is how often, and how long to keep them: `30m=6h`, `6h=1w`, `daily=30d`. The active master makes them on the hour or at midnight, by its clock, and deletes them when their time is over. If several rules are due at once one is made, and kept for the longest time. A changed rule is for snapshots made from then on.
+Each rule is how often, and how long to keep them: `30m=6h`, `6h=1w`, `daily=30d`. The active master makes them on the hour or at midnight, by its clock, and deletes them when their time is over. If several rules are due at once one is made, and kept for the longest time. A changed rule is for snapshots made from then on. `daily=30d,lock` also locks them for that time.
 
 ## Where they are
 

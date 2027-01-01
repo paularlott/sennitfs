@@ -40,13 +40,14 @@ func ShowSpan(d time.Duration) string {
 }
 
 // ParseSnapRule reads how often a snapshot is made and how long it is kept, like
-// 1h=2d, or daily=30d.
+// 1h=2d, or daily=30d,lock for one that nobody can delete before.
 func ParseSnapRule(s string) (SnapRule, error) {
+	var r SnapRule
+	s, r.Lock = strings.CutSuffix(s, ",lock")
 	every, keep, ok := strings.Cut(s, "=")
 	if !ok {
 		return SnapRule{}, fmt.Errorf("%q doesn't say how often and for how long, like 1h=2d or daily=30d", s)
 	}
-	var r SnapRule
 	for _, x := range spans {
 		if x.name != "" && x.name == every {
 			r.Every = int64(x.d)
@@ -76,7 +77,11 @@ func ShowSnapRules(l []SnapRule) string {
 				every = x.name
 			}
 		}
-		out = append(out, every+"="+ShowSpan(time.Duration(r.Keep)))
+		lock := ""
+		if r.Lock {
+			lock = ",lock"
+		}
+		out = append(out, every+"="+ShowSpan(time.Duration(r.Keep))+lock)
 	}
 	return strings.Join(out, " ")
 }

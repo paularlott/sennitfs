@@ -474,6 +474,62 @@ func (x *snapState) inoAt(dir, name string) (ino uint64) {
 	return ino
 }
 
+// Nobody can delete one that is locked before its time, whatever they change, and
+// then it goes by itself.
+func TestSnapshotLocks(t *testing.T) {
+	x := newSnapState(t)
+	is := func(what string, got, want Code) {
+		t.Helper()
+		if got != want {
+			t.Errorf("%s came to %q, not %q", what, got, want)
+		}
+	}
+	hour := int64(time.Hour)
+	set := func(r ...SnapRule) *SetSnapshots { return &SetSnapshots{Bucket: "demo", Rules: &r} }
+	gone := func(name string, expired bool) Code {
+		return x.do("snapshot-delete", &DeleteSnapshot{Bucket: "demo", Name: name, Expired: expired}, nil)
+	}
+	is("without a time", x.do("snapshot", &TakeSnapshot{Bucket: "demo", Name: "a", Lock: true}, nil), Invalid)
+	var a, b, c Snapshot
+	x.must("snapshot", &TakeSnapshot{Bucket: "demo", Name: "a", Keep: 2 * hour, Lock: true}, &a)
+	if a.Locked != a.Until || a.Locked != a.At+2*hour {
+		t.Errorf("%+v", a)
+	}
+	// Two rules at once: kept for the longest, locked for as long as the one with a lock says.
+	x.must("snapshot-rules", set(SnapRule{Every: hour, Keep: 3 * hour, Lock: true}, SnapRule{Every: 24 * hour, Keep: 72 * hour}), nil)
+	x.must("snapshot", &TakeSnapshot{Bucket: "demo", Name: "b", Due: true}, &b)
+	if b.Locked != b.At+3*hour || b.Until != b.At+72*hour {
+		t.Errorf("%+v", b)
+	}
+	// Ending the rules, another folder and a new snapshot of that name change nothing.
+	x.must("snapshot-rules", set(), nil)
+	x.must("snapshot-rules", &SetSnapshots{Bucket: "demo", Folder: ".old"}, nil)
+	is("one of that name", x.do("snapshot", &TakeSnapshot{Bucket: "demo", Name: "a", Keep: 1}, nil), Exists)
+	is("deleting it", gone("a", false), Retained)
+	is("as if it was over", gone("a", true), Changed)
+	is("the rule's", gone("b", false), Retained)
+	is("the bucket", x.do("bucket-delete", &DeleteBucket{Name: "demo"}, nil), NotEmpty)
+
+	x.ahead += time.Duration(2*hour) + time.Minute
+	x.view(func(v *View) {
+		if _, over := v.SnapshotsNow(x.now(), 0); len(over) != 1 || over[0].Name != "a" {
+			t.Error("over are", over)
+		}
+	})
+	is("when its time is over", gone("a", true), OK)
+	is("the other one still", gone("b", false), Retained)
+	x.ahead += time.Duration(hour)
+	is("the other one, kept but no longer locked", gone("b", false), OK)
+	x.must("snapshot", &TakeSnapshot{Bucket: "demo", Name: "c", Keep: hour}, &c)
+	if c.Locked != 0 {
+		t.Errorf("%+v", c)
+	}
+	is("one that isn't locked", gone("c", false), OK)
+	x.must("bucket-delete", &DeleteBucket{Name: "demo"}, nil)
+	x.must("snapshots-drop", &DropSnapshots{}, nil)
+	x.check()
+}
+
 func TestSnapshotSlots(t *testing.T) {
 	at := func(s string) int64 {
 		x, err := time.Parse("2006-01-02 15:04", s)
@@ -503,13 +559,13 @@ func TestSnapshotSlots(t *testing.T) {
 }
 
 func TestSnapRules(t *testing.T) {
-	for in, want := range map[string]string{"1h=2d": "hourly=2d", "24h=30d": "daily=30d", "weekly=12w": "weekly=12w", "15m=90m": "15m=90m", "7d=28d": "weekly=4w", "6h=1.5d": "6h=36h"} {
+	for in, want := range map[string]string{"1h=2d": "hourly=2d", "24h=30d": "daily=30d", "weekly=12w": "weekly=12w", "15m=90m": "15m=90m", "7d=28d": "weekly=4w", "6h=1.5d": "6h=36h", "1d=30d,lock": "daily=30d,lock"} {
 		r, err := ParseSnapRule(in)
 		if got := ShowSnapRules([]SnapRule{r}); err != nil || got != want {
 			t.Errorf("%s: %s, %v", in, got, err)
 		}
 	}
-	for _, in := range []string{"1h", "1h=", "x=1d", "=1d", "-1h=1d", "0h=1d"} {
+	for _, in := range []string{"1h", "1h=", "x=1d", "=1d", "-1h=1d", "0h=1d", "1d=,lock", "1d=30d,locked"} {
 		if _, err := ParseSnapRule(in); err == nil {
 			t.Error(in)
 		}

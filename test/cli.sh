@@ -162,6 +162,10 @@ no "clone, no colon is a path here" "write BUCKET:PATH" clone demo cps/new
 no "clone, not a mount" "path" clone /tmp cps:
 has "snapshot create" "^demo:.snapshots/20" snapshot create demo
 has "snapshot create, named and for a time" "^demo:.snapshots/before$" snapshot create demo before --keep 30d
+no "snapshot create, locked without a time" "needs --keep" snapshot create demo x --lock
+has "snapshot create, locked" "^cps:.snapshots/held$" snapshot create cps held --keep 15s --lock
+no "snapshot delete, locked" "locked until" snapshot delete cps held --yes
+has "  is shown" "^held .*, locked " snapshot list cps
 no "snapshot create, again" "has a snapshot before" snapshot create demo before
 no "snapshot create, no time" "isn't a time" snapshot create demo x --keep soon
 has "snapshot list" "^before +20.* 20" snapshot list demo
@@ -175,6 +179,7 @@ no "snapshot schedule, gone before the next" "gone before the next" snapshot sch
 no "snapshot schedule, no rule" "how often" snapshot schedule demo daily
 has "snapshot schedule, folder" "in .old$" snapshot schedule demo --folder .old
 no "snapshot schedule, a folder that is seen" "begin with a dot" snapshot schedule demo --folder old
+has "snapshot schedule, locked" "^demo: daily=30d,lock in .old$" snapshot schedule demo daily=30d,lock
 has "snapshot schedule none" "none in .old" snapshot schedule demo none
 has "clone out of a snapshot" "^copied" clone demo:.old/before cps:back
 no "clone into a snapshot" "read-only" clone cps:new demo:.old/before/x

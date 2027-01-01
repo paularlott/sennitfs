@@ -397,7 +397,7 @@
                   <td class="num" data-label="Size then" x-text="bytes(x.bytes)"></td>
                   <td class="actions">
                     <a class="btn" :href="folderLink(x.path)" :aria-label="'Browse ' + x.name">Browse</a>
-                    <button class="btn btn-danger" type="button" x-show="me.write" @click="askDeleteSnapshot(x)" :aria-label="'Delete ' + x.name">Delete</button>
+                    <button class="btn btn-danger" type="button" x-show="me.write && !isLocked(x)" @click="askDeleteSnapshot(x)" :aria-label="'Delete ' + x.name">Delete</button>
                   </td>
                 </tr>
               </template>
@@ -696,9 +696,11 @@
         <span>kept for</span>
         <input type="number" min="1" step="1" required x-model="r.keep" aria-label="How long it is kept">
         <select x-model="r.keepUnit" aria-label="Unit of how long"><option value="60">minutes</option><option value="3600">hours</option><option value="86400">days</option><option value="604800">weeks</option></select>
+        <label><input type="checkbox" x-model="r.lock"> Locked</label>
         <button class="btn btn-quiet" type="button" @click="dropRule(r)">Remove</button>
       </div>
     </template>
+    <p class="hint" x-show="scheduleForm.rows.some((r) => r.lock)">Nobody can delete a locked snapshot before its time is over, not even an admin. This can’t be undone for snapshots that are already made.</p>
     <div class="row"><button class="btn" type="button" @click="addRule" x-show="scheduleForm.rows.length < 10">Add another</button>
       <button class="btn" type="button" @click="commonRules">Hourly, daily and weekly</button></div>
     <label class="field third">Folder they are in
@@ -792,6 +794,10 @@
         <option value="2592000">30 days</option><option value="31536000">1 year</option>
       </select>
     </label>
+    <div class="stack tight" x-show="asksKeep()">
+      <label class="row"><input type="checkbox" aria-describedby="ask-lock" x-model="ask.lock" :disabled="ask.keep === '0'"> Lock it for that time</label>
+      <p class="hint" id="ask-lock">Nobody can delete a locked snapshot before its time is over, not even an admin. This can’t be undone.</p>
+    </div>
     <label class="field" x-show="asksTags()">Tags
       <input type="text" maxlength="1000" autocomplete="off" autocapitalize="none" spellcheck="false" x-model="ask.value">
     </label>
