@@ -92,7 +92,7 @@ is "nothing was changed" "$(ls dev/m1/master 2>/dev/null)" ""
 servers=$(sed -n 's/^listen = "\(.*\)"/\1/p' dev/c1.toml dev/c2.toml dev/c3.toml | tr '\n' ',' | sed 's/,$//')
 s master rescue --chunk-servers $servers --yes || { echo "FAIL rescue"; exit 1; }
 begun=$(date +%s); run m1; run m2; run m3; ready 3; echo "note writes again $(($(date +%s) - begun)) s after the start"
-has "it says that this is the only copy" "$(s status)" "there is one master"
+has "it says that this is the only copy" "$(s status)" "there is only one master"
 is "the others wait to be added" "$(s master list | cut -d= -f1)" m1
 for i in m2 m3; do s master add $i=$(sed -n 's/^listen = "\(.*\)"/\1/p' dev/$i.toml); done
 is "three masters again" "$(s master list | cut -d= -f1 | tr '\n' ' ')" "m1 m2 m3 "

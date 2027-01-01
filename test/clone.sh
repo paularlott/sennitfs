@@ -35,7 +35,7 @@ echo suid >/a/s/suid; chmod 4755 /a/s/suid; echo t >/a/s/team/t; chown 0:50 /a/s
 ln -s x /a/s/link; mkdir -m 1777 /a/tmp; mkdir -m 755 /a/roots
 
 # Nobody has the cluster key here, nor its configuration.
-like "root, no configuration" "$(clone /a/s /a/r1)" "^copied the folder as a whole"
+like "root, no configuration" "$(clone /a/s /a/r1)" "^copied the whole folder in"
 like "  the same, one by one" "$(clone -v /a/s /a/r1v)" "copied 204 files .* 3 folders and 1 links"
 is "  and that is the same" "$(rsync -acni --delete /a/r1/ /a/r1v/ 2>&1)" ""
 is "  all is the same at once" "$(rsync -acni --delete /a/s/ /a/r1/ 2>&1)" ""
@@ -89,7 +89,7 @@ mkdir /data/ro /data/only; mount --bind /a/roots /data/ro; mount -o remount,ro,b
 like "not into what is mounted read-only" "$(clone /a/s/open /data/ro)" "read-only"
 like "nor a new folder there" "$(clone /a/s/open /data/ro/new)" "read-only"
 like "but from it" "$(clone /data/ro /a/tmp/fromro)" "^copied"
-like "a folder mounted by itself" "$(clone /data/only /a/r3)" "^copied the folder as a whole"
+like "a folder mounted by itself" "$(clone /data/only /a/r3)" "^copied the whole folder in"
 is "  all of it" "$(rsync -acni --delete /data/only/ /a/r3/ 2>&1)" ""
 like "a folder elsewhere" "$(clone /a/s /data/x)" "isn't under a SennitFS mount"
 like "into itself" "$(clone /a/s /a/s/open/x)" "in the other"
@@ -107,7 +107,7 @@ for who in "as 1000" "env"; do
 done
 is "  nothing was got or changed" "$(cat /a/tmp/leak/masked/m 2>/dev/null; cat /a/app/conf/c)" old
 like "one left out doesn't matter" "$(clone --exclude /conf --exclude masked /data/app /a/r6)" "^copied 1 files"
-like "one that is only elsewhere neither" "$(clone /data/app/code /a/r7)" "^copied the folder as a whole"
+like "one that is only elsewhere neither" "$(clone /data/app/code /a/r7)" "^copied the whole folder in"
 is "  all of it" "$(rsync -acni --delete /data/app/code/ /a/r7/ 2>&1)" ""
 
 # The mount doesn't trust whoever asks to be this command.
@@ -217,7 +217,7 @@ echo "note the mount's most memory: $(awk '/VmHWM/ {print int($2 / 1024)}' /proc
 # Many at once, and one that is killed.
 pids=; for i in 1 2 3 4 5 6; do clone /a/big /a/tmp/many$i >/data/many$i & pids="$pids $!"; done
 for p in $pids; do wait $p || { echo "FAIL a clone of many"; cat /data/many*; fails=1; break; }; done
-is "six at once" "$(cat /data/many* | grep -c "^copied the folder as a whole")" 6
+is "six at once" "$(cat /data/many* | grep -c "^copied the whole folder in")" 6
 is "  are right" "$(for i in 1 2 3 4 5 6; do rsync -acni --delete /a/big/ /a/tmp/many$i/ 2>&1 | head -3; done)" ""
 /t/sennit clone -v /a/big /a/tmp/cut >/dev/null 2>&1 & p=$!; sleep 0.15; kill -9 $p; wait $p 2>/dev/null || true
 sleep 1; n=$(find /a/tmp/cut -type f | wc -l); sleep 1; m=$(find /a/tmp/cut -type f | wc -l)

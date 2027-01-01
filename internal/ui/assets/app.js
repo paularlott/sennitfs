@@ -651,8 +651,12 @@ document.addEventListener('alpine:init', () => {
 
     diskText(d) {
       if (!d.total) return 'size unknown';
+      return this.bytes(d.used) + ' used, ' + this.bytes(d.free) + ' free';
+    },
+
+    diskOtherText(d) {
       const other = this.diskOther(d);
-      return this.bytes(d.used) + ' SennitFS' + (other > d.total / 200 ? ', ' + this.bytes(other) + ' other files and reserved' : '') + ', ' + this.bytes(d.free) + ' free';
+      return other > d.total / 200 ? this.bytes(other) + ' other files and reserved' : '';
     },
 
     // What isn't ours, with what the filesystem keeps for root.

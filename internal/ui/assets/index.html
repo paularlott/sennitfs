@@ -197,9 +197,10 @@
                 <template x-for="d in s.disks" :key="d.id">
                   <div class="disk">
                     <div class="row"><span class="mono any" x-text="d.path || d.id"></span><strong class="push" x-text="d.total ? diskPercent(d) + '%' : ''"></strong></div>
-                    <svg class="meter parts" role="img" viewBox="0 0 100 8" preserveAspectRatio="none" :class="{ full: diskPercent(d) > 90 }" :aria-label="d.path + ': ' + diskText(d)">
+                    <svg class="meter parts" role="img" viewBox="0 0 100 8" preserveAspectRatio="none" :class="{ full: diskPercent(d) > 90 }" :aria-label="d.path + ': ' + diskText(d) + (diskOtherText(d) && ', ' + diskOtherText(d))">
                       <rect class="own" y="0" height="8" x="0" :width="diskPart(d, d.used)"></rect><rect class="other" y="0" height="8" :x="diskPart(d, d.used)" :width="diskPart(d, diskOther(d))"></rect></svg>
                     <span class="dim" x-text="diskText(d)"></span>
+                    <span class="dim" x-show="diskOtherText(d)" x-text="diskOtherText(d)"></span>
                     <span class="dim" x-text="number(d.chunks) + ' chunks'"></span>
                     <span class="dim" x-show="d.up" x-text="'IOPS: ' + times(d.reads, 'reads') + ', ' + times(d.writes, 'writes')"></span>
                     <strong class="bad-text" x-show="diskState(d)" x-text="diskState(d)"></strong>
