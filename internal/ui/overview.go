@@ -21,6 +21,7 @@ type (
 	master struct {
 		ID        string  `json:"id"`
 		Addr      string  `json:"addr"`
+		Storage   string  `json:"storageAddr"` // on the storage network, if it is on one
 		Mode      string  `json:"mode"`
 		Epoch     uint64  `json:"epoch"`
 		LastIndex uint64  `json:"lastIndex"`
@@ -49,6 +50,7 @@ type (
 		ID       string   `json:"id"`
 		Machine  string   `json:"machine"`
 		Addr     string   `json:"addr"`
+		Storage  string   `json:"storageAddr"` // as for a master
 		Up       bool     `json:"up"`
 		DownFor  float64  `json:"downFor"`
 		Draining bool     `json:"draining"`
@@ -188,7 +190,7 @@ func summarise(st *meta.Status) *overview {
 	}
 	active := 0
 	for _, m := range st.Masters {
-		o.Masters = append(o.Masters, master{ID: m.ID, Addr: m.Addr, Mode: m.Mode, Epoch: m.Epoch, LastIndex: m.LastIndex,
+		o.Masters = append(o.Masters, master{ID: m.ID, Addr: m.Addr, Storage: m.Second, Mode: m.Mode, Epoch: m.Epoch, LastIndex: m.LastIndex,
 			Applied: m.Applied, Behind: furthest - m.LastIndex, Reachable: m.Reachable, SeenAgo: m.SecondsSinceSeen})
 		switch {
 		case !m.Reachable:
@@ -216,7 +218,7 @@ func summarise(st *meta.Status) *overview {
 	}
 
 	for _, v := range st.Servers {
-		c := chunkServer{ID: v.ID, Machine: v.Machine, Addr: v.Addr, Up: v.Up, DownFor: v.DownFor, Draining: v.Draining, Disks: []disk{}, Tags: append([]string{}, v.Tags...)}
+		c := chunkServer{ID: v.ID, Machine: v.Machine, Addr: v.Addr, Storage: v.Second, Up: v.Up, DownFor: v.DownFor, Draining: v.Draining, Disks: []disk{}, Tags: append([]string{}, v.Tags...)}
 		if !v.Up {
 			say(&bads, meta.Named(alerts.Server, v.ID), "Chunk server %s is down.", v.ID)
 		}

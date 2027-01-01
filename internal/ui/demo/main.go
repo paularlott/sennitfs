@@ -99,8 +99,8 @@ func (c *cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 	c.move()
 	st.Work, st.Locked = c.work, 12
 	st.Masters = []meta.MasterStatus{
-		{ID: "m1", Addr: "10.0.0.11:7000", Mode: "active", Epoch: 195, LastIndex: 48213, Applied: 48213, Reachable: true},
-		{ID: "m2", Addr: "10.0.0.12:7000", Mode: "following", Epoch: 195, LastIndex: 48213, Applied: 48210, Reachable: true, SecondsSinceSeen: 0.2},
+		{ID: "m1", Addr: "10.0.0.11:7000", Second: "10.1.0.11:7000", Mode: "active", Epoch: 195, LastIndex: 48213, Applied: 48213, Reachable: true},
+		{ID: "m2", Addr: "10.0.0.12:7000", Second: "10.1.0.12:7000", Mode: "following", Epoch: 195, LastIndex: 48213, Applied: 48210, Reachable: true, SecondsSinceSeen: 0.2},
 		{ID: "m3", Addr: "10.0.0.13:7000", Mode: "following", Epoch: 195, LastIndex: 48209, Applied: 48209, Reachable: true, SecondsSinceSeen: 0.3},
 	}
 	st.Balance = meta.BalanceStatus{Asked: c.asked.Load(), Moving: c.asked.Load(), Left: 184e9, Ended: time.Now().Add(-time.Minute).UnixNano(), Stuck: true}
@@ -109,6 +109,9 @@ func (c *cluster) Query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 		s := &st.Servers[n]
 		s.Traffic = c.done[n]
 		s.Addr = fmt.Sprintf("10.0.0.%d:7100", 21+n)
+		if n < 2 {
+			s.Second = fmt.Sprintf("10.1.0.%d:7100", 21+n)
+		}
 		s.DiskStats = []meta.DiskStatus{{ID: s.Disks[0].ID, Path: "/srv/sennitfs/disk1", Total: 2e12, Free: uint64(2e12) - uint64(n+3)*137e9, Used: uint64(n+3) * 130e9, Chunks: uint64(c.Stored(s.ID)), Up: true, Reads: 655, Writes: 148}}
 	}
 	st.Servers[1].DiskStats = append(st.Servers[1].DiskStats, meta.DiskStatus{ID: "disk-s2b", Path: "/srv/sennitfs/disk2", Total: 1e12, Free: 60e9, Used: 900e9, Chunks: 88000, Up: true, Reads: 12, Writes: 3})

@@ -183,7 +183,11 @@
                   <span class="pill" :class="serverClass(s)" x-text="serverState(s)"></span>
                   <button class="btn push" type="button" x-show="me.write && canDrain(s)" :disabled="busy || stale()" @click="askDrain(s)" x-text="s.draining ? 'Stop draining' : 'Drain'"></button>
                 </div>
-                <p class="dim any" x-text="s.machine + ' · ' + s.addr"></p>
+                <div class="dim any">
+                  <div x-show="s.machine !== s.id" x-text="'Machine: ' + s.machine"></div>
+                  <div x-text="publicAddr(s)"></div>
+                  <div x-show="s.storageAddr" x-text="'Storage: ' + s.storageAddr"></div>
+                </div>
                 <div class="row">
                   <span class="dim any" x-text="s.tags.length ? 'Tags: ' + s.tags.join(', ') : 'No tags'"></span>
                   <button class="btn push" type="button" x-show="me.write" :disabled="busy || stale()" @click="askTags(s)" :aria-label="'Tags of ' + s.id">Tags</button>
@@ -227,7 +231,7 @@
                 <tr>
                   <td data-label="Master"><strong x-text="m.id"></strong></td>
                   <td data-label="State"><span class="pill" :class="masterClass(m)" x-text="masterMode(m)"></span></td>
-                  <td data-label="Address" class="dim" x-text="m.addr"></td>
+                  <td data-label="Address" class="dim"><div><div x-text="publicAddr(m)"></div><div x-show="m.storageAddr" x-text="'Storage: ' + m.storageAddr"></div></div></td>
                   <td data-label="Lag" :title="'Last log entry ' + number(m.lastIndex) + ', epoch ' + number(m.epoch)" x-text="behind(m)"></td>
                 </tr>
               </template>

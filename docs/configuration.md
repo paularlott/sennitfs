@@ -177,6 +177,8 @@ This is what uses which network:
 1. Move the address in `listen` to `storage_listen`, with the same port, and set `listen` to the machine's public address. Change `masters` to the public addresses. Others still reach the machine at its old address, as it is now the storage address.
 2. Restart SennitFS. Restart mounts on that machine too, as they read the same file.
 
+Start with the masters. Until the first of them has restarted, no master answers at its new address. So `sennit status` fails on a machine whose file is changed already: run it on another one. That is no problem for the cluster, which goes on with the old addresses.
+
 When all machines are done, tell the cluster the new address of each master:
 
 ```bash

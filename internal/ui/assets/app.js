@@ -625,6 +625,11 @@ document.addEventListener('alpine:init', () => {
       return m.reachable ? m.mode : 'unreachable';
     },
 
+    // publicAddr is the address of a master or chunk server, and says which of two it is.
+    publicAddr(x) {
+      return (x.storageAddr ? 'Public: ' : '') + x.addr;
+    },
+
     behind(m) {
       if (!m.reachable) return 'last seen ' + this.seconds(m.seenAgo) + ' ago';
       return m.behind ? this.number(m.behind) + ' behind' : 'up to date';

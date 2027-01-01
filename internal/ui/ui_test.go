@@ -1090,12 +1090,12 @@ func TestOverviewAndDrain(t *testing.T) {
 func TestSummarise(t *testing.T) {
 	st := &meta.Status{
 		Masters: []meta.MasterStatus{
-			{ID: "m1", Mode: "following", Reachable: true, LastIndex: 100},
+			{ID: "m1", Mode: "following", Reachable: true, LastIndex: 100, Second: "10.1.0.1:7700"},
 			{ID: "m2", Mode: "recovering", Reachable: true, LastIndex: 90},
 			{ID: "m3", Mode: "active", Reachable: false, LastIndex: 40},
 		},
 		Servers: []meta.ServerStatus{
-			{Server: meta.Server{ID: "s1"}, Up: false, DiskStats: []meta.DiskStatus{{Up: true}}},
+			{Server: meta.Server{ID: "s1"}, Second: "10.1.0.2:7700", Up: false, DiskStats: []meta.DiskStatus{{Up: true}}},
 			{Server: meta.Server{ID: "s2"}, Up: true, DiskStats: []meta.DiskStatus{
 				{Path: "/a", Error: "broken"}, {Path: "/b"}, {Path: "/c", Up: true, Total: 100, Free: 5}}},
 		},
@@ -1117,6 +1117,9 @@ func TestSummarise(t *testing.T) {
 		if !strings.Contains(all, want) {
 			t.Errorf("no %q in:\n%s", want, all)
 		}
+	}
+	if o.Masters[0].Storage != "10.1.0.1:7700" || o.Masters[1].Storage != "" || o.Servers[0].Storage != "10.1.0.2:7700" || o.Servers[1].Storage != "" {
+		t.Errorf("addresses on the storage network: %+v %+v", o.Masters, o.Servers)
 	}
 	if o.Masters[2].Behind != 60 || o.Masters[0].Behind != 0 || o.Servers[0].Disks[0].Up || o.Repair.Checked != 0 {
 		t.Errorf("%+v", o)

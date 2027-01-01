@@ -1047,6 +1047,7 @@ components:
       properties:
         id: { type: string, description: "Name" }
         addr: { type: string, description: "Address" }
+        storageAddr: { type: string, description: "Address on the storage network, empty if it is not on one" }
         mode: { type: string, description: "What it does now: active, standby, recovering, or stopped with a reason" }
         epoch: { type: integer, format: int64, description: "How many times a master became active, as far as it knows" }
         lastIndex: { type: integer, format: int64, description: "Last change in its log" }
@@ -1061,6 +1062,7 @@ components:
         id: { type: string, description: "Name" }
         machine: { type: string, description: "The machine it runs on. No two copies of a chunk are on one machine" }
         addr: { type: string, description: "Address" }
+        storageAddr: { type: string, description: "Address on the storage network, empty if it is not on one" }
         up: { type: boolean, description: "It answers" }
         downFor: { type: number, description: "Seconds that it has been down" }
         draining: { type: boolean, description: "All its chunks are being moved to others" }
