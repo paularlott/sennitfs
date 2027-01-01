@@ -23,7 +23,7 @@ docker run -d --name sennitfs --restart unless-stopped --network host --stop-tim
 - **Data** belongs in volumes: `data` in `/var/lib/sennitfs`, and each disk of a chunk server in a volume or folder of its own, which uid 7700 has to own. What isn't in one is gone with the container.
 - **Network:** the servers talk to each other and to clients by the addresses in the configuration, so use the machine's own network, or give the container an address that all others reach.
 - **One container for each machine.** Copies are put on different machines, and two containers on one count as two unless both have the same `machine` in `[chunks]`.
-- **Commands:** `docker exec -e SENNIT_CONFIG=/etc/sennitfs/sennit.toml sennitfs sennit status`
+- **Commands:** `docker exec sennitfs sennit status`
 - **A new version:** `docker stop sennitfs`, `docker rm sennitfs`, get or build the new image, and run it as above, on one machine after another. `latest` can be more than one version further on, which the others would refuse: see [a new version](servers-and-disks.md#a-new-version).
 
 ## A mount

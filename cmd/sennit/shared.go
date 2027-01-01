@@ -18,7 +18,7 @@ import (
 	"github.com/paularlott/sennitfs/internal/wire"
 )
 
-// load reads the configuration that --config names, and what flags and the
+// load reads the configuration that --config names or that is found, and what flags and the
 // environment say instead.
 func load(cmd *cli.Command) (*app.Config, error) {
 	return app.LoadFor(cmd, cmd.GetString("config"))

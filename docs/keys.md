@@ -11,10 +11,9 @@ For the parts of a cluster. People and programs that use it get a [user](users.m
 | The same without a user | One of its own, held to some buckets | `sennit key create laptop --role mount --bucket photos` |
 | The web UI, if not with a master | One of its own | `sennit key create web --role ui` |
 
-**The cluster key**, made once with `sennit key cluster`, is the root of all others, and only masters need it. Give every other part a key of its own, so that a machine which is broken into can do no more than its part, and can be shut out:
+**The cluster key**, made once with `sennit key cluster`, is the root of all others, and only masters need it. Give every other part a key of its own, so that a machine which is broken into can do no more than its part, and can be shut out. Make them on a machine with a master, as its configuration has the cluster key:
 
 ```bash
-export SENNIT_CONFIG=/etc/sennitfs/node1.toml       # one with the cluster key, for the first
 sennit key create ops --role admin                # for the command line. Writes ops.key
 sennit key create node4 --role chunks             # has to be named as the chunk server
 sennit key create gate1 --role s3 --role nfs      # one process with two parts
@@ -48,7 +47,7 @@ When it may have been seen, or somebody leaves who had it. The cluster goes on w
 **The first round**, on a machine with a master:
 
 ```bash
-sennit key rotate --config /etc/sennitfs/node1.toml
+sennit key rotate
 ```
 
 1. This puts a new key into the `cluster_key_file` of that machine, above the old one. Copy the file to all other machines with the cluster key, over the one there, and by a safe way such as `scp`.
@@ -66,7 +65,7 @@ sennit key rotate --config /etc/sennitfs/node1.toml
 **The second round**, when the status says that the old key can go:
 
 ```bash
-sennit key rotate --finish --config /etc/sennitfs/node1.toml
+sennit key rotate --finish
 ```
 
 1. The file has only the new key now. Copy it to the others again, and restart each in turn.

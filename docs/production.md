@@ -63,7 +63,7 @@ Copies and snapshots aren't backups: they are lost with the cluster. [Send](send
 If the disks of **all** masters are lost, only a copy of the metadata says which content belongs to which file. **Nothing makes one by itself.** From cron, on a machine with a master:
 
 ```bash
-sennit master backup /backup/sennit.copy --keep 7 --chunk-servers --config /etc/sennitfs/node1.toml
+sennit master backup /backup/sennit.copy --keep 7 --chunk-servers
 ```
 
 Set `unused_time` in `[master]` to more than the time between two copies, such as `"26h"` for a daily one. Else content that was deleted after the copy may be gone when you need it. [Backup](backup.md) has the rest, and how to start again from one.

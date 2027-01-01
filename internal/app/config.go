@@ -4,6 +4,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/netip"
 	"os"
@@ -298,8 +299,10 @@ func Reach(masters []string, keyFile string) (*Config, error) {
 func read(path string) (*Config, error) {
 	c := &Config{path: path}
 	md, err := toml.DecodeFile(path, c)
-	if err != nil {
-		return nil, err
+	if pe := (*fs.PathError)(nil); errors.As(err, &pe) {
+		return nil, err // which names it
+	} else if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if u := md.Undecoded(); len(u) > 0 {
 		return nil, fmt.Errorf("%s: unknown setting %q", path, u[0].String())

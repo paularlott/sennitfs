@@ -4,7 +4,7 @@
 #   chmod 600 /etc/sennitfs/key
 #   chown -R sennit: /mnt/ssd1                 each folder in "disks" below, before the start
 #   systemctl restart sennitfs
-#   sennit status --config /etc/sennitfs/sennit.toml
+#   sudo sennit status
 
 name = "node1"                          # another on each machine
 cluster_key_file = "/etc/sennitfs/key"  # the same key on each with a master

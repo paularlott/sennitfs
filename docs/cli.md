@@ -1,9 +1,10 @@
 # Command line
 
 ```bash
-export SENNIT_CONFIG=/etc/sennitfs/admin.toml    # its masters, and a key for the role admin or the cluster key
 sennit status
 ```
+
+It needs the masters, and a key for the role `admin` or the cluster key. Both are in the [configuration](configuration.md), which it finds as `sennit.toml` in the current folder or in `/etc/sennitfs`. Another is named with `--config FILE`, or for all commands with `export SENNIT_CONFIG=FILE`.
 
 `--help` after any command says what it takes. The token of a user with `--control` will do as a key: `sennit status --masters node1=10.0.0.1:7700 --key-file anna.token`.
 

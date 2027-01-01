@@ -79,7 +79,7 @@ To see a failover, find the active master with `status`, pause its process with 
 3. **Start it**, on each:
 
    ```bash
-   sennit run --config /etc/sennitfs/sennit.toml
+   sennit run
    ```
 
    With systemd:
@@ -104,7 +104,6 @@ To see a failover, find the active master with `status`, pause its process with 
 4. **Make yourself a user** who may do everything. This prints a password for the web UI and keys for S3, once:
 
    ```bash
-   export SENNIT_CONFIG=/etc/sennitfs/sennit.toml
    sennit user create admin --admin --ui write --control
    ```
 

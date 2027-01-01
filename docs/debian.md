@@ -34,7 +34,7 @@ Nothing runs until there is a configuration. On each machine, as root:
    systemctl restart sennitfs
    ```
 
-Then [make yourself a user](getting-started.md#a-cluster-of-your-own). `journalctl -u sennitfs` has what it says. If `sennit status` shows `permission denied` for a disk, do step 3 and restart.
+Then [make yourself a user](getting-started.md#a-cluster-of-your-own). Commands find the configuration by themselves, as root or with `sudo`, since it is closed to others: `sudo sennit status`. `journalctl -u sennitfs` has what the service says. If `sennit status` shows `permission denied` for a disk, do step 3 and restart.
 
 A mount that starts with the machine is a service too: see [mount](mount.md#linux).
 

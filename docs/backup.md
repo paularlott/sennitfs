@@ -7,8 +7,8 @@
 Content is on the chunk servers, but which files it belongs to is only on the masters. If the disks of all of them are gone, a copy of their metadata is what brings the files back. Make one from cron, once a day for instance:
 
 ```bash
-sennit master backup /backup/sennit.copy --keep 7 --config /etc/sennitfs/node1.toml
-sennit master backup --chunk-servers --config /etc/sennitfs/node1.toml     # or on up to 3 chunk servers' disks, the last 3 kept
+sennit master backup /backup/sennit.copy --keep 7
+sennit master backup --chunk-servers     # or on up to 3 chunk servers' disks, the last 3 kept
 ```
 
 Both can be given at once. The file has names, owners, S3 users and where chunks are, and no content. All that was synced before the command began is in it: the active master first takes in the [journals](journals.md) of files that are being changed, and the command warns if it can't. It is there whole or not at all, and the exit code says if it failed. It isn't encrypted (S3 secrets are), so keep it where only root can read. The cluster key isn't in it, and without that key it can't be used: **keep a copy of the key elsewhere too**.

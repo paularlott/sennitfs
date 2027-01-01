@@ -36,7 +36,7 @@ That is a whole cluster on this machine, with a web UI at http://127.0.0.1:7780 
 
 ## A server of your own
 
-One file, `/etc/sennitfs/sennit.toml`, with the machine's own address and a folder on the disk to use:
+One file, `/etc/sennitfs/sennit.toml`, which all commands find there, with the machine's own address and a folder on the disk to use:
 
 ```toml
 name = "node1"
@@ -58,13 +58,12 @@ sennit key cluster > /etc/sennitfs/key && chmod 600 /etc/sennitfs/key
 ```
 
 ```bash
-sennit run --config /etc/sennitfs/sennit.toml
+sennit run
 ```
 
 Then, in another terminal, make a bucket and use it:
 
 ```bash
-export SENNIT_CONFIG=/etc/sennitfs/sennit.toml
 sennit bucket create photos
 mkdir -p /mnt/photos
 sennit mount --path photos /mnt/photos

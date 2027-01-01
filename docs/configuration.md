@@ -45,8 +45,16 @@ listen = "127.0.0.1:7790"            # another address needs a token_file, or op
 [Monitoring and alerts](monitoring.md) has the rest of the last two. They are no roles.
 
 ```bash
-sennit run --config /etc/sennitfs/node1.toml
+sennit run
 ```
+
+**Where it is looked for**, by all commands:
+
+1. what `--config` names, or else `SENNIT_CONFIG`
+2. `sennit.toml` in the current folder
+3. `/etc/sennitfs/sennit.toml`
+
+The first that is there is used, alone. With `--masters` given the last two aren't looked at, and the key has to be given as well.
 
 Make the cluster key once with `sennit key cluster` and put it on the machines with masters, readable only by the user SennitFS runs as. Other machines get a [key of their own](keys.md).
 

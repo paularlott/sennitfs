@@ -79,7 +79,7 @@ Without it, what is down for more than 5 minutes (`down_wait` in `[master]`) get
 
 ```bash
 systemctl stop sennitfs
-sudo -u sennit sennit run --config /etc/sennitfs/sennit.toml --accept-new-disks
+sudo -u sennit sennit run --accept-new-disks
 ```
 
 Stop that with Ctrl-C once `sennit server list` shows the disk, and `systemctl start sennitfs`. Be sure that the new disk is mounted before, and then tag it.

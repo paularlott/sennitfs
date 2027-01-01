@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -150,18 +151,35 @@ func (s setting) value(cmd *cli.Command) (any, error) {
 	}
 }
 
+// places are where a configuration is looked for that isn't named, in this order.
+var places = []string{"sennit.toml", "/etc/sennitfs/sennit.toml"}
+
+// find returns the first of the places with a configuration, "" if none has. One
+// that may not be looked at counts as there: reading it says why it can't be.
+func find() string {
+	for _, p := range places {
+		if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
+			return p
+		}
+	}
+	return ""
+}
+
 // LoadFor is Load for a command that has some of the settings as flags: a flag
-// goes before the environment, and that before the file. Without a file the
-// masters and a key have to be given.
+// goes before the environment, and that before the file. Without the name of a file
+// the masters and a key have to be given, or else it is looked for.
 func LoadFor(cmd *cli.Command, file string) (*Config, error) {
 	c := &Config{}
+	if file == "" && cmd.FlagSource("masters") == cli.SourceNone {
+		if file = find(); file == "" {
+			return nil, fmt.Errorf("no configuration: there is no %s. Give --config FILE or set SENNIT_CONFIG", strings.Join(places, " here and no "))
+		}
+	}
 	if file != "" {
 		var err error
 		if c, err = read(file); err != nil {
 			return nil, err
 		}
-	} else if cmd.FlagSource("masters") == cli.SourceNone {
-		return nil, errors.New("give --config FILE or set SENNIT_CONFIG")
 	}
 	given := map[string]int{} // how, for the two kinds of key
 	for _, s := range settings {

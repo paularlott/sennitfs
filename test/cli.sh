@@ -29,7 +29,10 @@ has "version" "version ." --version
 has "version, as a command" "^sennit version [0-9]+\.[0-9]+\.[0-9]+" version
 has "key cluster" "^[A-Za-z0-9+/]{43}=$" key cluster
 has "completion" sennit completion bash
-no "no configuration" "give --config" status
+no "no configuration" "Give --config" status
+cp "$c" "$tmp/dev/sennit.toml"; was=$PWD; case $s in /*) ;; *) s=$was/$s ;; esac; cd "$tmp/dev"
+has "the one in the current folder" "^m1 " status
+cd "$was"; rm "$tmp/dev/sennit.toml"
 no "one dash" "two dashes: --config" status -config "$c"
 no "unknown command" "status" statu --config "$c"
 no "unknown command in a group" "create" bucket creat x --config "$c"

@@ -154,8 +154,41 @@ func TestSettingsKeyFile(t *testing.T) {
 	if _, err := load(t, "", "--masters", "n=h:1", "--cluster-key-file", k); err != nil {
 		t.Error("without a file:", err)
 	}
-	if _, err := load(t, ""); err == nil {
-		t.Error("nothing given, and taken")
+	// Nothing given: it is looked for.
+	t.Chdir(t.TempDir())
+	was := places
+	defer func() { places = was }()
+	places = []string{was[0], filepath.Join(t.TempDir(), "sennit.toml")}
+	if _, err := load(t, ""); err == nil || !strings.Contains(err.Error(), "Give --config") {
+		t.Error("nothing given, and taken", err)
+	}
+	named := func(p, name string) {
+		t.Helper()
+		s := "name = \"" + name + "\"\nmasters = [\"n=h:1\"]\nlisten = \"h:1\"\ndata = \"d\"\ncluster_key = \"" + key.String() + "\"\n"
+		if err := os.WriteFile(p, []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	named(places[1], "second")
+	if c, err := load(t, ""); err != nil || c.Name != "second" {
+		t.Error("the second place", c, err)
+	}
+	named(places[0], "first")
+	if c, err := load(t, ""); err != nil || c.Name != "first" {
+		t.Error("the first place", c, err)
+	}
+	if c, err := load(t, f); err != nil || c.Name != "n" {
+		t.Error("the one that is named", c, err)
+	}
+	if c, err := load(t, "", "--masters", "n=h:1", "--cluster-key-file", k); err != nil || c.Name != "" {
+		t.Error("with the masters given none is read", c, err)
+	}
+	// One that can't be read is said so, and not passed over.
+	if err := os.WriteFile(places[0], []byte("name = "), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := load(t, ""); err == nil || !strings.Contains(err.Error(), places[0]) {
+		t.Error("a broken one", err)
 	}
 	env := WithoutSettings([]string{"PATH=x", "SENNIT_NAME=a", "SENNIT_CONFIG=c", "SENNIT_MASTER_FLUSH_EVERY=3s"})
 	if !reflect.DeepEqual(env, []string{"PATH=x", "SENNIT_CONFIG=c"}) {
