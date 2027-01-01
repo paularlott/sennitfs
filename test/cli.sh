@@ -193,35 +193,37 @@ no "send, a path here" "BUCKET:PATH" send $to /tmp cps:x
 has "bucket delete" "" bucket delete one
 no "bucket delete, again" "." bucket delete one
 
-has "user create" "^secret key" user create anna --uid 1000 --gid 1000,50 --read two,demo --write "*"
-has "  has its rights" "^anna .* 1000:1000,50 +- +- +two \(read\), demo \(read\), \* \(write\)" user list
+has "user create" "^secret key" user create anna --uid 1000 --gid 1000,50 --s3 "*,two:ro,demo:ro" --mount "*,two:ro,demo:ro" 
+has "  has its rights" "^anna .* 1000:1000,50 +- +- +\*, two:ro, demo:ro +\*, two" user list
 head -c 30 /dev/urandom | base64 >"$tmp/secret"
-has "user access, the ids stay" "" user access anna --read two
+has "user access, the ids stay" "" user access anna --s3 two:ro --mount two:ro
 has "  as they were" "^anna .* 1000:1000,50 +- +- +two" user list
-no "user access, groups alone" "needs a uid" user access anna --read two --uid 0 --gid 5
-has "user access, no ids" "" user access anna --read two --uid 0
+no "user access, groups alone" "needs a uid" user access anna --s3 two:ro --mount two:ro --uid 0 --gid 5
+has "user access, no ids" "" user access anna --s3 two:ro --mount two:ro --uid 0
 has "  are gone" "^anna +[A-Z0-9]+ +- +- +- +two" user list
 no "user access, no number" "it is a number" user access anna --uid anna
 has "user create, own key and secret" "^access key +SENNITCLITEST" user create ben --admin --key SENNITCLITEST --secret-file "$tmp/secret"
 if echo "$out" | grep -q secret; then fail "  doesn't show the secret"; else ok "  doesn't show the secret"; fi
-has "  is an admin" "^ben +SENNITCLITEST .* admin" user list
+has "  is an admin" "^ben +SENNITCLITEST .* all +all" user list
 : >"$tmp/empty"
 no "user create, empty secret" "has nothing in it" user create carl --secret-file "$tmp/empty"
-has "user access" "" user access SENNITCLITEST --read two
-has "  replaces all rights" "^ben +SENNITCLITEST +- +- +- +two \(read\)$" user list
+has "user access" "" user access SENNITCLITEST --s3 two:ro --mount two:ro
+has "  mounts only, no S3" "^access key" user create cat --mount two
+has "  S3 later, with the secret" "^secret key" user access cat --s3 two
+has "  replaces all rights" "^ben +SENNITCLITEST +- +- +- +two:ro +two:ro$" user list
 no "user access, unknown" "no user has" user access NOBODY --admin
 echo "a password for this" >"$tmp/password"
-has "user access, by name and with the web UI" "" user access ben --read two --ui read --password-file "$tmp/password"
+has "user access, by name and with the web UI" "" user access ben --s3 two:ro --mount two:ro --ui read --password-file "$tmp/password"
 no "  nothing but read and write" "it is read, write or none" user access ben --ui all
 no "user password, without web UI access" "no access to the web UI" user password anna
 has "user password, made up" "^web UI password +[a-z2-7]{20}" user password ben
 has "user token" "is in $tmp/ben.token" user token ben --out "$tmp/ben.token"
 has "  is listed" "^ben .* read +mount +two" user list
 no "  never over a file" "exists" user token ben --out "$tmp/ben.token"
-has "  with control" "" user access ben --read two --ui read --control
+has "  with control" "" user access ben --s3 two:ro --mount two:ro --ui read --control
 has "  shown" "^sennit-token-1\." user token ben --out -
 has "  has it" "^ben .* read +control +two" user list
-has "  control taken away" "" user access ben --read two --ui read
+has "  control taken away" "" user access ben --s3 two:ro --mount two:ro --ui read
 has "  ends that token" "^ben .* read +- +two" user list
 has "  a new one" "^sennit-token-1\." user token ben --out -
 has "  revoked" "" user token ben --revoke

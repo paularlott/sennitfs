@@ -109,7 +109,7 @@ sed 's|^key_file = .*|cluster_key_file = "/data/foreign.cluster"|' dev/admin.tom
 fails_ "another cluster's key" /t/sennit status --config foreign.toml
 
 # An S3 server that is held to a bucket.
-s user create anna --write mine >anna.user; s user create ben --write "*" >ben.user
+s user create anna --s3 mine --mount mine >anna.user; s user create ben --s3 "*" --mount "*" >ben.user
 s key create gate --role s3 --bucket mine --out gate.key 2>/dev/null
 cat >gate.toml <<-T
 name = "gate"
@@ -153,7 +153,7 @@ has "  shows the servers" "$(ui GET overview)" '"c1"'
 has "  and who is there" "$(ui GET overview)" '"gate"'
 has "  the buckets" "$(ui GET buckets)" other
 is "  gives files" "$(ui GET "buckets/other/download?path=top")" top
-has "  makes users" "$(ui POST users -d '{"name":"carl","grants":[{"bucket":"mine","write":true}]}')" secret
+has "  makes users" "$(ui POST users -d '{"name":"carl","grants":[{"bucket":"mine","write":true}],"mounts":[{"bucket":"mine","write":true}]}')" secret
 is "  and buckets" "$(ui POST buckets -d '{"name":"fromui","copies":2}' >/dev/null && s bucket list | grep -c ^fromui)" 1
 ui DELETE buckets/fromui >/dev/null && is "  and deletes them" "$(s bucket list | grep -c ^fromui)" 0
 fails_ "  but its key makes no keys" /t/sennit key list --masters m1=127.0.0.1:7700 --key-file web.key
@@ -205,14 +205,14 @@ run $active
 
 # A user's token: mounts with the user's buckets, and an NFS server.
 echo "looking at it" >view.password
-s user create --write mine --read readonly --ui read --password-file view.password tom >/dev/null
+s user create --s3 mine,readonly:ro --mount mine,readonly:ro --ui read --password-file view.password tom >/dev/null
 s user token tom --out tom.key 2>/dev/null; is "a token is one line" "$(wc -l <tom.key)" 1
 with tom; up /tom tom.toml
 is "a token's mount has the user's buckets" "$(ls /tom | tr '\n' ' ')" "mine readonly "
 echo t >/tom/mine/tom; sync -f /tom/mine; is "  writes where the user may" "$(cat /all/mine/tom)" t
 fails_ "  and nowhere else" sh -c 'echo x >/tom/readonly/x && sync -f /tom/readonly'
 fails_ "  nor makes a bucket" /t/sennit bucket create --copies 1 toms --config tom.toml
-s user access tom --write readonly --ui read
+s user access tom --s3 readonly --mount readonly --ui read
 is "the user's rights change, and so do the token's" "$(echo t >/tom/readonly/tom && sync -f /tom/readonly && cat /all/readonly/tom)" t
 fails_ "  also those taken away" cat /tom/mine/top
 cat >tomnfs.toml <<-T
@@ -234,7 +234,7 @@ is "  sees the cluster" "$(api tom GET overview)" 200
 is "  files of the user's bucket" "$(api tom GET 'buckets/readonly/files')" 200
 is "  not of others" "$(api tom GET 'buckets/other/files')" 403
 is "  and changes nothing" "$(api tom POST buckets '{"name":"toms","copies":1}')" 403
-s user access tom --read readonly --ui read --control; s user token tom --out tom2.key 2>/dev/null; with tom2
+s user access tom --s3 readonly:ro --mount readonly:ro --ui read --control; s user token tom --out tom2.key 2>/dev/null; with tom2
 fails_ "a new token ends the one before" ls /tom/readonly/d
 is "one for control looks after the cluster" "$(/t/sennit bucket create --copies 1 toms --config tom2.toml && s bucket list | grep -c ^toms)" 1
 s user delete tom; fails_ "without the user it is good for nothing" timeout 8 /t/sennit status --config tom2.toml

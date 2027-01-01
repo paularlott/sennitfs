@@ -2,11 +2,11 @@ package ui
 
 import (
 	"context"
-	"crypto/rand"
 	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/paularlott/sennitfs/internal/client"
 	"github.com/paularlott/sennitfs/internal/meta"
 	"github.com/paularlott/sennitfs/internal/wire"
 )
@@ -17,8 +17,9 @@ type user struct {
 	Name   string       `json:"name"`
 	Key    string       `json:"key"`
 	Admin  bool         `json:"admin"`
-	Grants []meta.Grant `json:"grants"`
-	UID    uint32       `json:"uid"` // 0 for none
+	Grants []meta.Grant `json:"grants"` // over S3
+	Mounts []meta.Grant `json:"mounts"` // with a token
+	UID    uint32       `json:"uid"`    // 0 for none
 	GIDs   []uint32     `json:"gids"`
 	UI     string       `json:"ui"` // "", read or write
 	// Control is what the next token will have. Token is what the one there is
@@ -31,6 +32,7 @@ type userInput struct {
 	Name   string       `json:"name"`
 	Admin  bool         `json:"admin"`
 	Grants []meta.Grant `json:"grants"`
+	Mounts []meta.Grant `json:"mounts"`
 	UID    uint32       `json:"uid"`
 	GIDs   []uint32     `json:"gids"`
 	UI     string       `json:"ui"`
@@ -44,7 +46,7 @@ type userInput struct {
 }
 
 func toUser(u *meta.User) user {
-	return user{Name: u.Name, Key: u.Key, Admin: u.Admin, Grants: append([]meta.Grant{}, u.Grants...), UID: u.UID, GIDs: append([]uint32{}, u.GIDs...), UI: u.UI, Control: u.Control, Token: u.Token}
+	return user{Name: u.Name, Key: u.Key, Admin: u.Admin, Grants: append([]meta.Grant{}, u.Grants...), Mounts: append([]meta.Grant{}, u.Mounts...), UID: u.UID, GIDs: append([]uint32{}, u.GIDs...), UI: u.UI, Control: u.Control, Token: u.Token}
 }
 
 func (in *userInput) check() error {
@@ -58,15 +60,17 @@ func (in *userInput) check() error {
 	if in.UI == "" {
 		in.Password = ""
 	}
-	if len(in.Grants) > 1000 {
-		return bad("Too many buckets.")
-	}
-	seen := map[string]bool{}
-	for _, g := range in.Grants {
-		if g.Bucket == "" || len(g.Bucket) > 63 || seen[g.Bucket] {
-			return bad("Each bucket can be listed once.")
+	for _, l := range [][]meta.Grant{in.Grants, in.Mounts} {
+		if len(l) > 1000 {
+			return bad("Too many buckets.")
 		}
-		seen[g.Bucket] = true
+		seen := map[string]bool{}
+		for _, g := range l {
+			if g.Bucket == "" || len(g.Bucket) > 63 || seen[g.Bucket] {
+				return bad("Each bucket can be listed once.")
+			}
+			seen[g.Bucket] = true
+		}
 	}
 	return nil
 }
@@ -104,13 +108,17 @@ func (s *server) createUser(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
-	n, err := s.c.PutAccount(ctx, meta.User{Name: in.Name, Admin: in.Admin, Grants: in.Grants, UID: in.UID, GIDs: in.GIDs, UI: in.UI, Control: in.Control}, "", in.Password, true)
+	n, err := s.c.PutAccount(ctx, meta.User{Name: in.Name, Admin: in.Admin, Grants: in.Grants, Mounts: in.Mounts, UID: in.UID, GIDs: in.GIDs, UI: in.UI, Control: in.Control}, "", in.Password, true)
 	if err != nil {
 		return err
 	}
 	s.known.forget()
 	s.log.Info("ui: user created", "name", in.Name, "key", n.User.Key, "admin", in.Admin, "ui", in.UI)
-	reply(w, http.StatusCreated, map[string]string{"key": n.User.Key, "secret": n.Secret, "password": madeUp(n, &in)})
+	made := map[string]string{"key": n.User.Key, "password": madeUp(n, &in)}
+	if n.User.UsesS3() {
+		made["secret"] = n.Secret
+	}
+	reply(w, http.StatusCreated, made)
 	return nil
 }
 
@@ -162,7 +170,8 @@ func (s *server) updateUser(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	u.Name, u.Admin, u.Grants, u.Secret, u.UID, u.GIDs = in.Name, in.Admin, in.Grants, nil, in.UID, in.GIDs
+	hadS3 := u.UsesS3()
+	u.Name, u.Admin, u.Grants, u.Mounts, u.Secret, u.UID, u.GIDs = in.Name, in.Admin, in.Grants, in.Mounts, nil, in.UID, in.GIDs
 	fresh := u.UI == ""
 	u.UI, u.Control = in.UI, in.Control
 	if !mayAll(u) {
@@ -170,10 +179,11 @@ func (s *server) updateUser(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
-	// With none given the user keeps the one it has.
+	// With none given the user keeps the one it has, which was only shown if it was
+	// good for something.
 	secret := ""
-	if in.NewSecret {
-		secret = (rand.Text() + rand.Text())[:40]
+	if in.NewSecret || !hadS3 && u.UsesS3() {
+		secret = client.NewSecret()
 	}
 	n, err := s.c.PutAccount(ctx, *u, secret, in.Password, fresh)
 	if err != nil {

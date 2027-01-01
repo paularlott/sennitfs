@@ -597,7 +597,7 @@ document.addEventListener('alpine:init', () => {
     // Chunks on their way between disks, and disks being emptied.
     movingText() {
       const b = this.status.balance;
-      const t = b.maintenance ? ['Maintenance: disks are not evened out until you end it.'] : [];
+      const t = b.maintenance ? ['Maintenance, until you end it: what is down gets no copies elsewhere, and no disks are evened out.'] : [];
       if (b.moving) t.push('Moving chunks to even out disks, about ' + this.bytes(b.left) + ' left.');
       for (const d of b.drains) {
         const what = d.server + (d.disk ? ' ' + d.disk : '');
@@ -672,8 +672,8 @@ document.addEventListener('alpine:init', () => {
       this.open({
         kind: 'maintenance', target: on, danger: false,
         title: on ? 'Begin maintenance?' : 'End maintenance?',
-        text: on ? 'Disks are not evened out until you end it. All else goes on: what is being drained is emptied, and a disk or server that stays down gets its copies made elsewhere.'
-          : 'Disks are evened out again where they differ much.',
+        text: on ? 'Until you end it, nothing is copied for a server or disk that is down, and no disks are evened out. Files are read and written as always, and what you drain is emptied. A disk that really fails meanwhile is not made up for either.'
+          : 'What is still down gets its copies made elsewhere, and disks are evened out again where they differ much.',
         ok: on ? 'Begin' : 'End',
       });
     },
@@ -1215,20 +1215,48 @@ document.addEventListener('alpine:init', () => {
     },
 
     access(u) {
-      if (u.admin) return 'S3 admin: all';
-      if (!u.grants.length) return 'No buckets';
-      return u.grants.map(g => (g.bucket === '*' ? 'all buckets' : g.bucket) + (g.write ? ' (read, write)' : ' (read)')).join(', ');
+      if (u.admin) return 'All, and makes buckets';
+      return this.grantsText(u.grants);
+    },
+
+    mounts(u) {
+      return u.admin ? 'All' : this.grantsText(u.mounts);
+    },
+
+    grantsText(l) {
+      return l.map(g => (g.bucket === '*' ? 'all buckets' : g.bucket) + (g.write ? ' (read, write)' : ' (read)')).join(', ') || '–';
+    },
+
+    // Without these the S3 keys, or a token, would be good for nothing.
+    usesS3(u) {
+      return u.admin || u.grants.length > 0;
+    },
+
+    usesToken(u) {
+      return u.admin || u.control || u.mounts.length > 0;
+    },
+
+    formUsesS3() {
+      const f = this.userForm;
+      return f.admin || f.rows.some(r => r.s3 !== 'none');
+    },
+
+    // The user has a token that this change would leave with nothing to do.
+    formEndsToken() {
+      const f = this.userForm;
+      return f.token !== '' && !f.admin && !f.control && !f.rows.some(r => r.mount !== 'none');
     },
 
     editUser(u) {
       this.error = this.notice = '';
-      const has = new Map((u ? u.grants : []).map(g => [g.bucket, g.write ? 'write' : 'read']));
+      const rights = (l) => new Map(l.map(g => [g.bucket, g.write ? 'write' : 'read']));
+      const s3 = rights(u ? u.grants : []), mount = rights(u ? u.mounts : []);
       const names = ['*'].concat((this.buckets || []).map(b => b.name));
-      for (const n of has.keys()) if (!names.includes(n)) names.push(n);
+      for (const n of [...s3.keys(), ...mount.keys()]) if (!names.includes(n)) names.push(n);
       this.userForm = {
         key: u ? u.key : '', was: u ? u.name : '', ui: u ? u.ui : '', had: u ? u.ui !== '' : false, password: '', newSecret: false, control: u ? u.control : false, token: u ? u.token : '', name: u ? u.name : '', admin: u ? u.admin : false,
         hadIds: !!(u && u.uid), uid: u && u.uid ? String(u.uid) : '', gids: u ? u.gids.join(', ') : '',
-        rows: names.map((n, i) => ({ bucket: n, id: 'grant-' + i, label: n === '*' ? 'All buckets' : n, access: has.get(n) || 'none' })),
+        rows: names.map((n, i) => ({ bucket: n, id: 'grant-' + i, label: n === '*' ? 'All buckets' : n, s3: s3.get(n) || 'none', mount: mount.get(n) || 'none' })),
       };
       this.openForm('user-dialog', 'u-name');
     },
@@ -1261,7 +1289,7 @@ document.addEventListener('alpine:init', () => {
 
     controlHint() {
       const f = this.userForm;
-      if (f.token === 'control' && !f.control) return 'Saving this revokes the token they have now.';
+      if (this.formEndsToken() || f.token === 'control' && !f.control) return 'Saving this revokes the token they have now.';
       if (f.token === 'mount' && f.control) return 'The token they have now stays as it is. Replace it to have this.';
       return 'The same as “Full access” in the web UI, with the sennit command.';
     },
@@ -1283,8 +1311,9 @@ document.addEventListener('alpine:init', () => {
       const uid = Number(f.uid) || 0;
       const gids = f.gids.split(/[\s,]+/).filter(Boolean).map(Number);
       const body = {
-        name: f.name, admin: f.admin, ui: f.ui, password: f.ui ? f.password : '', newSecret: f.newSecret, control: f.control, uid, gids: gids.length || !uid ? gids : [uid],
-        grants: f.rows.filter(r => r.access !== 'none').map(r => ({ bucket: r.bucket, write: r.access === 'write' })),
+        name: f.name, admin: f.admin, ui: f.ui, password: f.ui ? f.password : '', newSecret: f.newSecret && this.formUsesS3(), control: f.control, uid, gids: gids.length || !uid ? gids : [uid],
+        grants: f.rows.filter(r => r.s3 !== 'none').map(r => ({ bucket: r.bucket, write: r.s3 === 'write' })),
+        mounts: f.rows.filter(r => r.mount !== 'none').map(r => ({ bucket: r.bucket, write: r.mount === 'write' })),
       };
       let made = null;
       const ok = await this.submit(async () => {
@@ -1305,7 +1334,8 @@ document.addEventListener('alpine:init', () => {
       const had = u.token !== '';
       this.open({ kind: 'token', target: u.key, value: u.control, had, title: 'Token of ' + u.name, ok: had ? 'Replace' : 'Create',
         text: had ? u.name + ' has a token. If you replace or revoke it, everything that uses it stops working until it gets a new one.'
-          : 'With a token, a mount or an NFS server can use the buckets of ' + u.name + '. There is none yet.' });
+          : (u.admin || u.mounts.length ? 'With a token, a mount or an NFS server can use the buckets as ' + u.name + '. ' : '')
+            + (u.control ? 'With a token, the sennit command can manage the cluster as ' + u.name + '. ' : '') + 'No token exists.' });
     },
 
     asksToken() {

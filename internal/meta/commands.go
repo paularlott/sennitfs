@@ -509,7 +509,8 @@ type (
 		// Disk, by id or folder, to drain only that one.
 		Disk string `msgpack:"k,omitempty"`
 	}
-	// SetMaintenance stops evening out the disks, until it is over.
+	// SetMaintenance stops copying for what is down and evening out the disks,
+	// until it is over.
 	SetMaintenance struct {
 		On bool `msgpack:"o"`
 	}

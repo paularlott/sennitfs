@@ -181,7 +181,7 @@ part() { case " ${PARTS:-chunks one other small masters db cache} " in *" $1 "*)
 
 if part chunks "all chunk disks fill up"; then
 	cluster 1200 1200 1200
-	echo 0123456789abcdef0123456789abcdef >n/secret; s user create --write bkt --secret-file n/secret u >/dev/null; key=$(s user list | awk '$1 == "u" {print $2}')
+	echo 0123456789abcdef0123456789abcdef >n/secret; s user create --s3 bkt --mount bkt --secret-file n/secret u >/dev/null; key=$(s user list | awk '$1 == "u" {print $2}')
 	cat >n/s3.toml <<-T
 	name = "s3"
 	cluster_key_file = "key"

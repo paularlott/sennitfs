@@ -278,3 +278,4 @@ dialog::backdrop { background: rgb(12 18 28 / .62); backdrop-filter: blur(9px) s
 .counts { display: grid; gap: 8px 16px; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); padding: 4px 16px 0; }
 .counts dt { color: var(--dim); font-size: 12.5px; } .counts dd { font-size: 20px; font-weight: 650; }
 .facts { padding-bottom: 16px; } .facts dd { font-size: 16px; }
+.rights th, .rights td { padding: 6px 8px; } .rights tbody th { font-size: inherit; font-weight: inherit; color: inherit; } .rights tbody tr:last-child th { border-bottom: 0; } .rights select { width: 100%; }

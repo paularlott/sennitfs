@@ -113,10 +113,10 @@ To see a failover, find the active master with `status`, pause its process with 
    ```bash
    sennit status
    sennit bucket create photos
-   sennit user create anna --write photos
+   sennit user create anna --s3 photos
    ```
 
-   All of this can be done in the web UI too. **The cluster key stays with the servers.** People and programs have keys of their own: for S3 those that were printed, for a mount or an NFS server a [token](users.md) (`sennit user token anna`).
+   All of this can be done in the web UI too. **The cluster key stays with the servers.** People and programs have keys of their own: for S3 those that were printed, for mounts and NFS servers a [token](users.md): `sennit user access anna --s3 photos --mount photos`, then `sennit user token anna`.
 
 **With one machine nothing is there twice**, and `sennit status` and the web UI say so: if its disks are lost, all is lost. New buckets get one copy while all chunk servers are on one machine, and two after that. Use an address that other machines can reach from the start. To grow, start more machines with chunk servers, then [more masters](masters.md), and raise the copies: `sennit bucket set photos --copies 2`. The missing ones are made at once.
 

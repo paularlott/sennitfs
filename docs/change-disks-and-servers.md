@@ -10,21 +10,20 @@ All of it works while the cluster is used. The commands need [a key or a configu
 
 **Before and after each:** `sennit status` should say that no chunks have too few copies. Do one machine at a time.
 
-## Maintenance: no evening out meanwhile
+## Maintenance: no data is moved meanwhile
 
 ```bash
 sennit maintenance on       # or the button on the web UI's page Servers
 sennit maintenance off      # don't forget it
 ```
 
-Chunks then don't move to even out how full the disks are, for the whole cluster. That is all it does:
-
+- **Nothing is copied for what is down**, however long that takes, and no disks are evened out. That goes for the whole cluster.
 - **Files are read and written as always.** New chunks go to the servers and disks that are up.
-- **A drained disk or server is still emptied**, and a changed rule or tag still moves chunks.
-- **What is down for more than 5 minutes still gets new copies elsewhere**, so nothing stays unprotected. When it is back, the copies too many are removed, often those on it. To have a longer job without that copying, set `down_wait = "1h"` in `[master]` of all masters, restart them one after another, and set it back later.
-- **After `off`** chunks move to a new or repaired disk by themselves, if disks are more than 5 points apart. For less than that: `sennit server balance`.
+- **What you ask for is still done:** a drained disk or server is emptied, and after a changed rule or tag chunks move.
+- **A disk that really fails meanwhile isn't made up for either.** So end it once you are done: `sennit status` and the web UI say that it is on.
+- **After `off`** what is still down gets its copies made elsewhere, if it has been down for more than 5 minutes. Chunks move to a new or repaired disk by themselves, if disks are more than 5 points apart. For less than that: `sennit server balance`.
 
-For a restart or a few minutes of work it isn't needed: nothing moves while a chunk server is missing for less than 5 minutes.
+Without it, what is down for more than 5 minutes (`down_wait` in `[master]`) gets its copies made elsewhere, and when it is back the copies too many are removed, often those on it. So for a restart it isn't needed, and for longer work it saves copying everything twice.
 
 ## Add a disk
 
@@ -143,4 +142,4 @@ Chunks move to it by themselves once it is more than 5 points emptier than the a
 
 3. Start it, and tag its disks: they are new ones. Chunks move there by themselves.
 
-**The machine died, but its disks are fine:** put them in another one, mount them in the same folders, and start it with the old configuration, name and key. What is on them is used as before. That also works if `data` was lost. Do it within 5 minutes, and nothing is copied; later, the copies too many are removed.
+**The machine died, but its disks are fine:** put them in another one, mount them in the same folders, and start it with the old configuration, name and key. What is on them is used as before. That also works if `data` was lost. With [maintenance](#maintenance-no-data-is-moved-meanwhile) on, nothing is copied meanwhile.

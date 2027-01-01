@@ -101,7 +101,9 @@ type person struct {
 
 // opens says whether they may see what is in a bucket's files. Who may change
 // anything here could give themselves any right, so has all.
-func (p *person) opens(bucket string) bool { return p.write || p.user.May(bucket, false) }
+func (p *person) opens(bucket string) bool {
+	return p.write || p.user.May(bucket, false) || p.user.MayMount(bucket)
+}
 
 // who is whom files take them for. Who may only look isn't root to files, admin
 // over S3 or not.

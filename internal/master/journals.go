@@ -44,11 +44,11 @@ func (t *term) newKeeper() *journal.Keeper {
 	return &journal.Keeper{State: t.m.state, Servers: journalServers{t}, Log: t.log, Choose: t.journalPlace, Do: t.m.own, Client: t.m.client,
 		Gone: func(id string) bool {
 			p, err := t.places()
-			return err == nil && (p.servers[id] == nil || p.servers[id].where == gone)
+			return err == nil && t.missed(p.servers[id])
 		},
 		Leave: func(id string) bool {
 			p, err := t.places()
-			return err == nil && (p.servers[id] == nil || p.servers[id].where == gone || p.servers[id].Draining)
+			return err == nil && (t.missed(p.servers[id]) || p.servers[id].Draining)
 		}}
 }
 

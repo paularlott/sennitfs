@@ -362,7 +362,11 @@ func (c *Client) Balance(ctx context.Context, on bool) error {
 	return err
 }
 
-// Maintenance stops evening out the disks, until it is over.
+// NewSecret makes up an S3 secret key.
+func NewSecret() string { return random(40) }
+
+// Maintenance stops copying for what is down and evening out the disks, until it
+// is over.
 func (c *Client) Maintenance(ctx context.Context, on bool) error {
 	return c.Do(ctx, "maintenance", &meta.SetMaintenance{On: on}, nil)
 }

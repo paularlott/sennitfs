@@ -396,7 +396,7 @@ func TestToken(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	n, err := root.PutAccount(ctx, meta.User{Name: "ann", UI: meta.UIRead, Grants: []meta.Grant{{Bucket: "mine", Write: true}, {Bucket: "readonly"}}}, "", "", true)
+	n, err := root.PutAccount(ctx, meta.User{Name: "ann", UI: meta.UIRead, Mounts: []meta.Grant{{Bucket: "mine", Write: true}, {Bucket: "readonly"}}}, "", "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +460,7 @@ func TestToken(t *testing.T) {
 	refused(c)
 	change := func(admin bool, g ...meta.Grant) {
 		t.Helper()
-		u.Admin, u.Grants = admin, g
+		u.Admin, u.Mounts = admin, g
 		if _, err := root.PutUser(ctx, u, ""); err != nil {
 			t.Fatal(err)
 		}
@@ -469,7 +469,7 @@ func TestToken(t *testing.T) {
 		"nothing write read":      func() { change(false, meta.Grant{Bucket: "readonly", Write: true}, meta.Grant{Bucket: "other"}) },
 		"read write read":         func() { change(false, meta.Grant{Bucket: "readonly", Write: true}, meta.Grant{Bucket: "*"}) },
 		"write write write":       func() { change(false, meta.Grant{Bucket: "*", Write: true}) },
-		"nothing nothing nothing": func() { change(false) },
+		"nothing nothing nothing": func() { change(false, meta.Grant{Bucket: "nowhere"}) },
 	} {
 		if fn(); all(c) != want {
 			t.Errorf("%s, want %s", all(c), want)

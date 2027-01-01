@@ -20,7 +20,7 @@ import (
 var userCommand = &cli.Command{
 	Name:        "user",
 	Usage:       "Manage users: their S3 keys, web UI access and tokens",
-	Description: "One user is one person or program. It has S3 keys, the buckets it may use, and if wanted access to the web UI and a token to mount its buckets with. USER is the name, or the access key if several have that name.",
+	Description: "One user is one person or program. It has the buckets it may use over S3, with the S3 keys, and those for mounts and NFS servers, with a token, and if wanted access to the web UI. USER is the name, or the access key if several have that name.",
 	Commands: []*cli.Command{
 		{
 			Name: "list", Usage: "List users, without their secrets",
@@ -29,9 +29,9 @@ var userCommand = &cli.Command{
 				if err != nil {
 					return err
 				}
-				fmt.Fprintln(w, "NAME\tACCESS KEY\tUID:GIDS\tWEB UI\tTOKEN\tACCESS")
+				fmt.Fprintln(w, "NAME\tACCESS KEY\tUID:GIDS\tWEB UI\tTOKEN\tS3\tMOUNTS AND NFS")
 				for _, u := range l {
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", u.Name, u.Key, ids(u), cmp.Or(u.UI, "-"), cmp.Or(u.Token, "-"), can(u))
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", u.Name, u.Key, ids(u), cmp.Or(u.UI, "-"), cmp.Or(u.Token, "-"), can(u, u.Grants), can(u, u.Mounts))
 				}
 				return nil
 			}),
@@ -60,13 +60,14 @@ var userCommand = &cli.Command{
 					return err
 				}
 				fmt.Fprintf(w, "access key\t%s\n", n.User.Key)
-				if secret == "" {
+				show := secret == "" && n.User.UsesS3()
+				if show {
 					fmt.Fprintf(w, "secret key\t%s\n", n.Secret)
 				}
 				if password == "" && n.Password != "" {
 					fmt.Fprintf(w, "web UI password\t%s\n", n.Password)
 				}
-				if secret == "" || password == "" && n.Password != "" {
+				if show || password == "" && n.Password != "" {
 					fmt.Fprintln(w, "This can't be shown again.")
 				}
 				return nil
@@ -74,7 +75,7 @@ var userCommand = &cli.Command{
 		},
 		{
 			Name: "access", Usage: "Change what a user may do",
-			Description: "The flags say all that the user may do from now on, in S3, with the token and in the web UI. What isn't given is taken away, but for --uid and --gid, which stay unless given.",
+			Description: "The flags say all that the user may do from now on, over S3, with mounts and NFS and in the web UI. What isn't given is taken away, but for --uid and --gid, which stay unless given.",
 			Arguments:   []cli.Argument{arg("user", "the user")},
 			Flags:       append(access(), passwordFile()),
 			Run: ask(func(ctx context.Context, cmd *cli.Command, c *client.Client, w *tabwriter.Writer) error {
@@ -82,7 +83,7 @@ var userCommand = &cli.Command{
 				if err != nil {
 					return err
 				}
-				fresh := u.UI == ""
+				fresh, hadS3, secret := u.UI == "", u.UsesS3(), ""
 				if err := setAccess(cmd, u); err != nil {
 					return err
 				}
@@ -90,7 +91,10 @@ var userCommand = &cli.Command{
 				if err != nil {
 					return err
 				}
-				return putPassword(ctx, c, w, u, password, fresh)
+				if !hadS3 && u.UsesS3() {
+					secret = client.NewSecret() // nobody was shown the one there is
+				}
+				return putPassword(ctx, c, w, u, secret, password, fresh)
 			}),
 		},
 		{
@@ -110,12 +114,12 @@ var userCommand = &cli.Command{
 				if err != nil {
 					return err
 				}
-				return putPassword(ctx, c, w, u, password, true)
+				return putPassword(ctx, c, w, u, "", password, true)
 			}),
 		},
 		{
 			Name: "token", Usage: "Make a user's token, to mount their buckets with",
-			Description: "The file is a key_file for \"sennit mount\" and for NFS servers. It gives access to the user's buckets, for reading only where the user may only read, and follows every change of that. A user has one token: a new one ends the one before.",
+			Description: "The file is a key_file for \"sennit mount\" and for NFS servers. It gives access to the buckets of --mount, for reading only where that says so, and follows every change of them. A user has one token: a new one ends the one before.",
 			Arguments:   []cli.Argument{arg("user", "the user")},
 			Flags: []cli.Flag{
 				&cli.StringFlag{Name: "out", Usage: "file to write, which can't be there yet; - shows the token instead", DefaultText: "ACCESSKEY.token"},
@@ -166,9 +170,9 @@ var userCommand = &cli.Command{
 
 func access() []cli.Flag {
 	return []cli.Flag{
-		&cli.BoolFlag{Name: "admin", Usage: "may use all buckets, and make and delete them over S3"},
-		&cli.StringFlag{Name: "read", Usage: "buckets to read, by comma; \"*\" for all"},
-		&cli.StringFlag{Name: "write", Usage: "buckets to read and write, by comma; \"*\" for all"},
+		&cli.BoolFlag{Name: "admin", Usage: "may use all buckets, over S3 and with mounts and NFS, and make and delete them over S3"},
+		&cli.StringSliceFlag{Name: "s3", Usage: "buckets to use over S3, by comma; NAME:ro for reading only, \"*\" for all"},
+		&cli.StringSliceFlag{Name: "mount", Usage: "buckets to use with mounts and NFS servers, by comma; NAME:ro for reading only, \"*\" for all. That needs a token"},
 		&cli.BoolFlag{Name: "control", Usage: "manage the cluster with this command: their token then does for all of it, as much as --ui write. It counts from the next token on, and taking it away ends the token"},
 		&cli.StringFlag{Name: "ui", Usage: "web UI: read for looking only, write for everything there; none unless given"},
 		&cli.StringFlag{Name: "uid", Usage: "uid in buckets with POSIX permissions: S3 and the web UI go by it there, and it owns what they make; 0 for none"},
@@ -219,7 +223,14 @@ func ids(u *meta.User) string {
 }
 
 func setAccess(cmd *cli.Command, u *meta.User) error {
-	u.Admin, u.Grants, u.UI, u.Control = cmd.GetBool("admin"), grants(cmd), cmd.GetString("ui"), cmd.GetBool("control")
+	var err error
+	if u.Grants, err = grantsIn(cmd, "s3"); err != nil {
+		return err
+	}
+	if u.Mounts, err = grantsIn(cmd, "mount"); err != nil {
+		return err
+	}
+	u.Admin, u.UI, u.Control = cmd.GetBool("admin"), cmd.GetString("ui"), cmd.GetBool("control")
 	switch u.UI {
 	case "none":
 		u.UI = ""
@@ -259,8 +270,11 @@ func secretIn(cmd *cli.Command, flag string) (string, error) {
 	return s, nil
 }
 
-func putPassword(ctx context.Context, c *client.Client, w *tabwriter.Writer, u *meta.User, password string, fresh bool) error {
-	n, err := c.PutAccount(ctx, *u, "", password, fresh)
+func putPassword(ctx context.Context, c *client.Client, w *tabwriter.Writer, u *meta.User, secret, password string, fresh bool) error {
+	n, err := c.PutAccount(ctx, *u, secret, password, fresh)
+	if err == nil && secret != "" {
+		fmt.Fprintf(w, "access key\t%s\nsecret key\t%s\nThis can't be shown again.\n", u.Key, secret)
+	}
 	if err == nil && password == "" && n.Password != "" {
 		fmt.Fprintf(w, "web UI password\t%s\nThis can't be shown again.\n", n.Password)
 	}
@@ -291,29 +305,10 @@ func findUser(ctx context.Context, c *client.Client, cmd *cli.Command) (*meta.Us
 	return found, err
 }
 
-func grants(cmd *cli.Command) (l []meta.Grant) {
-	comma := func(r rune) bool { return r == ',' }
-	for _, b := range strings.FieldsFunc(cmd.GetString("read"), comma) {
-		l = append(l, meta.Grant{Bucket: b})
-	}
-	for _, b := range strings.FieldsFunc(cmd.GetString("write"), comma) {
-		l = append(l, meta.Grant{Bucket: b, Write: true})
-	}
-	return l
-}
-
-// can says what a user may do.
-func can(u *meta.User) string {
+// can says which buckets a user has in one way.
+func can(u *meta.User, l []meta.Grant) string {
 	if u.Admin {
-		return "admin"
+		return "all"
 	}
-	var l []string
-	for _, g := range u.Grants {
-		if g.Write {
-			l = append(l, g.Bucket+" (write)")
-		} else {
-			l = append(l, g.Bucket+" (read)")
-		}
-	}
-	return strings.Join(l, ", ")
+	return cmp.Or(grantText(l), "-")
 }

@@ -6,6 +6,7 @@ package meta
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/paularlott/sennitfs/internal/chunkstore"
 )
@@ -283,7 +284,9 @@ type User struct {
 	Key    string  `msgpack:"k"` // access key
 	Secret []byte  `msgpack:"s"` // encrypted
 	Admin  bool    `msgpack:"a"` // may do anything, and make and delete buckets
-	Grants []Grant `msgpack:"r"`
+	Grants []Grant `msgpack:"r"` // over S3
+	// Mounts are the buckets that their token is for, with mounts and NFS servers.
+	Mounts []Grant `msgpack:"mg,omitempty"`
 
 	// UID and GIDs are who they are to files, see Who. Neither is needed.
 	UID  uint32   `msgpack:"id,omitempty"`
@@ -313,18 +316,21 @@ const (
 	TokenControl = "control"
 )
 
-// May says whether the user can read or write a bucket.
+// May says whether the user can read or write a bucket over S3.
 func (u *User) May(bucket string, write bool) bool {
-	if u.Admin {
-		return true
-	}
-	for _, g := range u.Grants {
-		if (g.Bucket == bucket || g.Bucket == "*") && (g.Write || !write) {
-			return true
-		}
-	}
-	return false
+	return u.Admin || slices.ContainsFunc(u.Grants, func(g Grant) bool { return g.on(bucket) && (g.Write || !write) })
 }
+
+// MayMount says whether the user can read a bucket with a token.
+func (u *User) MayMount(bucket string) bool {
+	return u.Admin || slices.ContainsFunc(u.Mounts, func(g Grant) bool { return g.on(bucket) })
+}
+
+// UsesS3 says whether the S3 keys are good for anything.
+func (u *User) UsesS3() bool { return u.Admin || len(u.Grants) > 0 }
+
+// UsesToken says whether a token would be good for anything.
+func (u *User) UsesToken() bool { return u.Admin || u.Control || len(u.Mounts) > 0 }
 
 // Session is one run of an S3, NFS or UI server.
 type Session struct {
@@ -421,8 +427,8 @@ type Info struct {
 	Level int `msgpack:"lv,omitempty"`
 	// LastVersion is the last id that was given to a version of an object.
 	LastVersion uint64 `msgpack:"xv,omitempty"`
-	// Maintenance: disks aren't evened out. All else goes on, new copies for
-	// what is down too.
+	// Maintenance: disks aren't evened out, and no copies are made for servers and
+	// disks that are down.
 	Maintenance bool `msgpack:"mt,omitempty"`
 }
 

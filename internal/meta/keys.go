@@ -58,9 +58,9 @@ func (t *tx) follow(k *Key) bool {
 	if !ok {
 		return false
 	}
-	k.Limited, k.Grants = !u.Admin && !slices.Contains(u.Grants, Grant{"*", true}), nil
+	k.Limited, k.Grants = !u.Admin && !slices.Contains(u.Mounts, Grant{"*", true}), nil
 	if k.Limited {
-		k.Grants = u.Grants
+		k.Grants = u.Mounts
 	}
 	return true
 }
@@ -76,6 +76,9 @@ func (s *State) TokenKey(user string) (Key, error) {
 		u, ok := v.User(user)
 		if !ok {
 			return errf(NoEntry, "user %s", user)
+		}
+		if !u.UsesToken() {
+			return errf(Invalid, "%s has nothing to use a token for: no bucket to mount, and no control of the cluster", u.Name)
 		}
 		if u.Control {
 			k.Roles = append(k.Roles, "admin")
@@ -200,7 +203,7 @@ func putKey(t *tx, r *PutKey) (any, *Error) {
 		if !ok {
 			return nil, errf(NoEntry, "user %s", r.Key.User)
 		}
-		if r.Key.controls() && !u.Control {
+		if r.Key.controls() && !u.Control || !u.UsesToken() {
 			return nil, errf(Changed, "user %s was changed meanwhile", u.Name)
 		}
 	}

@@ -87,16 +87,21 @@ func buckets() []cli.Flag {
 }
 
 // bucketGrants reads --bucket.
-func bucketGrants(cmd *cli.Command) (l []meta.Grant, err error) {
-	for _, b := range cmd.GetStringSlice("bucket") {
-		name, how, ok := strings.Cut(b, ":")
-		if name == "" || ok && how != "ro" && how != "rw" {
-			return nil, fmt.Errorf("--bucket %q: it is NAME or NAME:ro", b)
+func bucketGrants(cmd *cli.Command) ([]meta.Grant, error) { return grantsIn(cmd, "bucket") }
+
+// grantsIn reads a flag with buckets: NAME, or NAME:ro for reading only.
+func grantsIn(cmd *cli.Command, flag string) (l []meta.Grant, err error) {
+	for _, v := range cmd.GetStringSlice(flag) {
+		for _, b := range strings.Split(v, ",") {
+			name, how, ok := strings.Cut(strings.TrimSpace(b), ":")
+			if name == "" || ok && how != "ro" && how != "rw" {
+				return nil, fmt.Errorf("--%s %q: it is NAME or NAME:ro", flag, b)
+			}
+			l = append(l, meta.Grant{Bucket: name, Write: how != "ro"})
 		}
-		l = append(l, meta.Grant{Bucket: name, Write: how != "ro"})
 	}
-	if cmd.HasFlag("bucket") && len(l) == 0 {
-		return nil, errors.New("--bucket needs a name")
+	if cmd.HasFlag(flag) && len(l) == 0 {
+		return nil, fmt.Errorf("--%s needs a name", flag)
 	}
 	return l, nil
 }
@@ -198,8 +203,12 @@ func within(k *meta.Key) string {
 	if !k.Limited {
 		return "all"
 	}
+	return grantText(k.Grants)
+}
+
+func grantText(grants []meta.Grant) string {
 	var l []string
-	for _, g := range k.Grants {
+	for _, g := range grants {
 		if g.Write {
 			l = append(l, g.Bucket)
 		} else {

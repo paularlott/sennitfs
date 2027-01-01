@@ -12,7 +12,7 @@ By themselves chunks only move once a disk is 5 points from the average. `server
 
 `drain` asks first; `--yes` skips that, for scripts. In `[master]`: `balance_percent` (5) is how far from the average a disk may be before chunks move, `balance_mbps` (50) how fast they move, and `no_balance = true` switches it off.
 
-**To add, remove or replace a disk or a chunk server**, step by step, and to stop evening out while you work: [how to](change-disks-and-servers.md).
+**To add, remove or replace a disk or a chunk server**, step by step, and to have no data moved while you work: [how to](change-disks-and-servers.md).
 
 ## When it is full
 
@@ -33,7 +33,7 @@ A cluster is full when fewer servers have room than a chunk needs to be written 
 
 ## When something breaks
 
-- **A chunk server is down:** reading and writing go on. After 5 minutes (`down_wait` in `[master]`) its chunks get new copies elsewhere. If it comes back, copies too many are removed later.
+- **A chunk server is down:** reading and writing go on. After 5 minutes (`down_wait` in `[master]`) its chunks get new copies elsewhere, unless the cluster is in [maintenance](change-disks-and-servers.md#maintenance-no-data-is-moved-meanwhile). If it comes back, copies too many are removed later.
 - **A disk died:** the same. [How to replace it](change-disks-and-servers.md#replace-a-disk).
 - **All machines lost power:** the cluster starts by itself once every master is back. If one never will be, start the others once with `--trust-master-data`.
 - **A master:** see [masters](masters.md). **All of them:** see [backup](backup.md).

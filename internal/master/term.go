@@ -230,19 +230,28 @@ type server struct {
 	free     uint64
 	total    uint64 // of the disk with that
 	second   string // see wire.Hello
+	// maintained: what is away is so on purpose, however long.
+	maintained bool
+}
+
+// missed says whether a server was away for longer than the wait, also if that
+// is for maintenance: saving what was written doesn't wait for it.
+func (t *term) missed(s *server) bool {
+	return s == nil || s.where == gone || s.where == away && time.Since(s.since) > t.m.cfg.Timing.DownWait
 }
 
 func (t *term) places() (*place, error) {
 	p := &place{servers: map[string]*server{}, least: margin}
 	var list []*meta.Server
-	if err := t.view(func(v *meta.View) error { list = v.Servers(); return nil }); err != nil {
+	var maintained bool
+	if err := t.view(func(v *meta.View) error { list, maintained = v.Servers(), v.Info().Maintenance; return nil }); err != nil {
 		return nil, err
 	}
 	now := time.Now()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, s := range list {
-		x := &server{Server: *s, since: t.begun, disks: map[string]meta.DiskStatus{}}
+		x := &server{Server: *s, since: t.begun, disks: map[string]meta.DiskStatus{}, maintained: maintained}
 		if l := t.live[s.ID]; l != nil {
 			x.since, x.checked, x.instance, x.second = l.seen, l.checked, l.hello.Instance, l.hello.Second
 			for _, d := range l.hello.Disks {
@@ -261,7 +270,7 @@ func (t *term) places() (*place, error) {
 			x.where = away
 		}
 		switch d := now.Sub(x.since); {
-		case d > t.m.cfg.Timing.DownWait:
+		case d > t.m.cfg.Timing.DownWait && !maintained:
 			x.where = gone
 		case d > t.m.cfg.Timing.Up:
 			x.where = away

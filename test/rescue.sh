@@ -37,7 +37,7 @@ ready 4
 export RCLONE_CONFIG=/dev/null RCLONE_CONFIG_S_TYPE=s3 RCLONE_CONFIG_S_PROVIDER=Other RCLONE_CONFIG_S_ENDPOINT=http://127.0.0.1:7790 \
 	RCLONE_CONFIG_S_ACCESS_KEY_ID=$AWS_ACCESS_KEY_ID RCLONE_CONFIG_S_SECRET_ACCESS_KEY=$AWS_SECRET_ACCESS_KEY
 mounted() { mkdir -p $1; /t/sennit mount --config dev/m1.toml $1 2>>mount.log & for i in $(seq 100); do grep -q " $1 fuse" /proc/mounts && return; sleep 0.1; done; echo "FAIL no mount"; exit 1; }
-s bucket create --copies 3 three; s user create --read demo bob >/dev/null
+s bucket create --copies 3 three; s user create --s3 demo:ro --mount demo:ro bob >/dev/null
 mounted /a
 
 cat >make.py <<'P'

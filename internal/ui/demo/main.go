@@ -262,9 +262,9 @@ func seed(ctx context.Context, cl *client.Client) error {
 	}
 	users := []meta.User{
 		{Name: "admin", Admin: true},
-		{Name: "backup job", UID: 1000, GIDs: []uint32{1000, 50}, Grants: []meta.Grant{{Bucket: "backups", Write: true}}},
+		{Name: "backup job", UID: 1000, GIDs: []uint32{1000, 50}, Grants: []meta.Grant{{Bucket: "backups", Write: true}}, Mounts: []meta.Grant{{Bucket: "backups"}, {Bucket: "media", Write: true}}},
 		{Name: "viewer", UID: 1001, GIDs: []uint32{1001}, UI: meta.UIRead, Grants: []meta.Grant{{Bucket: "media"}}},
-		{Name: "media player", Grants: []meta.Grant{{Bucket: "media"}, {Bucket: "scratch", Write: true}}},
+		{Name: "media player", Mounts: []meta.Grant{{Bucket: "media"}, {Bucket: "scratch", Write: true}}},
 	}
 	for _, u := range users {
 		if _, err := cl.PutAccount(ctx, u, "", map[string]string{"viewer": "only looking"}[u.Name], false); err != nil {

@@ -468,18 +468,19 @@
       <p class="empty" x-show="users && !users.length">There are no users yet. Make one to use S3 or a mount.</p>
       <template x-if="users && users.length">
         <table class="tbl stacks people">
-          <thead><tr><th scope="col">Name</th><th scope="col">Access key</th><th scope="col">Buckets</th><th scope="col">Web UI</th><th scope="col">Token</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+          <thead><tr><th scope="col">Name</th><th scope="col">Access key</th><th scope="col">S3</th><th scope="col">Mounts and NFS</th><th scope="col">Web UI</th><th scope="col">Token</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
           <tbody>
             <template x-for="u in users" :key="u.key">
               <tr>
                 <td data-label="Name"><span class="strong name" x-text="u.name"></span><span class="hint nowrap" x-show="u.uid" x-text="idsText(u)"></span></td>
-                <td data-label="Access key" class="mono nowrap" x-text="u.key"></td>
-                <td data-label="Buckets" x-text="access(u)"></td>
+                <td data-label="Access key" class="mono nowrap" x-text="usesS3(u) ? u.key : '–'"></td>
+                <td data-label="S3" x-text="access(u)"></td>
+                <td data-label="Mounts and NFS" x-text="mounts(u)"></td>
                 <td data-label="Web UI" x-text="uiText(u)"></td>
                 <td data-label="Token" x-text="tokenText(u)"></td>
                 <td class="actions">
                   <button class="btn" type="button" @click="editUser(u)" :aria-label="'Edit ' + u.name">Edit</button>
-                  <button class="btn" type="button" @click="askToken(u)" :aria-label="'Token of ' + u.name">Token</button>
+                  <button class="btn" type="button" x-show="usesToken(u)" @click="askToken(u)" :aria-label="'Token of ' + u.name">Token</button>
                   <button class="btn btn-danger" type="button" @click="askDeleteUser(u)" :aria-label="'Delete ' + u.name">Delete</button>
                 </td>
               </tr>
@@ -626,26 +627,34 @@
         <input type="password" maxlength="1000" autocomplete="new-password" :placeholder="passwordHint()" x-model="userForm.password">
       </label>
     </div>
-    <label class="row"><input type="checkbox" x-model="userForm.admin"> S3 admin: all buckets, and may make and delete them over S3</label>
+    <label class="row"><input type="checkbox" x-model="userForm.admin"> All buckets, over S3 and with mounts and NFS, and may make and delete them over S3</label>
     <fieldset x-show="!userForm.admin">
-      <legend class="strong gap">Buckets, over S3 and with their token</legend>
-      <div class="grid2">
-        <template x-for="r in userForm.rows" :key="r.id">
-          <div class="row">
-            <label class="any grow" :for="r.id" x-text="r.label"></label>
-            <select class="short" :id="r.id" x-model="r.access">
-              <option value="none">No access</option>
-              <option value="read">Read</option>
-              <option value="write">Read and write</option>
-            </select>
-          </div>
-        </template>
-      </div>
+      <legend class="strong gap">Buckets</legend>
+      <table class="tbl rights">
+        <thead><tr><th scope="col">Bucket</th><th scope="col">S3</th><th scope="col">Mounts and NFS</th></tr></thead>
+        <tbody>
+          <template x-for="r in userForm.rows" :key="r.id">
+            <tr>
+              <th scope="row" class="any" x-text="r.label"></th>
+              <td><select :id="r.id" :aria-label="r.label + ' over S3'" x-model="r.s3">
+                <option value="none">No access</option>
+                <option value="read">Read</option>
+                <option value="write">Read and write</option>
+              </select></td>
+              <td><select :aria-label="r.label + ' with mounts and NFS'" x-model="r.mount">
+                <option value="none">No access</option>
+                <option value="read">Read</option>
+                <option value="write">Read and write</option>
+              </select></td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+      <p class="hint">S3 programs sign in with the access key and the secret key. Mounts and NFS servers use a token, which is made with the button Token once the user is saved.</p>
     </fieldset>
     <label class="row"><input type="checkbox" aria-describedby="u-control" x-model="userForm.control"> Command line: manage the cluster with their token</label>
     <p class="hint" id="u-control" x-text="controlHint()"></p>
-    <label class="row" x-show="userForm.key"><input type="checkbox" aria-describedby="u-secret" x-model="userForm.newSecret"> Make a new S3 secret key. The one before stops working</label>
-    <p class="hint" id="u-secret" x-show="userForm.key">S3 programs sign in with the access key and this secret key. Mounts, NFS servers and the command line use the token instead, which stays as it is.</p>
+    <label class="row" x-show="userForm.key && formUsesS3()"><input type="checkbox" x-model="userForm.newSecret"> Make a new S3 secret key. The one before stops working</label>
     <details :open="hasIds()" @invalid.capture="showInvalid">
       <summary>User and group ids</summary>
       <div class="stack gap-top">

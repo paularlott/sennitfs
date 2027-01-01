@@ -332,7 +332,7 @@ func TestPasswordsAndTokens(t *testing.T) {
 	tokens := map[string]bool{}
 	for _, control := range []string{"false", "true"} {
 		made.Token = ""
-		r.ok("PATCH", "/api/users/"+made.Key, `{"name":"ann","ui":"read","grants":[{"bucket":"mine","write":true}],"control":`+control+`}`, nil)
+		r.ok("PATCH", "/api/users/"+made.Key, `{"name":"ann","ui":"read","mounts":[{"bucket":"mine","write":true}],"control":`+control+`}`, nil)
 		r.ok("POST", "/api/users/"+made.Key+"/token", "", &made)
 		p, err := wire.ParsePartKey([]byte(made.Token + "\n"))
 		if err != nil || !p.Is(wire.RoleMount) || !p.Is(wire.RoleNFS) || p.Is(wire.RoleAdmin) != (control == "true") {
@@ -959,6 +959,49 @@ func TestListingPages(t *testing.T) {
 	if len(b.Entries) != 1 || b.Next != "" || b.Entries[0].Name != "f1500" {
 		t.Fatalf("%+v", b)
 	}
+}
+
+// Access over S3 and with mounts are two things, and each key is only there for
+// who has a use for it.
+func TestS3AndMounts(t *testing.T) {
+	r := newRig(t).login()
+	var s3, mounts map[string]string
+	r.ok("POST", "/api/users", `{"name":"ann","grants":[{"bucket":"mine","write":true}]}`, &s3)
+	if s3["secret"] == "" {
+		t.Error("no secret for S3")
+	}
+	if msg := r.refused(400, "POST", "/api/users/"+s3["key"]+"/token", ""); !strings.Contains(msg, "nothing to use a token for") {
+		t.Error(msg)
+	}
+	r.ok("POST", "/api/users", `{"name":"bob","mounts":[{"bucket":"mine"}]}`, &mounts)
+	if mounts["secret"] != "" {
+		t.Error("a secret without S3")
+	}
+	r.ok("POST", "/api/users/"+mounts["key"]+"/token", "", nil)
+	r.cluster.State.View(func(v *meta.View) error {
+		for key, want := range map[string][2]bool{s3["key"]: {true, false}, mounts["key"]: {false, true}} {
+			u, ok := v.User(key)
+			if !ok || u.May("mine", false) != want[0] || u.MayMount("mine") != want[1] {
+				t.Errorf("%+v", u)
+			}
+		}
+		return nil
+	})
+	if len(r.cluster.State.Keys().IDs) != 1 {
+		t.Error("no token")
+	}
+	// The token goes with the last use for it.
+	for n, want := range []bool{true, false} { // the secret is shown with the first access over S3
+		var now struct{ Secret string }
+		r.ok("PATCH", "/api/users/"+mounts["key"], `{"name":"bob","grants":[{"bucket":"mine"}]}`, &now)
+		if (now.Secret != "") != want {
+			t.Error("the secret", n, now.Secret != "")
+		}
+	}
+	if len(r.cluster.State.Keys().IDs) != 0 {
+		t.Error("the token is still there")
+	}
+	r.refused(400, "POST", "/api/users", `{"name":"a","mounts":[{"bucket":"x"},{"bucket":"x"}]}`)
 }
 
 func TestUsers(t *testing.T) {

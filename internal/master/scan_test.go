@@ -149,3 +149,55 @@ func TestDeletedBucketIsLeftAlone(t *testing.T) {
 		t.Error("read or taken away:", r.condemned(), r.ordered)
 	}
 }
+
+// In maintenance nothing is copied for what is down, however long that is, and
+// once it is over that is made up for. What was written is saved without it.
+func TestMaintenance(t *testing.T) {
+	for what, down := range map[string]func(r *rig){
+		"a server": func(r *rig) { r.term.live["s1"].seen = time.Now().Add(-time.Hour) },
+		"a disk": func(r *rig) {
+			r.term.live["s1"].hello.Disks = []meta.DiskStatus{{ID: "s1-d0", Path: "/s1-d0", Error: "pulled out"}}
+			r.term.m.cfg.Timing.DownWait = 250 * time.Millisecond
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			r := newRig(t, 2, 1, 1, 1)
+			h := r.write(20, d1, d2)
+			round := func() {
+				t.Helper()
+				for id, l := range r.term.live {
+					if what == "a disk" || id != "s1" {
+						l.seen = time.Now()
+					}
+				}
+				if err := r.term.round(); err != nil {
+					t.Fatal(err)
+				}
+				r.term.wg.Wait()
+				time.Sleep(300 * time.Millisecond)
+			}
+			r.must("maintenance", &meta.SetMaintenance{On: true})
+			down(r)
+			for range 3 {
+				round()
+			}
+			if n := r.count(h); r.pulls != 0 || n[d3] != 0 {
+				t.Error("copied in maintenance:", r.pulls, n)
+			}
+			p, err := r.term.places()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s := p.servers["s1"]; what == "a server" && (s.where != away || !r.term.missed(s)) {
+				t.Error("saving waits for it", s.where)
+			}
+			r.must("maintenance", &meta.SetMaintenance{})
+			for range 3 {
+				round()
+			}
+			if n := r.count(h); n[d3] != 20 {
+				t.Error("not made up for:", n)
+			}
+		})
+	}
+}

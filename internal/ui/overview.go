@@ -249,6 +249,9 @@ func summarise(st *meta.Status) *overview {
 			o.NewKey = append(o.NewKey, "all have it, so the old one can go: sennit key rotate --finish")
 		}
 	}
+	if st.Info.Maintenance {
+		say(&warns, "", "Maintenance: what is down gets no copies elsewhere, and no disks are evened out.")
+	}
 	for _, m := range st.Members {
 		// Masters and chunk servers have lists of their own.
 		if !slices.ContainsFunc(strings.Split(m.Role, ","), func(r string) bool { return r != "master" && r != "chunks" }) {

@@ -117,7 +117,7 @@ func (t *term) settled() (*place, bool) {
 		return nil, false
 	}
 	for _, s := range p.servers {
-		if !s.Draining && (s.where == away || s.where == up && !s.checked) {
+		if !s.Draining && (s.where == away && !t.missed(s) || s.where == up && !s.checked) {
 			return nil, false
 		}
 	}

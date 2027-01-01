@@ -594,7 +594,7 @@ func (m *Master) command(ctx context.Context, c *meta.Command) (rep *meta.Reply,
 			t.wrote(s.ID, wire.Host(ctx))
 		}
 	}
-	if err == nil && r.Err == nil && (c.Op == "server-drain" || c.Op == "bucket-update" || c.Op == "server-tag") {
+	if err == nil && r.Err == nil && (c.Op == "server-drain" || c.Op == "bucket-update" || c.Op == "server-tag" || c.Op == "maintenance") {
 		t.scanSoon()
 	}
 	if err == nil && r.Err == nil && c.Op == "promote" {

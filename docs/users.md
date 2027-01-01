@@ -1,32 +1,38 @@
 # Users
 
-A user is one person or program, with all that they may do in one place, and keys of their own for S3, mounts and NFS servers. The servers of the cluster have [other keys](keys.md).
+A user is one person or program, with all that they may do in one place. The servers of the cluster have [other keys](keys.md).
 
 ```bash
-sennit user create anna --write photos --read music --ui read
-sennit user token anna                       # writes ACCESSKEY.token
-sennit user access anna --write photos       # from now on this and nothing else
+sennit user create anna --s3 photos,music:ro     # S3: writes photos, reads music
+sennit user create backup --mount photos:ro      # mounts and NFS: reads photos
+sennit user token backup                         # writes ACCESSKEY.token
+sennit user access anna --s3 photos              # from now on this and nothing else
 ```
 
-| What | How it is set | What it does |
+| What | How it is set | What they use for it |
 | --- | --- | --- |
-| Buckets | `--read`, `--write`, `--admin` | Which ones the user can read, or read and write, over S3 and with the token. None unless given. `--admin` is all, and making and deleting them over S3 |
-| Web UI | `--ui read` or `--ui write` | `read` sees the state of the cluster and all buckets, and opens files only in the user's own. It changes nothing. `write` may do everything there, also give rights. None unless given |
-| Token | `sennit user token` | Their key for `sennit mount` and NFS servers, for the user's buckets. In the web UI, Token creates it, and later replaces or revokes it |
-| Command line | `--control` | With their token they can manage the whole cluster with `sennit`, as much as `--ui write` can in the web UI. A token has it if it was made after this was given. Taking it away ends the token |
+| Buckets over S3 | `--s3` | Access key and secret key |
+| Buckets with [mounts](mount.md) and [NFS servers](nfs.md) | `--mount` | A token: a file, from `sennit user token` or the button Token in the web UI |
+| All buckets, both ways, and making and deleting them over S3 | `--admin` | Both |
+| Web UI | `--ui read` or `--ui write` | Name and password |
+| Managing the cluster with `sennit` | `--control` | The token |
 
+- **Buckets** are named by comma, with `:ro` for reading only, and `"*"` is all. None unless given.
+- **The web UI:** `read` sees the state of the cluster and all buckets, and opens files only in the user's own. It changes nothing. `write` may do everything there, also give rights.
+- **`--control`** is as much as `--ui write`, on the command line. A token has it if it was made after this was given, and ends when it is taken away.
+- **A token is only there for who has a use for it.** When the last one is taken away, the token ends.
 - **All of it is in the web UI too**, under Users.
 - **Which files:** all in their buckets, unless the bucket has [POSIX permissions](buckets.md#permissions). Then owner, group and mode count too, and the user needs a uid.
 - **Only some folders, or without a key:** a [bucket policy](policies.md) can say that for S3.
 - **Rights change at once** for tokens, within 2 seconds in the web UI and within 30 over S3, without a new token or signing in again. Deleting a user ends the token as well.
-- **Secret key or token:** S3 programs sign in with the access key and the secret key. Mounts, NFS servers and the command line use the token, a file. A new one of either leaves the other as it is.
-- **Secret key, made up password and token are shown once.** A user has one token: a new one ends the one before. For machines that should be shut out one by one, make a user for each, or [keys](keys.md).
+- **Secret key and token are two things:** a new one of either leaves the other as it is, and who gets hold of one can't do what the other is for.
+- **Secret key, made up password and token are shown once.** The secret key is shown when the user first gets a bucket over S3. A user has one token: a new one ends the one before. For machines that should be shut out one by one, make a user for each, or [keys](keys.md).
 - **The first user** is made with `sennit user create admin --admin --ui write --control`, or by the [web UI](web-ui.md) with a password in its configuration. It is a user like any other.
 
 ## Uid and groups
 
 ```bash
-sennit user create anna --write team --uid 1000 --gid 1000,50
+sennit user create anna --s3 team --uid 1000 --gid 1000,50
 ```
 
 - **Only for buckets with [POSIX permissions](buckets.md#permissions).** S3 and the web UI go by them there, and what the user makes belongs to them.

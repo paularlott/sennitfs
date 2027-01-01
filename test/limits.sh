@@ -41,7 +41,7 @@ dd if=/dev/urandom of=/m/c bs=1M count=40 conv=fsync 2>/dev/null && echo "ok roo
 rm /m/c; $s bucket set demo --quota none; sleep 2
 
 # ---- permissions
-user() { n=$1; shift; $s user create $n --write demo "$@" >$n.txt; }
+user() { n=$1; shift; $s user create $n --s3 demo --mount demo "$@" >$n.txt; }
 user anna --uid 1000 --gid 1000,50; user ben --uid 1001; user free
 r() { n=$1; shift; RCLONE_CONFIG=/dev/null RCLONE_CONFIG_S_TYPE=s3 RCLONE_CONFIG_S_PROVIDER=Other RCLONE_CONFIG_S_ENDPOINT=http://127.0.0.1:7790 \
 	RCLONE_CONFIG_S_ACCESS_KEY_ID=$(awk '/^access key/{print $3}' $n.txt) RCLONE_CONFIG_S_SECRET_ACCESS_KEY=$(awk '/^secret key/{print $3}' $n.txt) rclone --retries 1 --low-level-retries 1 "$@"; }

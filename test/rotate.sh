@@ -51,7 +51,7 @@ for m in m1 m2 m3 c4; do cp dev/cluster.key $m.key; sed -i "s|^cluster_key_file 
 cp dev/cluster.key old.key
 for m in m1 m2 m3 c4; do again $m; done
 s key revoke c4
-s bucket create --copies 2 files; s user create --write files ann >ann.user
+s bucket create --copies 2 files; s user create --s3 files --mount files ann >ann.user
 key=$(awk 'tolower($0) ~ /access/ {print $NF}' ann.user) secret=$(awk 'tolower($0) ~ /secret/ {print $NF; exit}' ann.user)
 s3() { RCLONE_CONFIG_S_TYPE=s3 RCLONE_CONFIG_S_PROVIDER=Other RCLONE_CONFIG_S_ENDPOINT=$s3 RCLONE_CONFIG_S_ACCESS_KEY_ID=$key RCLONE_CONFIG_S_SECRET_ACCESS_KEY=$secret timeout 20 rclone --retries 1 --low-level-retries 2 "$@"; }
 echo hello >hello; s3 copyto hello s:files/hello && ok "S3 works" || bad "S3"
@@ -60,7 +60,7 @@ cp dev/mount.key ro.key; mount --bind ro.key ro.key; mount -o remount,ro,bind ro
 sed 's|^key_file = .*|key_file = "/data/ro.key"|' dev/mount.toml >ro.toml
 s key create laptop --role mount --out laptop.key 2>/dev/null
 sed 's|^key_file = .*|key_file = "/data/laptop.key"|' dev/mount.toml >laptop.toml
-s user create --control --write files --secret-file hello tim >/dev/null 2>&1 || true
+s user create --control --s3 files --mount files --secret-file hello tim >/dev/null 2>&1 || true
 mkdir -p /a; /t/sennit mount --config ro.toml /a 2>mount.log &
 for i in $(seq 100); do grep -q " /a fuse" /proc/mounts && break; sleep 0.1; done
 

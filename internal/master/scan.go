@@ -556,8 +556,11 @@ var (
 )
 
 // diskGone says whether a disk of a server that is up has been missing for
-// longer than the wait.
+// longer than the wait, and not for maintenance.
 func (t *term) diskGone(c meta.Copy, s *server) bool {
+	if s.maintained {
+		return false
+	}
 	k := diskKey{c.Server, c.Disk}
 	diskMu.Lock()
 	defer diskMu.Unlock()

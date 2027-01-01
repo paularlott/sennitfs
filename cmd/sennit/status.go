@@ -59,6 +59,9 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 	if len(s.Guests) > 0 {
 		fmt.Fprintln(w, "OTHER VERSION, seen in the last minute, to be updated before the next one: "+strings.Join(s.Guests, ", "))
 	}
+	if s.Info.Maintenance {
+		fmt.Fprintln(w, "MAINTENANCE: what is down gets no copies elsewhere, and no disks are evened out. When you are done: sennit maintenance off")
+	}
 	for _, a := range s.Alerts {
 		if a.Raised == 0 || a.Kind == alert.Full && s.Space.Full != "" { // said below
 			continue
@@ -129,7 +132,7 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 	b := s.Balance
 	switch {
 	case s.Info.Maintenance && !b.Moving:
-		fmt.Fprintln(w, "evening out disks\tstopped for maintenance. To go on: sennit maintenance off")
+		fmt.Fprintln(w, "evening out disks\tstopped for maintenance")
 	case b.Off && !b.Moving:
 		fmt.Fprintln(w, "evening out disks\tswitched off")
 	case b.Moving:
