@@ -223,7 +223,8 @@ tasks:
       - task: release-check
       - task: all
       - task: deb
-      # Before anything is pushed or published, so a rejection stops here.
+      # Before anything is pushed or published, so a failure stops here.
+      - task: container-local
       - task: notarize-macos
       - task: tag
       - task: container

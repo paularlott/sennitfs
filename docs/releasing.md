@@ -29,4 +29,4 @@ Apple's ticket can't be attached to a program that isn't an app, so macOS asks A
 
 You can set `REPO`, `REGISTRY`, `HUB` and `TAP` in the same way if yours differ from `paularlott/sennitfs`, `paularlott`, Docker Hub and `../homebrew-tap`. `BUILD_WITH` is `docker`, `podman` or `apple`.
 
-Nothing is tagged or pushed before Apple has accepted the binaries.
+Nothing is tagged or pushed before the container image has been built and Apple has accepted the binaries.

@@ -221,16 +221,14 @@
           <div class="head"><h2>Masters</h2><span class="dim">A majority must be up for the cluster to work.</span></div>
           <p class="empty" x-show="!status.masters.length">No masters reported.</p>
           <table class="tbl stacks" x-show="status.masters.length">
-            <thead><tr><th scope="col">Master</th><th scope="col">State</th><th scope="col">Address</th><th scope="col" class="num">Epoch</th><th scope="col" class="num">Log entry</th><th scope="col">Lag</th></tr></thead>
+            <thead><tr><th scope="col">Master</th><th scope="col">State</th><th scope="col">Address</th><th scope="col">Lag</th></tr></thead>
             <tbody>
               <template x-for="m in status.masters" :key="m.id">
                 <tr>
                   <td data-label="Master"><strong x-text="m.id"></strong></td>
                   <td data-label="State"><span class="pill" :class="masterClass(m)" x-text="masterMode(m)"></span></td>
                   <td data-label="Address" class="dim" x-text="m.addr"></td>
-                  <td class="num" data-label="Epoch" x-text="m.epoch"></td>
-                  <td class="num" data-label="Log entry" x-text="number(m.lastIndex)"></td>
-                  <td data-label="Lag" x-text="behind(m)"></td>
+                  <td data-label="Lag" :title="'Last log entry ' + number(m.lastIndex) + ', epoch ' + number(m.epoch)" x-text="behind(m)"></td>
                 </tr>
               </template>
             </tbody>
