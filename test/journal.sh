@@ -19,7 +19,7 @@ fi
 
 fails=0
 is() { if [ "$2" = "$3" ]; then echo "ok $1"; else echo "FAIL $1: got '$2', want '$3'"; fails=1; fi; }
-apk add -q python3 mariadb mariadb-client coreutils procps
+apk add -q python3 mariadb mariadb-client coreutils procps iproute2-tc
 mkdir -p /run/mysqld /m/a /m/b; chown mysql /run/mysqld
 cd /data
 /t/sennit dev --dir /data/dev >dev.out 2>&1 & dev=$!
@@ -51,7 +51,22 @@ while True:
 EOF
 # The locks of a mount that is gone stay until its session ends.
 look='import sqlite3,sys;c=sqlite3.connect(sys.argv[1],timeout=120);print(c.execute("pragma integrity_check").fetchone()[0],c.execute("select count(*)>=%s and count(*)=max(id) from t"%sys.argv[2]).fetchone()[0])'
+# A removal tells that something is saved, if what is removed was synced: that is
+# how SQLite does it without WAL. The mount dies right after, 10 times.
+cat >gone.py <<'EOF'
+import os, signal, sys
+d, pid = sys.argv[1], int(sys.argv[2]); os.makedirs(d)
+for n in range(20):
+    f = os.open(d + "/journal", os.O_RDWR | os.O_CREAT); os.write(f, b"x" * 2000); os.fsync(f); os.close(f)
+    os.unlink(d + "/journal")
+os.kill(pid, signal.SIGKILL)
+EOF
+tc qdisc add dev lo root netem delay 3ms # or the masters hear of it before the mount is dead
+for n in $(seq 10); do on a; eval "p=\$pa"; python3 gone.py /m/a/gone/$n $p; umount -l /m/a; done
+tc qdisc del dev lo root
 on b
+is "synced files that came back after they were removed" "$(find /m/b/gone -name journal | wc -l)" 0
+is "folders they were in" "$(ls /m/b/gone | wc -l)" 10
 round=0; missed=0
 for with in ${WITH-nothing chunks master nothing chunks}; do
 	round=$((round + 1)); on a

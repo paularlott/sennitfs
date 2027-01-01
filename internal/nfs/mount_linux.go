@@ -718,11 +718,18 @@ func (m *Mount) remove(cancel <-chan struct{}, h *fuse.InHeader, name string, ki
 
 func (m *Mount) Unlink(cancel <-chan struct{}, h *fuse.InHeader, name string) fuse.Status {
 	defer tUnlink.Since(time.Now())
-	if i, err := m.c.Lookup(m.ctx, m.ino(h.NodeId), name); err == nil && m.c.IsDraft(i.Ino) && m.data.removeDraft(m.ctx, i.Ino) {
+	i, err := m.c.Lookup(m.ctx, m.ino(h.NodeId), name)
+	if err == nil && m.c.IsDraft(i.Ino) && m.data.removeDraft(m.ctx, i.Ino) {
 		return fuse.OK
 	}
+	synced := err == nil && m.data.synced(i.Ino)
 	if d := m.ino(h.NodeId); d != rootIno && m.c.RemoveSoon(m.ctx, d, name, false) {
-		return fuse.OK
+		if !synced {
+			return fuse.OK
+		}
+		// A database may say that something is saved by removing its journal, which
+		// mustn't come back.
+		return m.do(cancel, func() error { return status(m.c.SettleGone(m.ctx, d, name), true) })
 	}
 	return m.remove(cancel, h, name, gonfs.RemoveFile)
 }
@@ -1056,6 +1063,9 @@ func (m *Mount) Fsync(cancel <-chan struct{}, in *fuse.FsyncIn) fuse.Status {
 	if h == nil {
 		return fuse.OK
 	}
+	m.data.lock()
+	h.f.synced = true
+	m.data.mu.Unlock()
 	const onlyData = 1 // as for fdatasync
 	if in.FsyncFlags&onlyData != 0 {
 		m.data.lock()

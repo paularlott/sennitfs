@@ -103,6 +103,7 @@ type file struct {
 	savingAttrs *meta.Attrs // being saved, older than attrs
 	attrsAt     time.Time   // when they were set
 	lost        bool        // data was dropped: to be told
+	synced      bool        // a program asked for that
 	jn          journaled   // see journal.go
 
 	near near // see near.go
@@ -134,6 +135,15 @@ func (s *store) unuse(f *file) {
 	s.lock()
 	f.users--
 	s.mu.Unlock()
+}
+
+// synced says whether a program synced the file, a short while ago or while it
+// has it open.
+func (s *store) synced(ino uint64) bool {
+	s.lock()
+	defer s.mu.Unlock()
+	f := s.files[ino]
+	return f != nil && f.synced
 }
 
 func (f *file) dirty() bool { return len(f.spans)+len(f.saving) > 0 }

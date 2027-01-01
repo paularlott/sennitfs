@@ -1,6 +1,6 @@
 # Databases and virtual machines
 
-Both work on a [mount](mount.md) and are safe there: what was synced is on the write copies of the bucket, each on another machine. `test/db.sh` and `test/journal.sh` kill MariaDB, SQLite and the mount while they write, and nothing that was said to be saved was lost.
+Both work on a [mount](mount.md) and are safe there: what was synced is on the write copies of the bucket, each on another machine. `test/db.sh` and `test/journal.sh` kill MariaDB, SQLite and the mount while they write, and nothing that was said to be saved was lost. SQLite's default mode says so by removing its journal file. So removing a file that was synced waits for the masters, where other removals reach them a moment later.
 
 **Give virtual disks and large databases a bucket with chunks of 64 KiB.** It isn't faster, but it wears the disks less:
 
