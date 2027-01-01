@@ -18,7 +18,7 @@ sennit clone --chown 33:33 --exclude .git --exclude '*.log' /mnt/latest /mnt/3.2
   | All of it | 0.02, 0.33 | 0.07, 0.14 |
   | With the excludes | 3.8, 4.0 | 5.5, 5.6 |
   | All of it, and then `rm` of what isn't wanted | 7.6, 8.0 | 32, 33 |
-  | `rsync -aW` with the excludes, once | 34 | 46 |
+  | `rsync -aW` with the excludes, once | 35 | 47 |
 
   All parts ran on one machine, so real servers will differ.
 
