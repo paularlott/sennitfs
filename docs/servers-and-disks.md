@@ -1,6 +1,6 @@
 # Servers and disks
 
-Add a chunk server or a disk, or change a disk's limit, and chunks move by themselves until all disks are about equally full for their size. `sennit status` shows how much is left, and so does the web UI.
+Add a chunk server or a disk, or change a disk's limit, and chunks move by themselves until all disks are about equally full for their size. `sennit status` shows how much is left, and so does the web UI. SSDs and hard drives in one cluster need [tags](tags-and-archiving.md), or chunks go on any of them: [adding a hard drive](tags-and-archiving.md#adding-a-hard-drive).
 
 ```bash
 sennit server drain node2 /mnt/ssd1   # empty one disk, or leave out the folder for the whole server
