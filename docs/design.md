@@ -363,7 +363,7 @@ A mount gives a folder back when it wasn't used for 2 minutes, or 10 seconds wit
 What that means for files and folders not saved yet:
 
 - `fsync` of a file, or of its folder, returns only once it is saved, and all folders above it.
-- **If the machine with the mount dies, new files and folders of about the last 10 ms may be missing**, as with a local disk, where it is up to 30 seconds. If a master or chunk server dies, nothing is.
+- **If the machine with the mount dies, new files and folders of the last moment may be missing:** about 10 ms, and up to some 0.3 s while a program makes them faster than the cluster stores them. Once a closed one has waited for 0.1 s, making another waits too. With a local disk it is up to 30 seconds. If a master or chunk server dies, nothing is.
 - With `--sync`, closing a file always waits until the cluster has it. That is slower.
 - If the machine is cut off for over a second, it can't be asked. Others then go on without it. If somebody makes a file of the same name in that time, both are kept, one as `NAME.conflict-NUMBER`, and it is logged.
 

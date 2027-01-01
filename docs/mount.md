@@ -19,7 +19,8 @@ sennit mount --key-file anna.token --masters node1=10.0.0.1:7700 --masters node2
 It runs until it is stopped or `/mnt` is unmounted.
 
 - **Any number of machines** can mount the same bucket. What one closed or synced, the others see a moment later, usually within 3 ms, and a new file within a second: no change waits until they have heard of it. Who takes a lock sees all that was done before. Locks count between machines.
-- **`fsync` means it:** the content is on the write copies of the bucket, each on another machine. If the machine with the mount dies, new files closed in the last 10 ms or so without one may be missing; `--sync` prevents that, and is slower.
+- **`fsync` means it:** the content is on the write copies of the bucket, each on another machine. If the machine with the mount dies, new files closed without one in the last moment may be missing (some 10 ms, or up to 0.3 s while very many are made); `--sync` prevents that, and is slower. **`sync` and `sync -f` don't help:** Linux doesn't tell a FUSE filesystem of them. Sync the files or their folder (`sync FILE FOLDER`), or unmount, which saves everything first.
+- **If its process is killed** and programs in the folder then hang, run `umount -f FOLDER`. It ends that even if it says that the folder is busy. The kernel can wait for ever for a mount that died while a file was written through a memory mapping. It is rare, and nothing that was synced is lost.
 - **Snapshots** are in `.snapshots` of each bucket, which isn't listed: `ls /mnt/.snapshots`.
 
 ### What it keeps in memory

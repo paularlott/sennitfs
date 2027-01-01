@@ -177,8 +177,19 @@ func newMount(c *client.Client, o MountOptions, ready func(*Mount)) (*Mount, err
 	}
 	// What a mount that was killed left behind. The kernel may have the folder's
 	// attributes, but never answers this by itself.
-	if err := unix.Statfs(o.At, new(unix.Statfs_t)); errors.Is(err, unix.ENOTCONN) {
-		unix.Unmount(o.At, unix.MNT_DETACH)
+	there := make(chan error, 1)
+	go func() { there <- unix.Statfs(o.At, new(unix.Statfs_t)) }()
+	select {
+	case err := <-there:
+		if errors.Is(err, unix.ENOTCONN) {
+			unix.Unmount(o.At, unix.MNT_DETACH)
+		}
+	case <-time.After(10 * time.Second):
+		// If it was killed while the kernel dropped pages that were being written,
+		// the kernel waits for it for ever. Only force ends that, and it may be
+		// one that is alive.
+		cancel()
+		return nil, fmt.Errorf("what is mounted at %s doesn't answer: if its process is dead, run umount -f %s, which ends it even if it says that it is busy", o.At, o.At)
 	}
 	if real, err := filepath.EvalSymlinks(o.At); err == nil {
 		m.at = real // as mountinfo has it
@@ -935,6 +946,7 @@ func (m *Mount) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut)
 
 func (m *Mount) Create(cancel <-chan struct{}, in *fuse.CreateIn, name string, out *fuse.CreateOut) fuse.Status {
 	defer tCreate.Since(time.Now())
+	m.data.keepUp(cancel)
 	if d := m.ino(in.NodeId); d != rootIno && !m.data.full() && m.c.SettleGone(m.ctx, d, name) == nil {
 		r := &meta.Make{Parent: d, Name: name, Kind: meta.File, Mode: in.Mode & 07777, UID: in.Uid, GID: in.Gid}
 		i := m.c.Draft(r)

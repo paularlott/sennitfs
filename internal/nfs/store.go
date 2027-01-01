@@ -889,6 +889,7 @@ func (s *store) rename(ctx context.Context, r *meta.Rename, ino uint64) (*meta.I
 const (
 	draftWait = 10 * time.Millisecond // after closing it, for what a program does next to it
 	draftMost = 20_000
+	draftLate = 100 * time.Millisecond // a closed one waits no longer for its turn, or new ones wait
 )
 
 // draft returns a file, to be unused, and notes it if the cluster doesn't have
@@ -934,6 +935,26 @@ func (s *store) full() bool {
 	s.lock()
 	defer s.mu.Unlock()
 	return s.noDrafts || s.drafts >= draftMost || s.total > s.max*3/4
+}
+
+// keepUp waits while closed drafts are made faster than they are saved: what a
+// machine that dies takes with it has to stay little. cancel ends the wait.
+func (s *store) keepUp(cancel <-chan struct{}) {
+	for {
+		s.lock()
+		late := len(s.closed) > 0 && time.Since(s.closed[0].touched) > draftLate
+		s.mu.Unlock()
+		if !late {
+			return
+		}
+		select {
+		case <-time.After(2 * time.Millisecond):
+		case <-cancel:
+			return
+		case <-s.ctx.Done():
+			return
+		}
+	}
 }
 
 // closing is to be called when a file was closed. Drafts are saved soon then.

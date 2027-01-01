@@ -41,7 +41,7 @@ A disk that says it has flushed and hasn't can't be found out by any setting.
 
 - **`--copies 3`** for what matters. With 2, one lost machine leaves a single copy until the others are made again.
 - **`--write-copies`** is how many of them there are before a write is answered: 2 unless set. The others follow within moments. If a file mustn't depend on two machines even that long, set it as high as `--copies`. Then writes wait for the slowest, and fail with fewer machines than that.
-- **`sennit mount --sync`** saves each new file before `close` is answered. Without it, one closed in the last 10 ms or so can be missing if the machine with the mount dies. A program that calls `fsync` doesn't need it.
+- **`sennit mount --sync`** saves each new file before `close` is answered. Without it, one closed in the last moment (up to some 0.3 s) can be missing if the machine with the mount dies. A program that calls `fsync` doesn't need it.
 
 ## On the network
 
