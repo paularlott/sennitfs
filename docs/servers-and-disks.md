@@ -12,7 +12,18 @@ By themselves chunks only move once a disk is 5 points from the average. `server
 
 `drain` asks first; `--yes` skips that, for scripts. In `[master]`: `balance_percent` (5) is how far from the average a disk may be before chunks move, `balance_mbps` (50) how fast they move, and `no_balance = true` switches it off.
 
-**To take a server or disk away:** drain it, wait until `status` says it can be taken away, stop it, remove it from the configuration, and `sennit server forget NAME` if the server is gone for good.
+### Taking a disk or a server away
+
+While all is used, and without losing a copy on the way:
+
+1. **Empty it:** `sennit server drain node2 /mnt/hdd1`, or without the folder for the whole server. Nothing new is put there.
+2. **Wait** until `sennit status` says `nothing there is needed any more, can be taken away`.
+3. **Disk:** take it out of `disks` in the configuration and restart SennitFS on that machine. It is gone from the list then, and can be unmounted. **Server:** stop it, and `sennit server forget NAME`.
+
+- **The others need room for it**, on as many machines as there are copies. What has nowhere to go stays, and `status` says so. A machine's only disk can't be emptied if all machines are needed.
+- **If the last disk with a tag goes**, buckets whose rule asks for that tag go on working: their chunks are on other disks, counted as "at the wrong place". Give those buckets another rule, or add such a disk later, and they move there by themselves.
+- **To change your mind**, or when the same disk comes back later: `sennit server undrain node2 /mnt/hdd1`. That it was being emptied is remembered, and so are its tags.
+- **To only use less of a disk,** give a limit, `"/mnt/ssd1=100GB"`, and restart. If more is there already, chunks move to other disks.
 
 ## When it is full
 
