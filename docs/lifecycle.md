@@ -1,32 +1,32 @@
-# Deleting what is old
+# Deleting old files automatically
 
-Rules for a bucket, by which files and old versions are deleted when their time has come:
+A bucket can have rules that automatically delete files and old versions after a time:
 
 ```bash
-sennit bucket lifecycle logs --expire 30d                              # all files, 30 days old
-sennit bucket lifecycle photos --prefix tmp/ --expire 7d --uploads 3d  # one more rule, for tmp/
-sennit bucket lifecycle photos --old-versions 90d --keep 3             # old versions, except the newest 3 of each
-sennit bucket lifecycle photos                                         # shows them
+sennit bucket lifecycle logs --expire 30d                              # all files, after 30 days
+sennit bucket lifecycle photos --prefix tmp/ --expire 7d --uploads 3d  # adds a rule for tmp/
+sennit bucket lifecycle photos --old-versions 90d --keep 3             # old versions, except the newest 3 of each file
+sennit bucket lifecycle photos                                         # shows the rules
 sennit bucket lifecycle photos --remove tmp/
 ```
 
-They are also in the web UI, under a bucket's settings, and S3's `PutBucketLifecycleConfiguration` (for S3 admins). All show the same rules.
+You can also set the rules in the web UI, in the bucket's settings, and with S3's `PutBucketLifecycleConfiguration` (for S3 admins). All three show the same rules.
 
-| Flag | S3 | What goes |
+| Flag | S3 | What is deleted |
 | --- | --- | --- |
-| `--expire 30d` | `Expiration` `Days` | Files that old. In a bucket that keeps [versions](versions.md) they become old versions, under a delete marker |
+| `--expire 30d` | `Expiration` `Days` | Files of that age. In a bucket that keeps [versions](versions.md), they become old versions, under a delete marker |
 | `--expire-from 2027-12-31` | `Expiration` `Date` | All files, from that day on |
-| `--markers` | `ExpiredObjectDeleteMarker` | Delete markers that no version is left under. With `--expire` they do anyway, once they are that old |
+| `--markers` | `ExpiredObjectDeleteMarker` | Delete markers that have no versions left under them. With `--expire`, these are deleted anyway once they reach that age |
 | `--old-versions 90d` | `NoncurrentVersionExpiration` | Versions that were replaced or deleted that long ago |
-| `--keep 3` | `NewerNoncurrentVersions` | But not the newest 3 of each file |
-| `--uploads 7d` | `AbortIncompleteMultipartUpload` | Uploads in parts that weren't finished |
+| `--keep 3` | `NewerNoncurrentVersions` | Used with `--old-versions`: the newest 3 old versions of each file are kept |
+| `--uploads 7d` | `AbortIncompleteMultipartUpload` | Multipart uploads that weren't finished |
 
-A rule can be held to a `--prefix`, to S3's `--tag`s, and to a size with `--min-size` and `--max-size`. If several rules fit, each does its part.
+You can limit a rule to a `--prefix`, to objects with certain S3 tags (`--tag`), and to a size with `--min-size` and `--max-size`. If several rules match, they all apply.
 
-- **The first time is a few seconds after a rule is set.** What is old enough by then goes at once, so try a rule with a small prefix first. From then on it is once a day, after midnight UTC.
-- **Days** begin when an object is put over S3. For a file that was changed on a mount or over NFS they begin with its last change, also of its name, owner or mode. They end at midnight UTC, as with S3. Reading makes no difference. Setting a time with `touch` does count, as any other change.
-- **Files made on a mount or over NFS** are deleted too. Folders that were only there for such files go with them; those that somebody made stay, and so do symbolic links.
-- **Never deleted:** what is in [snapshots](snapshots.md), and what is [locked](versions.md#locked-objects) until its time is over.
-- **The active master does it,** a hundred at a time, with others' requests in between. If it stops, the next one goes on. Time is the cluster's own, as for locks.
-- **There are no storage classes,** so S3's `Transition` is refused. To move what is old to other disks, use the bucket's [archive setting](tags-and-archiving.md).
-- There can be 1,000 rules, and up to 36,500 days.
+- **A new rule runs for the first time a few seconds after you set it.** Everything that is old enough by then is deleted immediately, so try a rule with a small prefix first. After that, rules run once a day, after midnight UTC.
+- **Days** are counted from when an object was uploaded over S3. For a file that was changed on a mount or over NFS, they are counted from its last change, including changes to its name, owner or mode. They end at midnight UTC, as with S3. Reading a file makes no difference. Setting a time with `touch` counts as a change, like any other.
+- **Files created on a mount or over NFS** are deleted too. Folders that only existed to hold such files are removed with them. Folders that somebody created stay, and so do symbolic links.
+- **Never deleted:** files in [snapshots](snapshots.md), and [locked](versions.md#locked-objects) versions until their time is over.
+- **The active master does the deleting,** a hundred files at a time, and handles other requests in between. If it stops, the next active master continues. The time used is the cluster's own, as for locks.
+- **There are no storage classes,** so S3's `Transition` is refused. To move old files to other disks, use the bucket's [archive setting](tags-and-archiving.md).
+- A bucket can have up to 1,000 rules, and a rule can wait up to 36,500 days.

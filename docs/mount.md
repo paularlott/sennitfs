@@ -1,6 +1,6 @@
 # Mount
 
-The mount itself is for Linux. [Windows](#windows) gets the same files through Samba on a Linux machine, and [Macs](#mac) through that or NFS.
+The mount itself only runs on Linux. [Windows](#windows) can access the same files through Samba on a Linux machine, and [Macs](#mac) through Samba or NFS.
 
 ## Linux
 
@@ -10,53 +10,54 @@ As root:
 sennit mount --config /etc/sennitfs/mount.toml --path photos /mnt
 ```
 
-Without `--path` all buckets are there, each a folder. The configuration only has to have the masters and a key: a [user's token](users.md) or one for the role `mount` ([keys](keys.md)). Both can be given without a file:
+Without `--path`, all buckets are mounted, each as a folder. The configuration only needs the masters and a key. The key is either a [user's token](users.md) or a key for the role `mount` ([keys](keys.md)). You can also give both without a configuration file:
 
 ```bash
 sennit mount --key-file anna.token --masters node1=10.0.0.1:7700 --masters node2=10.0.0.2:7700 --masters node3=10.0.0.3:7700 /mnt
 ```
 
-It runs until it is stopped or `/mnt` is unmounted.
+The command runs until you stop it or unmount `/mnt`.
 
-**To have it after each start of the machine**, with the [Debian package](debian.md): write `/etc/default/sennitfs-mount-photos`, where `photos` is any name,
+**To mount automatically when the machine starts**, with the [Debian package](debian.md), write `/etc/default/sennitfs-mount-photos`, where `photos` can be any name:
 
 ```bash
 FOLDER=/mnt/photos
 OPTIONS=--config /etc/sennitfs/mount.toml --path photos
 ```
 
-make the folder, and `systemctl enable --now sennitfs-mount@photos`. Services that need the files get `After=` and `Requires=sennitfs-mount@photos.service`, as it counts as started only once they are there.
+Create the folder, then run `systemctl enable --now sennitfs-mount@photos`. For services that need the files, set `After=` and `Requires=sennitfs-mount@photos.service`. The mount service only counts as started once the files are available.
 
-- **Any number of machines** can mount the same bucket. What one closed or synced, the others see a moment later, usually within 3 ms, and a new file within a second: no change waits until they have heard of it. Who takes a lock sees all that was done before. Locks count between machines.
-- **`fsync` means it:** the content is on the write copies of the bucket, each on another machine. If the machine with the mount dies, new files closed without one in the last moment may be missing (some 10 ms, or up to 0.3 s while very many are made); `--sync` prevents that, and is slower. **`sync` and `sync -f` don't help:** Linux doesn't tell a FUSE filesystem of them. Sync the files or their folder (`sync FILE FOLDER`), or unmount, which saves everything first. On Ubuntu 26.04 that has to be `gnusync FILE FOLDER`: its own `sync` doesn't sync a file it is given, and reports success.
-- **If its process is killed** and programs in the folder then hang, run `umount -f FOLDER`. It ends that even if it says that the folder is busy. The kernel can wait for ever for a mount that died while a file was written through a memory mapping. It is rare, and nothing that was synced is lost.
-- **Snapshots** are in `.snapshots` of each bucket, which isn't listed: `ls /mnt/.snapshots`.
+- **Any number of machines** can mount the same bucket. After one machine closes or syncs a file, the others see the change a moment later, usually within 3 ms, and a new file within a second. Writes don't wait until the other machines have been told. A program that takes a lock sees everything that was done before. Locks work across machines.
+- **`fsync` is reliable:** when it returns, the content is on the bucket's write copies, each on another machine. If the machine with the mount dies, new files that were closed without `fsync` in the last moment may be missing (about 10 ms, or up to 0.3 s while very many files are being created). `--sync` prevents that, but is slower.
+- **`sync` and `sync -f` don't help:** Linux doesn't pass them on to a FUSE filesystem. Sync the files or their folder instead (`sync FILE FOLDER`), or unmount, which saves everything first. On Ubuntu 26.04 you must use `gnusync FILE FOLDER`: its own `sync` doesn't sync a file that you name, and still reports success.
+- **If the mount process is killed** and programs that use the folder then hang, run `umount -f FOLDER`. This ends the hang even if the command says that the folder is busy. The kernel can wait forever for a mount that died while a file was being written through a memory mapping. This is rare, and no synced data is lost.
+- **Snapshots** are in the folder `.snapshots` of each bucket, which isn't listed: `ls /mnt/.snapshots`.
 
 ### What it keeps in memory
 
-Metadata of files and folders is kept in memory, some 600 bytes for each. Up to 256 MB stays (`--meta-cache-min-mb`), there is never more than 512 MB (`--meta-cache-max-mb`), and between the two, what wasn't used for 30 minutes is dropped (`--meta-cache-age`). With 900,000 files the whole process then took about 770 MB.
+The mount keeps metadata of files and folders in memory, about 600 bytes for each. Up to 256 MB always stays in memory (`--meta-cache-min-mb`), and the total never exceeds 512 MB (`--meta-cache-max-mb`). Between the two, metadata that wasn't used for 30 minutes is dropped (`--meta-cache-age`). In a test with 900,000 files, the whole process used about 770 MB.
 
-What was read or written last stays in memory too, 128 MB of it (`--content-cache-mb`), besides what the kernel keeps. What wasn't used for 30 minutes is dropped (`--meta-cache-age`). For more, give it a folder on a local disk and a size:
+The content that was read or written most recently also stays in memory, up to 128 MB (`--content-cache-mb`), in addition to the kernel's own cache. Content that wasn't used for 30 minutes is dropped (`--meta-cache-age`). To cache more, give the mount a folder on a local disk and a size:
 
 ```bash
 sennit mount --config /etc/sennitfs/mount.toml --disk-cache /var/cache/sennitfs=10GB /mnt
 ```
 
-- **Several mounts and gateways can share the folder.** What one read or wrote, the others find there. For gateways it is `disk_cache` in `[s3]` and `[nfs]`.
-- **It is never out of date**, as chunks never change: a changed file has others. It is still there after a restart.
-- **It prunes itself.** What wasn't used for longest goes as it fills up. Its size is for all who share it, so give all the same.
-- Writes go to the cluster first, as without it, and to the cache after. If that disk is slow, full or broken, only the cache suffers.
-- Memory is then 32 MB unless you set it, which is for reading ahead.
-- Content is on that disk as it is in the files, readable by root only.
+- **Several mounts and gateways can share the folder.** Content that one of them read or wrote is then available to the others. For gateways, the setting is `disk_cache` in `[s3]` and `[nfs]`.
+- **The cache is never out of date**, because chunks never change: a changed file gets new chunks. The cache is kept across restarts.
+- **Old content is removed automatically.** As the cache fills up, the content that wasn't used for longest is removed first. The size applies to everything that shares the folder, so set the same size everywhere.
+- Writes go to the cluster first, as they do without a disk cache, and to the cache afterwards. If the cache disk is slow, full or broken, only the cache is affected.
+- With a disk cache, the default for content in memory is 32 MB, which is used for reading ahead.
+- Content is stored on that disk as it is in the files, and only root can read it.
 
 ## Windows
 
-There is no mount for Windows. Share a Linux mount with Samba, which can be on one of the servers:
+There is no mount for Windows. Instead, share a Linux mount with Samba. Samba can run on one of the servers:
 
 ```ini
 [global]
 server min protocol = SMB3
-# Others change the files too, so Windows must not keep them to itself.
+# Others change the files too, so Windows must not cache them for itself.
 oplocks = no
 level2 oplocks = no
 smb2 leases = no
@@ -69,25 +70,25 @@ path = /mnt/photos
 read only = no
 ```
 
-Mount the bucket on that machine as above, and give each person an account there and in Samba (`smbpasswd -a anna`). Then, on Windows:
+Mount the bucket on that machine as described above, and give each person an account on the machine and in Samba (`smbpasswd -a anna`). Then, on Windows:
 
 ```bat
 net use P: \\10.0.0.1\photos /user:anna
 ```
 
 - **Files belong to the account** that signed in, with its uid on the Linux machine.
-- **What others change is seen:** on the Linux mount, over S3, and through another Samba server.
-- **Use one Samba server for a folder that several people work in.** "Somebody has this file open" is known only to the server they are on. With two, both can open the same document and the last to save wins.
-- **Names** are found whatever their case, as Windows expects. Two that differ only in case can both be there from Linux, and Windows then sees one of them.
-- **Many small files are slow**, about 7 ms each one after another. Copy large trees with [S3](s3.md) or from Linux.
+- **Changes made elsewhere are visible:** on the Linux mount, over S3, and through another Samba server.
+- **If several people work in the same folder, use one Samba server for it.** Only the server where a file is open knows that somebody has it open. With two servers, two people can open the same document, and the last to save wins.
+- **File names** are found regardless of case, as Windows expects. Linux can create two names that differ only in case, and Windows then sees only one of them.
+- **Many small files are slow**, at about 7 ms for each file, one after another. Copy large folder trees with [S3](s3.md) or from Linux.
 
-`test/samba.sh` checks this with Samba's own client and two Samba servers. **It wasn't tried with a real Windows machine yet.**
+`test/samba.sh` checks this with Samba's own client and two Samba servers. **It hasn't been tested with a real Windows machine yet.**
 
 ## Mac
 
 The mount itself doesn't run on macOS. There are two other ways:
 
-- **[NFS](nfs.md#mac)**, with a small server on the Mac. It goes on when masters and chunk servers restart.
-- **Samba**, with nothing to install on the Mac. Use the same share as for Windows, and in the Finder: Go > Connect to Server, `smb://10.0.0.1/photos`. macOS keeps tags and other extras of its own in files next to the real ones, named `._name`, as the mount has no extended attributes. **It wasn't tried with a real Mac yet**, only with Samba's own client.
+- **[NFS](nfs.md#mac)**, with a small server on the Mac. It keeps working when masters and chunk servers restart.
+- **Samba**, with nothing to install on the Mac. Use the same share as for Windows. In the Finder, choose Go > Connect to Server and enter `smb://10.0.0.1/photos`. macOS stores tags and other extra information in separate files named `._name` next to the real ones, because the mount has no extended attributes. **This hasn't been tested with a real Mac yet**, only with Samba's own client.
 
-For copying files only, any S3 program does, such as rclone or Cyberduck.
+If you only need to copy files, you can use any S3 program, such as rclone or Cyberduck.

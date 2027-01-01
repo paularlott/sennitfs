@@ -4,28 +4,28 @@
 sennit status
 ```
 
-It needs the masters, and a key for the role `admin` or the cluster key. Both are in the [configuration](configuration.md), which it finds as `sennit.toml` in the current folder or in `/etc/sennitfs`. Another is named with `--config FILE`, or for all commands with `export SENNIT_CONFIG=FILE`.
+Commands need the addresses of the masters, and either a key for the role `admin` or the cluster key. Both are in the [configuration](configuration.md). `sennit` looks for `sennit.toml` in the current folder and in `/etc/sennitfs`. To use another file, add `--config FILE`, or set it for all commands with `export SENNIT_CONFIG=FILE`.
 
-`--help` after any command says what it takes. The token of a user with `--control` will do as a key: `sennit status --masters node1=10.0.0.1:7700 --key-file anna.token`.
+Add `--help` to any command to see its arguments and flags. You can also use the token of a user with `--control` as the key: `sennit status --masters node1=10.0.0.1:7700 --key-file anna.token`.
 
 | Command | What it is for | Guide |
 | --- | --- | --- |
-| `sennit dev` | A whole cluster on this machine, to try it | [Getting started](getting-started.md) |
-| `sennit run` | Run the roles that the configuration has | [Configuration](configuration.md) |
+| `sennit dev` | Start a whole cluster on this machine, to try SennitFS | [Getting started](getting-started.md) |
+| `sennit run` | Run the server roles in the configuration | [Configuration](configuration.md) |
 | `sennit mount` | Mount the storage, on Linux | [Mount](mount.md) |
-| `sennit status` | Is all well. With `--check` in one line and an exit code | [Monitoring](monitoring.md) |
-| `sennit alert test` | Send a test message to who is told of problems | [Monitoring](monitoring.md) |
-| `sennit bucket` `create`, `set`, `list`, `delete`, `delete-versions`, `lifecycle`, `policy` | Buckets, their copies, archiving, quota, permissions, versions, locks, what is deleted when old, and S3 policies | [Buckets](buckets.md), [versions](versions.md), [lifecycle](lifecycle.md), [policies](policies.md) |
-| `sennit snapshot` `create`, `list`, `delete`, `schedule` | Keep what a bucket had | [Snapshots](snapshots.md) |
+| `sennit status` | Show the state of the cluster. With `--check`, show its health in one line and set the exit code | [Monitoring](monitoring.md) |
+| `sennit alert test` | Send a test alert to everyone who is set up to receive alerts | [Monitoring](monitoring.md) |
+| `sennit bucket` `create`, `set`, `list`, `delete`, `delete-versions`, `lifecycle`, `policy` | Manage buckets: copies, archiving, quota, permissions, versions, locks, automatic deletion of old files, and S3 policies | [Buckets](buckets.md), [versions](versions.md), [lifecycle](lifecycle.md), [policies](policies.md) |
+| `sennit snapshot` `create`, `list`, `delete`, `schedule` | Keep the contents of a bucket as they are at one moment | [Snapshots](snapshots.md) |
 | `sennit clone` | Copy a folder within the storage | [Copying](clone.md) |
-| `sennit send` | Keep a folder of another cluster the same | [Sending](send.md) |
-| `sennit promote` | Bring archived files back | [Tags and archiving](tags-and-archiving.md) |
-| `sennit user` `create`, `list`, `access`, `password`, `secret`, `token`, `delete` | Who may use it | [Users](users.md) |
-| `sennit key` `cluster`, `create`, `list`, `allow`, `revoke`, `rotate`, `renew` | Keys for its parts, and another cluster key | [Keys](keys.md) |
-| `sennit server` `list`, `tag`, `untag`, `drain`, `undrain`, `balance`, `forget` | Chunk servers and disks | [Servers and disks](servers-and-disks.md) |
-| `sennit master` `list`, `add`, `remove`, `backup`, `rescue` | Masters and their metadata | [Masters](masters.md), [backup](backup.md) |
-| `sennit version` | Which version this is, without asking the cluster | |
-| `sennit maintenance` `on`, `off` | Move no data while you work on servers and disks | [How to](change-disks-and-servers.md) |
-| `sennit repair` `damaged`, `give-up-journal` | After machines were lost for good | [Servers and disks](servers-and-disks.md) |
+| `sennit send` | Keep a folder on another cluster the same as one here | [Sending](send.md) |
+| `sennit promote` | Move archived files back | [Tags and archiving](tags-and-archiving.md) |
+| `sennit user` `create`, `list`, `access`, `password`, `secret`, `token`, `delete` | Manage users and their access | [Users](users.md) |
+| `sennit key` `cluster`, `create`, `list`, `allow`, `revoke`, `rotate`, `renew` | Manage keys for the parts of the cluster, and change the cluster key | [Keys](keys.md) |
+| `sennit server` `list`, `tag`, `untag`, `drain`, `undrain`, `balance`, `forget` | Manage chunk servers and their disks | [Servers and disks](servers-and-disks.md) |
+| `sennit master` `list`, `add`, `remove`, `backup`, `rescue` | Manage the masters, and back up their metadata | [Masters](masters.md), [backup](backup.md) |
+| `sennit version` | Show the version of this program, without contacting the cluster | |
+| `sennit maintenance` `on`, `off` | Pause rebalancing and repair while you work on servers and disks | [How to](change-disks-and-servers.md) |
+| `sennit repair` `damaged`, `give-up-journal` | Find and recover files after machines were permanently lost | [Servers and disks](servers-and-disks.md) |
 
-`source <(sennit completion zsh)` (or `bash`, `fish`, `powershell`) completes commands and flags, once `sennit` is in your `PATH`.
+To complete commands and flags with the Tab key, run `source <(sennit completion zsh)` (or `bash`, `fish`, `powershell`). `sennit` must be in your `PATH`.

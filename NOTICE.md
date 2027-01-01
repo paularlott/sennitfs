@@ -7,15 +7,15 @@ Licensed under the Apache License, Version 2.0. The full text is in `LICENSE.txt
 
 ## From Knot Pro (copyright Paul Arlott)
 
-The S3 server started from Knot Pro's `internal/filestore/s3`. It was changed a lot, but these files are derived from it and say so at the top:
+The S3 server started from Knot Pro's `internal/filestore/s3`. It has been changed a lot, but these files are derived from it, as noted at the top of each:
 
 - `internal/s3/server.go`, `list.go`, `multipart.go`, `sigv4.go`, `chunked.go`, `objects.go`
 
-Knot Pro itself has a commercial licence. What is in these files is under the Apache License 2.0 here, by decision of its owner.
+Knot Pro itself has a commercial licence. Its owner has decided to release the code in these files under the Apache License 2.0.
 
 ## From knot (Apache 2.0)
 
-- `third_party/go-nfs`: knot's patched copy of [willscott/go-nfs](https://github.com/willscott/go-nfs) (Apache 2.0), changed further. `README.knot.md` and `README.sennit.md` there list the changes. The licence is in `LICENSE`.
+- `third_party/go-nfs`: knot's patched copy of [willscott/go-nfs](https://github.com/willscott/go-nfs) (Apache 2.0), with further changes. `README.knot.md` and `README.sennit.md` there list the changes. The licence is in `LICENSE`.
 
 ## In the web pages
 
@@ -30,6 +30,6 @@ Knot Pro itself has a commercial licence. What is in these files is under the Ap
 | BSD | **cockroachdb/pebble**, DataDog/zstd, fsnotify/fsnotify, gogo/protobuf, golang (snappy, x/exp, x/sys, x/text), google/uuid, **hanwen/go-fuse** (Linux only), klauspost/compress (parts Apache 2.0 and MIT), munnerz/goautoneg, pkg/errors, rogpeppe/go-internal, willscott/go-nfs-client, zeebo/xxh3, google.golang.org/protobuf |
 | ISC | rasky/go-xdr |
 
-Most of these come with Pebble, the store for metadata. `sentry-go` is one of them: Pebble's error package can use it to report crashes to a server. SennitFS never sets that up, so it sends nothing.
+Most of these come with Pebble, the store for metadata. `sentry-go` is one of them: Pebble's error package can use it to report crashes to a server. SennitFS never turns that on, so nothing is sent.
 
-Their full texts have to go with any binary that is given to others. `task licenses` collects them, and the release zips and the container image have them.
+Anyone who distributes a binary must include the full licence texts. `task licenses` collects them, and they are included in the release zips and the container image.

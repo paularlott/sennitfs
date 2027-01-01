@@ -32,11 +32,11 @@ go build -o bin/sennit ./cmd/sennit
 bin/sennit dev
 ```
 
-That is a whole cluster on this machine, with a web UI at http://127.0.0.1:7780 (user `admin`, password `sennitfs`).
+This starts a whole cluster on your machine, with a web UI at http://127.0.0.1:7780 (user `admin`, password `sennitfs`).
 
-## A server of your own
+## Set up a server
 
-One file, `/etc/sennitfs/sennit.toml`, which all commands find there, with the machine's own address and a folder on the disk to use:
+Create `/etc/sennitfs/sennit.toml`, where all commands look for it. Use the machine's own address, and a folder on the disk you want to use:
 
 ```toml
 name = "node1"
@@ -51,7 +51,7 @@ listen = "10.0.0.1:7700"
 disks = ["/mnt/ssd1"]
 ```
 
-Make the key and start it, as root:
+Create the cluster key and start the server, as root:
 
 ```bash
 sennit key cluster > /etc/sennitfs/key && chmod 600 /etc/sennitfs/key
@@ -61,7 +61,7 @@ sennit key cluster > /etc/sennitfs/key && chmod 600 /etc/sennitfs/key
 sennit run
 ```
 
-Then, in another terminal, make a bucket and use it:
+Then, in another terminal, create a bucket and mount it:
 
 ```bash
 sennit bucket create photos
@@ -69,34 +69,34 @@ mkdir -p /mnt/photos
 sennit mount --path photos /mnt/photos
 ```
 
-**For three machines** it is the same file on each, with its own `name` and addresses, all three in `masters`, and the same key. Then every file is on two of them, and any one can fail. [Getting started](docs/getting-started.md) has that, S3, the web UI and starting it with systemd. For Debian and Ubuntu there is [a package](docs/debian.md).
+**For three machines**, use the same key and the same file on each, but with its own `name` and addresses, and list all three in `masters`. Every file is then stored on two machines, and any one of the three can fail. [Getting started](docs/getting-started.md) covers this, as well as S3, the web UI and starting SennitFS with systemd. There is also [a package](docs/debian.md) for Debian and Ubuntu.
 
-## How it is built
+## How it works
 
-- **Masters** (1, 3 or 5) keep buckets, folders, files, users and where chunks are.
-- **Chunk servers** store what is in files, in chunks of 1 MiB, on any number of disks. Equal chunks are stored once.
-- **S3 and NFS servers**, as many as you like, and **mounts** move data directly to and from the chunk servers.
+- **Masters** (1, 3 or 5) store the metadata: buckets, folders, file names, users and where each chunk is.
+- **Chunk servers** store the content of files, in chunks of 1 MiB, on any number of disks. Identical chunks are only stored once.
+- **S3 and NFS servers**, as many as you need, and **mounts** move data directly to and from the chunk servers.
 
 ## Docs
 
-| To use it | To run it | How and why |
+| Using SennitFS | Running SennitFS | Background |
 | --- | --- | --- |
 | [Getting started](docs/getting-started.md) | [Configuration](docs/configuration.md) | [Design](docs/design.md) |
-| [Buckets](docs/buckets.md) | [For production](docs/production.md) | [Journals for databases](docs/journals.md) |
+| [Buckets](docs/buckets.md) | [Production checklist](docs/production.md) | [Journals for databases](docs/journals.md) |
 | [S3](docs/s3.md) | [Servers and disks](docs/servers-and-disks.md) | [Benchmarks](docs/benchmarks.md) |
-| [Mount](docs/mount.md) | [Masters](docs/masters.md) | [What was tested](docs/testing.md) |
-| [NFS](docs/nfs.md) | [Keys](docs/keys.md) | [What could be next](docs/next.md) |
+| [Mount](docs/mount.md) | [Masters](docs/masters.md) | [Testing](docs/testing.md) |
+| [NFS](docs/nfs.md) | [Keys](docs/keys.md) | [Possible next steps](docs/next.md) |
 | [Users](docs/users.md) | [Backup](docs/backup.md) | |
 | [Snapshots](docs/snapshots.md) | [Tags and archiving](docs/tags-and-archiving.md) | |
-| [Old versions and locked objects](docs/versions.md) | [Web UI](docs/web-ui.md) | |
-| [Copying within the storage](docs/clone.md) | [Monitoring and alerts](docs/monitoring.md) | |
-| [Sending to another cluster](docs/send.md) | [Deleting what is old](docs/lifecycle.md) | |
-| [Snapshots that can't be changed or deleted](docs/immutable-snapshots.md) | [How to add, remove and replace disks and servers](docs/change-disks-and-servers.md) | |
+| [File versions and object lock](docs/versions.md) | [Web UI](docs/web-ui.md) | |
+| [Cloning folders](docs/clone.md) | [Monitoring and alerts](docs/monitoring.md) | |
+| [Sending to another cluster](docs/send.md) | [Deleting old files automatically](docs/lifecycle.md) | |
+| [Immutable snapshots](docs/immutable-snapshots.md) | [Adding, removing and replacing disks and servers](docs/change-disks-and-servers.md) | |
 | [Databases and virtual machines](docs/databases.md) | [Bucket policies](docs/policies.md) | |
-| [Command line](docs/cli.md) | [In a container](docs/docker.md) | |
-| [With Ansible](docs/ansible.md) | [Building and releasing](docs/releasing.md) | |
+| [Command line](docs/cli.md) | [Docker](docs/docker.md) | |
+| [Ansible](docs/ansible.md) | [Building and releasing](docs/releasing.md) | |
 
-**The name:** *sennit* is a sailors' word for cord braided by hand from several strands. None of them is the rope, and it holds when one parts. Here the strands are your machines.
+**The name:** *sennit* is a sailors' word for cord braided by hand from several strands. No single strand is the rope, and the rope holds when one breaks. Here, the strands are your machines.
 
 ## Contributing
 
@@ -104,4 +104,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT
 
 ## Licence
 
-[Apache 2.0](LICENSE.txt). What comes from others is listed in [NOTICE.md](NOTICE.md).
+[Apache 2.0](LICENSE.txt). Third-party code is listed in [NOTICE.md](NOTICE.md).

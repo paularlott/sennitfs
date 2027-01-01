@@ -1,40 +1,40 @@
 # Sending to another cluster
 
-`sennit send` makes a folder of another cluster the same as one here. Run it again, from cron for instance, and it sends only what changed since.
+`sennit send` makes a folder on another cluster the same as a folder on this one. Run it again, for example from cron, and it only sends what changed since the last time.
 
 ```bash
 sennit send photos: photos-copy: --to-masters backup1=10.1.0.1:7700 --to-key-file /etc/sennitfs/backup.token --keep 90d
 ```
 
-- **`FROM` and `TO`** are written `BUCKET:PATH`, and `BUCKET:` is all of a bucket. The bucket in `TO` has to be there.
-- **`--to-key-file`** is a key or a [user's token](users.md) of the other cluster that may write to the bucket. With `--keep`, a snapshot is made there when all has arrived and kept that long, for which the token has to control the cluster (`sennit user token NAME --control`).
-- **Here** it needs a key for the role `admin`, as a snapshot of the bucket is made to send from. That is kept until the next time, so that only what differs from it has to be looked at.
+- **`FROM` and `TO`** are written as `BUCKET:PATH`, and `BUCKET:` is the whole bucket. The bucket in `TO` must already exist.
+- **`--to-key-file`** is a key or a [user's token](users.md) of the other cluster that can write to the bucket. With `--keep`, a snapshot is created there once everything has arrived, and kept for that long. This needs the token of a user who can manage the other cluster (`sennit user access` or `sennit user create` with `--control`).
+- **On this cluster** you need a key for the role `admin`, because the files are sent from a snapshot of the bucket, which the command creates. That snapshot is kept until the next send, so that the next send only has to check what differs from it.
 
 ## What was there before
 
-| `TO` is | What to do | What happens |
+| `TO` has | What to do | What happens |
 | --- | --- | --- |
-| Empty | `sennit send photos: photos-copy:` | All is sent |
-| What the last send made | The same again | Only what changed since is looked at and sent |
-| Something else | Add `--replace` | It becomes the same as `FROM`. Files with the same size and time stay, others are sent, and **what isn't in `FROM` is deleted** |
-| Changed by somebody there | Add `--all` | The same, to put it right |
+| Nothing in it | `sennit send photos: photos-copy:` | Everything is sent |
+| The result of the last send | Run the same command again | Only what changed since then is checked and sent |
+| Other files | Add `--replace` | `TO` becomes the same as `FROM`. Files with the same size and time stay, others are sent, and **files that aren't in `FROM` are deleted** |
+| Changes that somebody made there | Add `--all` | `TO` becomes the same as `FROM` again, in the same way |
 
-To add files to a bucket and leave its others alone, send to a folder of it: `photos-copy:from-home`. Nothing outside that folder is touched.
+To add files to a bucket and leave its other files alone, send to a folder in the bucket: `photos-copy:from-home`. Nothing outside that folder is changed.
 
 ## What it does
 
-1. It makes a snapshot, and asks the masters what differs from the one that was sent before. Nothing is walked through.
-2. It sends new and changed files, as a whole. Of files over 8 MB with few changes, only the changed parts are read.
-3. **Only content that the other cluster doesn't have goes over the network.** It is asked about each chunk first, except those up to 64 KB, which are sooner sent. So a file that was renamed, or a bucket that was filled with the same files another way, costs next to nothing. Both clusters need the same chunk size for that.
-4. It renames, deletes and sets owners, modes and times. Then `TO` is as the snapshot is.
+1. It creates a snapshot and asks the masters what differs from the snapshot that was sent before. It doesn't scan any folders.
+2. It sends new and changed files as a whole. For files over 8 MB with few changes, it only reads the changed parts.
+3. **Only content that the other cluster doesn't have is sent over the network.** The command first asks the other cluster about each chunk, except for chunks up to 64 KB, which are quicker to send than to ask about. So a renamed file, or a bucket that was filled with the same files in another way, needs almost no traffic. This only works if both clusters use the same chunk size.
+4. It renames and deletes files, and sets owners, modes and times. After that, `TO` is the same as the snapshot.
 
-**If it is cut off, run it again:** it goes on from what has arrived.
+**If the command is interrupted, run it again:** it continues from what has already arrived.
 
 ## Good to know
 
-- **This machine has to reach the masters and the chunk servers of both clusters.** Over a line you don't trust use a VPN, though all traffic is encrypted.
-- **While it runs `TO` has old and new files.** Use the snapshots that `--keep` makes, which are whole.
-- **What others change in `TO` isn't noticed.** `--all` compares everything by size and time.
-- **A `TO` that has something else in it is refused**, unless you give `--replace`: what isn't in `FROM` is then deleted.
-- **Neither cluster depends on the other.** They can have different versions, copies and chunk sizes only as far as the [versions](servers-and-disks.md) work together.
-- The other cluster keeps its snapshots for as long as it is told, also when this one deletes everything. **So give the token of a user there, not the cluster key**, and know that a user with `--control` can delete snapshots too. Without it, have the other cluster make them by [a schedule](snapshots.md) of its own.
+- **This machine must be able to reach the masters and the chunk servers of both clusters.** Use a VPN over a connection that you don't trust, even though all traffic is encrypted.
+- **While the command runs, `TO` has a mix of old and new files.** Use the snapshots that `--keep` creates, which are complete.
+- **Changes that others make in `TO` aren't noticed.** Use `--all` to compare everything by size and time.
+- **If `TO` has other files in it, the command refuses to run**, unless you use `--replace`. Files that aren't in `FROM` are then deleted.
+- **Neither cluster depends on the other.** They can have different numbers of copies and different chunk sizes. Their SennitFS versions can differ too, but only as far as the [versions](servers-and-disks.md) work together.
+- The other cluster keeps its snapshots for as long as it was told to, even if this cluster deletes everything. **So use the token of a user on the other cluster, not its cluster key.** A user with `--control` can also delete snapshots. To avoid that, leave out `--control` and have the other cluster create the snapshots with [its own schedule](snapshots.md).

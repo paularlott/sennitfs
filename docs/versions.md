@@ -1,65 +1,65 @@
-# Old versions and locked objects
+# File versions and object lock
 
 ## Old versions
 
-A bucket can keep what S3 replaces and deletes:
+A bucket can keep the old versions of files that are replaced or deleted over S3:
 
 ```bash
 sennit bucket set photos --versioning on
-sennit bucket set photos --versioning suspended   # none are added from now on, the old ones stay
-sennit bucket delete-versions photos              # all old ones, or those under --prefix 2024/
+sennit bucket set photos --versioning suspended   # adds no new versions, and keeps the existing ones
+sennit bucket delete-versions photos              # deletes all old versions, or those under --prefix 2024/
 ```
 
-It is also in the web UI, under a bucket's settings, and S3's `PutBucketVersioning` (for S3 admins).
+You can also set this in the web UI, in the bucket's settings, and with S3's `PutBucketVersioning` (for S3 admins).
 
-- **Deleting puts a delete marker** in the object's place. Deleting that marker, by its version id, brings the object back. Deleting a version by its id is for good.
-- **Listings, mounts, NFS, snapshots, clones and `sennit send`** see only the present files. Old versions are asked for over S3: by `versionId`, or with `ListObjectVersions`. With rclone: `rclone ls --s3-versions`.
-- **[Rules](lifecycle.md#deleting-what-is-old) can delete them** when they are old: `sennit bucket lifecycle photos --old-versions 90d`.
-- **They take room**, and count for the [quota](buckets.md#quota). `sennit bucket list` shows how many there are. Content that several versions share is stored once, by whole [chunks](buckets.md#chunk-size).
+- **Deleting an object puts a delete marker** in its place. To bring the object back, delete the marker by its version id. Deleting a version by its id is permanent.
+- **Listings, mounts, NFS, snapshots, clones and `sennit send`** only see the current files. To get old versions, ask for them over S3, by `versionId` or with `ListObjectVersions`. With rclone: `rclone ls --s3-versions`.
+- **[Lifecycle rules](lifecycle.md) can delete old versions** after a time: `sennit bucket lifecycle photos --old-versions 90d`.
+- **Old versions use space**, and count towards the [quota](buckets.md#quota). `sennit bucket list` shows how many there are. Content that several versions share is stored once, in whole [chunks](buckets.md#chunk-size).
 - **A bucket with old versions or delete markers can't be deleted.**
-- **Buckets that don't use it** cost what they did.
+- **Buckets that don't use versioning** have no extra cost.
 
 ### What mounts and NFS do
 
-**What a mount or NFS changes or deletes isn't kept.** A program that writes a file a little at a time would leave a version for each write. Use [snapshots](snapshots.md) for that: they have everything, whoever wrote it.
+**Old versions are not kept when a file is changed or deleted through a mount or NFS.** A program that writes a file a little at a time would otherwise leave a version for each write. Use [snapshots](snapshots.md) for this: they include all files, whoever wrote them.
 
 | | Over S3, and upload and delete in the web UI | On a mount and over NFS |
 | --- | --- | --- |
-| A file is replaced | The old one is kept | It is gone |
+| A file is replaced | The old version is kept | The old version is gone |
 | A file is deleted | It is kept, under a delete marker | It is gone, without a marker. Older versions stay |
-| A file is changed in place | Can't be done | The change is made in the present version. It is called `null` from then on, as a version id always means the same content |
-| A file or folder is renamed | Can't be done | The present file moves, older versions stay under the old key |
+| A file is changed in place | Not possible | The current version is changed. Its version id is `null` from then on, because a version id always stands for the same content |
+| A file or folder is renamed | Not possible | The current file moves, and older versions stay under the old key |
 
-Folders, links and files with several names have no versions, and a key that ends in `/` neither.
+Folders, links and files with several names have no versions. Keys that end in `/` have none either.
 
 ## Locked objects
 
 A locked version can't be changed or deleted until its time is over:
 
 ```bash
-sennit bucket create records --object-lock on                 # S3 clients say which, and until when
-sennit bucket create records --object-lock "compliance 7y"    # and all others for this long
-sennit bucket set records --object-lock "governance 30d"      # for new ones, those there are keep their own
+sennit bucket create records --object-lock on                 # S3 clients choose what to lock, and until when
+sennit bucket create records --object-lock "compliance 7y"    # also locks all other uploads for this long
+sennit bucket set records --object-lock "governance 30d"      # for new objects, existing ones keep their own lock
 ```
 
-| | Who can end it early, or shorten it |
+| | Who can end or shorten the lock early |
 | --- | --- |
-| **Governance** | An S3 admin who asks for that, with `x-amz-bypass-governance-retention` |
+| **Governance** | An S3 admin who asks for it, with `x-amz-bypass-governance-retention` |
 | **Compliance** | Nobody |
-| **Legal hold** | Has no time: it is there until somebody who may write takes it away |
+| **Legal hold** | Has no time limit: it stays until somebody with write access removes it |
 
-- **It holds for every way in:** S3, mounts and their root, NFS, the web UI, the command line, `sennit send` and lifecycle rules. The masters see to it themselves. On a mount it is "operation not permitted".
-- **Putting another object in its place** and deleting without a version id go on working. The locked version is kept below.
-- **The bucket keeps versions then**, and neither that nor the locks can be switched off again. `--versioning suspended` is refused.
-- **On a mount,** a locked file can't be renamed, get a second name or be written to, and a folder with something in it can't be renamed in such a bucket. **Files made there aren't locked by themselves:** the bucket's rule is for what is put over S3 or in the web UI.
-- **Snapshots** have [a lock of their own](immutable-snapshots.md). Without it they can be deleted, and what is locked in the bucket stays there.
+- **A lock applies to every kind of access:** S3, mounts (also for root), NFS, the web UI, the command line, `sennit send` and lifecycle rules. The masters enforce it themselves. On a mount, the error is "operation not permitted".
+- **You can still replace the object** or delete it without a version id. The locked version is kept underneath.
+- **Object lock turns versioning on**, and neither can be turned off again. `--versioning suspended` is refused.
+- **On a mount,** you can't rename a locked file, give it a second name or write to it. In such a bucket, you also can't rename a folder that has something in it. **Files that are created on a mount aren't locked automatically:** the bucket's rule only applies to uploads over S3 or in the web UI.
+- **Snapshots** have [a lock of their own](immutable-snapshots.md). Without that lock, a snapshot can be deleted, and the locked versions stay in the bucket.
 
 ### What it can't stop
 
-It protects from every command and every client, also those with all rights. It doesn't from somebody who has the machines:
+A lock protects against every command and every client, including those with full rights. It doesn't protect against somebody who controls the machines:
 
-- **Who can log in as root on the machines** can delete the chunks from the disks, or the metadata from all masters. Bytes that are encrypted or signed elsewhere would show it, but not prevent it.
-- **Who has the cluster key and the masters' disks** can start again from a [copy of the metadata](backup.md) from before a version was locked, or change it with a program of their own.
-- **Time** is the cluster's own. It comes from the active master's clock, is written with each change, and never goes back. A client's clock makes no difference, and setting a master's clock back doesn't either. **Setting a master's clock forward does:** then locks end early, and the time stays there. Keep that for who may log in on the masters.
+- **Anyone who can log in as root on the machines** can delete the chunks from the disks, or the metadata from all masters. If the data is encrypted or signed elsewhere, you would notice this, but it wouldn't be prevented.
+- **Anyone who has the cluster key and the masters' disks** can start again from a [copy of the metadata](backup.md) from before a version was locked, or change the metadata with a program of their own.
+- **Time** is the cluster's own. It comes from the active master's clock, is written with each change, and never goes back. A client's clock makes no difference, and neither does setting a master's clock back. **Setting a master's clock forward does make a difference:** locks then end early, and the cluster's time stays ahead. So be careful who can log in on the masters.
 
-So for records that the law says must be kept, let other people look after the machines than after the data, or [send](send.md) them to a cluster that others look after.
+So for records that you must keep by law, have different people look after the machines and the data, or [send](send.md) the records to a cluster that other people look after.
