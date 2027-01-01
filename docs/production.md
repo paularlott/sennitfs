@@ -52,6 +52,10 @@ A disk that says it has flushed and hasn't can't be found out by any setting.
 - **Rights that are taken away** are gone at once with the masters, but S3 and NFS servers and the web UI can go on with what they knew for some seconds, and the web UI shows pages for as long as no master answers. Nothing can be changed then.
 - **Keep SennitFS's own ports**, 7700 and 7701 in the examples, away from the internet.
 
+## The clock of the machine
+
+`cat /sys/devices/system/clocksource/clocksource0/current_clocksource` should say `tsc`. Some small computers have `hpet`, as the kernel found the processor's own clock to be wrong when it started. Reading the time takes over 20 times as long then, 1.3 to 1.8 µs instead of 0.06. On such a one a mount spent a fifth of its processor time on that while it stored small files. All works, only with more load. A newer BIOS may help.
+
 ## Backups
 
 Copies and snapshots aren't backups: they are lost with the cluster. [Send](send.md) the files to another cluster, or copy them away with rsync or rclone.
