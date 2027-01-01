@@ -175,8 +175,9 @@ func newMount(c *client.Client, o MountOptions, ready func(*Mount)) (*Mount, err
 		cancel()
 		return nil, err
 	}
-	// What a mount that was killed left behind.
-	if err := unix.Access(o.At, unix.F_OK); errors.Is(err, unix.ENOTCONN) {
+	// What a mount that was killed left behind. The kernel may have the folder's
+	// attributes, but never answers this by itself.
+	if err := unix.Statfs(o.At, new(unix.Statfs_t)); errors.Is(err, unix.ENOTCONN) {
 		unix.Unmount(o.At, unix.MNT_DETACH)
 	}
 	if real, err := filepath.EvalSymlinks(o.At); err == nil {
