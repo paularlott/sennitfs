@@ -70,7 +70,7 @@ func (r *Remote) master() (Peer, *Caller) {
 	if !slices.Contains(l, r.cur) {
 		r.cur = l[0]
 	}
-	return r.cur, c
+	return r.cur, r.Caller.like(c)
 }
 
 // Reach waits until a master answers, whatever it says. It returns an error when

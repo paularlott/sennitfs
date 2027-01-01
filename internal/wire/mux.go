@@ -314,6 +314,7 @@ type link struct {
 	next    atomic.Uint64
 	last    atomic.Int64 // when something came in, by the clock of links
 	changes int64        // see pool
+	via     string       // the address it was made to: see Routes
 
 	mu      sync.Mutex
 	waiting map[uint64]asked
@@ -486,6 +487,7 @@ type pool struct {
 	idle time.Duration // then an unused connection is closed
 	// changes goes up when this part shows other certificates than before.
 	changes func() int64
+	routes  *Routes
 	mu      sync.Mutex
 	m       map[string]*links
 }
@@ -543,7 +545,7 @@ func (p *pool) link(ctx context.Context, addr string, bulk bool) (*link, error) 
 			l.mu.Lock()
 			ok := l.err == nil
 			l.mu.Unlock()
-			if ok && l.changes != p.changes() {
+			if ok && (l.changes != p.changes() || l.via != p.routes.via(addr)) {
 				go l.retire()
 				ok = false
 			}
@@ -564,10 +566,10 @@ func (p *pool) link(ctx context.Context, addr string, bulk bool) (*link, error) 
 				dctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
 				changes := p.changes()
-				c, err := p.dial(dctx, addr)
+				c, via, err := p.routes.connect(dctx, addr, p.dial)
 				ls.mu.Lock()
 				if ls.failed[at] = err; err == nil {
-					l := &link{f: &framed{Conn: c, w: bufio.NewWriterSize(c, 64<<10)}, waiting: map[uint64]asked{}, changes: changes}
+					l := &link{f: &framed{Conn: c, w: bufio.NewWriterSize(c, 64<<10)}, waiting: map[uint64]asked{}, changes: changes, via: via}
 					if t, ok := c.(*tls.Conn); ok {
 						cs := t.ConnectionState()
 						l.who = peerOf(&cs)

@@ -41,7 +41,12 @@ type Config struct {
 	Cache      int64 // bytes, for reading the state
 	Keys       wire.Ring
 	Caller     *wire.Caller
-	Logger     *slog.Logger
+	// Second is its address on the storage network, if it is on one. ToChunks then
+	// is for requests to chunk servers, over Routes, and otherwise the Caller.
+	Second   string
+	ToChunks *wire.Caller
+	Routes   *wire.Routes
+	Logger   *slog.Logger
 	// Recover starts this master as one whose data may be old, whatever it
 	// looks like: for a disk restored from a copy.
 	Recover bool
@@ -158,6 +163,9 @@ const reserved = 32 << 20
 func New(cfg Config) (*Master, error) {
 	cfg.Timing.defaults()
 	cfg.Alerts.Fill()
+	if cfg.ToChunks == nil {
+		cfg.ToChunks = cfg.Caller
+	}
 	if err := os.MkdirAll(cfg.Dir, 0700); err != nil {
 		return nil, err
 	}
@@ -380,7 +388,7 @@ func (m *Master) Register(mux *http.ServeMux) {
 	wire.Handle(mux, "/master/takeover", func(ctx context.Context, p *passed) (any, error) { return nil, m.takeOver(ctx, p) })
 	wire.Handle(mux, "/master/ping", func(context.Context, *struct{}) (any, error) {
 		s := m.node.Status()
-		s.Version, s.Keys = version.Version, m.cfg.Keys.IDs()
+		s.Version, s.Keys, s.Second = version.Version, m.cfg.Keys.IDs(), m.cfg.Second
 		return s, nil
 	})
 	wire.Handle(mux, "/master/renew", func(ctx context.Context, q *wire.Renew) (any, error) { return m.renew(ctx, q) })
@@ -431,6 +439,9 @@ func (m *Master) Register(mux *http.ServeMux) {
 		w.ReceiptKey, w.Now = m.agreed().Derive(meta.ReceiptPurpose(h.Server.ID)), time.Now().UnixNano()
 		if k := m.state.Keys(); !bytes.Equal(k.Sum, h.KeysSum) {
 			w.Keys = &wire.GoodKeys{IDs: k.IDs}
+		}
+		if h.Second != "" {
+			w.Second = t.storage()
 		}
 		return w, nil
 	})

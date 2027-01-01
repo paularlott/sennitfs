@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/wire"
 )
 
 // A write counts once a bucket's write copies are there. The active master
@@ -199,7 +200,7 @@ func (t *term) fetch(p *place, x lateChunk, from []meta.Address, to []dest) made
 	sources(from, x.host)
 	for _, d := range to {
 		s := d.s
-		r := p.pull(t.epoch, x.h, from, s)
+		r := &wire.Pull{Epoch: t.epoch, Hash: x.h, From: from}
 		r.Soon, r.Disk = true, d.disk
 		cp, err := t.pull(s, r, 20*time.Second)
 		if err != nil {

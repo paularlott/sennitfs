@@ -47,6 +47,10 @@ type Config struct {
 	// they use, when that differs.
 	Listen    string `toml:"listen" usage:"address to listen on for the other parts of the cluster"`
 	Advertise string `toml:"advertise,omitempty" usage:"address the other parts use to connect, if different" default:"same as --listen"`
+	// StorageListen is an address on a network of their own for what chunk servers
+	// send each other, and what goes between them and the masters.
+	StorageListen    string `toml:"storage_listen,omitempty" usage:"address on a separate storage network, for masters and chunk servers. Chunk servers use it between each other and with the masters" default:"none, uses --listen"`
+	StorageAdvertise string `toml:"storage_advertise,omitempty" usage:"address the other masters and chunk servers use for that, if different" default:"same as --storage-listen"`
 	// Gossip is the same for gossip (UDP and TCP): the next port unless given.
 	Gossip          string `toml:"gossip,omitempty" usage:"address to listen on for gossip" default:"one port after --listen"`
 	GossipAdvertise string `toml:"gossip_advertise,omitempty" usage:"address the other parts use for gossip, if different"`
@@ -128,10 +132,6 @@ type ChunksConfig struct {
 	Disks []string `toml:"disks" usage:"folders to store chunks in, one for each disk. Add a size to limit how much is used: /mnt/ssd1=100GB" path:"yes"`
 	// Machine this runs on: copies are kept on different ones (name).
 	Machine string `toml:"machine,omitempty" usage:"name of the machine this runs on. Copies are kept on different machines" default:"--name"`
-	// ReplicationListen is an address on a second network, over which chunk
-	// servers fetch chunks from each other if both have one.
-	ReplicationListen    string `toml:"replication_listen,omitempty" usage:"address on a second network, for copying chunks between chunk servers" default:"none, uses --listen"`
-	ReplicationAdvertise string `toml:"replication_advertise,omitempty" usage:"address the other chunk servers use for that, if different" default:"same as --chunks-replication-listen"`
 	// FlushEvery is as for masters.
 	FlushEvery *Duration `toml:"flush_every,omitempty" usage:"how often chunks are flushed to disk, or 0s to flush before every reply" default:"1s"`
 	MinFreeMB  int       `toml:"min_free_mb,omitempty" usage:"MB to keep free on each disk" default:"2% of it, from 256 to 1024, but at most a tenth of a small disk"`
@@ -158,20 +158,23 @@ func (c *ChunksConfig) disks() (folders []string, limits []uint64, err error) {
 	return folders, limits, nil
 }
 
-// second checks the addresses on the second network.
-func (c *ChunksConfig) second() error {
-	if c.ReplicationListen == "" {
-		if c.ReplicationAdvertise != "" {
-			return errors.New("replication_advertise needs replication_listen")
+// storage checks the addresses on the storage network.
+func (c *Config) storage() error {
+	if c.StorageListen == "" {
+		if c.StorageAdvertise != "" {
+			return errors.New("storage_advertise needs storage_listen")
 		}
 		return nil
 	}
-	h, _, err := net.SplitHostPort(or(c.ReplicationAdvertise, c.ReplicationListen))
+	if c.Master == nil && c.Chunks == nil {
+		return errors.New("storage_listen is only for masters and chunk servers")
+	}
+	h, _, err := net.SplitHostPort(or(c.StorageAdvertise, c.StorageListen))
 	if err != nil {
-		return fmt.Errorf("replication_listen and replication_advertise are host:port: %w", err)
+		return fmt.Errorf("storage_listen and storage_advertise are host:port: %w", err)
 	}
 	if ip, err := netip.ParseAddr(h); h == "" || err == nil && ip.IsUnspecified() {
-		return errors.New("replication_listen is for all addresses: say which one others use with replication_advertise")
+		return errors.New("storage_listen is for all addresses: say which one others use with storage_advertise")
 	}
 	return nil
 }
@@ -384,11 +387,8 @@ func (c *Config) check() error {
 		if _, _, err := c.Chunks.disks(); err != nil {
 			return err
 		}
-		if err := c.Chunks.second(); err != nil {
-			return err
-		}
 	}
-	return nil
+	return c.storage()
 }
 
 // Peers returns the configured masters.

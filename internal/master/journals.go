@@ -58,7 +58,7 @@ func (m *Master) client() *client.Client {
 	m.clientMu.Lock()
 	defer m.clientMu.Unlock()
 	if m.own1 == nil {
-		m.own1 = client.New(client.Config{Cluster: wire.NewRemote(m.cfg.Caller, m.cfg.Directory), Gateway: "master-" + m.cfg.ID, Kind: "master", Logger: m.log, Patience: 10 * time.Second, CacheBytes: 16 << 20})
+		m.own1 = client.New(client.Config{Cluster: wire.NewRemote(m.cfg.ToChunks, m.cfg.Directory), Gateway: "master-" + m.cfg.ID, Kind: "master", Logger: m.log, Patience: 10 * time.Second, CacheBytes: 16 << 20})
 	}
 	return m.own1
 }
@@ -102,7 +102,7 @@ func (s journalServers) ask(ctx context.Context, server string, r *wire.Journals
 	}
 	r.Epoch = s.t.epoch
 	a := &wire.JournalAnswer{}
-	if err := s.t.m.cfg.Caller.Call(ctx, x.Addr, "/journals", r, a); meta.CodeOf(err) == meta.NoEntry {
+	if err := s.t.m.cfg.ToChunks.Call(ctx, x.Addr, "/journals", r, a); meta.CodeOf(err) == meta.NoEntry {
 		return nil, journal.ErrUnknown
 	} else if err != nil {
 		return nil, err

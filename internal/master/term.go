@@ -121,7 +121,7 @@ func (t *term) view(fn func(*meta.View) error) error { return t.m.state.View(fn)
 func (t *term) call(addr, path string, limit time.Duration, in, out any) error {
 	ctx, cancel := context.WithTimeout(t.ctx, limit)
 	defer cancel()
-	return t.m.cfg.Caller.Call(ctx, addr, path, in, out)
+	return t.m.cfg.ToChunks.Call(ctx, addr, path, in, out)
 }
 
 // setup makes a new cluster, or gives one the times that are configured now.
@@ -201,7 +201,35 @@ func (t *term) hello(ctx context.Context, h *wire.Hello) (draining []string, err
 	if h.Clock != 0 {
 		l.ahead = h.Clock - l.seen.UnixNano()
 	}
+	if t.m.cfg.Routes != nil {
+		t.m.cfg.Routes.Set(h.Server.Addr, h.Second)
+	}
 	return rec.DrainDisks, nil
+}
+
+// storage has the addresses on the storage network by the public ones, of the
+// masters and chunk servers that are on it.
+func (t *term) storage() map[string]string {
+	out := map[string]string{}
+	t.mu.Lock()
+	for _, l := range t.live {
+		if l.hello.Second != "" {
+			out[l.hello.Server.Addr] = l.hello.Second
+		}
+	}
+	t.mu.Unlock()
+	t.m.peers.mu.Lock()
+	defer t.m.peers.mu.Unlock()
+	for _, p := range t.m.masters().Masters {
+		second := t.m.peers.last[p.ID].st.Second
+		if p.ID == t.m.cfg.ID {
+			second = t.m.cfg.Second
+		}
+		if second != "" {
+			out[p.Addr] = second
+		}
+	}
+	return out
 }
 
 // where says what can be expected of a copy.
@@ -229,7 +257,6 @@ type server struct {
 	unnamed  bool                       // a disk is broken and can't say which it is
 	free     uint64
 	total    uint64 // of the disk with that
-	second   string // see wire.Hello
 	// maintained: what is away is so on purpose, however long.
 	maintained bool
 }
@@ -253,7 +280,7 @@ func (t *term) places() (*place, error) {
 	for _, s := range list {
 		x := &server{Server: *s, since: t.begun, disks: map[string]meta.DiskStatus{}, maintained: maintained}
 		if l := t.live[s.ID]; l != nil {
-			x.since, x.checked, x.instance, x.second = l.seen, l.checked, l.hello.Instance, l.hello.Second
+			x.since, x.checked, x.instance = l.seen, l.checked, l.hello.Instance
 			for _, d := range l.hello.Disks {
 				if d.Up {
 					x.disks[d.ID] = d

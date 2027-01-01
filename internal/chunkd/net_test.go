@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -67,9 +66,8 @@ func TestDisksWriteAtOnce(t *testing.T) {
 	}
 }
 
-// Chunks are fetched over the second network if both servers are on it, and
-// over the first when that doesn't work.
-func TestSecondNetwork(t *testing.T) {
+// What a chunk server fetches isn't counted as read, what a client does is.
+func TestTraffic(t *testing.T) {
 	k := wire.NewClusterKey()
 	sc, cc, err := k.TLS()
 	if err != nil {
@@ -88,64 +86,23 @@ func TestSecondNetwork(t *testing.T) {
 		return s
 	}
 	a, b := server("a"), server("b")
-	listen := func(n *atomic.Int32) (string, func()) {
-		mux, l := http.NewServeMux(), (net.Listener)(nil)
-		a.Register(mux)
-		if l, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
-			t.Fatal(err)
-		}
-		s := wire.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { n.Add(1); mux.ServeHTTP(w, r) }), sc, nil, slog.New(slog.DiscardHandler))
-		return l.Addr().String(), func() { s.Close() }
-	}
-	var n1, n2 atomic.Int32
-	first, stop1 := listen(&n1)
-	defer stop1()
-	second, stop2 := listen(&n2)
-	defer stop2()
-	n := 0
-	fetch := func(second string, on1, on2 int32) {
-		t.Helper()
-		n++
-		data := fmt.Appendf(nil, "chunk %d", n)
-		h := meta.Hash(chunkstore.Sum(data))
-		if _, err := a.put(h, data, false, ""); err != nil {
-			t.Fatal(err)
-		}
-		n1.Store(0)
-		n2.Store(0)
-		got, _, err := b.fetch(t.Context(), h, meta.Address{ID: "a", Addr: first}, second)
-		if err != nil || string(got) != string(data) {
-			t.Fatalf("%q %v", got, err)
-		}
-		if n1.Load() != on1 || n2.Load() != on2 {
-			t.Errorf("asked %d times on the first network and %d on the second, not %d and %d", n1.Load(), n2.Load(), on1, on2)
-		}
-	}
-	fetch(second, 1, 0) // b isn't on it
-	b.cfg.Second = "x"
-	fetch(second, 0, 1)
-	fetch("", 1, 0) // a isn't
-	// What isn't there is no fault of the network.
-	if _, _, err := b.fetch(t.Context(), meta.Hash{1}, meta.Address{ID: "a", Addr: first}, second); err == nil {
-		t.Error("got what isn't there")
-	}
-	fetch(second, 0, 1)
+	mux := http.NewServeMux()
+	a.Register(mux)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	dead := l.Addr().String()
-	l.Close()
-	fetch(dead, 1, 0)
-	if !time.Now().Before(b.without[dead]) {
-		t.Error("it will be tried again for each chunk")
+	srv := wire.Serve(l, mux, sc, nil, slog.New(slog.DiscardHandler))
+	defer srv.Close()
+	first := l.Addr().String()
+	copied := []byte("fetched by a chunk server")
+	ch := meta.Hash(chunkstore.Sum(copied))
+	if _, err := a.put(ch, copied, false, ""); err != nil {
+		t.Fatal(err)
 	}
-	b.without[second] = time.Now().Add(time.Minute)
-	fetch(second, 1, 0)
-	b.without[second] = time.Now()
-	fetch(second, 0, 1) // it is tried again later
-
-	// What a chunk server fetches isn't counted as read, what a client does is.
+	if got, _, err := b.fetch(t.Context(), ch, meta.Address{ID: "a", Addr: first}); err != nil || string(got) != string(copied) {
+		t.Fatalf("%q %v", got, err)
+	}
 	if x := a.traffic(); x.Reads != 0 || x.Read != 0 {
 		t.Errorf("%d reads counted", x.Reads)
 	}
@@ -215,7 +172,7 @@ func TestPackedOnTheWay(t *testing.T) {
 	}
 	copyTo := func(to, from *Server, addr string, h meta.Hash) {
 		t.Helper()
-		got, packed, err := to.fetch(t.Context(), h, meta.Address{ID: from.cfg.Name, Addr: addr}, "")
+		got, packed, err := to.fetch(t.Context(), h, meta.Address{ID: from.cfg.Name, Addr: addr})
 		if err == nil {
 			_, err = to.put(h, got, packed, "")
 		}

@@ -236,13 +236,14 @@ type (
 		Version string `msgpack:",omitempty"`
 		ClockBy int64  `msgpack:",omitempty"`
 		Disk    int    // how much room it has: 0 for enough, 1 for little, 2 for none
+		Second  string `msgpack:",omitempty"` // its address on the storage network
 	}
 	ServerStatus struct {
 		Server
 		Up        bool
 		DownFor   float64 // seconds
 		DiskStats []DiskStatus
-		Second    string // its address on the chunk servers' own network
+		Second    string // its address on the storage network
 		Traffic   Traffic
 		// As for a master.
 		Version string `msgpack:",omitempty"`

@@ -88,7 +88,6 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 	if err != nil {
 		return err
 	}
-	remote := wire.NewRemote(caller, dir)
 	advertise := or(c.Advertise, c.Listen)
 	gossip := or(c.Gossip, next(c.Listen))
 	gossipAdv := c.GossipAdvertise
@@ -96,6 +95,17 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		h, _, _ := net.SplitHostPort(advertise)
 		_, p, _ := net.SplitHostPort(gossip)
 		gossipAdv = net.JoinHostPort(h, p)
+	}
+
+	// Masters and chunk servers go over the storage network, if there is one, with
+	// connections of their own: masters to chunk servers, and chunk servers to both.
+	storage := or(c.StorageAdvertise, c.StorageListen)
+	over := func() (*wire.Caller, *wire.Routes) {
+		if storage == "" {
+			return caller, nil
+		}
+		r := wire.NewRoutes(log)
+		return wire.NewCaller(clientTLS).Idle(time.Duration(c.IdleTime)).Over(r), r
 	}
 
 	mux := http.NewServeMux()
@@ -138,6 +148,8 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 				LeftoverWait: time.Duration(mc.LeftoverWait), ScanEvery: time.Duration(mc.ScanEvery), RescueWait: time.Duration(mc.RescueWait),
 				RepairRate: int64(mc.RepairMBps) * 1e6, Repairs: mc.Repairs, LateCopies: mc.LateCopies,
 				NoBalance: mc.NoBalance, BalancePercent: mc.BalancePercent, BalanceRate: int64(mc.BalanceMBps) * 1e6}}
+		mcfg.Second = storage
+		mcfg.ToChunks, mcfg.Routes = over()
 		for said := false; ; said = true {
 			// Ending would only have it started again and again, until whatever does
 			// that gives up.
@@ -168,8 +180,9 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		if err != nil {
 			return err
 		}
-		cs, err = chunkd.New(chunkd.Config{Name: c.Name, Machine: or(cc.Machine, c.Name), Addr: advertise, Second: or(cc.ReplicationAdvertise, cc.ReplicationListen), State: filepath.Join(c.Data, "chunks"),
-			Disks: disks, Limits: limits, FlushEvery: flushEvery(cc.FlushEvery), MinFree: uint64(cc.MinFreeMB) << 20, CacheBytes: int64(cc.CacheMB) << 20, SumsBytes: int64(cc.SumsMB) << 20, Remote: remote, Logger: log,
+		call, routes := over()
+		cs, err = chunkd.New(chunkd.Config{Name: c.Name, Machine: or(cc.Machine, c.Name), Addr: advertise, Second: storage, Routes: routes, State: filepath.Join(c.Data, "chunks"),
+			Disks: disks, Limits: limits, FlushEvery: flushEvery(cc.FlushEvery), MinFree: uint64(cc.MinFreeMB) << 20, CacheBytes: int64(cc.CacheMB) << 20, SumsBytes: int64(cc.SumsMB) << 20, Remote: wire.NewRemote(call, dir), Logger: log,
 			Scrub: int64(cc.ScrubMBps) * 1e6, ScrubEvery: time.Duration(cc.ScrubEvery), NewDisks: f.NewDisks})
 		if err != nil {
 			return fmt.Errorf("chunk server: %w", err)
@@ -177,18 +190,16 @@ func Run(ctx context.Context, c *Config, f Flags, log *slog.Logger) (err error) 
 		closers = append(closers, cs.Close)
 		cs.Register(mux)
 		door.Chunks = cs.Admit
-		if cc.ReplicationListen != "" {
-			l, err := net.Listen("tcp", cc.ReplicationListen)
-			if err != nil {
-				return fmt.Errorf("replication_listen: %w", err)
-			}
-			own := http.NewServeMux()
-			cs.Register(own)
-			srv := wire.Serve(l, own, serverTLS, &wire.Door{Chunks: cs.Admit, Key: c.part}, log)
-			closers = append(closers, func() { srv.Close() })
-		}
 	}
 
+	if c.StorageListen != "" {
+		l, err := net.Listen("tcp", c.StorageListen)
+		if err != nil {
+			return fmt.Errorf("storage_listen: %w", err)
+		}
+		srv := wire.Serve(l, mux, serverTLS, door, log)
+		closers = append(closers, func() { srv.Close() })
+	}
 	l, err := net.Listen("tcp", c.Listen)
 	if err != nil {
 		return err

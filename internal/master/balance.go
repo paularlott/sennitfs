@@ -625,7 +625,7 @@ func (t *term) copyFor(m *move) {
 	if !there || len(from) == 0 || !pace.take(t.ctx, int(c.Size)) {
 		return
 	}
-	r := p.pull(t.epoch, m.h, from, to)
+	r := &wire.Pull{Epoch: t.epoch, Hash: m.h, From: from}
 	r.Disk = m.to.disk
 	if m.cp, err = t.pull(to, r, time.Minute); err == nil {
 		m.ok = true

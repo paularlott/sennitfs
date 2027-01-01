@@ -289,6 +289,7 @@ type Status struct {
 	Match    map[string]uint64 `json:",omitempty"`
 	Version  string            // of SennitFS, if whoever passes this on says it
 	Keys     []string          `json:",omitempty"` // ids of the cluster keys it has, in the same way
+	Second   string            `json:",omitempty"` // and its address on the storage network
 }
 
 func (n *Node) Status() Status {

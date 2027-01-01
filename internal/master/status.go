@@ -61,6 +61,7 @@ func (t *term) status() (*meta.Status, error) {
 		return slices.ContainsFunc(s.Members, func(o meta.MemberStatus) bool { return o.ID == x.ID && o.State == "Alive" })
 	})...)
 	own, masters := t.m.node.Status(), t.m.masters().Masters
+	own.Second = t.m.cfg.Second
 	t.m.peers.mu.Lock()
 	for _, p := range masters {
 		x := meta.MasterStatus{ID: p.ID, Addr: p.Addr}
@@ -71,7 +72,7 @@ func (t *term) status() (*meta.Status, error) {
 		if ok {
 			since := time.Since(seen.at)
 			x.Mode, x.Epoch, x.LastIndex, x.Applied = seen.st.Mode, seen.st.Promised, seen.st.Last.Index, seen.st.Applied
-			x.Disk = int(seen.st.Room)
+			x.Disk, x.Second = int(seen.st.Room), seen.st.Second
 			x.Reachable, x.SecondsSinceSeen = since < 5*time.Second, since.Seconds()
 		} else {
 			x.Mode, x.SecondsSinceSeen = "not heard from", time.Since(t.begun).Seconds()

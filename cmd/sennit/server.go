@@ -181,15 +181,22 @@ func servers(w *tabwriter.Writer, s *meta.Status) {
 		}
 	}
 	var on, off []string
+	for _, m := range s.Masters {
+		if m.Second != "" {
+			on = append(on, "master "+m.ID+" ("+m.Second+")")
+		} else {
+			off = append(off, "master "+m.ID)
+		}
+	}
 	for _, x := range s.Servers {
 		if x.Second != "" {
-			on = append(on, x.ID+" ("+x.Second+")")
+			on = append(on, "chunk server "+x.ID+" ("+x.Second+")")
 		} else {
-			off = append(off, x.ID)
+			off = append(off, "chunk server "+x.ID)
 		}
 	}
 	if len(on) > 0 {
-		fmt.Fprintf(w, "\nOn the second network: %s\n", strings.Join(on, ", "))
+		fmt.Fprintf(w, "\nOn the storage network: %s\n", strings.Join(on, ", "))
 		if len(off) > 0 {
 			fmt.Fprintf(w, "Not on it: %s\n", strings.Join(off, ", "))
 		}

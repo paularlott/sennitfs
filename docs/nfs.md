@@ -28,6 +28,8 @@ For NFSv3 use `vers=3,nolock,proto=tcp,mountproto=tcp,port=2049,mountport=2049`.
 
 **The best way is to run an NFS server on the Mac itself**, which only that Mac uses. It finds the masters and chunk servers automatically, so when one of them restarts, programs on the Mac wait a moment and then continue.
 
+The Mac must be able to reach the address in `listen` of every master and chunk server, as it reads and writes chunks directly. If your servers have a [storage network](configuration.md#a-separate-storage-network), the Mac doesn't need it.
+
 1. **Create a bucket whose files belong to you, and a key for the Mac.** Do this on a machine with the cluster key. To find your uid and gid, run `id -u` and `id -g` on the Mac. They are usually 501 and 20:
 
    ```bash

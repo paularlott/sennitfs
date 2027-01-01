@@ -12,8 +12,7 @@ type (
 		Server   meta.Server
 		Instance string // another one each time the process starts
 		Disks    []meta.DiskStatus
-		// Second is where other chunk servers can reach it on a network of
-		// their own, if there is one.
+		// Second is its address on the storage network, if it is on one.
 		Second  string
 		Traffic meta.Traffic
 		KeysSum []byte // of the keys it knows, see meta.Keys
@@ -30,6 +29,10 @@ type (
 		// ReceiptKey is for its receipts, and Now the log's time: see meta.Receipt.
 		ReceiptKey []byte
 		Now        int64
+		// Second has the addresses on the storage network of the masters and the
+		// other chunk servers that are on it, by the public one. Only a server that
+		// is on it too is told.
+		Second map[string]string `msgpack:",omitempty"`
 	}
 	GoodKeys struct{ IDs []string }
 
@@ -128,8 +131,6 @@ type (
 		Hash  meta.Hash
 		From  []meta.Address
 		Soon  bool // it was just written: don't let everything else go first
-		// Second has addresses to try before those in From, by server.
-		Second map[string]string
 		// Disk to store it on, "" for any.
 		Disk string
 	}

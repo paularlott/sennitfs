@@ -96,15 +96,45 @@ A process uses more memory than the sum of these, as each part also needs some f
 - **`--key-file` and `--cluster-key-file`** can't be combined: giving either one replaces the other in the file.
 - **`sennit dev`** doesn't pass these environment variables on to its processes.
 
-## A second network for copies
+## A separate storage network
 
-This is optional. With this setting in `[chunks]`, chunk servers use a second network to fetch chunks from each other, for the copies beyond the write copies and for repairs:
+By default, everything uses `listen`. If your servers have a second network between them, give every machine with a master or chunk server an address on it as well:
 
 ```toml
-replication_listen = "10.1.0.1:7710"     # this machine's address on the second network, any free port
+masters = ["node1=10.0.0.1:7700", "node2=10.0.0.2:7700", "node3=10.0.0.3:7700"]   # public addresses
+listen = "10.0.0.1:7700"             # this machine on the public network, which clients can reach
+storage_listen = "10.1.0.1:7700"     # this machine on the storage network
 ```
 
-Clients and masters keep using `listen`. If the second network fails, or one of the two servers isn't on it, the first network is used. `sennit status` lists the servers that are on the second network.
+| From | To | Network |
+| --- | --- | --- |
+| Mounts, S3, NFS and web UI servers, the `sennit` command | Masters and chunk servers | public |
+| Chunk servers | Chunk servers: copies, repairs, rebalancing | storage |
+| Chunk servers | Masters, and the other way round | storage |
+| Masters | Masters, and gossip | public |
+
+- **Clients only need the public network.** So an NFS server on a laptop works without any access to the storage network: see [Mac](nfs.md#mac). Clients send data directly to the chunk servers, so the public network needs to be fast too.
+- **This is also true for mounts and gateways on the servers themselves:** they use the public addresses.
+- **You don't have to tell the parts each other's storage addresses.** A chunk server contacts a master over the public network first, and the active master tells it the addresses. `sennit status` shows who is on the storage network.
+- **If the storage network fails,** this traffic uses the public network until it works again. The log says so. The same happens for a machine without `storage_listen`.
+- **Anyone who can reach `listen` still needs a key.** All connections are encrypted, and each side proves who it is.
+- **Firewall:** on the storage network only the TCP port of `storage_listen` is used. Clients need the TCP port of `listen` on all masters and chunk servers. Between the masters, and any other machine with the cluster key, the next port is also needed, for gossip (TCP and UDP).
+- **If the others must use another address** than the one in `storage_listen`, set `storage_advertise`.
+
+**If your cluster only listens on the storage network now,** you can move it while it runs. Do this on one machine after another, and wait until `sennit status` shows that all is well before the next:
+
+1. Move the address in `listen` to `storage_listen`, with the same port, and set `listen` to the machine's public address. Change `masters` to the public addresses. Others still reach the machine at its old address, as it is now the storage address.
+2. Restart SennitFS. Restart mounts on that machine too, as they read the same file.
+
+When all machines are done, tell the cluster the new address of each master:
+
+```bash
+sennit master add node1=10.0.0.1:7700
+sennit master add node2=10.0.0.2:7700
+sennit master add node3=10.0.0.3:7700
+```
+
+Then restart SennitFS on the servers once more, again one after another. Until then, gossip still tries the old addresses too, which does no harm.
 
 ## Compression
 

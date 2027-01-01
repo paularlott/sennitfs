@@ -87,7 +87,8 @@ func (s *sessions) Put(k string, x *tls.ClientSessionState)      { s.current().P
 // clients are for requests whose bodies don't fit in memory.
 type clients struct {
 	conf    *tls.Config
-	dial    func(ctx context.Context, network, addr string) (net.Conn, error)
+	dial    func(ctx context.Context, addr string) (net.Conn, error)
+	routes  *Routes
 	changes func() int64
 	mu      sync.Mutex
 	of      int64
@@ -125,7 +126,10 @@ func (c *clients) make(by service) *http.Client {
 		}
 		return nil
 	}
-	return &http.Client{Transport: &http.Transport{DialContext: c.dial, TLSClientConfig: conf,
+	return &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+		conn, _, err := c.routes.connect(ctx, addr, c.dial)
+		return conn, err
+	}, TLSClientConfig: conf,
 		TLSHandshakeTimeout: 3 * time.Second, MaxIdleConns: 512, MaxIdleConnsPerHost: 64, IdleConnTimeout: 60 * time.Second,
 		DisableCompression: true, ReadBufferSize: 64 << 10, WriteBufferSize: 64 << 10}}
 }
@@ -152,7 +156,9 @@ func NewCaller(tlsConf *tls.Config) *Caller {
 	p := &pool{idle: 5 * time.Minute, m: map[string]*links{}, changes: changes, dial: func(ctx context.Context, addr string) (net.Conn, error) {
 		return (&tls.Dialer{NetDialer: d, Config: fresh(conf)}).DialContext(ctx, "tcp", addr)
 	}}
-	return &Caller{pool: p, http: &clients{conf: tlsConf, dial: d.DialContext, changes: changes}}
+	return &Caller{pool: p, http: &clients{conf: tlsConf, changes: changes, dial: func(ctx context.Context, addr string) (net.Conn, error) {
+		return d.DialContext(ctx, "tcp", addr)
+	}}}
 }
 
 func imposter(i *Identity) error {
@@ -166,6 +172,18 @@ func (c *Caller) Idle(d time.Duration) *Caller {
 		c.pool.idle = d
 	}
 	return c
+}
+
+// Over has connections use these routes. It is to be called before the first
+// request.
+func (c *Caller) Over(r *Routes) *Caller {
+	c.pool.routes, c.http.routes = r, r
+	return c
+}
+
+// like returns a caller with the headers of another, but its own connections.
+func (c *Caller) like(o *Caller) *Caller {
+	return &Caller{http: c.http, pool: c.pool, headers: o.headers}
 }
 
 // With returns a caller that sends a header with every request.

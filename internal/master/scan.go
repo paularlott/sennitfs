@@ -665,7 +665,7 @@ func (t *term) repair(h meta.Hash) {
 		if !t.pace.take(t.ctx, int(c.Size)) {
 			return
 		}
-		r := p.pull(t.epoch, h, from, s)
+		r := &wire.Pull{Epoch: t.epoch, Hash: h, From: from}
 		r.Disk = d.disk
 		cp, err := t.pull(s, r, time.Minute)
 		if err != nil {
@@ -682,24 +682,6 @@ func (t *term) repair(h meta.Hash) {
 			t.count(func(s *meta.RepairStatus) { s.CopiesMade++ })
 		}
 	}
-}
-
-// pull is the request for a server to fetch a chunk. The second network is used
-// if both have it.
-func (p *place) pull(epoch uint64, h meta.Hash, from []meta.Address, to *server) *wire.Pull {
-	r := &wire.Pull{Epoch: epoch, Hash: h, From: from}
-	if to.second == "" {
-		return r
-	}
-	for _, a := range from {
-		if s := p.servers[a.ID]; s != nil && s.second != "" {
-			if r.Second == nil {
-				r.Second = map[string]string{}
-			}
-			r.Second[a.ID] = s.second
-		}
-	}
-	return r
 }
 
 // dest is where a copy is to be made, on any disk of the server if none is named.
