@@ -119,10 +119,14 @@ func (m *memory) dropOldest() {
 	n := m.recent.prev
 	// What is older mustn't come back. No answer is on its way for that long.
 	late := m.used-n.used < 3*seenFor
+	recent := m.c.cfg.OnStale != nil && m.used-n.used < KeepsFor+usedStep
 	if !n.folder {
 		if late {
 			k := meta.InodeKey(n.ino)
 			m.seen[k] = max(m.seen[k], m.inodes[n.ino].at)
+		}
+		if recent {
+			m.outdated(both(nil, m.inodes[n.ino]))
 		}
 		m.dropInode(n.ino)
 		return
@@ -132,6 +136,9 @@ func (m *memory) dropOldest() {
 			k := meta.EntryKey(n.ino, name, false)
 			m.seen[k] = max(m.seen[k], e.at)
 		}
+	}
+	if recent {
+		m.folderOutdated(n.ino)
 	}
 	m.dropFolder(n.ino)
 }

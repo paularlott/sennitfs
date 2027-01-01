@@ -43,10 +43,10 @@ sennitfs_config: |
 By default it is **the latest release on GitHub**, each time the playbook is run. To stay at one:
 
 ```yaml
-sennitfs_version: "0.8.3"
+sennitfs_version: "0.9.0"
 ```
 
-or once: `ansible-playbook site.yml -e sennitfs_version=0.8.3`. The checksum that GitHub has for the file is compared. Nothing is downloaded or restarted if that version is there and nothing else changed.
+or once: `ansible-playbook site.yml -e sennitfs_version=0.9.0`. The checksum that GitHub has for the file is compared. Nothing is downloaded or restarted if that version is there and nothing else changed.
 
 ## An upgrade
 
@@ -63,7 +63,7 @@ On each machine the role waits until `sennit status --check` finds no problem, r
 
 | Setting | Default | |
 | --- | --- | --- |
-| `sennitfs_version` | `latest` | Or a version, like `"0.8.3"` |
+| `sennitfs_version` | `latest` | Or a version, like `"0.9.0"` |
 | `sennitfs_config` | empty | The configuration. Empty installs only the program, for a machine with a mount |
 | `sennitfs_cluster_key` | empty | Written to `/etc/sennitfs/key` if that isn't there. Never over one that is, as [`sennit key rotate`](keys.md#another-cluster-key) changes it |
 | `sennitfs_wait` | `true` | Wait for a cluster without problems before and after a restart |

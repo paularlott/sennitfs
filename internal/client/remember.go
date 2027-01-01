@@ -34,6 +34,7 @@ type memory struct {
 	id      uint64        // as a watcher
 	ack     uint64
 	until   time.Duration // the lease
+	lapse   *time.Timer   // at its end: see kept.go
 	era     uint64        // counts up when all is forgotten
 	gen     uint64        // counts up when seen is
 	genAt   time.Duration
@@ -111,6 +112,7 @@ func newMemory(c *Client) *memory {
 
 // forget drops everything. m.mu is held, but by newMemory.
 func (m *memory) forget() {
+	m.allOutdated()
 	m.era++
 	if m.peak >= returnFrom {
 		go debug.FreeOSMemory()
@@ -555,6 +557,7 @@ func (m *memory) changed(t token, r *meta.Reply) {
 // forgetFolder drops a folder and all in it, as known before an entry. The files
 // go when they are looked at, as looking for them here would take long.
 func (m *memory) forgetFolder(ino, at uint64) {
+	m.folderOutdated(ino)
 	m.dropFolder(ino)
 	m.forgot[ino] = max(m.forgot[ino], at)
 	if len(m.forgot) > 20_000 {
@@ -843,6 +846,7 @@ func (m *memory) run() {
 		}
 		if w.Granted {
 			m.until = asked + watch.Lease
+			m.leased()
 		}
 		m.recalled(w.Recall)
 		m.locksWanted(w.Locks)

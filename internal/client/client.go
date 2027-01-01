@@ -75,6 +75,9 @@ type Config struct {
 	// Remember. They must not wait for anything.
 	OnTouched func(kind meta.KeyKind, ino uint64, name string)
 	OnForgot  func()
+	// OnStale is called with what Keeps said yes to and isn't known any more: all
+	// of it once contact is lost. It must not wait for anything either.
+	OnStale func([]Known)
 	// OnSealed is called when the journal that a file had was taken away, by the
 	// log's entry at. As with OnTouched, nothing may be asked of the client in it.
 	OnSealed func(ino, at uint64)

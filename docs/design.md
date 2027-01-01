@@ -308,7 +308,25 @@ What is kept is by when it was used last, and by about how much memory it takes:
 
 They are in the `[nfs]` section, and `--meta-cache-min-mb` and so on for a mount.
 
-So a gateway that hangs holds up nobody, and after a second it uses nothing from memory. The kernel of a machine with a mount also keeps names and attributes, for at most a second: another machine's change can take that long to be seen there.
+So a gateway that hangs holds up nobody, and after a second it uses nothing from memory.
+
+**What not waiting is worth.** Three masters on one machine, and clients with a folder in memory where another changes files ([`test/clients`](../test/clients/main.go)):
+
+| Clients | Changes a second, one at a time (higher is better) | before, when masters waited for all | All have heard after (lower is better) | before |
+|---|---|---|---|---|
+| 16 | 7,216 | 1,957 | 1.3 ms | 1.4 ms |
+| 100 | 7,106 | 485 | 2.4 ms | 3.6 ms |
+| 1,000 | 5,216 | 53 | 41 ms | 16 ms |
+
+With one of 16 clients hanging the longest change took 9 ms, and 1.1 s before.
+
+**The kernel of a machine with a mount** keeps names and attributes too, and then the mount isn't even asked. An `rsync` of 60,000 files with nothing to copy took 0.15 s that way and 1.5 s without.
+
+- It may keep a file's for 10 minutes, but only what the mount has in memory as well. So the mount knows what to have it forget: what another machine changed, a few ms later; a folder that another mount takes; what has no room in memory any more; and **everything once contact with the masters is lost**.
+- It is told of a name twice, a second apart, as an answer that was on its way the first time could bring the old one back.
+- After a lock was given by the masters, the kernel has been told all there was to tell before the program goes on.
+- That a name isn't there it believes for a second only, and so what folders are called. To have it forget a folder's name would take it away from programs that are in there.
+- If the mount's process hangs, nothing can tell the kernel, and files can look as they were for up to those 10 minutes. Opening one waits for the mount.
 
 **Where small files' content is** is remembered as well, and belongs to one version of a file: when that changes it isn't used any more. From the second file on that is read in a folder, the client asks about up to 16 others there in the same request.
 

@@ -299,15 +299,7 @@ func (m *Mount) copy(ctx context.Context, j *job, from, to uint64, names []strin
 		res.Failed++
 		o.Failed("some file", "what was written to it before can't be saved, so if it is one of these the copy lacks that")
 	}
-	for range 100 { // the user is to see all of it at once
-		m.mu.Lock()
-		told := m.telling == (note{}) && len(m.tell) == 0
-		m.mu.Unlock()
-		if told {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	m.knows() // the user is to see all of it at once
 	return res, err
 }
 

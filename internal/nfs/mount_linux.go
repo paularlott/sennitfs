@@ -34,10 +34,11 @@ import (
 // what is written waits for close, fsync or two seconds, and the owner, mode and
 // time given to a file made just now for its next save or rename.
 //
-// The kernel checks who may do what. It keeps names and attributes for
-// kernelKeeps, so a change made on another machine can be seen that much later;
-// it is told of those, but nobody waits for it. Opening a file looks at it
-// anew, and so does taking a lock that the masters give.
+// The kernel checks who may do what. It keeps files' names and attributes for as
+// long as this machine is in contact with the masters (see client.Keeps), and is
+// told of what others change a moment after they did. That a name isn't there, and
+// what folders are called, it asks again after kernelKeeps. Opening a file looks at
+// it anew, and so does taking a lock that the masters give.
 type Mount struct {
 	fuse.RawFileSystem
 	b      *backend
@@ -73,8 +74,12 @@ type Mount struct {
 	mu sync.Mutex
 	// pages has the version of the content that the kernel has pages of.
 	pages map[uint64]uint64
-	tell  map[note]bool // for the kernel, which has to forget them
-	told  chan struct{}
+	// tell is for the kernel, which has to forget it, and left what it is being told
+	// of now, a round at a time. The value says whether that goes for content too.
+	tell, left map[note]bool
+	told       chan struct{}
+	rounds     uint64
+	round      chan struct{} // closed after each
 	// telling is what it is being told of, and toldIt is closed after that.
 	telling note
 	toldIt  chan struct{}
@@ -151,7 +156,7 @@ func newMount(c *client.Client, o MountOptions, ready func(*Mount)) (*Mount, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Mount{RawFileSystem: fuse.NewDefaultRawFileSystem(), c: c, log: o.Logger, ctx: ctx, cancel: cancel,
-		at: o.At, id: "mount " + strconv.FormatInt(time.Now().UnixNano(), 36), pages: map[uint64]uint64{}, tell: map[note]bool{}, other: o.other, jobs: make(chan struct{}, 4), roots: make(chan struct{}, 4), theirs: map[uint32]*theirs{}, targets: map[string]target{}, told: make(chan struct{}, 1)}
+		at: o.At, id: "mount " + strconv.FormatInt(time.Now().UnixNano(), 36), pages: map[uint64]uint64{}, tell: map[note]bool{}, round: make(chan struct{}), other: o.other, jobs: make(chan struct{}, 4), roots: make(chan struct{}, 4), theirs: map[uint32]*theirs{}, targets: map[string]target{}, told: make(chan struct{}, 1)}
 	m.locks = newLocks(ctx, c, o.Logger)
 	m.data = newStore(ctx, c, o.Logger, o.MaxDirty, m.locks.held)
 	m.data.saved = m.saved
@@ -294,12 +299,25 @@ func (m *Mount) Touched(kind meta.KeyKind, ino uint64, name string) {
 	if name == "" {
 		delete(m.pages, ino)
 	}
-	if len(m.tell) < 100_000 { // it forgets by itself soon
-		m.tell[note{ino, name}] = true
-	}
+	m.toTell(note{ino, name}, true)
+}
+
+// toTell is with m.mu held. Nothing is ever left out, as the kernel would have it
+// for long.
+func (m *Mount) toTell(n note, content bool) {
+	m.tell[n] = content || m.tell[n]
 	select {
 	case m.told <- struct{}{}:
 	default:
+	}
+}
+
+// Stale is to be called with what client.Keeps said yes to and doesn't any more.
+func (m *Mount) Stale(l []client.Known) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, k := range l {
+		m.toTell(note{k.Ino, k.Name}, false)
 	}
 }
 
@@ -315,37 +333,96 @@ func (m *Mount) Forgot() {
 func (m *Mount) Sealed(ino, at uint64) { m.data.Sealed(ino, at) }
 
 // notify tells the kernel. It can have to wait there for requests that are
-// being answered here, so nothing may wait for it, but see reread.
+// being answered here, so nothing may wait for it for long, but see reread.
+//
+// An answer that was on its way meanwhile can have the kernel keep a name that it
+// was just told to forget. So it is told of names again a second later.
 func (m *Mount) notify() {
+	var now, before []note
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
 	for {
 		select {
 		case <-m.told:
+		case <-t.C:
+			for _, n := range before {
+				m.srv.EntryNotify(m.node(n.ino), n.name)
+			}
+			now, before = nil, now
+			continue
 		case <-m.ctx.Done():
 			return
 		}
 		for {
 			m.mu.Lock()
-			var n note
-			for n = range m.tell {
-				break
+			if len(m.left) == 0 {
+				m.left, m.tell = m.tell, map[note]bool{}
 			}
-			if n == (note{}) {
+			if len(m.left) == 0 {
 				m.mu.Unlock()
 				break
 			}
-			delete(m.tell, n)
+			var n note
+			var content bool
+			for n, content = range m.left {
+				break
+			}
+			delete(m.left, n)
 			done := make(chan struct{})
 			m.telling, m.toldIt = n, done
 			m.mu.Unlock()
-			if n.name != "" {
-				m.srv.EntryNotify(m.node(n.ino), n.name)
-			} else {
+			switch {
+			case n.name != "":
+				if m.srv.EntryNotify(m.node(n.ino), n.name) == fuse.OK { // it had it
+					now = append(now, n)
+				}
+			case content:
 				m.srv.InodeNotify(m.node(n.ino), 0, 0)
+			default:
+				m.srv.InodeNotify(m.node(n.ino), -1, 0)
 			}
 			m.mu.Lock()
 			m.telling = note{}
+			m.roundOver()
 			m.mu.Unlock()
 			close(done)
+		}
+	}
+}
+
+// roundOver is to be called when something of left is done. m.mu is held.
+func (m *Mount) roundOver() {
+	if len(m.left) == 0 && m.telling == (note{}) {
+		m.rounds++
+		close(m.round)
+		m.round = make(chan struct{})
+	}
+}
+
+// knows returns once the kernel was told of all that is to be told now, or after a
+// second.
+func (m *Mount) knows() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	until := m.rounds
+	if len(m.left) > 0 || m.telling != (note{}) {
+		until++
+	}
+	if len(m.tell) > 0 {
+		until++
+	}
+	end := time.Now().Add(time.Second)
+	for m.rounds < until && time.Now().Before(end) {
+		round := m.round
+		m.mu.Unlock()
+		select {
+		case <-round:
+		case <-time.After(time.Until(end)):
+		case <-m.ctx.Done():
+		}
+		m.mu.Lock()
+		if m.ctx.Err() != nil {
+			return
 		}
 	}
 }
@@ -362,16 +439,24 @@ func (m *Mount) reread(ino uint64, here bool) {
 	m.mu.Lock()
 	busy := m.telling == n
 	done := m.toldIt
-	if here && !busy && !m.tell[n] {
+	_, soon := m.tell[n]
+	_, next := m.left[n]
+	if here && !busy && !soon && !next {
 		m.mu.Unlock()
 		return
 	}
 	delete(m.tell, n)
+	if delete(m.left, n); next {
+		m.roundOver()
+	}
 	m.mu.Unlock()
 	if busy {
 		<-done // as long as the one below may take
 	}
 	m.srv.InodeNotify(m.node(ino), 0, 0)
+	if !here {
+		m.knows() // names too: of a journal beside the file, for one
+	}
 }
 
 // BeforeGive is to be called before the locks of a file are given back: see
@@ -454,6 +539,26 @@ func (m *Mount) entry(a *gonfs.Attr, out *fuse.EntryOut) {
 	m.attr(a, &out.Attr)
 }
 
+// found is entry for a name that was looked up, which the kernel may keep.
+func (m *Mount) found(dir uint64, name string, a *gonfs.Attr, out *fuse.EntryOut) {
+	m.entry(a, out)
+	at, names, attrs := m.keeps(a.Ino)
+	if attrs {
+		out.SetAttrTimeout(client.KeepsFor)
+	}
+	if names && at == (client.Known{Ino: dir, Name: name}) {
+		out.SetEntryTimeout(client.KeepsFor)
+	}
+}
+
+// keeps is client.Keeps, and no for what isn't all saved.
+func (m *Mount) keeps(ino uint64) (at client.Known, name, attrs bool) {
+	if !m.data.allSaved(ino) {
+		return
+	}
+	return m.c.Keeps(ino)
+}
+
 // ---- errors
 
 func errno(err error) fuse.Status {
@@ -509,7 +614,7 @@ func (m *Mount) Lookup(cancel <-chan struct{}, h *fuse.InHeader, name string, ou
 	st := m.do(cancel, func() (err error) { a, err = m.b.lookup(m.ctx, m.ino(h.NodeId), name); return })
 	switch {
 	case st == fuse.OK:
-		m.entry(a, out)
+		m.found(m.ino(h.NodeId), name, a, out)
 	case st == fuse.ENOENT: // that there is none can be kept as well
 		out.SetEntryTimeout(kernelKeeps)
 		return fuse.OK
@@ -673,6 +778,9 @@ func (m *Mount) GetAttr(cancel <-chan struct{}, in *fuse.GetAttrIn, out *fuse.At
 		a, err := m.b.GetAttr(m.ctx, m.ino(in.NodeId))
 		if err == nil {
 			out.SetTimeout(kernelKeeps)
+			if _, _, ok := m.keeps(a.Ino); ok {
+				out.SetTimeout(client.KeepsFor)
+			}
 			m.attr(a, &out.Attr)
 		}
 		return err
@@ -1203,7 +1311,7 @@ func (m *Mount) readDir(cancel <-chan struct{}, in *fuse.ReadIn, out *fuse.DirEn
 			return false
 		}
 		if i != nil {
-			m.entry(m.data.attr(i, true), x)
+			m.found(h.ino, e.Name, m.data.attr(i, true), x)
 		}
 		return true
 	}

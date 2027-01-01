@@ -625,6 +625,14 @@ func covers(l []client.Span, n int) bool {
 // between are those of a file with data that isn't saved.
 const changeStep = 1 << 20
 
+// allSaved says whether the cluster has all there is of a file.
+func (s *store) allSaved(ino uint64) bool {
+	s.lock()
+	defer s.mu.Unlock()
+	f := s.files[ino]
+	return f == nil || !f.waiting() && f.jn.j == nil
+}
+
 // attr is a file's attributes, with what isn't saved yet. newest allows for
 // the inode being from before the last change made here.
 func (s *store) attr(i *meta.Inode, newest bool) *gonfs.Attr {

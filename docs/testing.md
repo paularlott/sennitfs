@@ -296,6 +296,8 @@ All but the first four need Docker. They use containers of their own and remove 
 | `test/mutate-holds.sh` | The same for the rules by which a mount makes files in its own memory |
 | `test/mutate-sync.sh` | The same for the locks that a mount gives out by itself |
 | `test/fault/run.sh 8 4 -chunks 4` | **The failure test:** 8 runs, 4 at once. Real processes are killed, paused, cut off and brought back with old data during writes |
+| `test/kernel.sh` | What the kernel keeps of a mount: changes by another mount, 20,000 at random, a pulled cable, a hung mount, a killed master |
+| `go run ./test/clients` | How fast changes are with up to 1,000 clients connected, and with some that hang |
 | `test/locks.sh` | Locks between two mounts, while the active master is killed, and after a mount that has one is |
 | `test/network.sh` | Three machines on two networks: what goes over which, with the second one down, and after a lost disk |
 | `test/balance.sh` | Chunks moving: a server and a disk added, a limit shrunk, a disk drained, with the active master and a chunk server killed meanwhile |
