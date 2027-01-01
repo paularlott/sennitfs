@@ -24,6 +24,7 @@ import (
 	"github.com/paularlott/sennitfs/internal/client"
 	"github.com/paularlott/sennitfs/internal/clienttest"
 	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/version"
 	"github.com/paularlott/sennitfs/internal/wire"
 )
 
@@ -202,7 +203,7 @@ func TestReadOnly(t *testing.T) {
 	u := r.user(meta.User{Name: "eve", UI: meta.UIRead, Grants: []meta.Grant{{Bucket: "mine", Write: true}}}, "EVE")
 	r.as("eve")
 	var sess session
-	if r.ok("GET", "/api/session", "", &sess); sess != (session{Authenticated: true, Name: "eve"}) {
+	if r.ok("GET", "/api/session", "", &sess); sess != (session{Authenticated: true, Name: "eve", Version: version.Version}) {
 		t.Errorf("%+v", sess)
 	}
 	for _, c := range apiCalls {
@@ -523,6 +524,9 @@ func TestAuth(t *testing.T) {
 	}
 	var sess session
 	r.ok("GET", "/api/session", "", &sess)
+	if sess.Version != "" {
+		t.Error("the version is told without a cookie")
+	}
 	if sess.Authenticated {
 		t.Error("authenticated without a cookie")
 	}

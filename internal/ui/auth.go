@@ -19,6 +19,7 @@ import (
 
 	"github.com/paularlott/sennitfs/internal/client"
 	"github.com/paularlott/sennitfs/internal/meta"
+	"github.com/paularlott/sennitfs/internal/version"
 )
 
 const (
@@ -249,6 +250,8 @@ type session struct {
 	Authenticated bool   `json:"authenticated"`
 	Name          string `json:"name"`
 	Write         bool   `json:"write"`
+	// Version is of this server, and only told to who is signed in.
+	Version string `json:"version,omitempty"`
 	// Empty says that nobody can sign in yet.
 	Empty bool `json:"empty"`
 }
@@ -260,7 +263,7 @@ func (s *server) getSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p != nil {
-		reply(w, http.StatusOK, session{Authenticated: true, Name: p.name, Write: p.write})
+		reply(w, http.StatusOK, session{Authenticated: true, Name: p.name, Write: p.write, Version: version.Version})
 		return
 	}
 	empty := false
@@ -340,7 +343,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	default:
 		setCookie(w, r, s.auth.token(*l), int(loginLast/time.Second))
 		s.log.Info("ui login", "user", p.name, "from", r.RemoteAddr)
-		reply(w, http.StatusOK, session{Authenticated: true, Name: p.name, Write: p.write})
+		reply(w, http.StatusOK, session{Authenticated: true, Name: p.name, Write: p.write, Version: version.Version})
 	}
 }
 

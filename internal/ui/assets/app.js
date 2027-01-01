@@ -202,7 +202,7 @@ document.addEventListener('alpine:init', () => {
     secret: null,
     copied: '',
     passwordForm: null,
-    me: { name: '', write: false },
+    me: { name: '', write: false, version: '' },
     loginName: '',
     nobody: false,
 

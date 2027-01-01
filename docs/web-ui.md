@@ -24,6 +24,7 @@ This prints the password. There is no special account: `admin` can be renamed, g
 | Users | S3 keys, buckets, web UI access and tokens |
 
 - **Who may only read** sees all but the users, opens files only in their own buckets, and changes nothing.
+- **The version** of the server whose page it is, is at the bottom once you are signed in. The page doesn't tell it to anybody else.
 - **Your own password** is changed with the button at the top. Wherever else you are signed in, you have to sign in again. Forgotten: `sennit user password NAME`.
 - **Signing in needs an active master.** Who is signed in already goes on seeing the state without one, and `sennit status` works on any server.
 - **Uploading** is for files, one after another. For whole folders use a mount, NFS or S3.
