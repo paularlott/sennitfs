@@ -10,7 +10,7 @@ As root:
 sennit mount --config /etc/sennitfs/mount.toml --path photos /mnt
 ```
 
-Without `--path`, all buckets are mounted, each as a folder. The configuration only needs the masters and a key. The key is either a [user's token](users.md) or a key for the role `mount` ([keys](keys.md)). You can also give both without a configuration file:
+This mounts one bucket. To mount several at once, see [below](#several-buckets-in-one-mount). The configuration only needs the masters and a key. The key is either a [user's token](users.md) or a key for the role `mount` ([keys](keys.md)). You can also give both without a configuration file:
 
 ```bash
 sennit mount --key-file anna.token --masters node1=10.0.0.1:7700 --masters node2=10.0.0.2:7700 --masters node3=10.0.0.3:7700 /mnt
@@ -32,6 +32,27 @@ Create the folder, then run `systemctl enable --now sennitfs-mount@photos`. For 
 - **`sync` and `sync -f` don't help:** Linux doesn't pass them on to a FUSE filesystem. Sync the files or their folder instead (`sync FILE FOLDER`), or unmount, which saves everything first. On Ubuntu 26.04 you must use `gnusync FILE FOLDER`: its own `sync` doesn't sync a file that you name, and still reports success.
 - **If the mount process is killed** and programs that use the folder then hang, run `umount -f FOLDER`. This ends the hang even if the command says that the folder is busy. The kernel can wait forever for a mount that died while a file was being written through a memory mapping. This is rare, and no synced data is lost.
 - **Snapshots** are in the folder `.snapshots` of each bucket, which isn't listed: `ls /mnt/.snapshots`.
+
+### Several buckets in one mount
+
+**Without `--path`, the mount shows every bucket that its key can read, each as a folder:**
+
+```bash
+sennit key create laptop --role mount --bucket photos --bucket docs:ro      # on a machine that manages the cluster
+sennit mount --config /etc/sennitfs/mount.toml /mnt/sennitfs                 # on the laptop, with laptop.key
+ls /mnt/sennitfs                                                             # docs  photos
+```
+
+- **Buckets that the key can't read aren't shown.** Here `photos` can be changed and `docs` only read. To see or change what a key can do, use [`sennit key list` and `sennit key allow`](keys.md).
+- **New buckets appear automatically** if the key can read them. Create and delete buckets with `sennit bucket`, the web UI or S3: `mkdir` doesn't work at the top level.
+- **Use one mount instead of one for each bucket.** Each mount is a process with its own memory and its own connection to the masters, which costs them a little even when it is idle. With hundreds of machines that adds up.
+- **Use separate mounts** when programs on the same machine should have different rights or settings, or when you want to restart one without the other.
+
+### Restarting a mount
+
+**Programs that use the mount have to be restarted with it.** Until then they get errors for its files. That includes containers that have a folder of the mount as a volume: a container keeps the mount it was started with. A restart of the masters, chunk servers or gateways doesn't need this: the mount waits and goes on.
+
+For services that start containers, add `Before=` to the mount's service, such as `Before=docker.service`, and a `TimeoutStartSec=5min`. They then start when the files are there, or after 5 minutes if the cluster can't be reached by then.
 
 ### What it keeps in memory
 

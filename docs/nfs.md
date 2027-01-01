@@ -10,7 +10,7 @@ allow = ["10.0.0.0/24"]   # default: only this machine
 # v4_lease = "30s"        # locks of an NFSv4 client that is gone are released after a third longer than this
 ```
 
-To mount on Linux, as root (`/photos` is a bucket, and `/` shows all buckets):
+To mount on Linux, as root (`/photos` is a bucket, and `/` shows every bucket that the server's key can read, each as a folder):
 
 ```bash
 mount -t nfs -o vers=4.0,proto=tcp 10.0.0.1:/photos /mnt
