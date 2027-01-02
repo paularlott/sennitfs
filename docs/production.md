@@ -9,6 +9,7 @@ The defaults suit a home or a small office: they are fast, easy on consumer SSDs
 - [ ] **All machines losing power at the same time:** [choose below](#when-the-power-goes-everywhere) how to protect against this.
 - [ ] **[A key for each part](keys.md)**, and the cluster key only on masters. Keep a copy of the cluster key somewhere safe outside the cluster.
 - [ ] **HTTPS** for S3: see [below](#on-the-network).
+- [ ] **Disks that may be stolen or sent back:** SennitFS doesn't encrypt what it stores. [Encrypt the disks](disk-encryption.md) before you put data on them.
 - [ ] **[Alerts](monitoring.md)**, and something outside the cluster that watches it. Test the alerts with `sennit alert test --all`.
 - [ ] **A backup of the files elsewhere**, and [backups of the metadata](#backups) from cron.
 - [ ] **Practise:** stop a machine, pull a disk, and restore a file from the backup, before you need to.

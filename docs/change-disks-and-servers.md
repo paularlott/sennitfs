@@ -50,6 +50,7 @@ Without maintenance, the chunks of a server or disk that is down for more than 5
 
 - **SennitFS was tested on ext4.** `-m 0` reserves no space for root, which SennitFS couldn't use. `-i 65536` creates fewer inodes, as SennitFS stores few, large files.
 - **`nofail` lets the machine start without the drive.** The chunk server reports that disk as failed and continues with the others. It writes nothing into the empty folder, because that folder belongs to root. So only run the `chown` while the drive is mounted.
+- **To encrypt the disk,** do that [before you create the filesystem](disk-encryption.md#add-an-encrypted-disk).
 - **USB drives work**, but a cable that comes loose counts as a failed disk.
 - **Before you add the first hard drive to a cluster of SSDs,** tag the SSDs and set `--copies "2 ssd"` on the buckets that should stay there. Without a rule, chunks go on any disk.
 

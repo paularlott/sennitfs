@@ -90,7 +90,7 @@ sennit mount --path photos /mnt/photos
 | [S3](docs/s3.md) | [Servers and disks](docs/servers-and-disks.md) | [Benchmarks](docs/benchmarks.md) |
 | [Mount](docs/mount.md) | [Masters](docs/masters.md) | [Testing](docs/testing.md) |
 | [NFS](docs/nfs.md) | [Keys](docs/keys.md) | [Possible next steps](docs/next.md) |
-| [Users](docs/users.md) | [Backup](docs/backup.md) | |
+| [Users](docs/users.md) | [Backup](docs/backup.md), [encrypting the disks](docs/disk-encryption.md) | |
 | [Snapshots](docs/snapshots.md) | [Where data is placed](docs/placement.md), [tags and archiving](docs/tags-and-archiving.md) | |
 | [File versions and object lock](docs/versions.md) | [Web UI](docs/web-ui.md), [API](docs/api.md) | |
 | [Cloning folders](docs/clone.md) | [Monitoring and alerts](docs/monitoring.md) | |
