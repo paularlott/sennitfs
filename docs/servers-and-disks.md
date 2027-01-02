@@ -1,6 +1,6 @@
 # Servers and disks
 
-When you add a chunk server or a disk, or change a disk's limit, chunks move automatically until all disks are about equally full for their size. `sennit status` and the web UI show how much is left to move. If one cluster has both SSDs and hard drives, use [tags](tags-and-archiving.md), or chunks are stored on any of them: see [how to add a disk](change-disks-and-servers.md#add-a-disk).
+When you add a chunk server or a disk, or change a disk's limit, chunks move automatically until all disks are about equally full for their size. `sennit status` and the web UI show how much is left to move. If one cluster has both SSDs and hard drives, use [tags](tags-and-archiving.md), or chunks are stored on any of them: see [how to add a disk](change-disks-and-servers.md#add-a-disk). [Where data is placed](placement.md) explains how disks are chosen.
 
 ```bash
 sennit server drain node2 /mnt/ssd1   # empty one disk, or leave out the folder for the whole server

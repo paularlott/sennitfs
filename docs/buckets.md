@@ -86,4 +86,4 @@ sennit bucket set photos --quota none
 - **The quota can be exceeded by a small amount.** When several machines write at the same time, each learns about the others' writes within a second or so. Cloning a whole folder can also go over the quota. Data that was accepted is always kept.
 - `df` in the bucket shows the quota as the size of the disk.
 
-See also [tags and archiving](tags-and-archiving.md), to choose which disks, racks or sites hold the copies, [snapshots](snapshots.md), [old versions and locked objects](versions.md), [deleting old files](lifecycle.md), and [bucket policies](policies.md).
+See also [where data is placed](placement.md), [tags and archiving](tags-and-archiving.md), to choose which disks, racks or sites hold the copies, [snapshots](snapshots.md), [old versions and locked objects](versions.md), [deleting old files](lifecycle.md), and [bucket policies](policies.md).

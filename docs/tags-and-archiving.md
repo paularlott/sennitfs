@@ -1,6 +1,6 @@
 # Tags and archiving
 
-Tags describe what kind of disk something is and where it is. A bucket's rule uses tags to say which disks its copies go on. So one cluster can have both fast and cheap storage, and keep copies in different racks or buildings.
+Tags describe what kind of disk something is and where it is. A bucket's rule uses tags to say which disks its copies go on. So one cluster can have both fast and cheap storage, and keep copies in different racks or buildings. [Where data is placed](placement.md) explains how disks are chosen, with examples.
 
 ## On which disks: tags
 

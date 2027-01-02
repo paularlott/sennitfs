@@ -91,7 +91,7 @@ sennit mount --path photos /mnt/photos
 | [Mount](docs/mount.md) | [Masters](docs/masters.md) | [Testing](docs/testing.md) |
 | [NFS](docs/nfs.md) | [Keys](docs/keys.md) | [Possible next steps](docs/next.md) |
 | [Users](docs/users.md) | [Backup](docs/backup.md) | |
-| [Snapshots](docs/snapshots.md) | [Tags and archiving](docs/tags-and-archiving.md) | |
+| [Snapshots](docs/snapshots.md) | [Where data is placed](docs/placement.md), [tags and archiving](docs/tags-and-archiving.md) | |
 | [File versions and object lock](docs/versions.md) | [Web UI](docs/web-ui.md), [API](docs/api.md) | |
 | [Cloning folders](docs/clone.md) | [Monitoring and alerts](docs/monitoring.md) | |
 | [Sending to another cluster](docs/send.md) | [Deleting old files automatically](docs/lifecycle.md) | |
