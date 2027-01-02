@@ -17,7 +17,7 @@ A disk gets no new chunks if its server is down, if it is being [drained](server
 
 For each chunk, SennitFS calculates a score for every disk, from the chunk's checksum and the disk's free space, and the highest scores win. This looks random, but the same chunk gets the same result as long as the free space hardly changes. So nothing needs to store a plan, and mounts and S3 and NFS servers can choose disks without asking a master each time.
 
-- **Without tags**, the servers are chosen first, and then each server chooses one of its own disks. A server's chance follows its disk with the most free space, not the total of its disks. So a server with four disks of 1 TB first gets as many chunks as a server with one such disk. Rebalancing evens that out later.
+- **Without tags**, the servers are chosen first, and then each server chooses one of its own disks. A server's chance follows the free space on all of its disks together, so a server with four disks of 1 TB gets more chunks than a server with one such disk.
 - **With tags in the rule**, the disks themselves are chosen, each by its own free space.
 - **The machine that writes isn't preferred.** A program on `node1` doesn't get its copies on `node1`. For reading, a copy on the same machine is used first. Otherwise any copy is used, even one in another building.
 - **Identical chunks are stored once.** If two buckets use the same chunk, its copies must suit both rules.
@@ -67,7 +67,7 @@ Three machines have an SSD of 1 TB with the tag `ssd`. `node1` and `node2` also 
 | `"1 ssd, 1 hdd"` | One SSD and one hard drive, never in the same machine |
 | `2` | Any disks, but mostly the large hard drives |
 
-With `2`, 83% of the chunks are on `node1` and `node2`, and on those machines mostly on the hard drive. So use a tag for buckets that should be fast.
+With `2`, 84% of the chunks are on `node1` and `node2`, and on those machines mostly on the hard drive. So use a tag for buckets that should be fast.
 
 ### 4. More copies than matching machines
 

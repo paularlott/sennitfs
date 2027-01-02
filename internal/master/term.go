@@ -282,8 +282,8 @@ type server struct {
 	instance string
 	disks    map[string]meta.DiskStatus // that work
 	unnamed  bool                       // a disk is broken and can't say which it is
-	free     uint64
-	total    uint64 // of the disk with that
+	free     uint64                     // of the disk with the most
+	total    uint64                     // of that disk
 	// maintained: what is away is so on purpose, however long.
 	maintained bool
 }
@@ -348,12 +348,18 @@ func (p *place) of(c meta.Copy) (where, *server) {
 	return up, s
 }
 
-// takers are the servers that chunks can be put on now.
+// takers are the servers that chunks can be put on now, with what is free on all
+// their disks that may be given some.
 func (p *place) takers() (l []meta.Taker) {
 	for _, s := range p.servers {
-		// free is that of the disks that may be given chunks.
-		if s.where == up && !s.Draining && s.free >= p.least {
-			l = append(l, meta.Taker{Address: meta.Address{ID: s.ID, Addr: s.Addr}, Machine: s.Machine, Free: s.free})
+		free, room := uint64(0), false
+		for id, d := range s.disks {
+			if s.mayTake(id) && d.Free >= p.least {
+				free, room = free+d.Free, true
+			}
+		}
+		if room {
+			l = append(l, meta.Taker{Address: meta.Address{ID: s.ID, Addr: s.Addr}, Machine: s.Machine, Free: free})
 		}
 	}
 	return l

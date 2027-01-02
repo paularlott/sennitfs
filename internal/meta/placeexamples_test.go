@@ -23,11 +23,11 @@ func TestPlacementExamples(t *testing.T) {
 	}{
 		{"1", "node1/a node2/a node3/a", "2", 2, "", "node1+node2=33 node1+node3=33 node2+node3=33"},
 		{"2", "node1/a:4 node2/a:4 node3/a:1", "2", 2, "", "node1+node2=71 node1+node3=14 node2+node3=14"},
-		{"four disks or one", "node1/a node1/b node1/c node1/d node2/a node3/a", "2", 2, "", "node1+node2=33 node1+node3=33 node2+node3=33"},
+		{"four disks or one", "node1/a node1/b node1/c node1/d node2/a node3/a", "2", 2, "", "node1+node2=47 node1+node3=47 node2+node3=7"},
 		{"3 ssd", ssds + hdds, "2 ssd", 2, "", "node1/ssd+node2/ssd=33 node1/ssd+node3/ssd=33 node2/ssd+node3/ssd=33"},
 		{"3 hdd", ssds + hdds, "2 hdd", 2, "", "node1/hdd+node2/hdd"},
 		{"3 both", ssds + hdds, "1 ssd, 1 hdd", 2, "", "node1/hdd+node2/ssd node1/hdd+node3/ssd node1/ssd+node2/hdd node2/hdd+node3/ssd"},
-		{"3 any", ssds + hdds, "2", 2, "", "node1+node2=83 node1+node3=8 node2+node3=8"},
+		{"3 any", ssds + hdds, "2", 2, "", "node1+node2=84 node1+node3=8 node2+node3=8"},
 		{"4 another machine", ssds + hdds, "3 hdd", 3, "", "node1/hdd+node2/hdd+node3/ssd"},
 		{"4 more disks", "node1/hdd node1/hdd2 node2/hdd node2/hdd2 node3/ssd", "3 hdd", 3, "",
 			"node1/hdd+node1/hdd2+node2/hdd node1/hdd+node1/hdd2+node2/hdd2 node1/hdd+node2/hdd+node2/hdd2 node1/hdd2+node2/hdd+node2/hdd2"},
@@ -49,7 +49,7 @@ func TestPlacementExamples(t *testing.T) {
 			t.Fatal(err)
 		}
 		var servers []*Server
-		var disks, whole []Taker // whole: servers by their emptiest disk, as the masters give them
+		var disks, whole []Taker // whole: servers with what all their disks have free, as the masters give them
 		for _, f := range strings.Fields(x.disks) {
 			f, tag, _ := strings.Cut(f, "@")
 			f, size, _ := strings.Cut(f, ":")
@@ -71,8 +71,8 @@ func TestPlacementExamples(t *testing.T) {
 			d.Disk = ""
 			if i := slices.IndexFunc(whole, func(t Taker) bool { return t.ID == name }); i < 0 {
 				whole = append(whole, d)
-			} else if d.Free > whole[i].Free {
-				whole[i] = d
+			} else {
+				whole[i].Free += d.Free
 			}
 		}
 		d := Demand{Groups: groups, Spread: spread(groups, servers)}
