@@ -22,7 +22,7 @@ You can also do both with one command. The file has names, owners, S3 users and 
 
 ## Starting again from a copy
 
-1. Stop any masters that are left. If one still has its data, use that instead: the command explains how.
+1. Stop any masters that are left. If one still has its data, [continue with that one](masters.md#continuing-with-one-master) instead.
 2. On one machine that will be a master, run `sennit master rescue /backup/sennit.copy --config ...`. To use the newest backup on the chunk servers instead, give `--chunk-servers 10.0.0.1:7700,10.0.0.2:7700`. The command shows how old the backup is and asks for confirmation.
 3. Start that master. It is the only one, and the cluster works again. Until there are others, its disk has the only copy of the metadata. So start two more masters with no data and add each of them: `sennit master add NAME=HOST:PORT`.
 4. Restart S3 and NFS servers that kept running, and remount all mounts. Otherwise they can keep showing changes from after the backup.

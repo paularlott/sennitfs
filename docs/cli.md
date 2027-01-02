@@ -25,7 +25,7 @@ Add `--help` to any command to see its arguments and flags. You can also use the
 | `sennit user` `create`, `list`, `access`, `password`, `secret`, `token`, `api-token`, `delete` | Manage users and their access | [Users](users.md) |
 | `sennit key` `cluster`, `create`, `list`, `allow`, `revoke`, `rotate`, `renew` | Manage keys for the parts of the cluster, and change the cluster key | [Keys](keys.md) |
 | `sennit server` `list`, `tag`, `untag`, `drain`, `undrain`, `balance`, `forget` | Manage chunk servers and their disks | [Servers and disks](servers-and-disks.md) |
-| `sennit master` `list`, `add`, `remove`, `backup`, `rescue` | Manage the masters, and back up their metadata | [Masters](masters.md), [backup](backup.md) |
+| `sennit master` `list`, `add`, `remove`, `promote`, `backup`, `rescue` | Manage the masters, and back up their metadata | [Masters](masters.md), [backup](backup.md) |
 | `sennit version` | Show the version of this program, without contacting the cluster | |
 | `sennit maintenance` `on`, `off` | Pause rebalancing and repair while you work on servers and disks | [How to](change-disks-and-servers.md) |
 | `sennit repair` `damaged`, `give-up-journal` | Find and recover files after machines were permanently lost | [Servers and disks](servers-and-disks.md) |

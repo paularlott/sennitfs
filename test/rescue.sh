@@ -119,7 +119,7 @@ has "chunks from after the copy are kept" "$(cat note)" "aren't in that: "; sed 
 # An old master's disk.
 stop m3; mv dev/m3 new-m3; cp -a old-m3 dev/m3; run m3
 for i in $(seq 100); do grep -q "no longer takes part" dev/m3.log && break; sleep 0.2; done
-has "an old master is refused" "$(grep "no longer takes part" dev/m3.log | tail -1)" "rescued from a copy"
+has "an old master is refused" "$(grep "no longer takes part" dev/m3.log | tail -1)" "from before that"
 echo more >/a/demo/more; sync /a; is "and the others go on" "$(rclone cat S:demo/more)" more
 stop m3; rm -rf dev/m3; run m3
 for i in $(seq 100); do s status | awk '$1 == "m3"' | grep -q " following " && break; sleep 0.3; done

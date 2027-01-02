@@ -111,6 +111,13 @@ A copy is old, and chunk servers, gateways and old masters may remember more tha
 
 The versions of files go back to what they were in the copy. A gateway or mount that kept running may prefer the newer version it remembers, so gateways and mounts must be restarted.
 
+**With one master left, `sennit master promote` does the same with that master's own data.** Everything above applies, with these differences:
+
+- **It first applies its whole log,** also entries that it doesn't know to be committed. An entry that both of two masters have is acknowledged, but the one that isn't active only learns that with the next message. If the active one is lost in between, a copy of the other's state lacks the entry. Entries that were never acknowledged can come along too, which is allowed: nobody was told that they failed.
+- **With two masters, nothing that was acknowledged is missing,** as both have it. That isn't so for a master that is recovering, which is said, or with more masters, where a majority can be without this one.
+- **The other one can't have gone on.** One of two is no majority, so even if it is only cut off, it acknowledges nothing. If both are promoted, they are two clusters, and nothing can prevent that.
+- **Nothing is changed until the end.** The new data is made beside the old, and then two folders are renamed.
+
 **Why not from the chunk servers alone?** Chunks don't say which file they belong to. Writing that with each chunk would make every small write more expensive, for something that should never happen.
 
 ### Adding and removing masters
@@ -140,7 +147,7 @@ A majority only means something if it is clear what it is a majority of. So the 
 | Sets that were undone | Each master says how far it knows the log to be committed. A set before that point which isn't the committed one was undone, and is left out. So is a set if a log has entries of a later epoch in its place, or after it, without having the set: the master that was active then had everything that was committed |
 | Fewer than a majority may have forgotten | In each of those sets |
 | Power cuts | Sets are flushed, so an acknowledged change isn't lost with the last second. What was known to be committed is noted as well: the previous masters may be gone |
-| `--trust-master-data` | Uses the newest set this master has. It doesn't create a new majority: with two of three masters permanently gone, the remaining master still can't be active. Make a copy of its metadata and use `sennit master rescue` |
+| `--trust-master-data` | Uses the newest set this master has. It doesn't create a new majority: with two of three masters permanently gone, the remaining master still can't be active. Use `sennit master promote` |
 
 **A removed master** learns of its removal from the others, or from the log, and then waits to be added. Masters that know of the removal give it no promise, so it can't disturb them. If it is added again, it has a new number and catches up like a new master.
 
@@ -148,7 +155,7 @@ A majority only means something if it is clear what it is a majority of. So the 
 
 **What is refused, or can't be done:**
 
-- With two masters, one of them dead, nothing can be written, and so the dead master can't be removed either. Start it, or rescue the cluster from a copy of the other master's metadata. Two masters are no safer than one; they are only a step towards three.
+- With two masters, one of them dead, nothing can be written, and so the dead master can't be removed either. Start it, or use `sennit master promote` on the other.
 - Moving a master to another address by editing files. Use `sennit master add NAME=NEW`, which tells the others. A master that moved is found if it can reach the others itself. To move several, move them one after the other.
 - **A copy of a master's disk from when it was the only one** believes it still is, as its majority is itself. It first listens for two seconds for others that know better, but if they can't reach it, nobody tells it. Start such a copy with `--recover-master`.
 - **A master that was there when the cluster began, and was away ever since,** has no data. Neither does a master that lost its disk and was started with the original list. If masters were added meanwhile, the two can't be told apart, so the master counts as one that has forgotten, and recovers. That only matters if another master loses its disk before recovery is complete. If the master is merely restarted before the first change, it has lost nothing and continues.

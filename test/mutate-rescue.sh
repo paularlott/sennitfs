@@ -5,7 +5,7 @@
 cd "$(dirname "$0")/.." || exit 1
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 want=$1
-tests() { go test "$@" -run 'Rescue|Simul' ./internal/meta ./internal/mlog ./internal/master; }
+tests() { go test "$@" -run 'Rescue|Promote|Simul' ./internal/meta ./internal/mlog ./internal/master; }
 tests >/dev/null || { echo "BROKEN  the tests fail as they are"; exit 1; }
 one() { # name file old new
   [ -z "$want" ] || [ "$want" = "$1" ] || return 0
@@ -35,3 +35,5 @@ one old-masters internal/mlog/rescue.go 'return round(a) > round(b)' 'return fal
 one same-copy internal/mlog/rescue.go 'return round(a) > round(b)' 'return round(a) >= round(b) && a > b'
 one old-numbers internal/mlog/rescue.go 's.Next = max(s.Next, old.Next)' 's.Next = max(s.Next, 0*old.Next)'
 one layers internal/meta/rescue.go '&& !slices.ContainsFunc(p.Layers, func(l Layer) bool { return lost[l.Hash] })' '&& !(false && slices.Contains([]int{}, 0))'
+one end-of-log internal/master/promote.go 'if err = mlog.Finish(old, s); err != nil {' 'if err != nil {'
+one not-a-member internal/master/promote.go 'if !slices.ContainsFunc(l, me) {' 'if false {'

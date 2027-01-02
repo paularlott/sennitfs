@@ -43,6 +43,12 @@ var masterCommand = &cli.Command{
 			},
 			Run: rescue,
 		},
+		{
+			Name: "promote", Usage: "Make this machine's master the only one, for when the others are lost",
+			Description: "For when too few masters are left for one to be active, such as one of two. Stop SennitFS on this machine and run this with its configuration. Then start it again, and add other masters that have no data yet.\n\nFirst make sure that the other masters are switched off. This master has every confirmed change if it was one of two. If there were more, the last changes may be missing.",
+			Flags:       []cli.Flag{&cli.BoolFlag{Name: "yes", Usage: "don't ask for confirmation"}},
+			Run:         promoteMaster,
+		},
 	}...),
 }
 

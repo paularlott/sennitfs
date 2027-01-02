@@ -165,15 +165,7 @@ func Rescue(dir, id, addr string, f *os.File, keys wire.Ring, log *slog.Logger) 
 	if err != nil {
 		return err
 	}
-	store, err := logstore.Open(filepath.Join(tmp, "log"), logstore.Options{Logger: log})
-	if err != nil {
-		return err
-	}
-	err = store.SaveHard(hard)
-	if err == nil {
-		err = store.Reset(at)
-	}
-	if err = errors.Join(err, store.Close()); err != nil {
+	if err := newLog(filepath.Join(tmp, "log"), at, hard, log); err != nil {
 		return err
 	}
 	if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -183,6 +175,19 @@ func Rescue(dir, id, addr string, f *os.File, keys wire.Ring, log *slog.Logger) 
 		return err
 	}
 	return meta.SyncDir(filepath.Dir(dir))
+}
+
+// newLog begins a log after a position.
+func newLog(dir string, at mlog.Position, hard mlog.HardState, log *slog.Logger) error {
+	store, err := logstore.Open(dir, logstore.Options{Logger: log})
+	if err != nil {
+		return err
+	}
+	err = store.SaveHard(hard)
+	if err == nil {
+		err = store.Reset(at)
+	}
+	return errors.Join(err, store.Close())
 }
 
 func restoreCopy(dir, id, addr string, f *os.File, info *CopyInfo, log *slog.Logger) (at mlog.Position, hard mlog.HardState, err error) {

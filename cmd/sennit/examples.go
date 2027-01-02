@@ -35,6 +35,7 @@ var examples = map[string][]string{
 	"server untag":           {"sennit server untag node4 /mnt/disk2 ssd"},
 	"master add":             {"sennit master add node2=10.0.0.2:7700"},
 	"master backup":          {"sennit master backup /backup/sennit.copy --keep 7", "sennit master backup --chunk-servers"},
+	"master promote":         {"sennit master promote", "sennit master promote --config /etc/sennitfs/sennit.toml"},
 	"master rescue":          {"sennit master rescue /backup/sennit.copy --config node1.toml", "sennit master rescue --chunk-servers 10.0.0.1:7700,10.0.0.2:7700"},
 }
 

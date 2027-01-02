@@ -66,8 +66,47 @@ func (n *Node) outdated(cluster, from string) bool {
 		n.forget(from) // it has nothing yet, and may be added to that one
 		return true
 	}
-	n.failed = errors.New("the cluster was rescued from a copy of its metadata, and this master's data is from before that")
+	n.failed = errors.New("the cluster was started again with only one of its masters or from a copy of its metadata, and the data here is from before that")
 	n.log.Error("this master no longer takes part. To have it join, stop it and move its data away", "why", n.failed)
 	n.stepDownLocked("replaced")
 	return true
+}
+
+// Finish applies the whole log to a state, also what isn't known to be committed.
+// For a master that goes on without the others: what they acknowledged together
+// with it is in its log, but it may not have been told yet that it counts.
+func Finish(s Storage, st StateMachine) error {
+	at := st.Applied()
+	if e, ok := s.EpochAt(at.Index); !ok && at.Index < s.Base().Index {
+		return fmt.Errorf("the state is at %v but the log starts after %v", at, s.Base())
+	} else if !ok || e != at.Epoch {
+		return nil // the state was copied from another master, and is newer: see New
+	}
+	for i := at.Index + 1; i <= s.Last().Index; {
+		entries, err := s.Read(i, 1<<20)
+		if err != nil {
+			return err
+		}
+		if len(entries) == 0 || entries[0].Index != i {
+			return fmt.Errorf("entry %d is missing from the log", i)
+		}
+		if _, err := st.Apply(entries); err != nil {
+			return fmt.Errorf("applying entry %d: %w", i, err)
+		}
+		i += uint64(len(entries))
+	}
+	return nil
+}
+
+// MembersOf returns the masters in a set as a state has it, or if there is none
+// yet, those that the master with this hard state began the cluster with.
+func MembersOf(set []byte, hs HardState) ([]Member, error) {
+	if len(set) == 0 {
+		if hs.Founding == "" {
+			return nil, nil
+		}
+		set = []byte(hs.Founding)
+	}
+	s, err := decodeSet(set)
+	return s.Members, err
 }
