@@ -140,19 +140,18 @@
         </section>
 
         <section class="card">
-          <div class="head"><h2>Copies of chunks</h2></div>
-          <dl class="counts">
+          <div class="head"><h2>Copies of chunks</h2><span class="dim push" x-text="checkedText()"></span></div>
+          <dl class="counts five">
             <div><dt>Too few copies</dt><dd :class="{ 'bad-text': status.repair.under > 0 }" x-text="count('under')"></dd></div>
-            <div><dt>Lost</dt><dd :class="{ 'bad-text': status.repair.lost > 0 }" x-text="count('lost')"></dd></div>
             <div><dt>Too many copies</dt><dd x-text="count('over')"></dd></div>
-            <div><dt>Unused</dt><dd x-text="count('unused')"></dd></div>
-            <div><dt>To be moved</dt><dd x-text="count('misplaced')"></dd></div>
-            <div><dt>Copies on the same machine</dt><dd x-text="count('sharing')"></dd></div>
+            <div><dt>Lost</dt><dd :class="{ 'bad-text': status.repair.lost > 0 }" x-text="count('lost')"></dd></div>
+            <div><dt title="With several copies on one machine, because there are too few machines">Sharing a machine</dt><dd x-text="count('sharing')"></dd></div>
             <div><dt>Archived</dt><dd x-text="count('archived')"></dd></div>
-            <div><dt>Waiting for repair</dt><dd x-text="number(status.repair.waiting)"></dd></div>
+            <div><dt>Just written</dt><dd x-text="number(status.repair.waiting)"></dd></div>
             <div><dt>Being repaired</dt><dd x-text="number(status.repair.repairing)"></dd></div>
+            <div><dt>To be moved</dt><dd x-text="count('misplaced')"></dd></div>
+            <div><dt x-text="unusedLabel()" title="No file uses them any more. The time is until the first are deleted"></dt><dd x-text="count('unused')"></dd></div>
           </dl>
-          <p class="dim pad" x-text="checkedText()"></p>
           <div class="pad" x-show="status.repair.lostExamples.length">
             <span class="bad-text">Some of the lost chunks:</span>
             <ul><template x-for="h in status.repair.lostExamples" :key="h"><li class="mono any" x-text="h"></li></template></ul>

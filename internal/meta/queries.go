@@ -265,6 +265,8 @@ type (
 		Over      uint64
 		Lost      uint64 // chunks in use with no copy recorded
 		Unused    uint64
+		// UnusedNext is when the first unused one will be deleted, Unix ns, 0 for none.
+		UnusedNext int64 `msgpack:",omitempty"`
 		// Misplaced have copies elsewhere than their buckets ask for, Sharing
 		// several on one machine as there are too few, and Archived weren't written for
 		// long. Placed counts moves to where copies belong.

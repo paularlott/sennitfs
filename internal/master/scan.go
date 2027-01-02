@@ -258,6 +258,9 @@ func (t *term) round() error {
 			c.Copies = keep
 			if !c.Used() {
 				st.Unused++
+				if at := c.Unused + timing.Unused; st.UnusedNext == 0 || at < st.UnusedNext {
+					st.UnusedNext = at
+				}
 				if now-c.Unused >= timing.Unused {
 					unused = append(unused, c.Hash)
 				}

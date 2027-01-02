@@ -109,7 +109,7 @@ func status(ctx context.Context, c *client.Client, w *tabwriter.Writer) error {
 		fmt.Fprintf(w, "too few copies\t%d\n", r.Under)
 		fmt.Fprintf(w, "too many copies\t%d\n", r.Over)
 		fmt.Fprintf(w, "no copy left\t%d\n", r.Lost)
-		fmt.Fprintf(w, "unused\t%d\n", r.Unused)
+		fmt.Fprintf(w, "to be deleted\t%d%s\n", r.Unused, unusedText(&r, time.Now()))
 		if r.Misplaced > 0 || r.Placed > 0 {
 			fmt.Fprintf(w, "to be moved\t%d (%d copies moved to the right place since this master became active)\n", r.Misplaced, r.Placed)
 		}
@@ -212,4 +212,27 @@ func fullness(l []meta.ServerStatus) string {
 		return fmt.Sprintf(": all disks are %d%% full", most)
 	}
 	return fmt.Sprintf(": disks are %d to %d%% full, including other files", least, most)
+}
+
+// unusedText says when the first chunks that nothing uses will be deleted.
+func unusedText(r *meta.RepairStatus, now time.Time) string {
+	if r.Unused == 0 || r.UnusedNext == 0 {
+		return ""
+	}
+	if left := time.Unix(0, r.UnusedNext).Sub(now); left > time.Minute {
+		return ", in about " + plainTime(left.Round(time.Minute))
+	}
+	return ", soon"
+}
+
+// plainTime is a time without the parts that are zero, 26h for 26h0m0s.
+func plainTime(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = s[:len(s)-2]
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = s[:len(s)-2]
+	}
+	return s
 }

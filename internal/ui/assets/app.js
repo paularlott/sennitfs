@@ -588,9 +588,14 @@ document.addEventListener('alpine:init', () => {
 
     checkedText() {
       const r = this.status.repair;
-      if (!r.checked) return 'The first full check of all chunks since this master became active hasn’t finished yet.';
-      return 'Last full check ' + this.ago(r.checked) + ', of ' + this.number(r.scanned) + ' chunks. Since this master became active, ' +
-        this.number(r.copiesMade) + ' copies were made and ' + this.number(r.copiesCut) + ' extra ones removed.';
+      return r.checked ? this.number(r.scanned) + ' chunks, checked ' + this.ago(r.checked) : 'First check not finished yet';
+    },
+
+    unusedLabel() {
+      const r = this.status.repair;
+      if (!r.unused || !r.unusedNext) return 'To be deleted';
+      const left = (r.unusedNext - this.now) / 1000;
+      return 'To be deleted (' + (left > 60 ? this.seconds(left) : 'soon') + ')';
     },
 
     // It comes and goes by itself, so it has a place where it moves nothing.

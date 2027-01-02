@@ -1101,9 +1101,10 @@ components:
         under: { type: integer, format: int64, description: "With too few copies" }
         over: { type: integer, format: int64, description: "With too many copies" }
         lost: { type: integer, format: int64, description: "In use, but without any copy" }
-        unused: { type: integer, format: int64, description: "Not in use any more, to be deleted" }
+        unused: { type: integer, format: int64, description: "To be deleted, as no file uses them any more" }
+        unusedNext: { type: integer, format: int64, description: "When the first of them will be deleted, 0 if there are none" }
         misplaced: { type: integer, format: int64, description: "Not on the disks that the bucket asks for" }
-        sharing: { type: integer, format: int64, description: "With two copies on one machine" }
+        sharing: { type: integer, format: int64, description: "With several copies on one machine, as there are too few machines" }
         archived: { type: integer, format: int64, description: "On the disks for archived files" }
         waiting: { type: integer, format: int64, description: "Just written, and getting their other copies" }
         repairing: { type: integer, description: "Being copied now" }
