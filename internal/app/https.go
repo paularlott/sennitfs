@@ -21,7 +21,8 @@ import (
 	"time"
 )
 
-// HTTPS without certificates from elsewhere, with tls = true. Each process makes
+// HTTPS without certificates from elsewhere, with tls = true, which is the
+// default for the web UI. Each process makes
 // its own when it starts, signed by an authority whose key follows from the
 // cluster key. So that is the same everywhere and after each start, and it is
 // enough to have clients trust it once. A process that has only a key of its own
@@ -172,11 +173,17 @@ func (x *S3Config) https() *TLSConfig {
 	return &TLSConfig{x.TLS, x.TLSNames, x.TLSCert, x.TLSKey}
 }
 
+// https is on for the web UI unless it is switched off: people type their
+// passwords there.
 func (x *UIConfig) https() *TLSConfig {
 	if x == nil {
 		return nil
 	}
-	return &TLSConfig{x.TLS, x.TLSNames, x.TLSCert, x.TLSKey}
+	on := x.TLSCert == "" && x.TLSKey == ""
+	if x.TLS != nil {
+		on = *x.TLS
+	}
+	return &TLSConfig{on, x.TLSNames, x.TLSCert, x.TLSKey}
 }
 
 func (x *MetricsConfig) https() *TLSConfig {

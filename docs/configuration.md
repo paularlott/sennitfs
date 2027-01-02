@@ -29,7 +29,8 @@ allow = ["10.0.0.0/24"]              # the server trusts what these clients say 
 # v4_lease = "30s"                  # if an NFSv4 client takes a third longer than this to renew its lease, its locks are released
 
 [ui]
-listen = "10.0.0.1:8080"
+listen = "10.0.0.1:8080"           # with HTTPS
+# tls = false                       # plain HTTP
 # user = "admin"                    # the first user, created when somebody signs in with this password
 # password_file = "/etc/sennitfs/ui-password"   # and no user has full access yet: see web-ui.md
 

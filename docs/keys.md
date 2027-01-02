@@ -77,5 +77,5 @@ sennit key rotate --finish
 - **The content of files isn't encrypted** with any of these keys, so none of it has to be written again.
 - **S3 keys and passwords don't change.** Anyone who had the old cluster key could have read the S3 secrets. If the key was stolen, give the users [new ones](users.md) after the change.
 - **Anyone who had the old key** could do anything while it was valid, such as create a key for themselves. Check `sennit key list` and `sennit user list`, and revoke anything you don't recognise.
-- **People must sign in to the web UI again.** With `tls = true`, clients that trust `https-authority.pem` need the new one. During the first round the file has both.
+- **People must sign in to the web UI again.** Clients that trust `https-authority.pem` need the new one. During the first round the file has both.
 - **You can't go back** in the middle. Finish the change, and start another one if you have to.

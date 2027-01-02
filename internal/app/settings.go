@@ -111,7 +111,7 @@ func (s setting) make() cli.Flag {
 		return makeFlag[[]string](s)
 	case int:
 		return makeFlag[int](s)
-	case bool:
+	case bool, *bool:
 		return makeFlag[bool](s)
 	case Duration, *Duration:
 		return makeFlag[time.Duration](s)
@@ -143,6 +143,9 @@ func (s setting) value(cmd *cli.Command) (any, error) {
 		return cmd.GetInt(s.flag()), nil
 	case bool:
 		return cmd.GetBool(s.flag()), nil
+	case *bool:
+		b := cmd.GetBool(s.flag())
+		return &b, nil
 	case Duration:
 		return Duration(cmd.GetDuration(s.flag())), nil
 	default:

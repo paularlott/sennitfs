@@ -232,9 +232,9 @@ type UIConfig struct {
 	User         string   `toml:"user,omitempty" usage:"name of the first user, who has full access (default: admin)"`
 	Password     string   `toml:"password,omitempty"`
 	PasswordFile string   `toml:"password_file,omitempty" usage:"file with the password of the first user, at least 8 characters. The user is created at the first sign in, if no other user has full access yet. After that you can remove the file" path:"yes"`
-	TLS          bool     `toml:"tls,omitempty" usage:"use HTTPS with a generated certificate. Clients must trust https-authority.pem from the data folder, which is the same on all machines with the cluster key"`
+	TLS          *bool    `toml:"tls,omitempty" usage:"use HTTPS, with a generated certificate unless tls_cert is set. Browsers warn about it until they trust https-authority.pem from the data folder, which is the same on all machines with the cluster key. false is for plain HTTP" default:"true"`
 	TLSNames     []string `toml:"tls_names,omitempty" usage:"more host names and addresses to put in the generated certificate"`
-	TLSCert      string   `toml:"tls_cert,omitempty" usage:"certificate file for the web UI" path:"yes"`
+	TLSCert      string   `toml:"tls_cert,omitempty" usage:"certificate file for the web UI, instead of the generated one" path:"yes"`
 	TLSKey       string   `toml:"tls_key,omitempty" usage:"key file of that certificate" path:"yes"`
 }
 

@@ -20,7 +20,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 - **Rights:** the same as the user has in the web UI. `--ui read` can't change anything and doesn't see the users. `--ui write` can do everything in the API, including giving rights to users, so treat such a token like an admin password.
 - **Create a user for each program.** A user has one API token, and a new one replaces the old one. Other web UI servers take up to 2 seconds to accept a new token.
 - **To stop a program,** untick **Can use the API**, or delete the user. The token ends right away on the server where you do that, and within 2 seconds on the others.
-- **Use HTTPS** (`tls = true` in `[ui]`) unless you trust the network, because the token is sent with each request.
+- **Keep HTTPS on** unless you trust the network, because the token is sent with each request. Programs must [trust the cluster's authority](s3.md#https).
 
 ## Versions
 

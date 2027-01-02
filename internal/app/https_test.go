@@ -125,6 +125,10 @@ func TestHTTPSSettings(t *testing.T) {
 		"[s3]\nlisten = \":1\"\ntls = true\ntls_names = [\"a.example\", \"::1\"]\n": "",
 		"[ui]\nlisten = \":1\"\ntls = true\n":                                       "",
 		"[metrics]\nlisten = \"127.0.0.1:1\"\ntls = true\n":                         "",
+		"[ui]\nlisten = \":1\"\ntls_names = [\"a.example\"]\n":                      "",
+		"[ui]\nlisten = \":1\"\ntls_cert = \"x\"\ntls_key = \"y\"\n":                "",
+		"[ui]\nlisten = \":1\"\ntls = false\n":                                      "",
+		"[ui]\nlisten = \":1\"\ntls = false\ntls_names = [\"a\"]\n":                 "is for tls = true",
 		"[s3]\nlisten = \":1\"\ntls_cert = \"x\"\n":                                 "[s3]: tls_cert and tls_key go together",
 		"[ui]\nlisten = \":1\"\ntls = true\ntls_cert = \"x\"\ntls_key = \"y\"\n":    "leave out either",
 		"[s3]\nlisten = \":1\"\ntls_names = [\"a\"]\n":                              "is for tls = true",
@@ -135,5 +139,25 @@ func TestHTTPSSettings(t *testing.T) {
 		if (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", conf, err)
 		}
+	}
+}
+
+// Only the web UI has HTTPS unless it is switched off.
+func TestHTTPSByDefault(t *testing.T) {
+	c, err := load(t, write(t, "[s3]\nlisten = \":1\"\n[ui]\nlisten = \":2\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Data = t.TempDir()
+	if x, err := c.tls(c.S3.https(), ":1"); x != nil || err != nil {
+		t.Error("S3:", x, err)
+	}
+	if x, err := c.tls(c.UI.https(), ":2"); x == nil || err != nil {
+		t.Error("the web UI:", x, err)
+	}
+	off := false
+	c.UI.TLS = &off
+	if x, err := c.tls(c.UI.https(), ":2"); x != nil || err != nil {
+		t.Error("the web UI, switched off:", x, err)
 	}
 }

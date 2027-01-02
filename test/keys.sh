@@ -147,7 +147,7 @@ listen = "127.0.0.1:7980"
 password = "for this test"
 T
 /t/sennit run --config web.toml >web.log 2>&1 &
-ui() { m=$1 p=$2; shift 2; curl -sf -b jar -c jar -X $m -H "X-SennitFS: 1" -H "Content-Type: application/json" "$@" "http://127.0.0.1:7980/api/$p"; }
+ui() { m=$1 p=$2; shift 2; curl -skf -b jar -c jar -X $m -H "X-SennitFS: 1" -H "Content-Type: application/json" "$@" "https://127.0.0.1:7980/api/$p"; }
 soon 20 "a web UI with its own key" ui POST login -d '{"name":"admin","password":"for this test"}'
 has "  shows the servers" "$(ui GET overview)" '"c1"'
 has "  and who is there" "$(ui GET overview)" '"gate"'
@@ -227,8 +227,8 @@ listen = "127.0.0.1:7961"
 T
 /t/sennit run --config tomnfs.toml >tomnfs.log 2>&1 &
 soon 20 "an NFS server takes a token" grep -q "nfs is ready" tomnfs.log
-login() { curl -s -o /dev/null -w '%{http_code}' -c $1.jar -H "X-SennitFS: 1" -H "Content-Type: application/json" -d "$2" http://127.0.0.1:7980/api/login; }
-api() { curl -s -o /dev/null -w '%{http_code}' -b $1.jar -X $2 -H "X-SennitFS: 1" -H "Content-Type: application/json" ${4:+-d "$4"} http://127.0.0.1:7980/api/$3; }
+login() { curl -sk -o /dev/null -w '%{http_code}' -c $1.jar -H "X-SennitFS: 1" -H "Content-Type: application/json" -d "$2" https://127.0.0.1:7980/api/login; }
+api() { curl -sk -o /dev/null -w '%{http_code}' -b $1.jar -X $2 -H "X-SennitFS: 1" -H "Content-Type: application/json" ${4:+-d "$4"} https://127.0.0.1:7980/api/$3; }
 is "a user signs in to the web UI" "$(login tom '{"name":"tom","password":"looking at it"}')" 200
 is "  not with another password" "$(login no '{"name":"tom","password":"looking at that"}')" 401
 is "  sees the cluster" "$(api tom GET overview)" 200

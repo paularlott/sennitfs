@@ -3,8 +3,10 @@
 ```toml
 [ui]
 listen = "10.0.0.1:8080"
-# tls = true   # HTTPS
+# tls = false   # plain HTTP, for example behind a proxy on the same machine
 ```
+
+Open it with `https://`. Your browser warns that it doesn't know the certificate, as the cluster created it itself: see [HTTPS](#https).
 
 To sign in, you need a [user](users.md) with `--ui read` or `--ui write`. Create the first user on the command line, and the others there or in the web UI:
 
@@ -28,7 +30,26 @@ This prints the password. `admin` isn't a special account: you can rename it, ch
 - **To change your own password,** use the button at the top. You must then sign in again wherever else you were signed in. If you forgot your password, run `sennit user password NAME`.
 - **Signing in needs an active master.** If you are already signed in, you can still see the state without one. `sennit status` works on any server.
 - **Uploading** works for files, one after another. For whole folders use a mount, NFS or S3.
-- **Without HTTPS**, passwords cross the network unencrypted. `tls = true` turns HTTPS on, with a certificate that browsers warn about until they [trust the cluster's authority](s3.md#https). To use a certificate from elsewhere, set `tls_cert` and `tls_key`.
 - **The web UI is designed to work without a mouse, with a screen reader, and on a phone.** A script checked contrast, sizes and labels against WCAG 2.2 AA. It hasn't been tried with a screen reader, or by people who depend on one.
 - **Programs** can use the [API](api.md), with a token instead of a password. Its reference is at `/apidocs/`, linked at the bottom of the page.
 - **You can run several web UI servers.** If they have the cluster key, signing in at one signs you in at all of them.
+
+## HTTPS
+
+The web UI uses HTTPS unless you set `tls = false`. Up to 0.12 it used plain HTTP unless you set `tls = true`, so after an upgrade its address starts with `https://`.
+
+- **To get rid of the browser's warning,** have your computer [trust the cluster's authority](s3.md#https), or set `tls_cert` and `tls_key` to use a certificate from elsewhere. If you open the web UI by a name, add that name to `tls_names`.
+- **Behind a proxy** such as Caddy or nginx, have the proxy connect with HTTPS. Give it `https-authority.pem` to trust, or tell it not to check the certificate if you trust the network between them. In Caddy:
+
+  ```
+  storage.example.com {
+      reverse_proxy https://10.0.0.1:8080 {
+          transport http {
+              tls_insecure_skip_verify
+          }
+      }
+  }
+  ```
+
+- **With `tls = false`,** passwords cross the network unencrypted.
+- **`sennit dev`** uses plain HTTP, as only your own machine can reach it.

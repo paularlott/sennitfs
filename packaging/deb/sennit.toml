@@ -27,4 +27,4 @@ disks = ["/mnt/ssd1"]                   # "/mnt/ssd1=100GB" to use no more than 
 # allow = ["10.0.0.0/24"]
 
 [ui]
-listen = "10.0.0.1:8080"
+listen = "10.0.0.1:8080"                # https://10.0.0.1:8080

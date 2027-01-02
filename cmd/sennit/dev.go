@@ -62,6 +62,7 @@ func dev(ctx context.Context, cmd *cli.Command) error {
 			return err
 		}
 	}
+	plain := false // only this machine can reach it, and a browser would warn
 	at := func(n int) string { return fmt.Sprintf("127.0.0.1:%d", port+n) }
 	var list []string
 	for i := range masters {
@@ -84,7 +85,7 @@ func dev(ctx context.Context, cmd *cli.Command) error {
 			c.Master = &app.MasterConfig{}
 			c.Chunks = &app.ChunksConfig{Disks: []string{filepath.Join(root, "m1", "disk1")}}
 			c.S3, c.NFS = &app.S3Config{Listen: at(90)}, &app.NFSConfig{Listen: at(95)}
-			c.UI = &app.UIConfig{Listen: at(80), Password: "sennitfs"}
+			c.UI = &app.UIConfig{Listen: at(80), Password: "sennitfs", TLS: &plain}
 		})
 		masters, chunks, s3, nfs = 0, 0, 0, 0
 	}
@@ -92,7 +93,7 @@ func dev(ctx context.Context, cmd *cli.Command) error {
 		add(fmt.Sprintf("m%d", i+1), func(c *app.Config) {
 			c.Master = &app.MasterConfig{DownWait: app.Duration(30 * time.Second)}
 			if i == 0 {
-				c.UI = &app.UIConfig{Listen: at(80), Password: "sennitfs"}
+				c.UI = &app.UIConfig{Listen: at(80), Password: "sennitfs", TLS: &plain}
 			}
 		})
 	}

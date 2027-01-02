@@ -34,7 +34,6 @@ for i in 1 2 3; do
 	disks = ["n$i/disk"]
 	[ui]
 	listen = "10.9.0.$i:8080"
-	tls = true
 	T
 done
 run() { $2 run --config n$1.toml >>n$1.log 2>&1 & echo $! >n$1.pid; }

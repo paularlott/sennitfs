@@ -8,7 +8,7 @@ The defaults suit a home or a small office: they are fast, easy on consumer SSDs
 - [ ] **Chunk servers on at least as many machines as copies**, preferably one more. Then lost copies can be repaired immediately.
 - [ ] **All machines losing power at the same time:** [choose below](#when-the-power-goes-everywhere) how to protect against this.
 - [ ] **[A key for each part](keys.md)**, and the cluster key only on masters. Keep a copy of the cluster key somewhere safe outside the cluster.
-- [ ] **HTTPS** for S3 and the web UI: see [below](#on-the-network).
+- [ ] **HTTPS** for S3: see [below](#on-the-network).
 - [ ] **[Alerts](monitoring.md)**, and something outside the cluster that watches it. Test the alerts with `sennit alert test --all`.
 - [ ] **A backup of the files elsewhere**, and [backups of the metadata](#backups) from cron.
 - [ ] **Practise:** stop a machine, pull a disk, and restore a file from the backup, before you need to.
@@ -46,7 +46,7 @@ No setting can detect a disk that reports a flush it hasn't done.
 ## On the network
 
 - **Traffic between the parts of SennitFS** is always encrypted, and both sides prove who they are.
-- **S3 and the web UI use plain HTTP by default.** Passwords and the content of files then cross the network unencrypted. `tls = true` in `[s3]` and `[ui]` [turns on HTTPS](s3.md#https).
+- **S3 uses plain HTTP by default.** The content of files then crosses the network unencrypted. `tls = true` in `[s3]` [turns on HTTPS](s3.md#https). The web UI uses [HTTPS](web-ui.md#https) by default.
 - **S3 clients can leave out the checksum of what they send** ("unsigned payload"), and many do over HTTPS. Over plain HTTP that means nobody notices if the data is changed on the way, which is another reason to use HTTPS.
 - **NFS isn't encrypted, and trusts its clients** about who their users are. In `allow`, list only addresses you trust. Set `root_squash = true` unless root on the clients should also be root here, and limit the server's [key](keys.md) to the buckets it serves. Where that isn't enough, use a [mount](mount.md), which is encrypted and has a key.
 - **Revoked rights** stop working immediately on the masters. S3 and NFS servers and the web UI can keep using what they knew for some seconds, and the web UI keeps showing pages for as long as no master answers. Nothing can be changed during that time.

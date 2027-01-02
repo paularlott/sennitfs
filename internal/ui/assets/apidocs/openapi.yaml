@@ -27,7 +27,7 @@ info:
       including giving rights to users. So treat such a token like an admin password.
     - **One token for each user:** a new one replaces the old one. Taking API access away ends the
       token. Other web UI servers take up to 2 seconds to know of a new token or the end of one.
-    - **Use HTTPS** (`tls = true` in `[ui]`) unless the network is trusted, as the token is sent
+    - **Keep HTTPS on** (the default) unless the network is trusted, as the token is sent
       with each request.
 
     # Versions
