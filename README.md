@@ -94,7 +94,7 @@ sennit mount --path photos /mnt/photos
 | [Snapshots](docs/snapshots.md) | [Where data is placed](docs/placement.md), [tags and archiving](docs/tags-and-archiving.md) | |
 | [File versions and object lock](docs/versions.md) | [Web UI](docs/web-ui.md), [API](docs/api.md) | |
 | [Cloning folders](docs/clone.md) | [Monitoring and alerts](docs/monitoring.md) | |
-| [Sending to another cluster](docs/send.md) | [Deleting old files automatically](docs/lifecycle.md) | |
+| [Sending to another cluster, and getting data back](docs/send.md) | [Deleting old files automatically](docs/lifecycle.md) | |
 | [Immutable snapshots](docs/immutable-snapshots.md) | [Adding, removing and replacing disks and servers](docs/change-disks-and-servers.md) | |
 | [Databases and virtual machines](docs/databases.md) | [Bucket policies](docs/policies.md) | |
 | [Command line](docs/cli.md) | [Docker](docs/docker.md) | |

@@ -34,6 +34,9 @@ type Options struct {
 	All bool
 	// UID and GID are of all that is there, nil for as in the source.
 	UID, GID *uint32
+	// Snapshot of the source is sent, or its newest with Latest. Without one, one
+	// is made and kept until the next time, which takes a key that may do that.
+	Snapshot string
 	// Keep has a snapshot made of what was sent to, for so long.
 	Keep time.Duration
 	// Say is called for each thing that is sent or deleted, by several at once.
@@ -48,9 +51,14 @@ type Result struct {
 	Bytes                  int64 // read here to be sent
 	Whole                  bool  // all was compared
 	Snapshot               string
+	// Again says that this snapshot had been sent before, so nothing was compared.
+	Again bool
 	// NotKept is why there is no snapshot at the other end.
 	NotKept error
 }
+
+// Latest stands for the newest snapshot there is.
+const Latest = "latest"
 
 // markKey is where the folder sent to keeps its mark.
 const markKey = "sennit-sent"
@@ -61,6 +69,8 @@ type mark struct {
 	From string   `json:"from"` // the bucket and folder
 	Of   []string `json:"of"`   // snapshots, more than one if some weren't finished
 	Part bool     `json:"part"` // the first of all wasn't finished
+	// Made is when those of Of were. Another can get the name of one that is gone.
+	Made map[string]int64 `json:"made,omitempty"`
 	// Owner is what all in it was given: see Options.owner.
 	Owner string `json:"owner,omitempty"`
 }
@@ -165,12 +175,22 @@ func Send(ctx context.Context, src, dst *client.Client, from, to string, o Optio
 	s.whole = o.All || m.Part || other || len(was) == 0 || len(was) >= maxOf
 
 	snap, err := s.snapshot(ctx, m.ID)
-	if err != nil {
+	if meta.CodeOf(err) == meta.Denied {
+		return nil, fmt.Errorf("creating a snapshot of the source: %w. An existing one can be used with --snapshot", err)
+	} else if err != nil {
 		return nil, fmt.Errorf("a snapshot of the source: %w", err)
 	}
 	s.new = snap.Name
 	begun := *m
-	begun.Of = append(slices.Clone(was), s.new)
+	begun.Made = map[string]int64{s.new: snap.At}
+	for _, name := range was {
+		if at, ok := m.Made[name]; ok {
+			begun.Made[name] = at
+		}
+	}
+	if begun.Of = slices.Clone(was); !slices.Contains(was, s.new) {
+		begun.Of = append(begun.Of, s.new)
+	}
 	begun.Part = m.Part || other || len(was) == 0
 	begun.Owner = o.owner()
 	if at, err = s.save(ctx, at, at.Meta, &begun); err != nil {
@@ -184,6 +204,7 @@ func Send(ctx context.Context, src, dst *client.Client, from, to string, o Optio
 		}
 		return i.Ino, nil
 	}
+	again := !s.whole && len(was) == 1 && was[0] == s.new
 	if s.whole {
 		err = s.walk(ctx, "", sync.OnceValues(top), at.Ino)
 	} else {
@@ -194,7 +215,7 @@ func Send(ctx context.Context, src, dst *client.Client, from, to string, o Optio
 		}
 	}
 	r := &Result{Files: int(s.files.Load()), Folders: int(s.folders.Load()), Others: int(s.others.Load()), Changed: int(s.changed.Load()),
-		Deleted: int(s.deleted.Load()), Same: int(s.same.Load()), Bytes: s.bytes.Load(), Whole: s.whole, Snapshot: s.new}
+		Deleted: int(s.deleted.Load()), Same: int(s.same.Load()), Bytes: s.bytes.Load(), Whole: s.whole, Snapshot: s.new, Again: again}
 	if err == nil {
 		err = dst.SettleAll(ctx)
 	}
@@ -206,12 +227,17 @@ func Send(ctx context.Context, src, dst *client.Client, from, to string, o Optio
 	if err != nil {
 		return r, err
 	}
-	done := mark{ID: m.ID, From: m.From, Of: []string{s.new}, Owner: o.owner()}
+	done := mark{ID: m.ID, From: m.From, Of: []string{s.new}, Made: map[string]int64{s.new: snap.At}, Owner: o.owner()}
 	if _, err := s.save(ctx, at, d.Itself.Meta, &done, s.owned(d.Itself)); err != nil {
 		return r, fmt.Errorf("the destination: %w", err)
 	}
 	if o.Keep > 0 {
-		_, r.NotKept = dst.TakeSnapshot(ctx, &meta.TakeSnapshot{Bucket: s.to.Name, Name: s.new, Keep: int64(o.Keep)})
+		// Not the name of the source's: a schedule here can have used the same one.
+		name := s.new
+		if o.Snapshot != "" {
+			name = newName()
+		}
+		_, r.NotKept = dst.TakeSnapshot(ctx, &meta.TakeSnapshot{Bucket: s.to.Name, Name: name, Keep: int64(o.Keep)})
 	}
 	// Those of before aren't needed any more.
 	l, err := src.Snapshots(ctx, s.bucket)
@@ -280,16 +306,40 @@ func (s *sender) of(ctx context.Context, m *mark) ([]string, error) {
 		return nil, fmt.Errorf("the source: %w", err)
 	}
 	for _, name := range m.Of {
-		if !slices.ContainsFunc(l, func(x *meta.Snapshot) bool { return x.Name == name && x.For == m.ID }) {
+		if !slices.ContainsFunc(l, func(x *meta.Snapshot) bool { return x.Name == name && (x.For == m.ID || x.At == m.Made[name]) }) {
 			return nil, nil
 		}
 	}
 	return m.Of, nil
 }
 
-func (s *sender) snapshot(ctx context.Context, id string) (*meta.Snapshot, error) {
+func newName() string { return "send_" + time.Now().Format("2006-01-02_150405.000") }
+
+// snapshot finds the one to send, or makes it.
+func (s *sender) snapshot(ctx context.Context, id string) (found *meta.Snapshot, err error) {
+	if s.o.Snapshot != "" {
+		l, err := s.src.Snapshots(ctx, s.bucket)
+		if err != nil {
+			return nil, err
+		}
+		for _, x := range l {
+			if x.Name == s.o.Snapshot {
+				return x, nil
+			}
+			// Those kept for a next time are deleted then, maybe while this goes on.
+			if s.o.Snapshot == Latest && x.For == "" && (found == nil || x.At > found.At) {
+				found = x
+			}
+		}
+		if found == nil && s.o.Snapshot == Latest {
+			return nil, fmt.Errorf("the bucket %s has none", s.bucket)
+		} else if found == nil {
+			return nil, fmt.Errorf("the bucket %s has none with the name %s", s.bucket, s.o.Snapshot)
+		}
+		return found, nil
+	}
 	for {
-		x, err := s.src.TakeSnapshot(ctx, &meta.TakeSnapshot{Bucket: s.bucket, Name: "send_" + time.Now().Format("2006-01-02_150405.000"), For: id})
+		x, err := s.src.TakeSnapshot(ctx, &meta.TakeSnapshot{Bucket: s.bucket, Name: newName(), For: id})
 		if meta.CodeOf(err) != meta.Exists {
 			return x, err
 		}

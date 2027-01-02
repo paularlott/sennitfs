@@ -53,7 +53,7 @@ Someone who takes over the first cluster, including its cluster key, can't delet
 - **Leave out `--keep`:** it creates the snapshot from the first cluster, which needs `--control`.
 - **Keep the keys apart:** have other people, or at least other passwords, for the second cluster.
 
-For more, see [Sending](send.md).
+The second cluster can also [fetch the files itself](send.md#a-backup-cluster-that-fetches-the-files), so that the first cluster needs no key for it. To restore files, see [getting your data back](send.md#getting-your-data-back).
 
 ## For single files
 

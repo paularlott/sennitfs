@@ -198,6 +198,21 @@ no "send, no such bucket" "destination" send $to demo: nope:x
 no "send, nowhere" "to-masters" send demo: cps:x
 no "send, a path here" "BUCKET:PATH" send $to /tmp cps:x
 
+from="--from-masters m1=$m --from-key-file $tmp/reader.token"
+has "a user who can only read" "" user create reader --mount cps:ro
+has "  their token" "" user token reader --out "$tmp/reader.token"
+has "  a snapshot to receive" "^cps:.snapshots/good$" snapshot create cps good
+has "receive" "^all compared: 0 files.* received.* from snapshot good$" receive $from cps:sent demo:back --snapshot latest --keep 7d
+has "  the same again" "^demo:back already has this snapshot.*--all$" receive $from cps:sent demo:back --snapshot good
+no "receive, into something else" "replace" receive $from cps: demo: --snapshot good
+no "receive, no such snapshot" "none with the name nope" receive $from cps:sent demo:back --snapshot nope
+no "receive, a new snapshot with that token" "can be used with --snapshot" receive $from cps:sent demo:back
+no "receive, a bucket it can't read" "source" receive $from demo: cps:x --snapshot latest
+has "receive, with the key of an admin" "^what changed: 0 files" receive --from-masters m1=$m --from-key-file $tmp/dev/admin.key cps:sent demo:back
+no "receive, from nowhere" "from-masters" receive cps: demo:x
+has "  the snapshot isn't needed any more" "" snapshot delete cps good --yes
+has "  nor is the user" "" user delete reader
+
 has "bucket delete" "" bucket delete one
 no "bucket delete, again" "." bucket delete one
 

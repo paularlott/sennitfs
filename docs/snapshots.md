@@ -50,6 +50,6 @@ cp /mnt/photos/.snapshots/before-cleanup/2026/trip.jpg /mnt/photos/2026/
 
 - **The first change in a folder after a snapshot** writes a record for each file in that folder, but not for files in its subfolders. With a few hundred files, nobody notices. In a folder with hundreds of thousands of files, that one change takes seconds, so don't create a snapshot of such a bucket every minute.
 - **Databases** can stay open while a snapshot is created. The snapshot has all data that the databases were told was safe at that moment, as after a power cut. They can start from it with their usual recovery.
-- **A snapshot is not a backup:** if the cluster is lost, its snapshots are lost too. [Send](send.md) the bucket to another cluster as a backup.
+- **A snapshot is not a backup:** if the cluster is lost, its snapshots are lost too. [Send](send.md) the bucket to another cluster as a backup, and [get it back](send.md#getting-your-data-back) from there if you need to.
 - **A bucket with snapshots can't be deleted**, and its size doesn't include them.
 - A bucket can have up to 5,000 snapshots and 10 schedule rules.

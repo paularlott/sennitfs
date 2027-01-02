@@ -1,6 +1,6 @@
 # Backup
 
-**Copies aren't a backup**, and neither are [snapshots](snapshots.md): both are lost with the cluster. If you can't afford to lose files, [send](send.md) them to another cluster, or copy them elsewhere with rsync or rclone.
+**Copies aren't a backup**, and neither are [snapshots](snapshots.md): both are lost with the cluster. If you can't afford to lose files, [send](send.md) them to another cluster, or copy them elsewhere with rsync or rclone. `sennit receive` [gets them back](send.md#getting-your-data-back).
 
 ## A copy of the metadata, for when all masters are lost
 

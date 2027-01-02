@@ -19,6 +19,7 @@ Add `--help` to any command to see its arguments and flags. You can also use the
 | `sennit snapshot` `create`, `list`, `delete`, `schedule` | Keep the contents of a bucket as they are at one moment | [Snapshots](snapshots.md) |
 | `sennit clone` | Copy a folder within the storage | [Copying](clone.md) |
 | `sennit send` | Keep a folder on another cluster the same as one here | [Sending](send.md) |
+| `sennit receive` | Get a folder from another cluster, such as a backup | [Getting data back](send.md#getting-your-data-back) |
 | `sennit remove` | Delete a folder and everything in it at once | [Large folders](buckets.md#deleting-a-large-folder) |
 | `sennit promote` | Move archived files back | [Tags and archiving](tags-and-archiving.md) |
 | `sennit user` `create`, `list`, `access`, `password`, `secret`, `token`, `api-token`, `delete` | Manage users and their access | [Users](users.md) |
