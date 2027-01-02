@@ -245,7 +245,7 @@ With hard links, special files and the fixes since then:
 
 All three have tests in `internal/nfs` or go-nfs.
 
-**`chmod/00.t` occasionally fails on the mount** (seen once, checks 88 and 92). A file or folder created in memory shows the client's time as its change time (ctime), and gets the master's time when it is saved, about 11 ms later. The test notices this when a second ends in between. It isn't in the list, as it mostly passes.
+**`chmod/00.t` failed occasionally on the mount up to version 0.12** (checks 88 and 92). A new file or folder showed the mount's time as its change time (ctime), and got the master's time when it was saved, about 11 ms later. The test noticed this when a second ended in between. In `test/ctime.py`, which compares the times exactly, 1,271 of 1,280 files and folders had a time that moved. Now none has, as the masters use [the time that was shown](design.md#keeping-metadata-in-memory).
 
 ## Versions, locks, lifecycle rules, tags and policies
 
@@ -371,7 +371,7 @@ All but the first four need Docker. They use their own containers and remove the
 | `test/mutate-clone.sh` | Breaks each rule of `sennit clone` in turn, to check that a test notices |
 | `test/vm.sh` | Virtual machines with their disks on the mount: killed, failed over, snapshots, clones and live migration. Needs `/dev/kvm` |
 | `test/posix.sh` | pjdfstest and fsx with mmap on a mount. Tests that are expected to fail are listed in `test/suites/` |
-| `test/same.sh 60 8` | The same random file operations on SennitFS and on an ordinary disk (ext4), by 8 programs for 60 s, each on two mounts in turn. After each operation everything a program can see is compared: results, errors, contents, names, modes, owners, links and times |
+| `test/same.sh 60 8` | The same random file operations on SennitFS and on an ordinary disk (ext4), by 8 programs for 60 s, each on two mounts in turn. After each operation everything a program can see is compared: results, errors, contents, names, modes, owners, links and times. Before that, `test/ctime.py` checks that the times of new and changed files stay the same when they are saved |
 | `test/nfs-suites.sh 4` | The Connectathon tests, pjdfstest and pynfs on the NFS server, over NFSv4.0 (or `3`, without pynfs) |
 | `test/nfs.sh 4` | A whole cluster in a container, mounted over NFSv4.0 (or `3`) and used over S3 as well, also during a failover |
 | `internal/nfs/linuxtest/run.sh` | The NFS server and the mount in detail, with Linux's kernel |

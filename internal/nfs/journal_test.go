@@ -287,6 +287,26 @@ func short(b []byte) string {
 	return strings.Join(l, " ")
 }
 
+// unlike says where a is another than b.
+func unlike(a, b []byte) string {
+	var l []string
+	for n := 0; n < max(len(a), len(b)); n++ {
+		if n < len(a) && n < len(b) && a[n] == b[n] {
+			continue
+		}
+		end := n
+		for same := 0; end < max(len(a), len(b)) && same < 8; end++ {
+			if same++; end >= len(a) || end >= len(b) || a[end] != b[end] {
+				same = 0
+			}
+		}
+		part := func(x []byte) []byte { return x[min(n, len(x)):min(end, len(x), n+100)] }
+		l = append(l, fmt.Sprintf("%d to %d is %q and not %q", n, end, part(a), part(b)))
+		n = end
+	}
+	return strings.Join(l, "; ")
+}
+
 func (x *journalTest) journals() (l []*meta.Journal) {
 	x.c.State.View(func(v *meta.View) error { l = v.Journals(); return nil })
 	return l
@@ -638,6 +658,7 @@ type contents struct {
 	sync.Mutex
 	must  []byte
 	maybe []func([]byte) []byte
+	in    int    // how many of them were in it the last time
 	turn  uint64 // who has the lock is another
 	safe  uint64 // the number of the last step that was made safe
 	next  uint64
@@ -649,11 +670,11 @@ func (c *contents) settle(got []byte) error {
 	b := bytes.Clone(c.must)
 	for k := 0; ; k++ {
 		if bytes.Equal(b, got) {
-			c.must, c.maybe = b, nil
+			c.must, c.maybe, c.in = b, nil, k
 			return nil
 		}
 		if k == len(c.maybe) {
-			return fmt.Errorf("%d bytes %s\nare neither the %d bytes %s\nnor any of %d steps after it", len(got), short(got), len(c.must), short(c.must), k)
+			return fmt.Errorf("%d bytes %s\nare neither the %d bytes %s\nnor any of %d steps after it. Different: %s", len(got), short(got), len(c.must), short(c.must), k, unlike(got, c.must))
 		}
 		b = c.maybe[k](b)
 	}
@@ -723,9 +744,13 @@ func journalModel(t *testing.T, n int) {
 		}
 		file.Lock()
 		x.ending.RUnlock()
+		was := file.maybe
 		if err := file.settle(got); err != nil {
 			x.log.Error("THE LOSS", "machine", m.name, "safe", file.safe, "next", file.next)
 			bad("%s, with the lock: %v", m.name, err)
+		}
+		if len(was) > 0 {
+			x.log.Info("settled", "machine", m.name, "steps that could be in it", len(was), "are", file.in, "the last", file.next)
 		}
 		file.turn++
 		turn := file.turn
@@ -782,6 +807,7 @@ func journalModel(t *testing.T, n int) {
 					return
 				}
 				if err := do(); err != nil {
+					x.log.Info("a step failed", "machine", m.name, "num", num, "error", err)
 					return // the lock stays, until the machine is gone or the session is
 				}
 			}
@@ -790,6 +816,7 @@ func journalModel(t *testing.T, n int) {
 				continue // not asked to be made safe
 			}
 			if err := m.sync(x.ino); err != nil {
+				x.log.Info("making it safe failed", "machine", m.name, "num", num, "error", err)
 				return
 			}
 			steps.Add(1)

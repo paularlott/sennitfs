@@ -156,6 +156,7 @@ type (
 		Receipts []Receipt `msgpack:"r,omitempty"`
 		Ticket   int64     `msgpack:"tk,omitempty"`
 		Touched  int64     `msgpack:"pt,omitempty"` // see Remove
+		Shown    int64     `msgpack:"ct,omitempty"` // see Patch
 	} // Inode
 	// Link gives a file one more name, in a folder of the same bucket.
 	Link struct {
@@ -181,7 +182,8 @@ type (
 		// IfVersion, when not 0, refuses with Changed if the file has another.
 		IfVersion uint64 `msgpack:"v,omitempty"`
 		// By is who puts the file there anew with these, as an S3 copy to itself does.
-		By *Who `msgpack:"by,omitempty"`
+		By    *Who  `msgpack:"by,omitempty"`
+		Shown int64 `msgpack:"ct,omitempty"` // see Patch
 	} // Inode
 
 	// Swap replaces one piece of a file if it still is the one expected.
@@ -229,6 +231,9 @@ type (
 		Attrs  *Attrs `msgpack:"a,omitempty"` // to set with it
 		// By is for what is in the file's journal.
 		By *ByJournal `msgpack:"j,omitempty"`
+		// Shown is when the file changed (its ctime), for a mount that has shown that
+		// before it saved the change. 0 is now.
+		Shown int64 `msgpack:"ct,omitempty"`
 	} // Inode
 	// Truncate sets a file's size. Pieces wholly beyond it go. When there are
 	// more than fit in one entry the size becomes something in between and
@@ -486,6 +491,9 @@ type (
 		// Was is set when a user changes their own password: the hash of the one
 		// before. Then only the password is changed, if it is still that one.
 		Was []byte `msgpack:"w,omitempty"`
+		// Rehash says that it is the same password, hashed in another way: they stay
+		// signed in. Masters know it since version 0.13.
+		Rehash bool `msgpack:"h,omitempty"`
 	}
 	DeleteUser struct {
 		Key string `msgpack:"k"`

@@ -199,7 +199,7 @@ func newMount(c *client.Client, o MountOptions, ready func(*Mount)) (*Mount, err
 	m.srv, err = fuse.NewServer(m, o.At, &fuse.MountOptions{
 		AllowOther: true, DirectMount: true, FsName: "sennit:/" + o.Path, Name: "sennit",
 		Options: []string{"default_permissions"}, EnableLocks: true, DisableXAttrs: true, DisableSplice: true,
-		MaxWrite: 1 << 20, MaxBackground: 64, ExtraCapabilities: fuse.CAP_READDIRPLUS_AUTO | fuse.CAP_IOCTL_DIR |
+		MaxWrite: 1 << 20, MaxBackground: 64, ExtraCapabilities: fuse.CAP_IOCTL_DIR | // and not READDIRPLUS_AUTO: ls -l of a large folder would ask for each file
 			fuse.CAP_ASYNC_DIO, // or the disk of a virtual machine is read and written one block after another
 		Logger: slog.NewLogLogger(o.Logger.Handler(), slog.LevelWarn),
 	})
@@ -563,12 +563,46 @@ func (m *Mount) entry(a *gonfs.Attr, out *fuse.EntryOut) {
 func (m *Mount) found(dir uint64, name string, a *gonfs.Attr, out *fuse.EntryOut) {
 	m.entry(a, out)
 	at, names, attrs := m.keeps(a.Ino)
-	if attrs {
+	mayKeep(dir, name, client.Kept{At: at, Name: names, Attrs: attrs}, out)
+}
+
+func mayKeep(dir uint64, name string, k client.Kept, out *fuse.EntryOut) {
+	if k.Attrs {
 		out.SetAttrTimeout(client.KeepsFor)
 	}
-	if names && at == (client.Known{Ino: dir, Name: name}) {
+	if k.Name && k.At == (client.Known{Ino: dir, Name: name}) {
 		out.SetEntryTimeout(client.KeepsFor)
 	}
+}
+
+// shown is what a listing tells of a file: nil if it isn't known as it is now.
+type shown struct {
+	a    *gonfs.Attr
+	kept client.Kept
+}
+
+// known tells of files in a folder what is in memory. The attributes are from
+// before it is asked whether they can be kept, as for a single file.
+func (m *Mount) known(dir uint64, l []gonfs.DirEntry) []shown {
+	r, inos := make([]shown, len(l)), make([]uint64, len(l))
+	for n := range l {
+		inos[n] = l[n].Attr.Ino
+	}
+	for n, i := range m.c.RememberedAll(inos) {
+		if i != nil && i.Parent == dir && i.Name == l[n].Name {
+			r[n].a = m.data.attr(i, true)
+		}
+	}
+	saved := make([]bool, len(l))
+	for n := range l {
+		saved[n] = r[n].a != nil && m.data.allSaved(inos[n])
+	}
+	for n, k := range m.c.KeepsAll(inos) {
+		if saved[n] {
+			r[n].kept = k
+		}
+	}
+	return r
 }
 
 // keeps is client.Keeps, and no for what isn't all saved.
@@ -1348,6 +1382,10 @@ func (m *Mount) ReadDirPlus(cancel <-chan struct{}, in *fuse.ReadIn, out *fuse.D
 	return m.readDir(cancel, in, out, true)
 }
 
+// knownAtOnce is how many files of a listing are looked up together: so many fit in
+// an answer to most programs.
+const knownAtOnce = 64
+
 func (m *Mount) readDir(cancel <-chan struct{}, in *fuse.ReadIn, out *fuse.DirEntryList, plus bool) fuse.Status {
 	h := m.handle(in.Fh)
 	if h == nil {
@@ -1355,7 +1393,7 @@ func (m *Mount) readDir(cancel <-chan struct{}, in *fuse.ReadIn, out *fuse.DirEn
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	add := func(e fuse.DirEntry, i *meta.Inode) bool {
+	add := func(e fuse.DirEntry, i shown) bool {
 		if !plus {
 			return out.AddDirEntry(e)
 		}
@@ -1363,14 +1401,15 @@ func (m *Mount) readDir(cancel <-chan struct{}, in *fuse.ReadIn, out *fuse.DirEn
 		if x == nil {
 			return false
 		}
-		if i != nil {
-			m.found(h.ino, e.Name, m.data.attr(i, true), x)
+		if i.a != nil {
+			m.entry(i.a, x)
+			mayKeep(h.ino, e.Name, i.kept, x)
 		}
 		return true
 	}
 	at := in.Offset
 	for at < 2 { // cookies are over 2
-		if !add(fuse.DirEntry{Name: []string{".", ".."}[at], Ino: in.NodeId, Mode: syscall.S_IFDIR, Off: at + 1}, nil) {
+		if !add(fuse.DirEntry{Name: []string{".", ".."}[at], Ino: in.NodeId, Mode: syscall.S_IFDIR, Off: at + 1}, shown{}) {
 			return fuse.OK
 		}
 		at++
@@ -1401,15 +1440,17 @@ func (m *Mount) readDir(cancel <-chan struct{}, in *fuse.ReadIn, out *fuse.DirEn
 		}
 		n = 0
 	}
+	var now []shown // of some from here on
 	for ; n < len(h.list); n++ {
 		e := &h.list[n]
 		// The list may be from a while ago. Attributes are given with it only
 		// if they are known as they are now.
-		var i *meta.Inode
+		var i shown
 		if plus && h.ino != rootIno {
-			if i = m.c.Remembered(e.Attr.Ino); i != nil && (i.Parent != h.ino || i.Name != e.Name) {
-				i = nil
+			if len(now) == 0 {
+				now = m.known(h.ino, h.list[n:min(n+knownAtOnce, len(h.list))])
 			}
+			i, now = now[0], now[1:]
 		}
 		if !add(fuse.DirEntry{Name: e.Name, Ino: m.node(e.Attr.Ino), Mode: typeBits(e.Attr.Type), Off: e.Cookie}, i) {
 			break

@@ -804,6 +804,20 @@ func (c *Client) WriteAt(ctx context.Context, ino uint64, spans []Span, mtime in
 	return c.WriteAttrs(ctx, ino, spans, mtime, nil)
 }
 
+type shown struct{}
+
+// Shown has WriteAttrs and SaveDraft give the file the time of change (ctime) that it
+// was shown to have since. It would move a moment later otherwise, and programs such as
+// git take a file for changed when it does.
+func Shown(ctx context.Context, at time.Time) context.Context {
+	return context.WithValue(ctx, shown{}, at.UnixNano())
+}
+
+func shownAt(ctx context.Context) int64 {
+	at, _ := ctx.Value(shown{}).(int64)
+	return at
+}
+
 // WriteAttrs is WriteAt and sets attributes with the last of it.
 func (c *Client) WriteAttrs(ctx context.Context, ino uint64, spans []Span, mtime int64, attrs *meta.Attrs) (*meta.Inode, error) {
 	if err := c.settle(ctx, ino); err != nil {
@@ -825,7 +839,7 @@ func (c *Client) WriteAttrs(ctx context.Context, ino uint64, spans []Span, mtime
 	slices.Sort(idxs)
 	if len(idxs) == 0 {
 		if attrs != nil {
-			return c.SetAttr(ctx, &meta.SetAttr{Ino: ino, Attrs: *attrs})
+			return c.SetAttr(ctx, &meta.SetAttr{Ino: ino, Attrs: *attrs, Shown: shownAt(ctx)})
 		}
 		return c.Inode(ctx, ino)
 	}
@@ -1034,7 +1048,7 @@ func (c *Client) writePieces(ctx context.Context, now *meta.Inode, cs int, idxs 
 			// new as the file or newer, and doesn't have to ask for them.
 			c.large.changed(ch)
 		}
-		t, at, err := c.do(ctx, "patch", &meta.Patch{Ino: ino, Swaps: swaps, Adds: adds, Receipts: s.receipts, Ticket: s.ticket, Mtime: mtime, Attrs: attrs, By: byOf(ctx)}, &done, &extra{rely: s.rely, done: known})
+		t, at, err := c.do(ctx, "patch", &meta.Patch{Ino: ino, Swaps: swaps, Adds: adds, Receipts: s.receipts, Ticket: s.ticket, Mtime: mtime, Attrs: attrs, By: byOf(ctx), Shown: shownAt(ctx)}, &done, &extra{rely: s.rely, done: known})
 		if err != nil {
 			return err
 		}

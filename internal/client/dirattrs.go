@@ -174,7 +174,7 @@ func (m *memory) settleAttrs(ctx context.Context, dir uint64) error {
 		return nil
 	}
 	p.sending = make(chan struct{})
-	a := p.a
+	a, since := p.a, p.since.UnixNano()
 	m.mu.Unlock()
 
 	err := m.placed(ctx, dir)
@@ -182,7 +182,7 @@ func (m *memory) settleAttrs(ctx context.Context, dir uint64) error {
 		err = m.settleDrafts(ctx, dir)
 	}
 	if err == nil && (a.Mode != nil || a.UID != nil || a.GID != nil || a.Mtime != nil || a.Atime != nil) {
-		_, err = do[meta.Inode](m.c, ctx, "setattr", &meta.SetAttr{Ino: dir, Attrs: a})
+		_, err = do[meta.Inode](m.c, ctx, "setattr", &meta.SetAttr{Ino: dir, Attrs: a, Shown: since})
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -741,9 +741,20 @@ func (m *Master) query(ctx context.Context, q *meta.Query) (*meta.Answer, error)
 		if err := meta.Decode(q.Body, &l); err != nil {
 			return nil, &meta.Error{Code: meta.Invalid, Text: err.Error()}
 		}
-		u, err := m.state.Login(ctx, &l)
+		u, anew, err := m.state.Login(ctx, &l)
 		if err != nil {
 			return nil, err
+		}
+		if anew != nil { // they needn't wait, and next time will do if it fails
+			go func() {
+				ctx, cancel := context.WithTimeout(t.ctx, 10*time.Second)
+				defer cancel()
+				if err := m.own(ctx, "user-put", anew, nil); err != nil {
+					m.log.Warn("a password could not be hashed again with Argon2id", "user", u.Name, "error", err)
+					return
+				}
+				m.log.Info("a user signed in, and their password is now hashed with Argon2id", "user", u.Name)
+			}()
 		}
 		return &meta.Answer{Body: meta.Encode(u)}, nil
 	case "status":

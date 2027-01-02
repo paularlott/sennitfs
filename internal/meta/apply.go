@@ -576,6 +576,7 @@ func makeEntry(t *tx, r *Make) (any, *Error) {
 	if ino == 0 {
 		ino = t.newIno()
 	}
+	t.showed(ino, r.Shown)
 	i := &Inode{Ino: ino, Bucket: p.Bucket, Verf: r.Verf, Kind: r.Kind, Mode: r.Mode & 07777, UID: r.UID, GID: r.GID,
 		Target: r.Target, Rdev: r.Rdev, Mtime: t.now, ChunkSize: p.ChunkSize}
 	if r.Kind == Symlink {
@@ -671,6 +672,7 @@ func (a *Attrs) apply(i *Inode) {
 }
 
 func setAttr(t *tx, r *SetAttr) (any, *Error) {
+	t.showed(r.Ino, r.Shown)
 	i, ok := t.inode(r.Ino)
 	if !ok || i.Unlinked > Removed {
 		return nil, errf(Stale, "%d", r.Ino)
@@ -837,6 +839,7 @@ func discard(t *tx, r *Discard) (any, *Error) {
 }
 
 func patch(t *tx, r *Patch) (any, *Error) {
+	t.showed(r.Ino, r.Shown)
 	i, err := t.file(r.Ino)
 	if err != nil {
 		return nil, err

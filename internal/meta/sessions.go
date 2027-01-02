@@ -239,7 +239,9 @@ func putUser(t *tx, r *PutUser) (any, *Error) {
 		if len(r.User.Password) == 0 {
 			return nil, errf(Invalid, "a user of the web UI needs a password")
 		}
-		u.Password, u.Since = r.User.Password, t.now
+		if u.Password = r.User.Password; !r.Rehash {
+			u.Since = t.now
+		}
 		t.save(k, u)
 		return nil, nil
 	}

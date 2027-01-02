@@ -584,6 +584,9 @@ func (b *backend) ReadDir(ctx context.Context, c *gonfs.Cred, dir, after uint64,
 			}
 		}
 	}
+	if most > dirPage {
+		most -= most % dirPage // whole pages, as only those are fetched ahead
+	}
 	for len(list) < most {
 		p, err := b.c.ReadDir(ctx, dir, key, min(most-len(list), dirPage))
 		if err != nil {

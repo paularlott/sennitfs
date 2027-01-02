@@ -99,6 +99,7 @@ type Client struct {
 	disk  *diskCache // nil without one
 	mem   *memory    // nil when nothing is to be remembered
 	ahead *ahead     // the same
+	pages pages
 	large *large
 	folds *folds
 	slots chan struct{} // for uploads
@@ -247,7 +248,7 @@ func wait(ctx context.Context, try int) error {
 
 // command repeats one command, unchanged, until it is answered. It returns
 // Unknown when it gave up after an attempt that may have been made. The reply
-// is nil when there was none. The token is from before the last attempt.
+// is nil when there was none, or it doesn't say what became of the change. The token is from before the last attempt.
 func (c *Client) command(ctx context.Context, cmd *meta.Command, out any) (t token, r *meta.Reply, err error) {
 	ctx, cancel := c.patience(ctx)
 	defer cancel()
@@ -269,7 +270,7 @@ func (c *Client) command(ctx context.Context, cmd *meta.Command, out any) (t tok
 			c.mem.news(who, r.News)
 			if r.Err != nil {
 				if r.Err.Code == meta.NoSession && maybe {
-					return t, r, &Unknown{r.Err}
+					return t, nil, &Unknown{r.Err} // so that all from before is forgotten
 				}
 				return t, r, r.Err
 			}
@@ -323,6 +324,11 @@ func (c *Client) do(ctx context.Context, op string, body, out any, x *extra) (to
 		s, err := c.session(ctx)
 		if err != nil {
 			return token{}, 0, err
+		}
+		// This session can be newer than the locks that the change was to be made
+		// under. OnSessionLost ended ctx then, before there was a new one.
+		if ctx.Err() != nil {
+			return token{}, 0, ctx.Err()
 		}
 		cmd := meta.NewCommand(op, body)
 		cmd.Rely, cmd.Hold = x.rely, x.hold

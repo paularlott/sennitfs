@@ -6,8 +6,6 @@ import (
 	"io"
 	"strconv"
 	"time"
-
-	"github.com/willscott/go-nfs-client/nfs/xdr"
 )
 
 // nfs4BackendState is a COMPOUND's current and saved files, by number. They are
@@ -658,8 +656,13 @@ func nfs4bReadDir(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs
 		return nfs4ErrTooSmall // for an empty folder
 	}
 	limit := int(min(req.MaxCount, maxTransfer))
-	// An entry is at least 24 bytes, and about 150 with what clients ask for.
-	list, eof, err := b.ReadDir(c.ctx, c.callerCred(), dir, req.Cookie, limit/120+1)
+	// An entry is at least 24 bytes, and with a handle clients ask for all else too:
+	// then it is about 200. What doesn't fit has to be read again.
+	size := 120
+	if req.AttrRequest.has(nfs4AttrFileHandle) {
+		size = 200
+	}
+	list, eof, err := b.ReadDir(c.ctx, c.callerCred(), dir, req.Cookie, limit/size+1)
 	if err != nil {
 		return nfs4bStatus(err)
 	}
@@ -670,7 +673,7 @@ func nfs4bReadDir(c *nfs4Compound, b Backend, args io.Reader, res io.Writer) nfs
 			return st
 		}
 		at := entries.Len()
-		if xdr.Write(&entries, nfs4DirEntry{Follows: true, Cookie: e.Cookie, Name: e.Name, Attrs: attrs}) != nil {
+		if xdrPut(&entries, nfs4DirEntry{Follows: true, Cookie: e.Cookie, Name: e.Name, Attrs: attrs}) != nil {
 			return nfs4ErrServerFault
 		}
 		if entries.Len()+16 > limit { // the verifier and the end
@@ -836,8 +839,10 @@ func nfs4bAttrs(c *nfs4Compound, b Backend, a *Attr, request nfs4Bitmap) (nfs4FA
 	var space *FSStat
 	var out nfs4FAttr
 	var vals bytes.Buffer
-	for _, id := range request.attrs() {
-		if !nfs4SupportedAttrs.has(id) {
+	vals.Grow(256) // what clients ask for with a listing takes less
+	out.Mask = make(nfs4Bitmap, 0, len(nfs4SupportedAttrs))
+	for id := nfs4Attr(0); int(id) < 32*len(nfs4SupportedAttrs); id++ {
+		if !request.has(id) || !nfs4SupportedAttrs.has(id) {
 			continue
 		}
 		switch id {
@@ -922,7 +927,7 @@ func nfs4bAttrs(c *nfs4Compound, b Backend, a *Attr, request nfs4Bitmap) (nfs4FA
 		default:
 			continue
 		}
-		if err := xdr.Write(&vals, v); err != nil {
+		if err := xdrPut(&vals, v); err != nil {
 			return nfs4FAttr{}, nfs4ErrServerFault
 		}
 		out.Mask.set(id)

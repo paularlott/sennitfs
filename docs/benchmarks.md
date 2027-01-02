@@ -86,6 +86,27 @@ SQLite and MariaDB were killed while writing, on all five systems. Each time the
 
 Masters never wait for clients. How many changes a second they handle with up to 1,000 clients connected is in [design.md](design.md#keeping-metadata-in-memory).
 
+## Folders with many files
+
+A bucket with 1,032,000 files: 5,000 folders with 200 files each, and one with 32,000. The files are empty, as listing doesn't read them.
+
+- **SennitFS:** a development version of 0.13 with three masters on the servers above, and the client on the fourth. The network is 2.5 Gbit/s. The NFS server runs on the machine of one of the masters.
+- **Linux's own NFS server** has the same files on one of these servers, on ext4 on its SSD, with 8 threads. It is a single machine without copies.
+- **Nothing is cached at the client** unless stated, so each test begins with a new mount. The servers had everything in memory. `rdirplus=force` is an [option of Linux's NFS client](nfs.md).
+
+Times are in seconds, lower is better. Measured once each. **Bold marks the best result, and any within 3% of it.**
+
+| Test | SennitFS, mount | SennitFS, NFSv4 | Linux's server, NFSv4 | SennitFS, NFSv4 with `rdirplus=force` | Linux's server, NFSv4 with `rdirplus=force` |
+| --- | --- | --- | --- | --- | --- |
+| `ls` of the 32,000 files | 0.34 | 0.38 | **0.22** | 0.49 | 0.41 |
+| `ls -l` of the 32,000 files | **0.62** | 11.2 | 7.9 | 0.79 | 0.78 |
+| `cd` into that folder and look at one file | 0.023 | 0.016 | **0.015** | 0.017 | 0.016 |
+| `find` through all files by type | **11.3** | 19.2 | 18.0 | 15.6 | 17.9 |
+| `find` by type, repeated right after | **0.89** | 3.9 | 3.0 | 3.9 | 3.0 |
+| `find` through all files by size | **12.0** | 29.1 | 27.5 | 17.8 | 20.3 |
+
+When Linux's server had nothing in memory either, as after a restart, its `find` by type took 37.7 seconds. SennitFS wasn't tested that way.
+
 ## What it writes to the disk
 
 Measured with `test/wear.sh` on an ext4 filesystem of 512 GB. The figures are counted by the block device.

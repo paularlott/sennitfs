@@ -28,15 +28,34 @@ type Known struct {
 // Of a folder it can only be the attributes. To have the kernel forget its name
 // takes it away from programs that are in there.
 func (c *Client) Keeps(ino uint64) (at Known, name, attrs bool) {
-	m := c.mem
+	k := c.KeepsAll([]uint64{ino})[0]
+	return k.At, k.Name, k.Attrs
+}
+
+// Kept is an answer of Keeps.
+type Kept struct {
+	At          Known
+	Name, Attrs bool
+}
+
+// KeepsAll is Keeps for several files.
+func (c *Client) KeepsAll(inos []uint64) []Kept {
+	l, m := make([]Kept, len(inos)), c.mem
 	if m == nil || c.cfg.OnStale == nil {
-		return
+		return l
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.good() {
-		return
+	if m.good() {
+		for n, ino := range inos {
+			l[n].At, l[n].Name, l[n].Attrs = m.kernelKeeps(ino)
+		}
 	}
+	return l
+}
+
+// kernelKeeps is with m.mu held, while the lease is good.
+func (m *memory) kernelKeeps(ino uint64) (at Known, name, attrs bool) {
 	k := m.inodes[ino]
 	if k == nil || m.stale(k) || m.holds.drafts[ino] != nil || m.holds.dirs[ino] != nil || m.holds.attrs[ino] != nil {
 		return

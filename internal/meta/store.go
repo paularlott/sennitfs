@@ -63,7 +63,9 @@ type tx struct {
 	info    Info
 	time    Timing
 	sess    uint64
-	touched int64              // when the folder changed, if not now
+	touched int64 // when the folder changed, if not now
+	shown   int64 // when the inode of shownOf did, if not now
+	shownOf uint64
 	again   bool               // it was answered before
 	held    [][]byte           // keys to tell of although nothing changed
 	ended   uint64             // the session that did, and kept locks
@@ -260,27 +262,87 @@ func after(prefix []byte) []byte {
 
 func (t *tx) inode(ino uint64) (*Inode, bool) {
 	i, ok := load[Inode](t, key(kInode, be8(ino)))
-	if t.saw != nil && ok {
-		if i.Kind == Dir {
-			t.saw(ino)
-		} else if i.Parent != 0 {
-			t.saw(i.Parent)
-		}
+	if ok {
+		t.sees(i)
 	}
 	return i, ok
+}
+
+func (t *tx) sees(i *Inode) {
+	if t.saw == nil {
+		return
+	}
+	if i.Kind == Dir {
+		t.saw(i.Ino)
+	} else if i.Parent != 0 {
+		t.saw(i.Parent)
+	}
+}
+
+// inodes is for many inodes, as of a folder. Those made one after another are next
+// to each other, and to go to the next takes much less than to look for it.
+type inodes struct {
+	t  *tx
+	it *pebble.Iterator // nil before the first
+}
+
+func (x *inodes) get(ino uint64) (*Inode, bool) {
+	if x.t.dirty != nil || x.t.recent != nil { // which has others than are stored
+		return x.t.inode(ino)
+	}
+	k, ok := key(kInode, be8(ino)), false
+	if x.it == nil {
+		x.it = x.t.iter(key(kInode))
+	} else if x.it.Valid() && be8u(x.it.Key()[1:])+1 == ino {
+		ok = x.it.Next() && bytes.Equal(x.it.Key(), k)
+	}
+	if !ok {
+		ok = x.it.SeekGE(k) && bytes.Equal(x.it.Key(), k)
+	}
+	if !ok {
+		return nil, false // an error is told of by close
+	}
+	v, err := x.it.ValueAndErr()
+	if err != nil {
+		panic(storeError{err})
+	}
+	i := unpack[Inode](bytes.Clone(v))
+	x.t.sees(i)
+	return i, true
+}
+
+func (x *inodes) close() {
+	if x.it != nil {
+		closeIter(x.it)
+	}
 }
 func (t *tx) saveInode(i *Inode) {
 	t.guard(i)
 	t.save(key(kInode, be8(i.Ino)), i)
 }
 
+// shownLevel is the version since which masters know of Make.Shown and the others.
+const shownLevel = 13
+
+// showed notes when an inode changed for a mount that has shown it to have.
+func (t *tx) showed(ino uint64, at int64) { t.shownOf, t.shown = ino, at }
+
 // changed notes that the inode is changed by this entry.
 func (t *tx) changed(i *Inode) {
 	i.Version = t.index
-	if t.info.Level < touchedLevel {
+	at := t.now
+	if t.shown != 0 && t.shownOf == i.Ino {
+		at = t.shown
+	}
+	switch {
+	case t.info.Level < touchedLevel:
 		i.Ctime = t.now
-	} else {
+	case t.info.Level < shownLevel:
 		i.Ctime = max(i.Ctime, t.now) // see touch
+	case i.Kind != Dir && at < i.Ctime: // by a clock that is behind another
+		i.Ctime++
+	default:
+		i.Ctime = max(i.Ctime, at)
 	}
 	t.in(i.Bucket)
 	t.saveInode(i)

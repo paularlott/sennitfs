@@ -135,12 +135,14 @@ func (v *View) ReadDir(ino uint64, after string, max int) (list []*Inode, more b
 	if _, e := v.t.dir(ino); e != nil {
 		return nil, false, e
 	}
+	in := inodes{t: v.t}
+	defer in.close()
 	v.entries(ino, after, func(name string, child uint64) bool {
 		if len(list) == max {
 			more = true
 			return false
 		}
-		if i, ok := v.t.inode(child); ok {
+		if i, ok := in.get(child); ok {
 			v.t.shows(child)
 			list = append(list, i.as(ino, strings.TrimSuffix(name, "/")))
 		}
@@ -239,6 +241,8 @@ func (v *View) list(bucket, prefix, delimiter, after string, max int, by *Who) (
 	if len(l.Objects) > 0 {
 		last = base
 	}
+	in := inodes{t: v.t}
+	defer in.close()
 	var walk func(dir uint64, base string) bool // false: full
 	walk = func(dir uint64, base string) bool {
 		from := ""
@@ -293,7 +297,7 @@ func (v *View) list(bucket, prefix, delimiter, after string, max int, by *Who) (
 					last = path
 					continue
 				}
-				i, ok := v.t.inode(e.ino)
+				i, ok := in.get(e.ino)
 				if !ok || i.Kind != Dir && i.Kind != File {
 					continue
 				}

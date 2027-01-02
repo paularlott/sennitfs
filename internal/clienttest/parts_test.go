@@ -183,6 +183,7 @@ func TestPartsToDisk(t *testing.T) {
 	x := newParts(t, 1<<20, 20<<20, client.Config{DiskCache: t.TempDir() + "=1GB", CacheBytes: 1 << 20})
 	for range 2000 {
 		x.read(rand.IntN(len(x.data)), 4096)
+		time.Sleep(time.Millisecond) // the chunks get there meanwhile, also on a busy machine
 	}
 	was := x.parts()
 	if was > 1000 {

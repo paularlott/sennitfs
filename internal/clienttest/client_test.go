@@ -222,11 +222,15 @@ func TestWritersInOneChunk(t *testing.T) {
 // Answers are lost, and requests repeated. Each change has to be made once.
 func TestLostAnswers(t *testing.T) {
 	c, cl, b := setup(t)
-	lost := 0
+	lost, row := 0, 0
 	c.Fail = func(what string) error {
-		if strings.HasPrefix(what, "after:command:") && rand.IntN(2) == 0 {
-			lost++
-			return errors.New("the connection broke")
+		if strings.HasPrefix(what, "after:command:") {
+			// Not so many in a row that the client gives up, as it should then.
+			if rand.IntN(2) == 0 && row < 8 {
+				lost, row = lost+1, row+1
+				return errors.New("the connection broke")
+			}
+			row = 0
 		}
 		return nil
 	}

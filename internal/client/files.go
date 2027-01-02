@@ -102,10 +102,14 @@ func (c *Client) ReadDir(ctx context.Context, ino uint64, after string, max int)
 	if after == "" {
 		c.ahead.wait(ctx, ino)
 	}
-	p, err := c.listDir(ctx, ino, after, max)
-	if err != nil {
-		return nil, err
+	p := c.takePage(ctx, ino, after, max)
+	if p == nil {
+		var err error
+		if p, err = c.listDir(ctx, ino, after, max); err != nil {
+			return nil, err
+		}
 	}
+	c.fetchPage(ino, p, max)
 	c.ahead.listed(ino, after != "", p.List)
 	if after == "" {
 		c.ahead.walked(ino, p.List)

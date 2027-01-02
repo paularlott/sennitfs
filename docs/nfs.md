@@ -18,6 +18,7 @@ mount -t nfs -o vers=4.0,proto=tcp 10.0.0.1:/photos /mnt
 
 For NFSv3 use `vers=3,nolock,proto=tcp,mountproto=tcp,port=2049,mountport=2049`.
 
+- **For folders with thousands of files**, add the option `rdirplus=force` on Linux, if `mount` accepts it. Linux then asks for the sizes and times along with the names. Otherwise `ls -l` can ask for each file separately, which took 11.2 seconds instead of 0.8 [in a folder with 32,000 files](benchmarks.md#folders-with-many-files).
 - **The server trusts the machines in `allow`** to say who their users are, as always with NFS without Kerberos. The key of the NFS server decides which buckets it can serve at all. It is either a [user's token](users.md#production-and-development-apart) or a [key](keys.md).
 - **You can run several NFS servers**, for example on the same machines as the chunk servers. Each client uses one of them. With an address that moves between servers (keepalived), a client can continue with another server.
 - **Locks** work across all NFS servers and mounts. They are lost when the NFS server itself restarts.

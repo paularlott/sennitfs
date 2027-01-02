@@ -289,10 +289,15 @@ func (m *memory) inode(ino uint64) *meta.Inode {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.remembered(ino, m.good())
+}
+
+// remembered is inode with m.mu held, and whether the lease is good.
+func (m *memory) remembered(ino uint64, good bool) *meta.Inode {
 	if i := m.holds.drafts[ino]; i != nil {
 		return m.over(i)
 	}
-	if m.good() {
+	if good {
 		if k := m.known(ino); k != nil {
 			if m.holds.gone.inos[ino] != nil { // somebody has it open
 				x := *k.i
@@ -307,6 +312,21 @@ func (m *memory) inode(ino uint64) *meta.Inode {
 
 // Remembered returns a file without asking for it, nil if it isn't known.
 func (c *Client) Remembered(ino uint64) *meta.Inode { return c.mem.inode(ino) }
+
+// RememberedAll is Remembered for several files.
+func (c *Client) RememberedAll(inos []uint64) []*meta.Inode {
+	l, m := make([]*meta.Inode, len(inos)), c.mem
+	if m == nil {
+		return l
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	good := m.good()
+	for n, ino := range inos {
+		l[n] = m.remembered(ino, good)
+	}
+	return l
+}
 
 // lookup returns what a name in a folder is. When that isn't known i is nil,
 // and gone says whether it is known that there is none.

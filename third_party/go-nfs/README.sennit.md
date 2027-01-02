@@ -32,6 +32,8 @@ interface that uses inode numbers directly, instead of disguising them as paths.
   gives OPENMODE. CLOSE releases the locks taken under the open, and answers a
   client that repeats the request. Opens that deny access to others are refused
   (NOTSUPP), as this could not be enforced on other servers of the same files.
+- `sennit_xdr.go`: writes the types a listing consists of without reflection, which
+  took most of the time a listing took.
 
 ## Changed files
 

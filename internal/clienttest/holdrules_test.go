@@ -69,7 +69,8 @@ func newRules(t *testing.T) *rules {
 		}
 		return nil
 	}
-	r.a, r.rem, r.s3 = holderOf(cutOff{c, &r.cut}, "a", 1000), c.remembering("rem", 1000), c.Client("s3")
+	// More than any test fills: a folder that memory has no room for gets no drafts.
+	r.a, r.rem, r.s3 = holderOf(cutOff{c, &r.cut}, "a", 10_000), c.remembering("rem", 1000), c.Client("s3")
 	t.Cleanup(func() {
 		r.on.Store(nil)
 		r.cut.Store(false)

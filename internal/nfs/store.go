@@ -422,6 +422,16 @@ func (s *store) saveHeld(f *file) error {
 	}
 	f.cancel, f.void = cancel, false
 	spans, mtime, since, setID := f.saving, f.mtime, f.since, f.setID
+	var shown time.Time // see attr
+	if len(spans) > 0 {
+		shown = mtime
+	}
+	if attrs != nil && f.attrsAt.After(shown) {
+		shown = f.attrsAt
+	}
+	if !shown.IsZero() {
+		ctx = client.Shown(ctx, shown)
+	}
 	f.setID = false
 	s.mu.Unlock()
 
@@ -714,6 +724,7 @@ func (s *store) lost(was func(ino uint64) bool) {
 		if f.cancel != nil {
 			f.void = true
 			f.cancel()
+			had = true // it may have been saved
 		}
 		s.drop(f)
 	}

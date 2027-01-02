@@ -614,7 +614,9 @@ func (c *Client) SaveDraft(ctx context.Context, ino uint64, spans []Span, mtime 
 	for _, s := range spans {
 		end = max(end, s.Off+int64(len(s.Data)))
 	}
-	r := &meta.Make{Ino: ino, Parent: d.Parent, Name: d.Name, Kind: meta.File, Mode: d.Mode, UID: d.UID, GID: d.GID}
+	at := max(d.Ctime, shownAt(ctx))
+	ctx = Shown(ctx, time.Unix(0, at))
+	r := &meta.Make{Ino: ino, Parent: d.Parent, Name: d.Name, Kind: meta.File, Mode: d.Mode, UID: d.UID, GID: d.GID, Shown: at}
 	// A large one is made empty and then filled. So is one that may have been
 	// made before, as that could be with less than there is now. It stays a draft
 	// until all is there, and who asks for it waits.

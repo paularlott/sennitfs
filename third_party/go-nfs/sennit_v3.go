@@ -49,7 +49,7 @@ func (c *call3) dirOp() (uint64, string, error) {
 
 func (c *call3) put(v ...any) {
 	for _, x := range v {
-		_ = xdr.Write(&c.out, x) // to memory
+		_ = xdrPut(&c.out, x) // to memory
 	}
 }
 

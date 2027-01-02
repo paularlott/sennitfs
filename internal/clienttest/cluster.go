@@ -402,7 +402,7 @@ func (c *Cluster) query(ctx context.Context, q *meta.Query) (*meta.Answer, error
 		if err := meta.Decode(body, &q); err != nil {
 			return nil, err
 		}
-		u, err := c.State.Login(ctx, &q)
+		u, _, err := c.State.Login(ctx, &q)
 		if err != nil {
 			return nil, err
 		}

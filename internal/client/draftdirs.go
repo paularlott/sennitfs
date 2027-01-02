@@ -175,7 +175,7 @@ func (m *memory) saveDir(ino uint64) error {
 		x.hold = m.newTag()
 	}
 	m.mu.Unlock()
-	r := &meta.Make{Ino: ino, Parent: d.Parent, Name: d.Name, Kind: meta.Dir, Mode: d.Mode, UID: d.UID, GID: d.GID, Mtime: &d.Mtime, Touched: touched}
+	r := &meta.Make{Ino: ino, Parent: d.Parent, Name: d.Name, Kind: meta.Dir, Mode: d.Mode, UID: d.UID, GID: d.GID, Mtime: &d.Mtime, Touched: touched, Shown: d.Ctime}
 	if d.Atime != 0 {
 		r.Atime = &d.Atime
 	}
